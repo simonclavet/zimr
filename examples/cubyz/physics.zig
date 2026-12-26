@@ -285,6 +285,8 @@ pub const DynamicBodyEntry = struct {
     dropped_tool: ?items.ProceduralTool = null,
     /// Optional RGB override for non-block `.item_drop` parcels tossed out of the backpack.
     drop_tint: ?[3]f32 = null,
+    /// Non-zero network ID shared across P2P peers for player-dropped stones and item stacks.
+    net_id: u32 = 0,
 };
 
 /// Result of raycasting dynamic rigid bodies via `VoxelPhysicsWorld.pickDynamicEntity`.
@@ -1193,6 +1195,55 @@ pub const VoxelPhysicsWorld = struct {
     pub fn removeDynamicBodyById(self: *VoxelPhysicsWorld, entity_id: u32) bool {
         for (self.dynamic_bodies.items, 0..) |entry, slot_index| {
             if (entry.entity_id == entity_id) {
+                self.removeDynamicBodyAt(slot_index);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Assign a P2P-replicated network ID onto an existing dynamic body.
+    pub fn setBodyNetId(self: *VoxelPhysicsWorld, entity_id: u32, net_id: u32) void {
+        for (self.dynamic_bodies.items) |*entry| {
+            if (entry.entity_id == entity_id) {
+                entry.net_id = net_id;
+                return;
+            }
+        }
+    }
+
+    /// True if any dynamic body already holds the given P2P `net_id`.
+    pub fn hasBodyWithNetId(self: *const VoxelPhysicsWorld, net_id: u32) bool {
+        if (net_id == 0) {
+            return false;
+        }
+        for (self.dynamic_bodies.items) |entry| {
+            if (entry.net_id == net_id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Remove dynamic body `entity_id` and return its P2P `net_id` (or 0 if local-only/absent).
+    pub fn removeDynamicBodyByIdWithNetId(self: *VoxelPhysicsWorld, entity_id: u32) u32 {
+        for (self.dynamic_bodies.items, 0..) |entry, slot_index| {
+            if (entry.entity_id == entity_id) {
+                const net_id: u32 = entry.net_id;
+                self.removeDynamicBodyAt(slot_index);
+                return net_id;
+            }
+        }
+        return 0;
+    }
+
+    /// Remove the dynamic body tagged with P2P `net_id` when another peer picks it up.
+    pub fn removeDynamicBodyByNetId(self: *VoxelPhysicsWorld, net_id: u32) bool {
+        if (net_id == 0) {
+            return false;
+        }
+        for (self.dynamic_bodies.items, 0..) |entry, slot_index| {
+            if (entry.net_id == net_id) {
                 self.removeDynamicBodyAt(slot_index);
                 return true;
             }
@@ -2241,6 +2292,20 @@ pub const VoxelPhysicsWorld = struct {
         items_registry: *const items.ItemRegistry,
         player_inventory: ?*items.Inventory,
     ) u32 {
+        var ignored_count: usize = 0;
+        return self.stepDynamicDropsCollectionTracked(items_registry, player_inventory, &.{}, &ignored_count);
+    }
+
+    /// Collect nearby `.item_drop` bodies into `player_inventory`, recording any fully collected
+    /// P2P-replicated `net_id`s into `out_taken_net_ids` so other peers remove the same drop.
+    pub fn stepDynamicDropsCollectionTracked(
+        self: *VoxelPhysicsWorld,
+        items_registry: *const items.ItemRegistry,
+        player_inventory: ?*items.Inventory,
+        out_taken_net_ids: []u32,
+        out_taken_count: *usize,
+    ) u32 {
+        out_taken_count.* = 0;
         const taken_at_m: f32 = 1.15;
         // It may have rolled away a little.
         const comes_from_m: f32 = stroke_reach + 1.0;
@@ -2277,7 +2342,12 @@ pub const VoxelPhysicsWorld = struct {
                 collected_count += 1;
                 entry.stack_count = inventory.insertStack(items_registry, stack);
                 if (entry.stack_count == 0) {
+                    const net_id: u32 = entry.net_id;
                     self.removeDynamicBodyAt(entry_index);
+                    if (net_id != 0 and out_taken_count.* < out_taken_net_ids.len) {
+                        out_taken_net_ids[out_taken_count.*] = net_id;
+                        out_taken_count.* += 1;
+                    }
                 }
                 continue;
             }

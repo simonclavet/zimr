@@ -110,8 +110,10 @@ pub const Hold = struct {
             .both_hands
         else
             .right_hand;
-        // Keep the live body while carried; update logical location and revision directly.
+        // Keep the live body while carried; update logical location, ownership, and revision directly.
         thing.where = .{ .on_hiker = .{ .hiker = hiker_id, .at = spot } };
+        thing.mover = hiker_id;
+        thing.taken +%= 1;
         thing.last_touched_tick = now_tick;
         thing.changed_rev = store.next_rev;
         store.next_rev += 1;
@@ -123,6 +125,16 @@ pub const Hold = struct {
         self.prev_dist_m = 100.0;
         self.pickup_z = current_z;
         return true;
+    }
+
+    /// Drop local hand tracking without mutating `ThingStore` (used when the host overrides
+    /// ownership of our held thing in a P2P pickup tie-break).
+    pub fn clearLocalHold(self: *Hold) void {
+        self.thing_id = things.invalid_id;
+        self.lag_sec = 0.0;
+        self.in_hands = false;
+        self.prev_dist_m = 0.0;
+        self.pickup_z = 0.0;
     }
 
     /// Release the currently held thing back to `.loose` at its live physics pose.
@@ -144,15 +156,12 @@ pub const Hold = struct {
                 }
             }
             thing.where = .loose;
+            thing.taken +%= 1;
             thing.last_touched_tick = now_tick;
             thing.changed_rev = store.next_rev;
             store.next_rev += 1;
         }
-        self.thing_id = things.invalid_id;
-        self.lag_sec = 0.0;
-        self.in_hands = false;
-        self.prev_dist_m = 0.0;
-        self.pickup_z = 0.0;
+        self.clearLocalHold();
         return released_id;
     }
 

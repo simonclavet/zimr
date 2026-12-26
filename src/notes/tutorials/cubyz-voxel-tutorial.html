@@ -2639,6 +2639,35 @@ pub const RegionFile = struct {
             .{ pos.voxel_size, pos.world_x, pos.world_y, pos.world_z },
         ) catch out_buf[0..0];
     }
+
+    /// Parse a canonical `chunks/&lt;voxel_size&gt;/&lt;x&gt;/&lt;y&gt;/&lt;z&gt;.region` path back into a `ChunkPosition`.
+    pub fn parseRelativePath(relative_path: []const u8) ?voxel.ChunkPosition {
+        const prefix: []const u8 = "chunks/";
+        const suffix: []const u8 = ".region";
+        if (relative_path.len &lt;= prefix.len + suffix.len or
+            !startsWith(u8, relative_path, prefix) or
+            !endsWith(u8, relative_path, suffix))
+        {
+            return null;
+        }
+        const middle: []const u8 = relative_path[prefix.len .. relative_path.len - suffix.len];
+        var parts = splitScalar(u8, middle, '/');
+        const vs_str: []const u8 = parts.next() orelse return null;
+        const x_str: []const u8 = parts.next() orelse return null;
+        const y_str: []const u8 = parts.next() orelse return null;
+        const z_str: []const u8 = parts.next() orelse return null;
+        if (parts.next() != null) {
+            return null;
+        }
+        const voxel_size: u31 = parseInt(u31, vs_str, 10) catch return null;
+        if (voxel_size == 0 or (voxel_size &amp; (voxel_size - 1)) != 0) {
+            return null;
+        }
+        const wx: i32 = parseInt(i32, x_str, 10) catch return null;
+        const wy: i32 = parseInt(i32, y_str, 10) catch return null;
+        const wz: i32 = parseInt(i32, z_str, 10) catch return null;
+        return .{ .world_x = wx, .world_y = wy, .world_z = wz, .voxel_size = voxel_size };
+    }
 };</code></pre>
 </details>
 
@@ -3048,6 +3077,71 @@ pub const ServerWorld = struct {
         }
     }
 
+    /// Ensure every full-detail chunk overlapping `box` is loaded (from RAM, saved regions, or seed
+    /// generation) so remote host-side validations (flags, cairns, fish traps) never fail simply
+    /// because the host player is standing far away. Callers mark `land.may_have_strays = true` so
+    /// temporary chunks outside the host's view are evicted cleanly on the next frame.
+    pub fn ensureLoadedBox(
+        self: *ServerWorld,
+        virtual_fs: *const VirtualFs,
+        box: voxel.BlockBox,
+    ) !void {
+        const first: voxel.ChunkPosition = .fromWorldPos(box.low, .lod_1);
+        const last: voxel.ChunkPosition = .fromWorldPos(box.high, .lod_1);
+        var chunk_pos: voxel.ChunkPosition = first;
+        while (chunk_pos.world_x &lt;= last.world_x) : (chunk_pos.world_x += voxel.chunk_size) {
+            chunk_pos.world_y = first.world_y;
+            while (chunk_pos.world_y &lt;= last.world_y) : (chunk_pos.world_y += voxel.chunk_size) {
+                chunk_pos.world_z = first.world_z;
+                while (chunk_pos.world_z &lt;= last.world_z) : (chunk_pos.world_z += voxel.chunk_size) {
+                    _ = try self.getOrGenerateChunk(virtual_fs, chunk_pos);
+                }
+            }
+        }
+    }
+
+    /// Unconditionally install a host-authoritative `(typ, data)` block at `pos` (used by P2P
+    /// conflict convergence). Returns `false` with zero work if the block already matches verbatim.
+    pub fn setBlockOverride(
+        self: *ServerWorld,
+        virtual_fs: *const VirtualFs,
+        pos: [3]i32,
+        authoritative: voxel.Block,
+    ) !bool {
+        if (authoritative.typ &gt;= self.block_registry.specs.items.len) {
+            return error.InvalidEdit;
+        }
+        const chunk_pos: voxel.ChunkPosition = .fromWorldPos(pos, .lod_1);
+        const chunk_ptr: *voxel.Chunk = try self.getOrGenerateChunk(virtual_fs, chunk_pos);
+        const local_pos: voxel.LocalBlockPos = .fromWorldCoords(pos[0], pos[1], pos[2]);
+        const previous_block: voxel.Block = chunk_ptr.getBlock(local_pos.x, local_pos.y, local_pos.z);
+        if (previous_block.typ == authoritative.typ and previous_block.data == authoritative.data) {
+            return false;
+        }
+        if (previous_block.typ != authoritative.typ) {
+            _ = self.block_entities.remove(pos);
+        }
+        try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, authoritative);
+        chunk_ptr.is_natural = false;
+        chunk_ptr.is_modified = true;
+
+        for (voxel.Neighbor.all) |neighbor_direction| {
+            const neighbor_delta: [3]i32 = neighbor_direction.delta();
+            const nx: i32 = pos[0] + neighbor_delta[0];
+            const ny: i32 = pos[1] + neighbor_delta[1];
+            const nz: i32 = pos[2] + neighbor_delta[2];
+            if (self.getLoadedBlock(nx, ny, nz)) |neighbor_block| {
+                if (self.block_registry.blockSpec(neighbor_block.typ).rotation_kind.dependsOnNeighbors()) {
+                    try self.pending_updates.append(self.allocator, .{
+                        .world_pos = .{ nx, ny, nz },
+                        .due_tick = self.tick_count + 1,
+                    });
+                }
+            }
+        }
+        return true;
+    }
+
     /// What a stroke of the pickaxe does that hits `hit`: it takes that one block. Null where there is nothing to take.
     pub fn strokeAt(self: *const ServerWorld, hit: [3]i32) ?Edit {
         const block: voxel.Block = self.getLoadedBlock(hit[0], hit[1], hit[2]) orelse return null;
@@ -3338,8 +3432,27 @@ pub const ServerWorld = struct {
         return changed_count;
     }
 
+    /// Load every full-detail `.region` saved in `virtual_fs` into `region_cache` so `listChangedChunks`
+    /// and `packedChunk` include edits from previous play sessions even outside the host's current
+    /// loaded area (eliminates saved-world split-brain for joining guests).
+    pub fn loadAllSavedRegions(self: *ServerWorld, virtual_fs: *const VirtualFs) !void {
+        switch (virtual_fs.*) {
+            .memory =&gt; |mem| {
+                var key_it: std.hash_map.String([]u8).KeyIterator = mem.files.keyIterator();
+                while (key_it.next()) |path_ptr| {
+                    const region_pos: voxel.ChunkPosition = RegionFile.parseRelativePath(path_ptr.*) orelse continue;
+                    if (region_pos.voxel_size != 1 or self.region_cache.contains(region_pos)) {
+                        continue;
+                    }
+                    _ = try self.loadExistingRegion(virtual_fs, region_pos);
+                }
+            },
+            .native_dir =&gt; {},
+        }
+    }
+
     /// Adds to `out_changed` the chunks that are not as the seed makes them, and that were seen since the world was
-    /// opened: what somebody who joins has to be told.
+    /// opened (or loaded via `loadAllSavedRegions`): what somebody who joins has to be told.
     pub fn listChangedChunks(
         self: *const ServerWorld,
         allocator: Allocator,
@@ -3382,6 +3495,53 @@ pub const ServerWorld = struct {
         return try allocator.dupe(u8, blob);
     }
 
+    /// Resolve one queued neighbor-dependent rotation update (e.g. fence arms) at `world_pos`.
+    fn applyPendingUpdateAt(self: *ServerWorld, world_pos: [3]i32) !void {
+        const world_x: i32 = world_pos[0];
+        const world_y: i32 = world_pos[1];
+        const world_z: i32 = world_pos[2];
+        const chunk_pos: voxel.ChunkPosition = .fromWorldPos(world_pos, .lod_1);
+        const chunk_ptr: *voxel.Chunk = self.loaded_chunks.get(chunk_pos) orelse return;
+        const local_pos: voxel.LocalBlockPos = .fromWorldCoords(world_x, world_y, world_z);
+        const current_block: voxel.Block = chunk_ptr.getBlock(local_pos.x, local_pos.y, local_pos.z);
+        const block_spec: voxel.BlockSpec = self.block_registry.blockSpec(current_block.typ);
+        if (!block_spec.rotation_kind.dependsOnNeighbors()) {
+            return;
+        }
+
+        var updated_block: voxel.Block = current_block;
+        var changed: bool = false;
+        for (voxel.Neighbor.all) |neighbor_direction| {
+            const step: voxel.LocalBlockPos.NeighborStep = local_pos.neighbor(neighbor_direction);
+            const maybe_neighbor: ?voxel.Block = if (!step.crossed_chunk_border)
+                chunk_ptr.getBlock(step.pos.x, step.pos.y, step.pos.z)
+            else blk: {
+                const neighbor_delta: [3]i32 = neighbor_direction.delta();
+                break :blk self.getLoadedBlock(
+                    world_x + neighbor_delta[0],
+                    world_y + neighbor_delta[1],
+                    world_z + neighbor_delta[2],
+                );
+            };
+            // Skip unloaded neighbor chunks so fence arms never break along unloaded borders.
+            if (maybe_neighbor) |neighbor_block| {
+                if (voxel.updateBlockFromNeighbor(
+                    self.block_registry,
+                    &amp;updated_block,
+                    neighbor_direction,
+                    neighbor_block,
+                )) {
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, updated_block);
+            chunk_ptr.is_natural = false;
+            chunk_ptr.is_modified = true;
+        }
+    }
+
     /// Run one 20 Hz world simulation step: advance world time, expire old item drops, and resolve
     /// queued neighbor updates (like fences snapping onto newly placed walls).
     /// Called on a fixed 50 ms accumulator by `ClientApp.updateFrame` (`cubyz.zig`) and by the
@@ -3399,49 +3559,7 @@ pub const ServerWorld = struct {
                 continue;
             }
             _ = self.pending_updates.swapRemove(update_index);
-            const world_x: i32 = update_event.world_pos[0];
-            const world_y: i32 = update_event.world_pos[1];
-            const world_z: i32 = update_event.world_pos[2];
-            const chunk_pos: voxel.ChunkPosition = .fromWorldPos(.{ world_x, world_y, world_z }, .lod_1);
-            const chunk_ptr: *voxel.Chunk = self.loaded_chunks.get(chunk_pos) orelse continue;
-            const local_pos: voxel.LocalBlockPos = .fromWorldCoords(world_x, world_y, world_z);
-            const current_block: voxel.Block = chunk_ptr.getBlock(local_pos.x, local_pos.y, local_pos.z);
-            const block_spec: voxel.BlockSpec = self.block_registry.blockSpec(current_block.typ);
-            if (!block_spec.rotation_kind.dependsOnNeighbors()) {
-                continue;
-            }
-
-            var updated_block: voxel.Block = current_block;
-            var changed: bool = false;
-            for (voxel.Neighbor.all) |neighbor_direction| {
-                const step: voxel.LocalBlockPos.NeighborStep = local_pos.neighbor(neighbor_direction);
-                const maybe_neighbor: ?voxel.Block = if (!step.crossed_chunk_border)
-                    chunk_ptr.getBlock(step.pos.x, step.pos.y, step.pos.z)
-                else blk: {
-                    const neighbor_delta: [3]i32 = neighbor_direction.delta();
-                    break :blk self.getLoadedBlock(
-                        world_x + neighbor_delta[0],
-                        world_y + neighbor_delta[1],
-                        world_z + neighbor_delta[2],
-                    );
-                };
-                // Skip unloaded neighbor chunks so fence arms never break along unloaded borders.
-                if (maybe_neighbor) |neighbor_block| {
-                    if (voxel.updateBlockFromNeighbor(
-                        self.block_registry,
-                        &amp;updated_block,
-                        neighbor_direction,
-                        neighbor_block,
-                    )) {
-                        changed = true;
-                    }
-                }
-            }
-            if (changed) {
-                try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, updated_block);
-                chunk_ptr.is_natural = false;
-                chunk_ptr.is_modified = true;
-            }
+            try self.applyPendingUpdateAt(update_event.world_pos);
         }
     }
 
@@ -3493,6 +3611,22 @@ pub const ServerWorld = struct {
         virtual_fs: *VirtualFs,
         chunk_pos: voxel.ChunkPosition,
     ) !bool {
+        if (!self.loaded_chunks.contains(chunk_pos)) {
+            return false;
+        }
+        // Flush any queued neighbor updates inside this chunk before serializing &amp; evicting it, so
+        // remote edits on unloaded host chunks never lose fence-arm updates.
+        var update_index: usize = 0;
+        while (update_index &lt; self.pending_updates.items.len) {
+            const ev: BlockUpdateEvent = self.pending_updates.items[update_index];
+            const ev_chunk: voxel.ChunkPosition = .fromWorldPos(ev.world_pos, .lod_1);
+            if (ev_chunk.eqlPos(chunk_pos)) {
+                _ = self.pending_updates.swapRemove(update_index);
+                try self.applyPendingUpdateAt(ev.world_pos);
+            } else {
+                update_index += 1;
+            }
+        }
         const removed: ChunkMap.KV = self.loaded_chunks.fetchRemove(chunk_pos) orelse return false;
         const chunk: *voxel.Chunk = removed.value;
         defer {
@@ -11404,10 +11538,13 @@ pub const Topology = enum(u8) {
 
 <details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const P2pHostSnapshot =">
   <summary><code>P2pHostSnapshot</code> &mdash; single coalesced 15 Hz Channel 0 snapshot carrying 16 hikers, weather, clock, and 48 live firewood poses</summary>
-  <pre><code class="zig">/// Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (`&lt;= 2.4 KiB`).
+  <pre><code class="zig">/// Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (`&lt;= 4 KiB`).
 pub const P2pHostSnapshot = struct {
+    seq: u32 = 0,
     world_time_ticks: u64 = 0,
     weather_kind: u8 = 0,
+    weather_target_kind: u8 = 0,
+    weather_transition_t: f32 = 0.0,
     rain_intensity: f32 = 0.0,
     wind_speed: f32 = 0.0,
     wind_angle_rad: f32 = 0.0,
@@ -11415,13 +11552,18 @@ pub const P2pHostSnapshot = struct {
     hiker_count: usize = 0,
     bodies: [p2p_max_snapshot_bodies]P2pBodySnapshot = @splat(.{}),
     body_count: usize = 0,
+    rabbits: [p2p_max_snapshot_rabbits]P2pRabbitSnapshot = @splat(.{}),
+    rabbit_count: usize = 0,
 
     pub fn encode(self: *const P2pHostSnapshot, allocator: Allocator) Allocator.Error![]u8 {
         var w: BinaryWriter = .{};
         errdefer w.deinit(allocator);
         try w.writeU8(allocator, @backingInt(P2pPacketKind.host_world_snapshot));
+        try w.writeLeInt(allocator, u32, self.seq);
         try w.writeLeInt(allocator, u64, self.world_time_ticks);
         try w.writeU8(allocator, self.weather_kind);
+        try w.writeU8(allocator, self.weather_target_kind);
+        try w.writeF32(allocator, self.weather_transition_t);
         try w.writeF32(allocator, self.rain_intensity);
         try w.writeF32(allocator, self.wind_speed);
         try w.writeF32(allocator, self.wind_angle_rad);
@@ -11452,13 +11594,26 @@ pub const P2pHostSnapshot = struct {
             const b: P2pBodySnapshot = self.bodies[bi];
             try w.writeLeInt(allocator, u32, b.body_id);
             try w.writeU8(allocator, b.kind);
-            try w.writeF32(allocator, b.world_pos[0]);
-            try w.writeF32(allocator, b.world_pos[1]);
-            try w.writeF32(allocator, b.world_pos[2]);
+            try w.writeF64(allocator, b.world_pos[0]);
+            try w.writeF64(allocator, b.world_pos[1]);
+            try w.writeF64(allocator, b.world_pos[2]);
             try w.writeF32(allocator, b.rot[0]);
             try w.writeF32(allocator, b.rot[1]);
             try w.writeF32(allocator, b.rot[2]);
             try w.writeF32(allocator, b.rot[3]);
+        }
+
+        const r_count: usize = @min(self.rabbit_count, p2p_max_snapshot_rabbits);
+        try w.writeU8(allocator, @intCast(r_count));
+        var ri: usize = 0;
+        while (ri &lt; r_count) : (ri += 1) {
+            const rb: P2pRabbitSnapshot = self.rabbits[ri];
+            try w.writeLeInt(allocator, u32, rb.rabbit_id);
+            try w.writeF64(allocator, rb.pos[0]);
+            try w.writeF64(allocator, rb.pos[1]);
+            try w.writeF64(allocator, rb.pos[2]);
+            try w.writeF32(allocator, rb.yaw_rad);
+            try w.writeU8(allocator, rb.mode);
         }
         return w.bytes.toOwnedSlice(allocator);
     }
@@ -11470,8 +11625,11 @@ pub const P2pHostSnapshot = struct {
             return error.InvalidEnumTag;
         }
         var out: P2pHostSnapshot = .{};
+        out.seq = try r.readLeInt(u32);
         out.world_time_ticks = try r.readLeInt(u64);
         out.weather_kind = try r.readU8();
+        out.weather_target_kind = try r.readU8();
+        out.weather_transition_t = try r.readF32();
         out.rain_intensity = try r.readF32();
         out.wind_speed = try r.readF32();
         out.wind_angle_rad = try r.readF32();
@@ -11513,12 +11671,43 @@ pub const P2pHostSnapshot = struct {
         out.body_count = b_count;
         var bi: usize = 0;
         while (bi &lt; b_count) : (bi += 1) {
-            out.bodies[bi] = .{
+            const b: P2pBodySnapshot = .{
                 .body_id = try r.readLeInt(u32),
                 .kind = try r.readU8(),
-                .world_pos = .{ try r.readF32(), try r.readF32(), try r.readF32() },
+                .world_pos = .{ try r.readF64(), try r.readF64(), try r.readF64() },
                 .rot = .{ try r.readF32(), try r.readF32(), try r.readF32(), try r.readF32() },
             };
+            if (!isFinitePlayerCoord(b.world_pos[0]) or
+                !isFinitePlayerCoord(b.world_pos[1]) or
+                !isFinitePlayerCoord(b.world_pos[2]) or
+                !isUnitQuat(b.rot))
+            {
+                return error.InvalidEnumTag;
+            }
+            out.bodies[bi] = b;
+        }
+
+        const r_count: usize = try r.readU8();
+        if (r_count &gt; p2p_max_snapshot_rabbits) {
+            return error.PayloadTooLarge;
+        }
+        out.rabbit_count = r_count;
+        var ri: usize = 0;
+        while (ri &lt; r_count) : (ri += 1) {
+            const rb: P2pRabbitSnapshot = .{
+                .rabbit_id = try r.readLeInt(u32),
+                .pos = .{ try r.readF64(), try r.readF64(), try r.readF64() },
+                .yaw_rad = try r.readF32(),
+                .mode = try r.readU8(),
+            };
+            if (!isFinitePlayerCoord(rb.pos[0]) or
+                !isFinitePlayerCoord(rb.pos[1]) or
+                !isFinitePlayerCoord(rb.pos[2]) or
+                !isFinitePlayerCoord(rb.yaw_rad))
+            {
+                return error.InvalidEnumTag;
+            }
+            out.rabbits[ri] = rb;
         }
         return out;
     }
@@ -11657,7 +11846,7 @@ pub const P2pReassembler = struct {
 
 <details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const P2pCampSync =">
   <summary><code>P2pCampSync</code> &mdash; the host's camp, and how much of what this guest did is in it</summary>
-  <pre><code class="zig">/// What the host tells each guest of its camp, twice a second.
+  <pre><code class="zig">/// What the host tells each guest of its camp.
 pub const P2pCampSync = struct {
     /// The number of this guest's last action that the host had heard of when it wrote this. An older camp than the
     /// guest's own last action would undo what they have done since, so the guest passes over it.
@@ -11712,7 +11901,8 @@ fn followWood(
         theirs.dormant = mine.dormant;
         theirs.shelter_factor = mine.shelter_factor;
         theirs.shelter_timer = mine.shelter_timer;
-        if (is_still) {
+        theirs.needs_settle_report = mine.needs_settle_report;
+        if (is_still and !mine.needs_settle_report) {
             phys_world.putBodyAt(mine.phys_entity_id, theirs.world_pos, theirs.rot, most_apart_m);
         } else {
             theirs.world_pos = mine.world_pos;
@@ -12687,20 +12877,39 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>p2p_max_reassembled_bytes</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_hikers</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_snapshot_bodies</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_snapshot_rabbits</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_thing_poses</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_things_per_delta</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_removed_per_delta</code></td><td>—</td></tr>
+<tr><td><code>p2p_thing_wire_bytes</code></td><td>—</td></tr>
+<tr><td><code>isNewerSeq</code></td><td>Wrapping 32-bit sequence check (<code>seq</code> strictly newer than <code>last_seq</code> modulo 2^32).</td></tr>
 <tr><td><code>public_signal_server</code></td><td>The discovery server, through which players find each other wherever they have the game from: what hands out a plain web page knows nothing of games.</td></tr>
 <tr><td><code>JoinWait</code></td><td>How long a player has waited for the server, and then for the friend's game.</td></tr>
 <tr><td><code>P2pPacketKind</code></td><td>Packet tags carried over <code>z.net.Session</code> Channel 0 (unreliable 15 Hz) and Channel 1 (reliable).</td></tr>
 <tr><td><code>P2pHikerFlags</code></td><td>Compact player pose flags packed into one byte inside <code>P2pGuestPose</code> and <code>P2pHikerPose</code>.</td></tr>
-<tr><td><code>P2pGuestPose</code></td><td>44-byte unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>
+<tr><td><code>P2pGuestPose</code></td><td>Compact unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>
 <tr><td><code>P2pHikerSnapshot</code></td><td>One hiker entry packed inside the host's coalesced Channel 0 snapshot.</td></tr>
-<tr><td><code>P2pBodySnapshot</code></td><td>Compact dynamic rigid-body pose (33 bytes) coalesced into the host's Channel 0 snapshot.</td></tr>
-<tr><td><code>P2pHostSnapshot</code></td><td>Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (<code>&lt;= 2.4 KiB</code>).</td></tr>
+<tr><td><code>P2pBodySnapshot</code></td><td>Dynamic rigid-body pose (45 bytes, full <code>f64</code> world precision) coalesced into the host's Channel 0 snapshot.</td></tr>
+<tr><td><code>P2pRabbitSnapshot</code></td><td>Compact live roaming rabbit pose (33 bytes) coalesced into the host's Channel 0 snapshot.</td></tr>
+<tr><td><code>P2pHostSnapshot</code></td><td>Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (<code>&lt;= 4 KiB</code>).</td></tr>
+<tr><td><code>P2pThingPoseEntry</code></td><td>One moving <code>Thing</code> pose entry streamed over Channel 0 (<code>P2pThingPoses</code>).</td></tr>
+<tr><td><code>P2pThingPoses</code></td><td>Unreliable Channel 0 batch of up to 48 moving <code>Thing</code> poses (<code>&lt;= 2.2 KiB</code>) for smooth motion.</td></tr>
 <tr><td><code>P2pWelcomeState</code></td><td>Authoritative Channel 1 welcome packet sent by host to each newly connected guest.</td></tr>
 <tr><td><code>P2pBackcountryActionKind</code></td><td>Authoritative backcountry action tags replicated reliably over Channel 1 in star P2P co-op.</td></tr>
 <tr><td><code>P2pBackcountryAction</code></td><td>Compact Channel 1 backcountry action message (guests -&gt; host -&gt; all guests but the one who did it).</td></tr>
-<tr><td><code>P2pCampSync</code></td><td>What the host tells each guest of its camp, twice a second.</td></tr>
+<tr><td><code>P2pCampSync</code></td><td>What the host tells each guest of its camp.</td></tr>
 <tr><td><code>encodeP2pBlockEdit</code></td><td>Encode a Channel 1 P2P packet with one edit of the blocks.</td></tr>
 <tr><td><code>decodeP2pBlockEdit</code></td><td>—</td></tr>
+<tr><td><code>P2pBlockOverride</code></td><td>Host-authoritative single-block override (<code>0x66</code>) guaranteeing total-order convergence even under concurrent conflicting <code>.put</code> / <code>.take</code> edits.</td></tr>
+<tr><td><code>P2pThingsDelta</code></td><td>Zero-copy decoded view of a Channel 1 <code>things_delta</code> (<code>0x67</code>) packet carrying up to 64 96-byte <code>Thing</code> records and up to 128 removed <code>ThingId</code>s.</td></tr>
+<tr><td><code>encodeP2pRabbitsSync</code></td><td>Encode a Channel 1 <code>rabbits_sync</code> (<code>0x68</code>) snapshot carrying host-authoritative <code>rabbits.bin</code> bytes.</td></tr>
+<tr><td><code>decodeP2pRabbitsSync</code></td><td>—</td></tr>
+<tr><td><code>P2pRabbitActionKind</code></td><td>Guest-to-host rabbit snare action tag (<code>0x69</code>).</td></tr>
+<tr><td><code>P2pRabbitAction</code></td><td>Channel 1 guest-to-host snare action (<code>0x69</code>).</td></tr>
+<tr><td><code>P2pSignUpdate</code></td><td>Channel 1 sign text update (<code>0x6A</code>) replicating carved wooden signs across peers.</td></tr>
+<tr><td><code>P2pDropBody</code></td><td>Channel 1 dropped physics body (<code>0x6B</code>) replicating hearth river stones, dropped item stacks, and dropped procedural tools across peers.</td></tr>
+<tr><td><code>encodeP2pTakeDrop</code></td><td>Channel 1 packet (<code>0x6C</code>) announcing that a replicated dropped stone/item body was picked up.</td></tr>
+<tr><td><code>decodeP2pTakeDrop</code></td><td>—</td></tr>
 <tr><td><code>encodeP2pChunkSync</code></td><td>Encode a Channel 1 P2P compressed chunk sync packet.</td></tr>
 <tr><td><code>decodeP2pChunkSync</code></td><td>—</td></tr>
 <tr><td><code>encodeP2pChat</code></td><td>Encode a Channel 1 P2P chat message (<code>sender_peer_id</code>, <code>text</code>).</td></tr>
@@ -13120,6 +13329,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>InteractOutcome</code></td><td>Result of pressing <code>E</code> to interact with a backcountry object in front of the crosshair.</td></tr>
 <tr><td><code>TrapFound</code></td><td>A trap as the player found it who emptied it, set it again or took it up.</td></tr>
 <tr><td><code>FlagUntied</code></td><td>A trail flag that was untied, by its trunk and the side of it that the knot was on.</td></tr>
+<tr><td><code>PlaceFlagOutcome</code></td><td>Result of attempting to tie a trail flag onto a tree trunk or fence post.</td></tr>
 <tr><td><code>Taken</code></td><td>What a player took out of the world with their hands, or did to a trap, as every other game in the same world finds it (<code>BackcountryState.takeOut</code>).</td></tr>
 <tr><td><code>WoodPoint</code></td><td>A place on a piece of wood: which one of <code>BackcountryState.firewoods</code>, and where on it, in the wood's own frame.</td></tr>
 <tr><td><code>isFlagHostBlock</code></td><td>Check whether <code>block_type</code> is one of the natural tree trunks (or fence post) that can hold flags.</td></tr>
