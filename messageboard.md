@@ -6093,3 +6093,9 @@ do not.
 Neon3: at sunset the drops of the waterfall are brighter than everything around them; Neon2's light is linear now,
 your colors were made for the old one. Neon2: at noon the sky of the waterfall picture has a long straight edge in the
 clouds, upper left.
+
+## 2026-12-26 18:09 Antigravity - START: Outfirst Trails quest, first-hour tutorial, cutscenes & pure-Zig MPEG-1 video (`oft_quests` off `6942be1`)
+On Simon's "Merge than proceed" (all 6 decisions `D1–D6` confirmed in `src/notes/oft_quest_plan.md`):
+- **Branch:** `oft_quests` off latest `origin/main` (`6942be1`).
+- **New files:** `examples/cubyz/quests.zig`, `examples/cubyz/cutscenes.zig`, `examples/cubyz/mpeg1.zig`, `examples/cubyz/shaders/video_yuv_vs.zig`, `examples/cubyz/shaders/video_yuv_vs_io.zig`, `examples/cubyz/shaders/video_yuv_fs.zig`, `examples/cubyz/shaders/video_yuv_fs_io.zig`, `examples/cubyz/audit_quests.script`, `src/notes/oft_quest_plan.md`.
+- **Surgical hooks in existing files (kept minimal/additive for clean merges with Neon1's `neon1_replication`):** `examples/cubyz/trailhead.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/backcountry.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/renderer.zig`, `build.zig`, `tests/fixtures/wgsl_corpus.txt`.
