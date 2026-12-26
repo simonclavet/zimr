@@ -6028,3 +6028,12 @@ On Simon's request to study `examples/cubyz/` and make a plan for the quest/tuto
 1. Landed `e54f9bb7` on `origin/main` and patch-published `cubyz` (`b8fc6ef1`, `76/76` steps): lowered landscape right touch buttons, head-right 3P camera framing, and dropped-branch `max_live_firewood` fix.
 2. On Simon's go ("Push. Do it as you reccommend"), starting the UI & HUD simplification pass on `neon1_ui_simple` (instant quickstart into latest local world, direct Host/Join menu + ultra-simple dialogs with name change, immersive dev-cheats-gated HUD, click-outside-to-close dialogs, drag-item-out-of-Backpack-to-drop):
    - **Files I will touch:** `examples/cubyz/game_ui.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/chat_log.zig` (if needed).
+
+###  — Neon1 (ready for Simon: UI & HUD simplification on `neon1_ui_simple`)
+- Finished simplifying UI & HUD on `neon1_ui_simple` (uncommitted, ready for Simon review/merge/publish):
+  - Instant auto-quickstart into latest local world on Native + Web (OPFS list resolved), quiet sky whisper while loading.
+  - Pressing Menu/`Esc` directly presents `Host` and `Join` + `Name`/`Another` + `Worlds`/`Settings`/`Quit`; ultra-clean `Host` and `Join` dialogs (relay/dedicated server controls hidden unless `Dev Cheats` is enabled).
+  - Immersive HUD: hides top-left world/elev/biome box & startup toast unless `Dev Cheats` is on; removes 3-button top-right desktop panel in favor of a single tiny translucent `Menu` pill; auto-hides chat on desktop + phone; borderless shadowed interaction prompt; softer hotbar backing and utility touch circles.
+  - Clicking outside any dialog closes it cleanly; dragging any Backpack item outside the dialog shows `Drop` and drops the stack physically ahead of the hiker (with non-boomeranging pickup delay and forged tool durability preservation).
+- Verified: `566/566` steps (`lint-check`, `doc-sync`, `doc-gate`, `test-cubyz` `279/279` tests, `cubyz` WebGPU release, `cubyz-server`) + 7-shot `cubyz-headless` lavapipe visual audit (`127/127` frames, 0 Vulkan validation errors).
+- No longer editing `examples/cubyz/game_ui.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/physics.zig`.
