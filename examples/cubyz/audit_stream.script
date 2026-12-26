@@ -1,0 +1,109 @@
+// Active 3D GPU waterfall & coarse rocky stream visual audit (examples/cubyz/audit_stream.script):
+//   1. stream_01_distant_ribbon.png  - Across the alpine lake (~75 m): animated distant waterfall ribbon (> 55 m)
+//   2. stream_02_waterfall_noon.png  - Plunge-pool rocky bank (/waterfall, /time 6000): active GPU waterfall curtain
+//   3. stream_03_rapids_run.png      - Winding canoe-width rapids (/waterfall rapids): sliding box + live whitewater
+//   4. stream_04_waterfall_sunset.png - Golden hour (/waterfall, /time 16900): sunlit falls, spray & valley mist
+//   5. stream_05_waterfall_crest.png - Looking down over the waterfall cliff lip (/waterfall crest, /time 6000)
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 140 }
+// Clear noon sky for crisp baseline inspection.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 6000" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather clear" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+// 1. Distant animated waterfall ribbon across the open alpine lake (> 55 m, fluid sleeping).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/waterfall lake" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 75 }
+.{ .capture_to = "stream_01_distant_ribbon.png" }
+// 2. Active GPU waterfall plunging into rock plunge pool at noon (11 kernels prewarm + steady curtain).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/waterfall falls" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 95 }
+.{ .capture_to = "stream_02_waterfall_noon.png" }
+// 3. Winding canoe-width rocky rapids running down toward the lake (sliding box shift + SDF re-bake).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/waterfall rapids" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 75 }
+.{ .capture_to = "stream_03_rapids_run.png" }
+// 4. Golden hour sunlit waterfall + valley mist (/time 16900).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16900" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/waterfall falls" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 75 }
+.{ .capture_to = "stream_04_waterfall_sunset.png" }
+// 5. Waterfall crest looking down over the rocky lip into the plunge pool & lake.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 6000" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/waterfall crest" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 75 }
+.{ .capture_to = "stream_05_waterfall_crest.png" }

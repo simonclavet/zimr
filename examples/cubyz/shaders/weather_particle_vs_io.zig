@@ -35,6 +35,8 @@ pub const Ubo = struct {
     light_color_sunset: Vec,
     /// rgb = sky/horizon ambient bounce color, w = 1.0 when moonlit night is active else 0.0.
     ambient_color_moon: Vec,
+    /// xyz = nearest active campfire floating-origin-local pos (m), w = fire intensity (0 = none).
+    fire_source: Vec,
 };
 
 /// Group 0, binding 1: 32x32x2 overhead heightfield in floating-origin-local meters:
@@ -49,7 +51,7 @@ pub const Builtins = struct {
 };
 
 pub const Outputs = struct {
-    /// xy = local quad UV in [-1, 1], z = particle kind (0=rain, 1=snow, 2=leaf, 3=mote), w = per-particle seed [0, 1].
+    /// xy = local quad UV in [-1, 1], z = kind (0=rain, 1=snow, 2=leaf, 3=mote, 4=firefly, 5=ember), w = seed.
     uv_kind_seed: Vec,
     /// rgb = lit HDR particle color, a = base opacity modulated by distance/shelter fade.
     color_alpha: Vec,

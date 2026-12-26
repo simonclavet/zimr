@@ -21,11 +21,16 @@ const _f64 = zm._f64;
 const _f32 = zm._f32;
 const _i32 = zm._i32;
 const _usize = zm._usize;
+const atan2Rad = zm.atan2Rad;
+const floori = zm.floori;
 const pi = zm.pi;
 const trunci = zm.trunci;
+const clamp = zm.clamp;
 const flora = @import("flora.zig");
+const landmarks = @import("landmarks.zig");
 const voxel = @import("voxel.zig");
 const items = @import("items.zig");
+const stream_chute = @import("stream_chute.zig");
 const terrain = @import("terrain.zig");
 const trailhead = @import("trailhead.zig");
 
@@ -35,6 +40,7 @@ const Crc32 = std.hash.Crc32;
 const bufPrint = std.fmt.bufPrint;
 const endsWith = std.mem.endsWith;
 const eql = std.mem.eql;
+const parseFloat = std.fmt.parseFloat;
 const parseInt = std.fmt.parseInt;
 const readInt = std.mem.readInt;
 const splitScalar = std.mem.splitScalar;
@@ -490,13 +496,14 @@ pub const ServerWorld = struct {
     pub const GroundMap =
         std.hash_map.Custom(voxel.ChunkPosition, voxel.GroundSpan, voxel.ChunkPosition.HashContext, 80);
 
-    /// Client-side alpine weather override set by `/weather clear|mist|rain|snow|auto`.
+    /// Client-side alpine weather override set by `/weather clear|mist|rain|storm|snow|auto`.
     /// Purely visual (physics, blocks, and saves stay 100% pure cubes and deterministic).
     pub const WeatherPreset = enum(u8) {
         auto,
         clear,
         mist,
         rain,
+        storm,
         snow,
 
         pub fn label(self: WeatherPreset) []const u8 {
@@ -505,7 +512,53 @@ pub const ServerWorld = struct {
                 .clear => "clear",
                 .mist => "mist",
                 .rain => "rain",
+                .storm => "storm",
                 .snow => "snow",
+            };
+        }
+    };
+
+    /// Client-side dynamic quality scaler mode set by `/quality auto|ultra|high|balanced|perf|min`.
+    pub const QualityMode = enum(u8) {
+        auto,
+        ultra,
+        high,
+        balanced,
+        performance,
+        minimal,
+
+        pub fn label(self: QualityMode) []const u8 {
+            return switch (self) {
+                .auto => "auto",
+                .ultra => "ultra",
+                .high => "high",
+                .balanced => "balanced",
+                .performance => "perf",
+                .minimal => "min",
+            };
+        }
+    };
+
+    /// Photochemical film-emulsion stock set by `/film <alpine70mm|kodak2383|cinestill|velvia|kodachrome|bleach>`.
+    /// Enum integer values match `shaders/film_look.zig` `profileFor(stock_id)` `0..6`.
+    pub const FilmStock = enum(u8) {
+        alpine70mm = 0,
+        kodak2383 = 1,
+        cinestill = 2,
+        velvia = 3,
+        kodachrome = 4,
+        bleach = 5,
+        digital = 6,
+
+        pub fn label(self: FilmStock) []const u8 {
+            return switch (self) {
+                .alpine70mm => "alpine70mm",
+                .kodak2383 => "kodak2383",
+                .cinestill => "cinestill",
+                .velvia => "velvia",
+                .kodachrome => "kodachrome",
+                .bleach => "bleach",
+                .digital => "digital",
             };
         }
     };
@@ -531,6 +584,10 @@ pub const ServerWorld = struct {
     world_time_ticks: u64 = 6000,
     weather_preset: WeatherPreset = .auto,
     weather_command_seq: u32 = 0,
+    quality_mode: QualityMode = .auto,
+    quality_command_seq: u32 = 0,
+    film_stock: FilmStock = .alpine70mm,
+    film_strength: f32 = 1.0,
     next_player_id: u32 = 1,
     total_chunks_generated: u64 = 0,
     total_chunks_loaded_from_disk: u64 = 0,
@@ -1546,18 +1603,83 @@ pub const ServerWorld = struct {
                     .clear
                 else if (eql(u8, mode_text, "mist") or eql(u8, mode_text, "fog"))
                     .mist
-                else if (eql(u8, mode_text, "rain") or eql(u8, mode_text, "storm"))
+                else if (eql(u8, mode_text, "rain"))
                     .rain
+                else if (eql(u8, mode_text, "storm") or eql(u8, mode_text, "thunder"))
+                    .storm
                 else if (eql(u8, mode_text, "snow"))
                     .snow
                 else {
-                    return "Usage: /weather <auto|clear|mist|rain|snow>";
+                    return "Usage: /weather <auto|clear|mist|rain|storm|snow>";
                 };
                 self.weather_preset = next_preset;
                 self.weather_command_seq +%= 1;
                 return bufPrint(out_reply, "Weather set to {s}", .{next_preset.label()}) catch out_reply[0..0];
             }
             return bufPrint(out_reply, "Weather: {s}", .{self.weather_preset.label()}) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/quality")) {
+            if (tokens.next()) |mode_text| {
+                const next_mode: QualityMode = if (eql(u8, mode_text, "auto"))
+                    .auto
+                else if (eql(u8, mode_text, "ultra"))
+                    .ultra
+                else if (eql(u8, mode_text, "high"))
+                    .high
+                else if (eql(u8, mode_text, "balanced") or eql(u8, mode_text, "med"))
+                    .balanced
+                else if (eql(u8, mode_text, "perf") or eql(u8, mode_text, "performance"))
+                    .performance
+                else if (eql(u8, mode_text, "min") or eql(u8, mode_text, "minimal"))
+                    .minimal
+                else {
+                    return "Usage: /quality <auto|ultra|high|balanced|perf|min>";
+                };
+                self.quality_mode = next_mode;
+                self.quality_command_seq +%= 1;
+                return bufPrint(out_reply, "Quality set to {s}", .{next_mode.label()}) catch out_reply[0..0];
+            }
+            return bufPrint(out_reply, "Quality: {s}", .{self.quality_mode.label()}) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/film")) {
+            if (tokens.next()) |arg| {
+                if (eql(u8, arg, "strength") or eql(u8, arg, "str")) {
+                    const val_text: []const u8 = tokens.next() orelse return "Usage: /film strength <0.0..2.0>";
+                    const parsed: f32 = parseFloat(f32, val_text) catch return "Invalid /film strength";
+                    self.film_strength = clamp(parsed, 0.0, 2.0);
+                    return bufPrint(
+                        out_reply,
+                        "Film strength set to {d:.2}",
+                        .{self.film_strength},
+                    ) catch out_reply[0..0];
+                }
+                const next_stock: FilmStock = if (eql(u8, arg, "alpine70mm") or
+                    eql(u8, arg, "alpine") or
+                    eql(u8, arg, "70mm"))
+                    .alpine70mm
+                else if (eql(u8, arg, "kodak2383") or eql(u8, arg, "kodak") or eql(u8, arg, "2383"))
+                    .kodak2383
+                else if (eql(u8, arg, "cinestill") or eql(u8, arg, "800t"))
+                    .cinestill
+                else if (eql(u8, arg, "velvia") or eql(u8, arg, "fuji"))
+                    .velvia
+                else if (eql(u8, arg, "kodachrome") or eql(u8, arg, "16mm"))
+                    .kodachrome
+                else if (eql(u8, arg, "bleach"))
+                    .bleach
+                else if (eql(u8, arg, "digital") or eql(u8, arg, "clean") or eql(u8, arg, "off"))
+                    .digital
+                else {
+                    return "Usage: /film <alpine70mm|kodak2383|cinestill|velvia|kodachrome|bleach|digital|strength>";
+                };
+                self.film_stock = next_stock;
+                return bufPrint(out_reply, "Film stock set to {s}", .{next_stock.label()}) catch out_reply[0..0];
+            }
+            return bufPrint(
+                out_reply,
+                "Film: {s} (strength {d:.2})",
+                .{ self.film_stock.label(), self.film_strength },
+            ) catch out_reply[0..0];
         }
         if (eql(u8, verb, "/tp") and player_index < self.players.items.len) {
             const x_text: []const u8 = tokens.next() orelse return "Usage: /tp <x> <y> <z>";
@@ -1571,6 +1693,87 @@ pub const ServerWorld = struct {
                 out_reply,
                 "Teleported to ({d}, {d}, {d})",
                 .{ target_x, target_y, target_z },
+            ) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/waterfall") and player_index < self.players.items.len) {
+            const cur_pos: [3]f64 = self.players.items[player_index].position;
+            const cell: [2]i32 = landmarks.cellOf(.{ @floatCast(cur_pos[0]), @floatCast(cur_pos[1]) });
+            const mark: landmarks.Landmark = self.terrain_generator.landmarkIn(cell[0], cell[1]) orelse
+                return "No landmark waterfall in this cell";
+            if (!mark.chute.active) {
+                return "This landmark has no waterfall chute";
+            }
+            const spot_arg: []const u8 = tokens.next() orelse "falls";
+            const is_lake: bool = startsWith(u8, spot_arg, "lake");
+            const is_crest: bool = startsWith(u8, spot_arg, "crest");
+            const is_rapids: bool = startsWith(u8, spot_arg, "rapid");
+            var bank_x: f32 = 0.0;
+            var bank_y: f32 = 0.0;
+            const look_node: stream_chute.Node = if (is_crest)
+                mark.chute.nodes[5]
+            else if (is_rapids)
+                mark.chute.nodes[12]
+            else
+                mark.chute.nodes[4];
+            if (is_lake) {
+                // Walk outward across the lake from the stream mouth until hitting the dry opposite beach (> 55 m).
+                const mouth: stream_chute.Node = mark.chute.nodes[16];
+                const out_x: f32 = mouth.xy[0] - look_node.xy[0];
+                const out_y: f32 = mouth.xy[1] - look_node.xy[1];
+                const out_len: f32 = @max(@sqrt(out_x * out_x + out_y * out_y), 1.0e-3);
+                const ux: f32 = out_x / out_len;
+                const uy: f32 = out_y / out_len;
+                var d: f32 = 58.0;
+                bank_x = mouth.xy[0] + ux * d;
+                bank_y = mouth.xy[1] + uy * d;
+                while (d <= 140.0) : (d += 2.0) {
+                    const tx: f32 = mouth.xy[0] + ux * d;
+                    const ty: f32 = mouth.xy[1] + uy * d;
+                    const probe: terrain.ColumnSample = self.terrain_generator.sampleColumn(
+                        floori(i32, tx * voxel.blocks_per_m),
+                        floori(i32, ty * voxel.blocks_per_m),
+                    );
+                    if (probe.surface_height >= probe.water_level_z + 1) {
+                        bank_x = tx;
+                        bank_y = ty;
+                        break;
+                    }
+                }
+            } else {
+                const stand_node: stream_chute.Node = if (is_crest)
+                    mark.chute.nodes[3]
+                else if (is_rapids)
+                    mark.chute.nodes[9]
+                else
+                    mark.chute.nodes[8];
+                const to_look_x: f32 = look_node.xy[0] - stand_node.xy[0];
+                const to_look_y: f32 = look_node.xy[1] - stand_node.xy[1];
+                const len_xy: f32 = @max(@sqrt(to_look_x * to_look_x + to_look_y * to_look_y), 1.0e-3);
+                // Crest stands on the dry rock canyon rim overlooking the drop; falls/rapids stand on dry banks.
+                const side_off: f32 = if (is_crest) 3.1 else if (is_rapids) 3.4 else 3.0;
+                bank_x = stand_node.xy[0] + (to_look_y / len_xy) * side_off;
+                bank_y = stand_node.xy[1] - (to_look_x / len_xy) * side_off;
+            }
+            const col = self.terrain_generator.sampleColumn(
+                floori(i32, bank_x * voxel.blocks_per_m),
+                floori(i32, bank_y * voxel.blocks_per_m),
+            );
+            const stand_z: f64 = _f64(@max(col.surface_height, col.water_level_z) + 1) * voxel.block_m + 0.95;
+            const aim_dx: f32 = look_node.xy[0] - bank_x;
+            const aim_dy: f32 = look_node.xy[1] - bank_y;
+            const look_z_m: f32 = mark.chute.water_m + look_node.bed_rise_m + (if (is_lake) @as(f32, 1.5) else 0.8);
+            const aim_horiz: f32 = @max(@sqrt(aim_dx * aim_dx + aim_dy * aim_dy), 1.0);
+            const eye_z_m: f32 = _f32(stand_z) + 0.69;
+            self.players.items[player_index].position = .{ _f64(bank_x), _f64(bank_y), stand_z };
+            self.players.items[player_index].yaw_rad = atan2Rad(aim_dx, aim_dy);
+            self.players.items[player_index].pitch_rad = if (is_crest)
+                -0.68
+            else
+                atan2Rad(look_z_m - eye_z_m, aim_horiz);
+            return bufPrint(
+                out_reply,
+                "Waterfall ({s}) at ({d:.0}, {d:.0}, {d:.0})",
+                .{ spot_arg, bank_x, bank_y, stand_z },
             ) catch out_reply[0..0];
         }
         return "Unknown command";

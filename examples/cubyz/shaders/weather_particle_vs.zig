@@ -18,8 +18,10 @@ const sinRad = zm.sinRad;
 const sqrt = zm.sqrt;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const Vec3 = zm.Vec3;
 const shader_io = @import("weather_particle_vs_io.zig");
 const shader_externs = @import("weather_particle_vs_externs");
+const film_look = @import("film_look.zig");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
@@ -74,20 +76,27 @@ const ParticleSlot = struct {
 };
 
 /// Allocate instance budget cleanly:
-///   - During storms (`precip_sum > 0.02`): 82% rain/snow, 12% storm-blown leaves, 6% motes.
-///   - During clear/mist weather: 0% rain/snow, 68% fluttering canopy leaves, 32% sunlit forest motes.
+///   - When a campfire burns nearby (`fire_int > 0.05`), top 6% of slots become buoyant rising HDR embers (kind 5).
+///   - During storms (`precip_sum > 0.02`): 78% rain/snow, 10% storm-blown leaves, 6% motes.
+///   - During clear/mist dusk & night (`firefly_amt > 0.05`): 40% leaves, 24% glowing meadow fireflies, 30% motes.
+///   - During bright daylight clear/mist: 64% fluttering canopy leaves, 30% sunlit forest motes.
 fn pickParticleSlot(
     slot_u: f32,
     rain_amt: f32,
     snow_amt: f32,
     leaf_amt: f32,
+    firefly_amt: f32,
+    fire_int: f32,
 ) ParticleSlot {
+    if (fire_int > 0.05 and slot_u >= 0.94) {
+        return .{ .kind = 5, .fade = clamp01(fire_int * 1.4) };
+    }
+    const u_main: f32 = slot_u / 0.94;
     const precip_sum: f32 = @min(rain_amt + snow_amt, 1.0);
     const precip_band: f32 = if (precip_sum > 0.02) 0.82 else 0.0;
-    const leaf_band_end: f32 = if (precip_sum > 0.02) 0.94 else 0.68;
 
-    if (precip_band > 0.0 and slot_u < precip_band) {
-        const precip_u: f32 = slot_u / precip_band;
+    if (precip_band > 0.0 and u_main < precip_band) {
+        const precip_u: f32 = u_main / precip_band;
         if (precip_u < rain_amt) {
             return .{ .kind = 0, .fade = clamp01((rain_amt - precip_u) * 6.0) };
         }
@@ -96,16 +105,41 @@ fn pickParticleSlot(
         }
         return .{ .kind = 99, .fade = 0.0 };
     }
-    if (slot_u < leaf_band_end) {
+
+    const leaf_band_end: f32 = if (precip_sum > 0.02)
+        0.94
+    else if (firefly_amt > 0.05)
+        0.44
+    else
+        0.68;
+
+    if (u_main < leaf_band_end) {
         const leaf_span: f32 = @max(leaf_band_end - precip_band, 0.01);
-        const leaf_u: f32 = (slot_u - precip_band) / leaf_span;
+        const leaf_u: f32 = (u_main - precip_band) / leaf_span;
         if (leaf_amt > 0.01 and leaf_u < leaf_amt) {
             return .{ .kind = 2, .fade = clamp01((leaf_amt - leaf_u) * 5.0) };
         }
         return .{ .kind = 99, .fade = 0.0 };
     }
+
+    if (firefly_amt > 0.05 and precip_sum <= 0.02) {
+        const ff_end: f32 = 0.74;
+        if (u_main < ff_end) {
+            const ff_u: f32 = (u_main - leaf_band_end) / @max(ff_end - leaf_band_end, 0.01);
+            if (ff_u < firefly_amt) {
+                return .{ .kind = 4, .fade = clamp01((firefly_amt - ff_u) * 4.0) };
+            }
+            return .{ .kind = 99, .fade = 0.0 };
+        }
+        const mote_u: f32 = (u_main - ff_end) / @max(1.0 - ff_end, 0.01);
+        if (leaf_amt > 0.04 and mote_u < leaf_amt * 0.85) {
+            return .{ .kind = 3, .fade = clamp01((leaf_amt * 0.85 - mote_u) * 4.0) };
+        }
+        return .{ .kind = 99, .fade = 0.0 };
+    }
+
     const mote_span: f32 = @max(1.0 - leaf_band_end, 0.01);
-    const mote_u: f32 = (slot_u - leaf_band_end) / mote_span;
+    const mote_u: f32 = (u_main - leaf_band_end) / mote_span;
     if (leaf_amt > 0.04 and mote_u < leaf_amt * 0.85) {
         return .{ .kind = 3, .fade = clamp01((leaf_amt * 0.85 - mote_u) * 4.0) };
     }
@@ -123,6 +157,13 @@ fn particleMotion(kind: u32, wind_spd: f32, h3: f32, h4: f32) Vec {
     if (kind == 2) {
         return vec4(0.58 + 0.48 * h3, 1.75 + 2.35 * wind_spd, 0.88 + 0.45 * h4, 1.45 + 0.80 * h3);
     }
+    if (kind == 4) {
+        // Gentle meandering twilight firefly hover (zero net fall, lazy 3D figure-8 wander).
+        return vec4(0.0, 0.14 + 0.12 * wind_spd, 0.92 + 0.55 * h4, 0.52 + 0.38 * h3);
+    }
+    if (kind == 5) {
+        return vec4(-1.25 - 0.85 * h3, 0.55 + 0.65 * wind_spd, 0.36 + 0.24 * h4, 2.2 + 1.4 * h3);
+    }
     return vec4(0.14 + 0.12 * h3, 0.48 + 0.78 * wind_spd, 0.65, 0.72 + 0.40 * h4);
 }
 
@@ -133,10 +174,20 @@ pub fn shaderMain(io_in: Io) Out {
     const rain_amt: f32 = io_in.u.cam_right_rain[3];
     const snow_amt: f32 = io_in.u.cam_up_snow[3];
     const leaf_amt: f32 = io_in.u.wind_leaf[3];
+    const day_b: f32 = io_in.u.sun_dir_day[3];
+    const sunset_a: f32 = io_in.u.light_color_sunset[3];
+    const moon_a: f32 = io_in.u.ambient_color_moon[3];
+    const fire_int: f32 = io_in.u.fire_source[3];
+
+    // Bioluminescent fireflies emerge at golden dusk and calm starry nights when dry.
+    const dry_mask: f32 = clamp01(1.0 - (rain_amt + snow_amt) * 3.0);
+    const dusk_night: f32 = clamp01((0.62 - day_b) * 2.2 + sunset_a * 0.55);
+    const firefly_amt: f32 = dry_mask * dusk_night;
+
     const total_count_f: f32 = @max(io_in.u.world_origin_counts[3], 1.0);
     const slot_u: f32 = (_f32(id) + 0.5) / total_count_f;
 
-    const slot: ParticleSlot = pickParticleSlot(slot_u, rain_amt, snow_amt, leaf_amt);
+    const slot: ParticleSlot = pickParticleSlot(slot_u, rain_amt, snow_amt, leaf_amt, firefly_amt, fire_int);
     const kind: u32 = slot.kind;
     const kind_fade: f32 = slot.fade;
 
@@ -164,7 +215,7 @@ pub fn shaderMain(io_in: Io) Out {
     const swirl_ph: f32 = t * swirl_freq + h4 * 6.2831853;
     const swirl_x: f32 = sinRad(swirl_ph) * swirl_amp;
     const swirl_y: f32 = cosRad(swirl_ph * 0.83 + h3 * 6.2831853) * swirl_amp;
-    const swirl_z: f32 = sinRad(swirl_ph * 0.55 + h0 * 6.2831853) * (swirl_amp * 0.28);
+    const swirl_z: f32 = sinRad(swirl_ph * 0.55 + h0 * 6.2831853) * (swirl_amp * 0.32);
 
     // World-locked toroidal wrap around camera (origin-rebase invariant via `world_origin_counts.xyz`).
     const eye_mod_x: f32 = eye_x + io_in.u.world_origin_counts[0];
@@ -175,13 +226,13 @@ pub fn shaderMain(io_in: Io) Out {
     const raw_y: f32 = h1 * vol_xy_m + wind_y * wind_drift * t + swirl_y;
     const raw_z: f32 = h2 * vol_z_m - fall_speed * t + swirl_z;
 
-    const dx: f32 = wrapPositive(raw_x - eye_mod_x + half_xy_m, vol_xy_m) - half_xy_m;
-    const dy: f32 = wrapPositive(raw_y - eye_mod_y + half_xy_m, vol_xy_m) - half_xy_m;
-    const dz: f32 = wrapPositive(raw_z - eye_mod_z + half_z_m, vol_z_m) - half_z_m;
+    const dx_tor: f32 = wrapPositive(raw_x - eye_mod_x + half_xy_m, vol_xy_m) - half_xy_m;
+    const dy_tor: f32 = wrapPositive(raw_y - eye_mod_y + half_xy_m, vol_xy_m) - half_xy_m;
+    const dz_tor: f32 = wrapPositive(raw_z - eye_mod_z + half_z_m, vol_z_m) - half_z_m;
 
-    const px: f32 = eye_x + dx;
-    const py: f32 = eye_y + dy;
-    const pz: f32 = eye_z + dz;
+    var px: f32 = eye_x + dx_tor;
+    var py: f32 = eye_y + dy_tor;
+    var pz: f32 = eye_z + dz_tor;
 
     // Unconditional 3-tap overhead shelter & upwind canopy reads at top of shaderMain before any branch.
     const cell0: u32 = shelterCellIndex(px, py, io_in.u.shelter_origin);
@@ -194,18 +245,36 @@ pub fn shaderMain(io_in: Io) Out {
     const up2_solid: f32 = io_in.shelter(cell2 * 2);
     const up2_canopy: f32 = io_in.shelter(cell2 * 2 + 1);
 
-    if (kind > 3 or kind_fade <= 0.004) {
+    if (kind > 5 or kind_fade <= 0.004) {
         return culledVertex();
     }
 
-    // Rain & snow never fall inside cabins, caves, under overhangs, below lake water, or inside dense canopies.
-    if (kind == 0 or kind == 1) {
+    var ember_age: f32 = 0.0;
+    if (kind == 5) {
+        // Buoyant rising campfire sparks spiraling lazily upward directly above the active campfire coals.
+        const cycle_s: f32 = 2.4 + 1.8 * h3;
+        const raw_age: f32 = t / cycle_s + h2;
+        ember_age = raw_age - floor(raw_age);
+        const rise_h: f32 = 0.18 + ember_age * (3.6 + 1.8 * h4);
+        const spiral_r: f32 = (0.14 + 0.42 * ember_age) * (0.45 + 0.55 * h0);
+        const spiral_a: f32 = ember_age * (5.2 + 3.4 * h1) + h4 * 6.2831853;
+        px = io_in.u.fire_source[0] + cosRad(spiral_a) * spiral_r + wind_x * (wind_spd * ember_age * 1.15);
+        py = io_in.u.fire_source[1] + sinRad(spiral_a) * spiral_r + wind_y * (wind_spd * ember_age * 1.15);
+        pz = io_in.u.fire_source[2] + rise_h;
+    } else if (kind == 4) {
+        // Fireflies hover naturally 0.25..1.85 m above open meadows, grass, and calm lakeshores!
+        if (solid_roof_z < -500.0 or solid_roof_z > eye_z + 1.8) {
+            return culledVertex();
+        }
+        const hover_h: f32 = 0.25 + h2 * 1.55 + sinRad(t * (0.9 + 0.7 * h3) + h0 * 6.2831853) * 0.24;
+        pz = solid_roof_z + hover_h;
+    } else if (kind == 0 or kind == 1) {
+        // Rain & snow never fall inside cabins, caves, under overhangs, below lake water, or inside dense canopies.
         if (pz < canopy_z - 0.10) {
             return culledVertex();
         }
     } else if (kind == 2) {
-        // Leaves detach from overhead trees AND blow downwind out across clearings, while staying zero indoors
-        // (cabins/caves) and zero far over open lakes.
+        // Leaves detach from overhead trees AND blow downwind out across clearings, while staying zero indoors.
         const tree_here: bool = canopy_z > solid_roof_z + 0.65;
         const tree_up1: bool = up1_canopy > up1_solid + 0.65;
         const tree_up2: bool = up2_canopy > up2_solid + 0.65;
@@ -220,13 +289,24 @@ pub fn shaderMain(io_in: Io) Out {
         }
     }
 
+    const dx: f32 = px - eye_x;
+    const dy: f32 = py - eye_y;
+    const dz: f32 = pz - eye_z;
+
     // Smooth near-camera and far-volume fades so particles never pop or slap the lens.
     const dist_sq: f32 = dx * dx + dy * dy + dz * dz;
     const dist_m: f32 = sqrt(dist_sq);
-    const near_fade: f32 = smoothstep(0.85, 2.00, dist_m);
+    const near_fade: f32 = if (kind == 5)
+        smoothstep(0.35, 0.95, dist_m)
+    else
+        smoothstep(0.85, 2.00, dist_m);
     const edge_r: f32 = @max(@abs(dx) / half_xy_m, @abs(dy) / half_xy_m);
     const edge_z: f32 = @abs(dz) / half_z_m;
-    const outer_fade: f32 = (1.0 - smoothstep(0.70, 0.98, edge_r)) * (1.0 - smoothstep(0.72, 0.98, edge_z));
+    const ember_life: f32 = smoothstep(0.0, 0.12, ember_age) * (1.0 - smoothstep(0.68, 1.0, ember_age));
+    const outer_fade: f32 = if (kind == 5)
+        (1.0 - smoothstep(14.0, 26.0, dist_m)) * ember_life
+    else
+        (1.0 - smoothstep(0.70, 0.98, edge_r)) * (1.0 - smoothstep(0.72, 0.98, edge_z));
     const total_fade: f32 = kind_fade * near_fade * outer_fade;
     if (total_fade <= 0.005) {
         return culledVertex();
@@ -317,6 +397,16 @@ pub fn shaderMain(io_in: Io) Out {
         const flutter: f32 = 0.42 + 0.58 * @abs(cosRad(t * 2.5 + h0 * 6.2831853));
         half_w = (0.078 + 0.036 * h4) * flutter;
         half_h = 0.042 + 0.018 * h3;
+    } else if (kind == 4) {
+        // Soft bioluminescent dusk/night firefly orb.
+        const sz: f32 = 0.044 + 0.026 * h4;
+        half_w = sz;
+        half_h = sz;
+    } else if (kind == 5) {
+        // Glowing stretched campfire ember spark.
+        const cool_s: f32 = 1.0 - 0.35 * ember_age;
+        half_w = (0.020 + 0.014 * h4) * cool_s;
+        half_h = (0.040 + 0.024 * h3) * cool_s;
     } else {
         // Luminous floating forest sunbeam mote.
         const sz: f32 = 0.022 + 0.014 * h4;
@@ -335,9 +425,6 @@ pub fn shaderMain(io_in: Io) Out {
     );
     const fwd2: f32 = ray_dot_l * ray_dot_l;
     const fwd4: f32 = fwd2 * fwd2;
-    const day_b: f32 = io_in.u.sun_dir_day[3];
-    const sunset_a: f32 = io_in.u.light_color_sunset[3];
-    const moon_a: f32 = io_in.u.ambient_color_moon[3];
 
     const sun_r: f32 = io_in.u.light_color_sunset[0];
     const sun_g: f32 = io_in.u.light_color_sunset[1];
@@ -352,48 +439,60 @@ pub fn shaderMain(io_in: Io) Out {
     var base_a: f32 = 0.4;
 
     if (kind == 0) {
-        // Silvery translucent rain catching bright forward sun/moon glint.
-        const glint: f32 = (0.34 + 1.05 * fwd4) * (0.34 + 0.66 * day_b + 0.34 * moon_a);
-        col_r = amb_r * 0.74 + sun_r * glint * 0.62 + 0.16;
-        col_g = amb_g * 0.80 + sun_g * glint * 0.64 + 0.19;
-        col_b = amb_b * 0.90 + sun_b * glint * 0.68 + 0.23;
+        // Silvery translucent rain catching crisp linear forward sun/moon glint.
+        const glint: f32 = (0.28 + 1.25 * fwd4) * (0.20 + 0.80 * day_b + 0.30 * moon_a);
+        col_r = amb_r * 0.72 + sun_r * glint * 0.65 + 0.024;
+        col_g = amb_g * 0.78 + sun_g * glint * 0.68 + 0.028;
+        col_b = amb_b * 0.88 + sun_b * glint * 0.72 + 0.036;
         base_a = (0.46 + 0.24 * fwd2) * total_fade;
     } else if (kind == 1) {
         // Fluffy alpine snow glowing softly in daylight, sunset alpenglow, or silver moonlight.
-        const catch_l: f32 = (0.38 + 0.72 * fwd2) * (0.28 + 0.72 * day_b + 0.42 * moon_a);
-        col_r = (amb_r * 0.88 + sun_r * catch_l * 0.56 + 0.18) * (1.0 + sunset_a * 0.14);
-        col_g = amb_g * 0.92 + sun_g * catch_l * 0.56 + 0.20;
-        col_b = amb_b * 1.00 + sun_b * catch_l * 0.58 + 0.24;
+        const catch_l: f32 = (0.32 + 0.76 * fwd2) * (0.18 + 0.82 * day_b + 0.36 * moon_a);
+        col_r = (amb_r * 0.90 + sun_r * catch_l * 0.65 + 0.028) * (1.0 + sunset_a * 0.14);
+        col_g = amb_g * 0.94 + sun_g * catch_l * 0.65 + 0.032;
+        col_b = amb_b * 1.02 + sun_b * catch_l * 0.68 + 0.042;
         base_a = (0.64 + 0.22 * h3) * total_fade;
     } else if (kind == 2) {
-        // Alpine leaf palette: golden birch, warm autumn maple, and fresh sunlit forest green.
-        var leaf_r: f32 = 0.34;
-        var leaf_g: f32 = 0.58;
-        var leaf_b: f32 = 0.22;
+        // Alpine leaf palette decoded into linear Rec.709: golden birch, autumn maple, and fresh pine green.
+        var srgb_leaf: Vec3 = vec3(0.34, 0.58, 0.22);
         if (h4 < 0.38) {
-            // Golden birch leaf.
-            leaf_r = 0.92;
-            leaf_g = 0.70;
-            leaf_b = 0.18;
+            srgb_leaf = vec3(0.92, 0.70, 0.18);
         } else if (h4 < 0.72) {
-            // Warm autumn maple leaf.
-            leaf_r = 0.86;
-            leaf_g = 0.36;
-            leaf_b = 0.12;
+            srgb_leaf = vec3(0.86, 0.36, 0.12);
         }
-        const backlit: f32 = (0.58 + 1.15 * fwd2) * (0.28 + 0.78 * day_b);
-        col_r = leaf_r * (amb_r * 1.00 + sun_r * backlit * 1.05 + 0.10);
-        col_g = leaf_g * (amb_g * 1.00 + sun_g * backlit * 1.02 + 0.10);
-        col_b = leaf_b * (amb_b * 1.00 + sun_b * backlit * 0.90 + 0.08);
+        const leaf_lin: Vec3 = film_look.srgbToLinear3(srgb_leaf);
+        const backlit: f32 = (0.58 + 1.35 * fwd2) * (0.24 + 0.86 * day_b);
+        col_r = leaf_lin[0] * (amb_r * 0.95 + sun_r * backlit * 1.35 + 0.03);
+        col_g = leaf_lin[1] * (amb_g * 0.95 + sun_g * backlit * 1.30 + 0.03);
+        col_b = leaf_lin[2] * (amb_b * 0.95 + sun_b * backlit * 1.10 + 0.02);
+        base_a = 0.96 * total_fade;
+    } else if (kind == 4) {
+        // Asynchronous pulsing linear HDR chartreuse-gold meadow firefly catching soft Black Pro-Mist bloom!
+        const pulse_raw: f32 = 0.5 + 0.5 * sinRad(t * (1.6 + 1.4 * h3) + h0 * 18.8495);
+        const pulse_sq: f32 = pulse_raw * pulse_raw;
+        const blink: f32 = 0.14 + 0.86 * pulse_sq * pulse_sq;
+        const glow_e: f32 = 3.60 * blink;
+        col_r = (0.85 + 0.20 * h4) * glow_e;
+        col_g = (1.35 + 0.15 * h3) * glow_e;
+        col_b = 0.06 * glow_e;
+        base_a = (0.35 + 0.65 * blink) * total_fade;
+    } else if (kind == 5) {
+        // White-hot linear HDR orange-gold campfire spark cooling smoothly to crimson ember as it spirals up!
+        const heat: f32 = clamp01(1.0 - ember_age * 0.85);
+        const flick: f32 = 0.75 + 0.25 * sinRad(t * 14.0 + h4 * 25.13);
+        const e_lum: f32 = (2.6 + 6.8 * heat) * flick;
+        col_r = 1.05 * e_lum;
+        col_g = lerp(@as(f32, 0.06), @as(f32, 0.42), heat) * e_lum;
+        col_b = lerp(@as(f32, 0.005), @as(f32, 0.045), heat) * e_lum;
         base_a = 0.96 * total_fade;
     } else {
         // Warm golden sunbeam / silver moonbeam dust motes softly twinkling in the breeze.
         const twinkle: f32 = 0.55 + 0.45 * sinRad(t * (2.1 + h3 * 1.8) + h4 * 12.566);
-        const warm: f32 = lerp(@as(f32, 1.05), @as(f32, 1.65), sunset_a);
-        const mote_l: f32 = (0.55 + 1.10 * fwd2) * (0.28 + 0.92 * day_b + 0.42 * moon_a) * warm;
-        col_r = (sun_r * 0.96 + amb_r * 0.35) * mote_l;
-        col_g = (sun_g * 0.88 + amb_g * 0.35) * mote_l;
-        col_b = (sun_b * 0.70 + amb_b * 0.45) * mote_l;
+        const warm: f32 = lerp(@as(f32, 1.05), @as(f32, 1.75), sunset_a);
+        const mote_l: f32 = (0.45 + 1.15 * fwd2) * (0.20 + 0.95 * day_b + 0.36 * moon_a) * warm;
+        col_r = (sun_r * 0.96 + amb_r * 0.32) * mote_l;
+        col_g = (sun_g * 0.86 + amb_g * 0.32) * mote_l;
+        col_b = (sun_b * 0.66 + amb_b * 0.42) * mote_l;
         base_a = 0.62 * twinkle * total_fade;
     }
 

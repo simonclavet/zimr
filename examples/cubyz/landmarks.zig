@@ -21,6 +21,7 @@ const sinRad = zm.sinRad;
 const smoothStep = zm.smoothStep;
 const splat2 = zm.splat2;
 const noise = @import("noise.zig");
+const stream_chute = @import("stream_chute.zig");
 const voxel = @import("voxel.zig");
 
 /// How wide a cell is.
@@ -62,6 +63,10 @@ pub const Imprint = struct {
     way_up: f32 = 0.0,
     /// From 0 to 1: how far the woods stay away.
     openness: f32 = 0.0,
+    /// From 0 to 1: carved pebble/rock bed of the landmark's flank waterfall & stream chute.
+    chute_bed: f32 = 0.0,
+    /// From 0 to 1: steep stone rock face of the landmark's waterfall cliff.
+    chute_cliff: f32 = 0.0,
 };
 
 pub const Landmark = struct {
@@ -91,6 +96,10 @@ pub const Landmark = struct {
     shoulder: Vec2,
     shoulder_radius_m: f32,
     shoulder_share: f32,
+    /// `+1.0` or `-1.0` side of the mountain shoulder, also placing the flank waterfall & stream chute.
+    shoulder_side: f32 = 1.0,
+    /// Deterministic meander phase `[-1, 1]` for the flank stream chute.
+    chute_meander: f32 = 0.0,
 
     /// The middle of the clearing on the shore. The lake lies between it and the mountain.
     clearing: Vec2,
@@ -100,12 +109,33 @@ pub const Landmark = struct {
     seat: Vec2,
     seat_along_x: bool,
 
+    /// Flank waterfall & rocky canoe-width stream chute populated once `water_z` is attached.
+    chute: stream_chute.StreamChute = .{},
+
     pub fn hasLake(self: *const Landmark) bool {
         return self.lake_radius_m > 0.0;
     }
 
     pub fn hasMountain(self: *const Landmark) bool {
         return self.rise_m > 0.0;
+    }
+
+    /// Assign `water_z` and build the deterministic flank waterfall & stream chute for lake+mountain landmarks.
+    pub fn attachWaterLevel(self: *Landmark, water_z: i32) void {
+        self.water_z = water_z;
+        if (self.hasLake() and self.hasMountain()) {
+            self.chute = .initForLandmark(.{
+                .lake = self.lake,
+                .lake_radius_m = self.lake_radius_m,
+                .foot_radius_m = self.foot_radius_m,
+                .toward_peak = self.toward_peak,
+                .flank_sign = self.shoulder_side,
+                .water_m = noise.metersAt(water_z + 1),
+                .meander_phase = self.chute_meander,
+            });
+        } else {
+            self.chute = .{};
+        }
     }
 
     /// What it makes of the column at `place`, in meters. `waves` are the noises there.
@@ -130,6 +160,12 @@ pub const Landmark = struct {
             const up_peak: f32 = clamp01(1.0 - zm.distance(place, self.peak) / (self.foot_radius_m * wide));
             const up_shoulder: f32 = clamp01(1.0 - zm.distance(place, self.shoulder) / (self.shoulder_radius_m * wide));
             imprint.way_up = @max(up_peak, self.shoulder_share * up_shoulder);
+        }
+        if (self.chute.active and imprint.from_shore_m > 0.0) {
+            const carve: stream_chute.ColumnCarve = self.chute.columnImprint(place, imprint.from_shore_m);
+            imprint.chute_bed = carve.bed_weight;
+            imprint.chute_cliff = carve.cliff_weight;
+            imprint.openness = @max(imprint.openness, carve.openness);
         }
         return imprint;
     }
@@ -168,6 +204,9 @@ pub const Landmark = struct {
                 ground_m = lerp(bank_m, ground_m, smoothStep(14.0, 84.0, from_shore_m));
                 // Whatever the land around does, the water stays in.
                 ground_m = lerp(@max(ground_m, rim_m), ground_m, smoothStep(20.0, 60.0, from_shore_m));
+                if (self.chute.active) {
+                    ground_m = self.chute.carveGround(place, from_shore_m, ground_m);
+                }
             } else {
                 ground_m = water_m - 0.40 - self.deepest_m * smoothStep(0.0, 26.0, -from_shore_m);
                 if (self.islet_radius_m > 0.0) {
@@ -223,6 +262,7 @@ pub fn inCell(world_seed: u64, cell_x: i32, cell_y: i32) ?Landmark {
     const shoulder_radius_m: f32 = 88.0 + 18.0 * rng.nextFloat01();
     const shoulder_share: f32 = 0.60 + 0.16 * rng.nextFloat01();
     const seat_side: f32 = if (rng.nextBits(1) == 0) -1.0 else 1.0;
+    const chute_meander: f32 = rng.nextFloatSigned();
 
     // The mountain begins to rise on the far shore. The two together lie around the landmark's middle.
     const to_peak_m: f32 = lake_radius_m + 0.92 * foot_radius_m;
@@ -251,6 +291,8 @@ pub fn inCell(world_seed: u64, cell_x: i32, cell_y: i32) ?Landmark {
         .shoulder = peak + beside_peak * splat2(80.0 * shoulder_side) - toward_peak * splat2(16.0),
         .shoulder_radius_m = shoulder_radius_m,
         .shoulder_share = shoulder_share,
+        .shoulder_side = shoulder_side,
+        .chute_meander = chute_meander,
         .clearing = clearing,
         .clearing_radius_m = clearing_radius_m,
         .seat = seat_middle - along_seat * splat2(0.5 * seat_length_m),

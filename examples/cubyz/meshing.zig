@@ -463,6 +463,9 @@ pub const FaceAppearance = struct {
     anim_flags: u4 = 0,
 };
 
+/// Set in `FaceAppearance.anim_flags` on opaque faces directly touching water (`block_flag_is_fluid`)
+/// so `land_shader.zig` projects shimmering underwater sun caustics with zero false positives.
+pub const underwater_caustic_flag: u4 = 1;
 /// Set in `FaceAppearance.anim_flags` on living leaves, ferns, reeds, and berry bushes for GPU wind sway.
 pub const wind_sway_flag: u4 = 8;
 
@@ -1339,6 +1342,41 @@ fn shadeCorners(
     };
 }
 
+/// Shoreline & shallow-bed proximity (`0` deep open water .. `3` direct shoreline bank/rock contact)
+/// encoded in water top-face `ao_corners`. Open deep lake stays `.{ 0, 0, 0, 0 }` so greedy 16x16
+/// lake merging stays intact while shorelines receive smooth interpolated foam & turquoise shallows.
+fn waterShoreCorners(
+    around: *const ChunkSurroundings,
+    looks: *const BlockLooks,
+    index: usize,
+    stride_u: usize,
+    stride_v: usize,
+    has_two_below: bool,
+) [4]u2 {
+    const left: usize = index -% stride_u;
+    const right: usize = index +% stride_u;
+    const is_left: bool = looks.casts(around.looks[left]);
+    const is_right: bool = looks.casts(around.looks[right]);
+    const is_under: bool = looks.casts(around.looks[index -% stride_v]);
+    const is_over: bool = looks.casts(around.looks[index +% stride_v]);
+    const diag_0: bool = looks.casts(around.looks[left -% stride_v]);
+    const diag_1: bool = looks.casts(around.looks[right -% stride_v]);
+    const diag_2: bool = looks.casts(around.looks[right +% stride_v]);
+    const diag_3: bool = looks.casts(around.looks[left +% stride_v]);
+
+    // Check 1-voxel and 2-voxel lakebed shallows directly underneath (`stride_z = 1`).
+    const shallow_1: bool = looks.casts(around.looks[index - 1]);
+    const shallow_2: bool = !shallow_1 and has_two_below and looks.casts(around.looks[index - 2]);
+    const base_shallow: u2 = if (shallow_1) 2 else if (shallow_2) 1 else 0;
+
+    return .{
+        @max(base_shallow, if (is_left or is_under) @as(u2, 3) else if (diag_0) @as(u2, 2) else 0),
+        @max(base_shallow, if (is_right or is_under) @as(u2, 3) else if (diag_1) @as(u2, 2) else 0),
+        @max(base_shallow, if (is_right or is_over) @as(u2, 3) else if (diag_2) @as(u2, 2) else 0),
+        @max(base_shallow, if (is_left or is_over) @as(u2, 3) else if (diag_3) @as(u2, 2) else 0),
+    };
+}
+
 /// Number of horizontal sub-cells per chunk edge for the 4x4 ground-cover grid (`32 / 4 = 8` voxels a cell).
 pub const cover_cells: usize = 4;
 /// Total 4x4 ground-cover sub-cells per chunk (`16`).
@@ -1498,11 +1536,20 @@ pub fn meshChunk(
                     else
                         light.cells[before];
                     const face_light: Light = @max(sampled_light, looks.glow[look]);
-                    const corners: [4]u2 = if (is_transparent or is_lod_skirt)
+                    const is_water_top: bool = (flags & block_flag_is_fluid) != 0 and face_direction == .up;
+                    const corners: [4]u2 = if (is_water_top)
+                        waterShoreCorners(around, looks, index, stride_u, stride_v, slice > 0)
+                    else if (is_transparent or is_lod_skirt)
                         .{ 0, 0, 0, 0 }
                     else
                         shadeCorners(around, looks, before, stride_u, stride_v);
                     const appearance: FaceAppearance = looks.faces[look][@backingInt(face_direction)];
+                    const is_submerged_opaque: bool = !is_transparent and look_before != 0 and
+                        (looks.flags[look_before] & block_flag_is_fluid) != 0;
+                    const face_anim_flags: u4 = if (is_submerged_opaque)
+                        appearance.anim_flags | underwater_caustic_flag
+                    else
+                        appearance.anim_flags;
                     slice_face.* = .{
                         .face = .pack(
                             0,
@@ -1514,7 +1561,7 @@ pub fn meshChunk(
                             appearance.tint,
                             appearance.texture_layer,
                             .{ stepOnFace(face_light[1]), stepOnFace(face_light[2]), stepOnFace(face_light[3]) },
-                            appearance.anim_flags,
+                            face_anim_flags,
                         ),
                         .is_there = true,
                         .is_translucent = (flags & block_flag_translucent_pass) != 0,
@@ -2865,4 +2912,107 @@ test "coarse LOD chunks emit a 2-voxel outer-wall skirt under the surface while 
         }
     }
     try expectEqual(8, side_faces_lod2);
+}
+
+test "water top faces encode shoreline/shallow corners and submerged opaque faces set underwater_caustic_flag" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    const looks: BlockLooks = .init(&blocks);
+
+    const around: *ChunkSurroundings = try gpa.create(ChunkSurroundings);
+    defer gpa.destroy(around);
+    around.init();
+    defer around.deinit(gpa);
+    const light: *ChunkLight = try gpa.create(ChunkLight);
+    defer gpa.destroy(light);
+    light.init();
+    defer light.deinit(gpa);
+
+    @memset(&around.looks, 0);
+    for (0..known_side) |x| {
+        for (0..known_side) |y| {
+            around.sun_above[x + 1][y + 1] = whole_light;
+        }
+    }
+    around.voxel_size = 1;
+    const sand_look: u8 = looks.of(.fromType(blocks.built_ins.sand));
+    const water_look: u8 = looks.of(.fromType(blocks.built_ins.water));
+
+    // Dry sand bank at x = 4..5, z = 4..8; shallow water bed at x = 6..7, z = 7; deep water at x = 8..12, z = 4..8.
+    for (4..13) |x| {
+        for (4..10) |y| {
+            around.looks[gridIndex(_i32(x), _i32(y), 4)] = sand_look;
+        }
+    }
+    for (4..6) |x| {
+        for (4..10) |y| {
+            for (5..9) |z| {
+                around.looks[gridIndex(_i32(x), _i32(y), _i32(z))] = sand_look;
+            }
+        }
+    }
+    for (6..8) |x| {
+        for (4..10) |y| {
+            for (5..8) |z| {
+                around.looks[gridIndex(_i32(x), _i32(y), _i32(z))] = sand_look;
+            }
+            around.looks[gridIndex(_i32(x), _i32(y), 8)] = water_look;
+        }
+    }
+    for (8..13) |x| {
+        for (4..10) |y| {
+            for (5..9) |z| {
+                around.looks[gridIndex(_i32(x), _i32(y), _i32(z))] = water_look;
+            }
+        }
+    }
+
+    var out_opaque: ArrayList(FaceData) = .empty;
+    defer out_opaque.deinit(gpa);
+    var out_trans: ArrayList(FaceData) = .empty;
+    defer out_trans.deinit(gpa);
+
+    try light.solve(gpa, around, &looks);
+    _ = try meshChunk(gpa, around, &looks, light, &out_opaque, &out_trans);
+
+    var saw_shore_water: bool = false;
+    var saw_deep_water: bool = false;
+    for (out_trans.items) |f| {
+        const dir: u32 = (f.word0 >> 15) & 7;
+        if (dir != 0) {
+            continue;
+        }
+        const ao_byte: u32 = (f.word0 >> 18) & 0xFF;
+        if (ao_byte == 0) {
+            saw_deep_water = true;
+        } else {
+            saw_shore_water = true;
+        }
+    }
+    try expect(saw_shore_water);
+    try expect(saw_deep_water);
+
+    var saw_submerged_caustic: bool = false;
+    var saw_dry_non_caustic: bool = false;
+    for (out_opaque.items) |f| {
+        const dir: u32 = (f.word0 >> 15) & 7;
+        if (dir != 0) {
+            continue;
+        }
+        const lz: u32 = (f.word0 >> 10) & 31;
+        const anim: u32 = (f.word1 >> 28) & 15;
+        if (lz == 8) {
+            // Top of dry sand bank at z=8 has air above -> must NOT set underwater_caustic_flag.
+            try expectEqual(@as(u32, 0), anim & underwater_caustic_flag);
+            saw_dry_non_caustic = true;
+        } else if (lz == 4 or lz == 7) {
+            // Submerged sand bed beneath water -> MUST set underwater_caustic_flag.
+            if ((anim & underwater_caustic_flag) != 0) {
+                saw_submerged_caustic = true;
+            }
+        }
+    }
+    try expect(saw_submerged_caustic);
+    try expect(saw_dry_non_caustic);
 }

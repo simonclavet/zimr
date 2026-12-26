@@ -2,7 +2,7 @@
 //!
 //! Declares both `out_color` (`@blend_src(0)`) and `blend_src_1` (`@blend_src(1)`), enabling
 //! physically motivated Beer-Lambert multiplicative absorption + Fresnel reflection + dynamic
-//! campfire water reflections in a single pass (`src0 * 1 + dst * src1`).
+//! campfire water reflections + zero-copy 2D toroidal SWE lake ripples & foam in a single pass.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
@@ -26,6 +26,12 @@ pub const Samplers = struct {
     block_atlas: shader.Sampler2DArray(.albedo, .{}),
 };
 
+/// Zero-copy read of the local 128x128 toroidal 2D shallow-water ripple + foam grid (`Group 2, Binding 1`).
+pub const Storage = struct {
+    /// Packed `Vec{ dh_dx, dh_dy, depth_m, foam }` written by `water_surface_kernels.advectFoam`.
+    water_surface: shader.StorageBuf(Vec, .read),
+};
+
 pub const Ubo = struct {
     sun_dir: Vec,
     sun_color: Vec,
@@ -36,8 +42,14 @@ pub const Ubo = struct {
     view_axis: Vec,
     /// x = fog_start, y = fog_end, z = day_brightness, w = time_sec.
     params: Vec,
-    /// x = camera_underwater (0 or 1), y = unused, z = unused, w = unused.
+    /// x = camera_underwater (0 or 1), y = sunset_amount, z = wetness (chop + raindrop rings), w = overcast.
     water_state: Vec,
+    /// x = grid_origin_local_x, y = grid_origin_local_y, z = wrap_x (0..127), w = wrap_y (0..127).
+    water_grid: Vec,
+    /// x = active_water_local_z, y = swe_strength (0..1), z = wind_dir_x, w = wind_dir_y.
+    water_env: Vec,
+    /// x = wind_strength, y = rain_amount, z = camera_underwater, w = unused.
+    water_weather: Vec,
     /// 8 dynamic campfire/match point lights: xyz = floating-origin-local pos, w = radius_m (0 = off).
     fire_pos_rad: [8]Vec,
     /// 8 dynamic campfire/match colors: rgb = warm fire radiance color, w = flickering intensity.

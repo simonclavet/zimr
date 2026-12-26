@@ -1,4 +1,8 @@
 //! examples/cubyz/shaders/chunk_transparent_alpha_fs.zig - single-source alpha water & glass fallback.
+//!
+//! Shares the exact zero-copy 2D toroidal SWE lake ripples, wind capillary micro-ripples, Beer-Lambert
+//! shoreline clarity, and lacy procedural foam with `chunk_transparent_dual_fs.zig` for devices without
+//! dual-source blending.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
@@ -15,6 +19,8 @@ const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const crisp_texels = @import("crisp_texels.zig");
 const distance_fog = @import("distance_fog.zig");
+const water_fx = @import("water_fx.zig");
+const water_shade = @import("water_surface_shading.zig");
 const shader_io = @import("chunk_transparent_alpha_fs_io.zig");
 const shader_externs = @import("chunk_transparent_alpha_fs_externs");
 
@@ -64,9 +70,14 @@ pub fn shaderMain(io_in: Io) Out {
     const time_sec: f32 = io_in.u.params[3];
     const is_water: bool = uv_lt[3] >= 2.5;
     const water_mask: f32 = clamp01(uv_lt[3] - 2.0);
-    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.04 * water_mask;
-    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.04 * water_mask;
+    const sunset_amt: f32 = io_in.u.water_state[1];
+    const wetness: f32 = io_in.u.water_state[2];
+    const overcast: f32 = io_in.u.water_state[3];
+    const world_pos: Vec3 = vec3(wp_ao[0], wp_ao[1], wp_ao[2]);
     const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
+
+    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.035 * water_mask;
+    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.035 * water_mask;
     // From the eye to this point, in metres.
     const eye_ray: Vec3 = vec3(
         wp_ao[0] - io_in.u.camera_pos[0],
@@ -84,36 +95,83 @@ pub fn shaderMain(io_in: Io) Out {
     const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
     const view_dir: Vec3 = vec3(-eye_ray[0] * inv_dist, -eye_ray[1] * inv_dist, -eye_ray[2] * inv_dist);
+
+    // Sample the local 128x128 toroidal 2D shallow-water SSBO branchlessly (storage buffers are uniformity-exempt).
+    const w_grid: Vec = io_in.u.water_grid;
+    const w_env: Vec = io_in.u.water_env;
+    const w_weather: Vec = io_in.u.water_weather;
+    const horiz_mask: f32 = water_mask * clamp01((@abs(normal[2]) - 0.5) * 4.0);
+    const rel_x: f32 = (wp_ao[0] - w_grid[0]) * 4.0 - 0.5;
+    const rel_y: f32 = (wp_ao[1] - w_grid[1]) * 4.0 - 0.5;
+    const swe_w: f32 = water_shade.sweWindowWeight(rel_x, rel_y, wp_ao[2], w_env[0], w_env[1]) * horiz_mask;
+
+    const cx: f32 = clamp(rel_x, 0.0, 126.999);
+    const cy: f32 = clamp(rel_y, 0.0, 126.999);
+    const x0_f: f32 = @floor(cx);
+    const y0_f: f32 = @floor(cy);
+    const tx: f32 = cx - x0_f;
+    const ty: f32 = cy - y0_f;
+    const x0: u32 = @trunc(x0_f);
+    const y0: u32 = @trunc(y0_f);
+    const wrap_x: u32 = @trunc(@max(w_grid[2], 0.0));
+    const wrap_y: u32 = @trunc(@max(w_grid[3], 0.0));
+    const bx0: u32 = (x0 + wrap_x) & 127;
+    const bx1: u32 = (x0 + 1 + wrap_x) & 127;
+    const by0: u32 = (y0 + wrap_y) & 127;
+    const by1: u32 = (y0 + 1 + wrap_y) & 127;
+
+    const s00: Vec = io_in.water_surface((by0 << 7) | bx0);
+    const s10: Vec = io_in.water_surface((by0 << 7) | bx1);
+    const s01: Vec = io_in.water_surface((by1 << 7) | bx0);
+    const s11: Vec = io_in.water_surface((by1 << 7) | bx1);
+    const swe_sample: Vec = lerp(lerp(s00, s10, tx), lerp(s01, s11, tx), ty);
+    const swe_dh_dx: f32 = swe_sample[0];
+    const swe_dh_dy: f32 = swe_sample[1];
+    const swe_depth: f32 = swe_sample[2];
+    const swe_foam: f32 = swe_sample[3];
+
+    const is_horiz_water: bool = is_water and @abs(normal[2]) > 0.5;
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
 
-    const ndotv: f32 = clamp01(@abs(normal[0] * view_dir[0] + normal[1] * view_dir[1] + normal[2] * view_dir[2]));
-    const fresnel: f32 = 0.08 + 0.72 * pow(1.0 - ndotv, 4.0);
-    const rip_nx: f32 = normal[0] + wave_u * 2.4;
-    const rip_ny: f32 = normal[1] + wave_v * 2.4;
-    const rip_nz: f32 = normal[2];
+    const far_rain_wet: f32 = wetness * (1.0 - swe_w * 0.85);
+    const base_rn: Vec3 = if (is_water)
+        water_fx.rippleNormal(world_pos, normal, time_sec, far_rain_wet)
+    else
+        normal;
+
+    var rip_nx: f32 = base_rn[0];
+    var rip_ny: f32 = base_rn[1];
+    const rip_nz: f32 = base_rn[2];
+    if (is_horiz_water and swe_w > 0.001) {
+        const slope_sign: f32 = if (normal[2] >= 0.0) 1.0 else -1.0;
+        rip_nx = base_rn[0] - swe_dh_dx * 1.65 * swe_w * slope_sign;
+        rip_ny = base_rn[1] - swe_dh_dy * 1.65 * swe_w * slope_sign;
+    }
     const rip_inv: f32 = 1.0 / @max(sqrt(rip_nx * rip_nx + rip_ny * rip_ny + rip_nz * rip_nz), 1.0e-5);
     const rn: Vec3 = vec3(rip_nx * rip_inv, rip_ny * rip_inv, rip_nz * rip_inv);
+
+    const ndotv: f32 = clamp01(@abs(rn[0] * view_dir[0] + rn[1] * view_dir[1] + rn[2] * view_dir[2]));
+    const fresnel: f32 = 0.06 + 0.86 * pow(1.0 - ndotv, 4.2);
 
     const hx_raw: f32 = sun_dir[0] + view_dir[0];
     const hy_raw: f32 = sun_dir[1] + view_dir[1];
     const hz_raw: f32 = sun_dir[2] + view_dir[2];
     const h_inv: f32 = 1.0 / @max(sqrt(hx_raw * hx_raw + hy_raw * hy_raw + hz_raw * hz_raw), 1.0e-5);
     const ndoth: f32 = clamp01(@abs(rn[0] * hx_raw + rn[1] * hy_raw + rn[2] * hz_raw) * h_inv);
-    const sun_up_water: f32 = clamp01((sun_dir[2] + 0.06) * 5.0);
-    const spec: f32 = (pow(ndoth, 80.0) * 1.15 + pow(ndoth, 18.0) * 0.16) * sun_up_water;
+    const sun_up_water: f32 = clamp01((sun_dir[2] + 0.06) * 5.0) * (1.0 - 0.55 * overcast);
+    const spec: f32 = (pow(ndoth, 96.0) * 3.40 + pow(ndoth, 18.0) * 0.24) * sun_up_water;
 
     const mhx_raw: f32 = -sun_dir[0] + view_dir[0];
     const mhy_raw: f32 = -sun_dir[1] + view_dir[1];
     const mhz_raw: f32 = -sun_dir[2] + view_dir[2];
     const mh_inv: f32 = 1.0 / @max(sqrt(mhx_raw * mhx_raw + mhy_raw * mhy_raw + mhz_raw * mhz_raw), 1.0e-5);
     const m_ndoth: f32 = clamp01(@abs(rn[0] * mhx_raw + rn[1] * mhy_raw + rn[2] * mhz_raw) * mh_inv);
-    const moon_up_water: f32 = clamp01((-sun_dir[2] + 0.04) * 5.0) * clamp01(io_in.u.sun_dir[3] * 3.2);
-    const moon_spec: f32 = (pow(m_ndoth, 64.0) * 1.25 + pow(m_ndoth, 14.0) * 0.14) * moon_up_water;
+    const moon_up_water: f32 = clamp01((-sun_dir[2] + 0.04) * 5.0) * clamp01(io_in.u.sun_dir[3] * 10.0);
+    const moon_spec: f32 = (pow(m_ndoth, 72.0) * 2.10 + pow(m_ndoth, 16.0) * 0.12) * moon_up_water;
 
     var fire_refl_r: f32 = 0.0;
     var fire_refl_g: f32 = 0.0;
     var fire_refl_b: f32 = 0.0;
-    // Each by a number known when the shader is built, as on the land (`chunk_opaque_fs.zig`).
     inline for (0..8) |fire_index| {
         const glint: Vec3 = glintOfFire(
             io_in.u.fire_pos_rad[fire_index],
@@ -151,14 +209,67 @@ pub fn shaderMain(io_in: Io) Out {
     var alpha: f32 = 0.55;
 
     if (is_water) {
-        const lit: f32 = (0.35 + 0.65 * sky_light) * day_bright * (0.85 + 0.15 * tex_col[0]);
-        r = lerp(0.10 * lit, io_in.u.fog_color[0], fresnel) + io_in.u.sun_color[0] * spec +
-            moon_spec * 0.72 + fire_refl_r;
-        g = lerp(0.42 * lit, io_in.u.fog_color[1], fresnel) + io_in.u.sun_color[1] * spec +
-            moon_spec * 0.84 + fire_refl_g;
-        b = lerp(0.68 * lit, io_in.u.fog_color[2], fresnel) + io_in.u.sun_color[2] * spec +
-            moon_spec * 1.12 + fire_refl_b;
-        alpha = clamp01(0.58 + fresnel * 0.34);
+        const shore_prox: f32 = if (normal[2] > 0.5) clamp01((1.0 - wp_ao[3]) / 0.58) else 0.0;
+        const far_depth: f32 = lerp(@as(f32, 3.6), @as(f32, 0.32), shore_prox);
+        const eff_depth: f32 = lerp(far_depth, @max(swe_depth, 0.02), swe_w);
+        const beer: Vec3 = water_shade.beerLambertTransmittance(eff_depth);
+        const vol_col: Vec3 = water_shade.waterVolumeScatter(eff_depth, sky_light, day_bright, tex_col[0]);
+
+        const mirror: Vec3 = water_fx.skyMirrorReflection(
+            view_dir,
+            rn,
+            io_in.u.sun_dir,
+            vec3(io_in.u.fog_color[0], io_in.u.fog_color[1], io_in.u.fog_color[2]),
+            vec3(io_in.u.sky_ambient[0], io_in.u.sky_ambient[1], io_in.u.sky_ambient[2]),
+            day_bright,
+            sunset_amt,
+            overcast,
+            time_sec,
+        );
+
+        const swe_lace: f32 = if (is_horiz_water)
+            water_shade.evaluateLakeFoam(
+                wp_ao[0],
+                wp_ao[1],
+                time_sec,
+                w_env[2],
+                w_env[3],
+                w_weather[0],
+                eff_depth,
+                swe_foam,
+                swe_w,
+            )
+        else
+            0.0;
+        const shore_far: f32 = water_fx.shoreFoam(world_pos, shore_prox, time_sec) * (1.0 - swe_w * 0.55);
+        const foam: f32 = clamp01(@max(swe_lace, shore_far) + @min(swe_lace, shore_far) * 0.25);
+
+        const edge_refl_mask: f32 = lerp(@as(f32, 1.0), clamp01(eff_depth * 5.0), swe_w) * (1.0 - foam * 0.72);
+        const refl_f: f32 = fresnel * edge_refl_mask;
+
+        const avg_trans: f32 = (beer[0] * 0.30 + beer[1] * 0.45 + beer[2] * 0.25) * clamp01(1.0 - refl_f * 0.80);
+        const base_alpha: f32 = clamp01(1.0 - avg_trans);
+        alpha = clamp01(lerp(base_alpha, 0.94, foam));
+
+        r = lerp(vol_col[0] * 1.45, mirror[0], refl_f) +
+            (io_in.u.sun_color[0] * spec + moon_spec * 0.36 + fire_refl_r) * (1.0 - foam * 0.65);
+        g = lerp(vol_col[1] * 1.45, mirror[1], refl_f) +
+            (io_in.u.sun_color[1] * spec + moon_spec * 0.56 + fire_refl_g) * (1.0 - foam * 0.65);
+        b = lerp(vol_col[2] * 1.45, mirror[2], refl_f) +
+            (io_in.u.sun_color[2] * spec + moon_spec * 1.05 + fire_refl_b) * (1.0 - foam * 0.65);
+
+        if (foam > 0.005) {
+            const foam_lit: f32 = (0.30 + 0.70 * sky_light) * (0.14 + 0.86 * day_bright);
+            const fm_r: f32 = (io_in.u.sky_ambient[0] * 0.52 + io_in.u.sun_color[0] * 0.56 + 0.015) * foam_lit +
+                fire_refl_r * 0.28;
+            const fm_g: f32 = (io_in.u.sky_ambient[1] * 0.54 + io_in.u.sun_color[1] * 0.56 + 0.018) * foam_lit +
+                fire_refl_g * 0.28;
+            const fm_b: f32 = (io_in.u.sky_ambient[2] * 0.58 + io_in.u.sun_color[2] * 0.54 + 0.025) * foam_lit +
+                fire_refl_b * 0.28;
+            r = lerp(r, fm_r, foam);
+            g = lerp(g, fm_g, foam);
+            b = lerp(b, fm_b, foam);
+        }
     } else {
         const lit: f32 = (0.45 + 0.55 * sky_light) * day_bright;
         r = tex_col[0] * lit + io_in.u.sun_color[0] * spec * 0.4 + moon_spec * 0.3 + fire_refl_r * 0.4;
@@ -172,7 +283,7 @@ pub fn shaderMain(io_in: Io) Out {
     b = lerp(b, io_in.u.fog_color[2] + glow[2], fog_factor);
     alpha = lerp(alpha, 1.0, fog_factor);
 
-    out.out_color = vec4(clamp(r, 0.0, 8.0), clamp(g, 0.0, 8.0), clamp(b, 0.0, 8.0), clamp01(alpha));
+    out.out_color = vec4(clamp(r, 0.0, 24.0), clamp(g, 0.0, 24.0), clamp(b, 0.0, 24.0), clamp01(alpha));
     return out;
 }
 

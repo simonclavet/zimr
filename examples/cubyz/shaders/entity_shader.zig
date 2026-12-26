@@ -87,7 +87,7 @@ pub fn EntityShader(
             const is_moon_up: bool = io_in.u.sun_shadow_params[3] > 0.5;
             const facing_light: f32 = clamp01(if (is_moon_up) -toward_sun else toward_sun);
             const day_bright: f32 = io_in.u.params[2];
-            const hemi: f32 = 0.68 + 0.32 * clamp01(normal[2] * 0.5 + 0.5);
+            const hemi: f32 = 0.56 + 0.44 * clamp01(normal[2] * 0.5 + 0.5);
 
             // The shadows of the land. The map is read at one given level, so the reads may stand in a branch.
             var light_through: f32 = io_in.u.daylight[1];
@@ -139,11 +139,11 @@ pub fn EntityShader(
                 if (is_moon_up) facing_light * sky_light * (1.0 - day_bright) * daylight.moon * light_through else 0.0;
             const moon_color: Vec3 = daylight.moon_color;
             const hemi_up: f32 = clamp01(normal[2] * 0.5 + 0.5);
-            const bounce_scale: f32 = (0.28 + 0.42 * day_bright) * (0.35 + 0.65 * sky_light);
-            const amb_r: f32 = lerp(io_in.u.sun_color[0] * 0.62 * bounce_scale, io_in.u.sky_ambient[0], hemi_up) * sky;
-            const amb_g: f32 = lerp(io_in.u.sun_color[1] * 0.66 * bounce_scale, io_in.u.sky_ambient[1], hemi_up) * sky;
-            const amb_b: f32 = lerp(io_in.u.sun_color[2] * 0.48 * bounce_scale, io_in.u.sky_ambient[2], hemi_up) * sky;
-            const back_sun: f32 = if (is_moon_up) 0.0 else clamp01(-toward_sun) * sky_light * day_bright * 0.14;
+            const bounce_scale: f32 = (0.18 + 0.32 * day_bright) * (0.35 + 0.65 * sky_light);
+            const amb_r: f32 = lerp(io_in.u.sun_color[0] * 0.54 * bounce_scale, io_in.u.sky_ambient[0], hemi_up) * sky;
+            const amb_g: f32 = lerp(io_in.u.sun_color[1] * 0.58 * bounce_scale, io_in.u.sky_ambient[1], hemi_up) * sky;
+            const amb_b: f32 = lerp(io_in.u.sun_color[2] * 0.38 * bounce_scale, io_in.u.sky_ambient[2], hemi_up) * sky;
+            const back_sun: f32 = if (is_moon_up) 0.0 else clamp01(-toward_sun) * sky_light * day_bright * 0.08;
             var lit_r: f32 =
                 (amb_r + io_in.u.sun_color[0] * (sun + back_sun) + moon_color[0] * moon) * hemi;
             var lit_g: f32 =
@@ -186,8 +186,8 @@ pub fn EntityShader(
                 lit_b = lit[2];
             }
 
-            // Add HDR emissive radiance (flames, glowing ember crusts, sparks, match flare, moonlit flags).
-            const emissive: f32 = @max(tint[3], 0.0);
+            // Add linear HDR emissive radiance (flames, glowing ember crusts, sparks, match flare, moonlit flags).
+            const emissive: f32 = @max(tint[3], 0.0) * 2.20;
             var col_r: f32 = albedo[0] * (lit_r + emissive);
             var col_g: f32 = albedo[1] * (lit_g + emissive);
             var col_b: f32 = albedo[2] * (lit_b + emissive);
@@ -216,7 +216,7 @@ pub fn EntityShader(
                 );
                 const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
                 // Keep bright HDR flames cutting gently through light mist while still receding at long range.
-                const emissive_fog: f32 = fog_factor * (1.0 / (1.0 + emissive * 0.25));
+                const emissive_fog: f32 = fog_factor * (1.0 / (1.0 + emissive * 0.16));
                 col_r = lerp(col_r, io_in.u.fog_color[0] + glow[0], emissive_fog);
                 col_g = lerp(col_g, io_in.u.fog_color[1] + glow[1], emissive_fog);
                 col_b = lerp(col_b, io_in.u.fog_color[2] + glow[2], emissive_fog);
@@ -226,9 +226,9 @@ pub fn EntityShader(
             // translucent smoke/steam (`wp[3] > 0`, `BlendMode.alpha`) keeps its true opacity.
             const out_alpha: f32 = if (wp[3] <= 1.0e-4) entity_dist_m else 1.0 - clamp01(wp[3]);
             out.out_color = vec4(
-                clamp(col_r, 0.0, 12.0),
-                clamp(col_g, 0.0, 12.0),
-                clamp(col_b, 0.0, 12.0),
+                clamp(col_r, 0.0, 32.0),
+                clamp(col_g, 0.0, 32.0),
+                clamp(col_b, 0.0, 32.0),
                 out_alpha,
             );
             return out;

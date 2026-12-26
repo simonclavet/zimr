@@ -28,4 +28,6 @@ pub const Ubo = struct {
     fog_range: Vec,
     /// x = hdr_width, y = hdr_height, z = 3D cloud march steps (4..8 adaptive quality dial), w = cloud coverage (0..1).
     cloud_params: Vec,
+    /// xy = unit horizontal direction toward storm cell, z = lightning flash intensity [0, 1], w = unused.
+    storm_flash: Vec,
 };

@@ -8,6 +8,7 @@ const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const shader_io = @import("entity_box_vs_io.zig");
 const shader_externs = @import("entity_box_vs_externs");
+const film_look = @import("film_look.zig");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
@@ -109,11 +110,16 @@ pub fn shaderMain(io_in: Io) Out {
         center_pad[2] + rotated_pos[2],
     );
 
+    // Untextured boxes (`layer < 0`) carry sRGB base colors -> decode to linear Rec.709 here;
+    // textured boxes (`layer >= 0`) sample hardware `.rgba8_unorm_srgb` and carry linear tints (e.g. `growth_tone`).
+    const raw_rgb: Vec3 = vec3(color_layer[0], color_layer[1], color_layer[2]);
+    const tint_lin: Vec3 = if (color_layer[3] < 0.0) film_look.srgbToLinear3(raw_rgb) else raw_rgb;
+
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
     out.uv_layer = vec4(cu, 1.0 - cv, color_layer[3], 0.0);
     out.world_pos = vec4(world_pos[0], world_pos[1], world_pos[2], center_pad[3]);
     out.normal = vec4(rotated_n[0], rotated_n[1], rotated_n[2], 0.0);
-    out.tint_emissive = vec4(color_layer[0], color_layer[1], color_layer[2], half_pad[3]);
+    out.tint_emissive = vec4(tint_lin[0], tint_lin[1], tint_lin[2], half_pad[3]);
     return out;
 }
 
