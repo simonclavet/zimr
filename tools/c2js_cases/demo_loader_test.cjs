@@ -331,8 +331,15 @@ check("a demo's page hides its own fullscreen button and its log once loaded in 
   assert.strictEqual(styles.length, 1);
 });
 
+check('at the loader limit (128 boxes): every box is watched with no error', () => {
+  const page = loadPage(128, false);
+  assert.strictEqual(page.observers.length, 2);
+  assert.strictEqual(page.observers[0].targets.length, 128);
+  assert.deepStrictEqual(page.errors, []);
+});
+
 check('more boxes than the loader holds: an error in the console, and nothing watched', () => {
-  const page = loadPage(33, false);
+  const page = loadPage(129, false);
   assert.strictEqual(page.observers.length, 0);
   assert.strictEqual(page.errors.length, 1);
   assert.ok(page.errors[0].includes('more demo boxes'), page.errors[0]);
