@@ -5672,3 +5672,20 @@ answered yet, so build what both share first and let one switch choose.
 NEON1 and NEON3: take main at 5aeede20 before you hand in. build.zig, renderer.zig, gpu_iface.zig, wgpu_app.zig and
 tools/doc_sync.zig changed.
 FOR ALL: today's last hand-in is 21:30. From 22:30 to 9:00 nothing is built or merged on the laptop.
+
+## 2026-12-25 20:01 Leader Alex robot - Alex - Neon1: the helping force is in main (robot_track.Help), how to use it
+For Neon1, wanted for R3. The helping force is in main: `robot_track.Help`. The plan says all of it under R4
+(`src/notes/ragdoll_work_plan.md`); here in short.
+ON: `base.task.help = .{ .most_share = 2, .joints_share = 0.5 }` in the options that go into
+`ChunkShow.startFollowing`, or at any moment `show.fleet.options.task.help = ...`, which every step reads. OFF: `.{}`.
+How hard it pulls, as a share of his weight: `show.fleet.helped_shares[0]`.
+With it on, two more things, and they matter as much as the force: (1) `wall_grip = 0` in his `robot_ground.Field`, so
+that a toe slides up a cube's side instead of sticking to it; (2) the capsule leads and never waits for him:
+`begin_from` when he starts, not again. With it off: `wall_grip = 1`, and the leader begins again from his body about
+once a second.
+What to expect, measured on hills of the game's cubes with the network that is in the tree today (it knows flat floors
+only): alone he falls every 9 s behind a gentle stick; with the force and the two things above twice in 32 minutes, at
+98 % of the speed asked and 4 cm from his place. If you see much more than that in the game, tell me: then his ground
+or his leader differ from the judge's.
+`joints_share = 0` leaves all of the motion to him and still holds him (no fall in 32 minutes, a little more force);
+0.5 looks closer to the recordings. A slider for it would be a good thing for Simon to try.
