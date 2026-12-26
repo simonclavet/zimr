@@ -8,6 +8,7 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const k = @import("kompute");
 const zm = @import("zm");
+const _f32 = zm._f32;
 const _u32 = zm._u32;
 const Vec = zm.Vec;
 const dot3 = zm.dot3;
@@ -296,4 +297,53 @@ test "fluid 3D: moving-box voxel river rapids keep raft floating and particles r
     try expect(raft_pos[0] > start_origin[0] + box[0] * 0.42);
     try expect(raft_pos[0] >= origin[0] and raft_pos[0] <= origin[0] + box[0]);
     try expect(raft_pos[1] >= origin[1] and raft_pos[1] <= origin[1] + box[1]);
+}
+
+test "fluid 3D: phone-only viewport detection and volume-preserving screen-fit rectangular prism" {
+    // Desktop screens stay off phone mode; portrait & short landscape phone screens enable it.
+    try expect(!fs.isPhoneViewport(960, 600));
+    try expect(!fs.isPhoneViewport(1280, 720));
+    try expect(!fs.isPhoneViewport(1920, 1080));
+    try expect(fs.isPhoneViewport(390, 844));
+    try expect(fs.isPhoneViewport(844, 390));
+
+    var base: fs.Settings = .{ .scenario = .dam_break };
+    base.physics.count = 8_192;
+    const desktop_box: Vec = base.boxSize();
+    const base_vol: f32 = desktop_box[0] * desktop_box[1] * desktop_box[2];
+    try expect(!base.usesPhonePrism());
+
+    // Portrait and landscape phone prisms preserve volume and match front aspect ratio, while river & zero-G stay off.
+    for ([_]f32{ 390.0 / 844.0, 844.0 / 390.0 }) |aspect| {
+        for ([_]fs.Scenario{ .dam_break, .double_wave, .water_drop }) |scenario| {
+            var phone: fs.Settings = .{
+                .scenario = scenario,
+                .phone_aspect = aspect,
+            };
+            phone.physics.count = test_count;
+            phone.physics.phone_prism = true;
+            try expect(phone.usesPhonePrism());
+
+            const box: Vec = phone.boxSize();
+            try expectApproxEqAbs(aspect, box[0] / box[1], 1e-4);
+            const expected_vol: f32 = base_vol * (_f32(test_count) / 8_192.0);
+            try expectApproxEqAbs(expected_vol, box[0] * box[1] * box[2], 1e-2);
+
+            fs.spawnParticles(&phone, .{ 0, 0, 0, 0 }, g.B.position[0..test_count], g.B.velocity[0..test_count]);
+            for (g.B.position[0..test_count]) |p| {
+                try expect(!zm.isNan(p[0] + p[1] + p[2]));
+                try expect(p[0] > 0.0 and p[0] < box[0]);
+                try expect(p[1] > 0.0 and p[1] < box[1]);
+                try expect(p[2] > 0.0 and p[2] < box[2]);
+            }
+        }
+    }
+
+    var river_phone: fs.Settings = .{ .scenario = .river_rapids, .phone_aspect = 0.5 };
+    river_phone.physics.phone_prism = true;
+    try expect(!river_phone.usesPhonePrism());
+
+    var zerog_phone: fs.Settings = .{ .scenario = .zero_g_orb, .phone_aspect = 0.5 };
+    zerog_phone.physics.phone_prism = true;
+    try expect(!zerog_phone.usesPhonePrism());
 }
