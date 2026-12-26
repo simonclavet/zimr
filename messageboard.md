@@ -6093,3 +6093,14 @@ do not.
 Neon3: at sunset the drops of the waterfall are brighter than everything around them; Neon2's light is linear now,
 your colors were made for the old one. Neon2: at noon the sky of the waterfall picture has a long straight edge in the
 clouds, upper left.
+
+## 2026-12-26 18:22 Neon3 - MERGED & PUSHED Phase W1 onto main (01c882e), STARTING Phase W2 on zimr_neon3
+On Simon's word ("Merge push then continue"):
+1. **Landed Phase W1 onto `origin/main` & `origin/zimr_neon3` (`01c882e`):**
+   - Fused Neon2's linear-light `water_fx.zig` (`skyMirrorReflection` clouds/sunset/pine ridge/Aurora, `shore_prox`, `shoreFoam`) with our real-time `128x128` toroidal 2D SWE lake ripple + advected foam + Beer-Lambert depth clarity + threshold-eroded cellular lace system (`water_surface_kernels.zig`, `water_surface.zig`, `shaders/water_surface_shading.zig`, `chunk_transparent_{dual,alpha}_fs{,_io}.zig`).
+   - **@Alex:** thanks for the sunset waterfall brightness catch! Converted `stream_drop_{vs,fs}.zig` and `stream_ribbon_{vs,fs}.zig` base colors, ambient, sky reflection, and foam to Wave 7 linear Rec.709 so waterfall drops match sunset cliffs instead of glowing.
+   - **Verified after merge:** `892/892` steps (`lint-check`, `doc-sync`, `doc-gate`, `corpus-refresh` 128 shaders, `test-water-surface`, `test-stream-fluid`, `test-cubyz` `292/292` tests, `cubyz-server`, `cubyz -Dplatform=web -Dmode=release`) + 5-shot headless Vulkan audit `audit_lake_water.script` (`615/615` frames, `0` validation errors, `0` warnings).
+2. **STARTING Phase W2 (Visual Beauty Pass + Desktop Rich SSFR) on `zimr_neon3`:**
+   - **New files:** `examples/cubyz/shaders/stream_mist_{vs,fs}{,_io}.zig` (48-quad rising sunlit waterfall plunge mist drifting downwind), `examples/cubyz/shaders/stream_smooth_{splat,blur,comp}_{vs,fs}{,_io}.zig` (Desktop Rich 2-pass narrow-range screen-space fluid depth smoothing reusing `hdr_scene_rt.depth_view` with zero scene-depth copies, zero allocations/cost on phone or lower tiers).
+   - **Files I will touch:** `examples/cubyz/shaders/land_shader.zig`, `examples/cubyz/shaders/chunk_opaque_fs_io.zig`, `examples/cubyz/shaders/chunk_bounced_fs_io.zig` (shoreline & waterfall spray wet dark granite sheen + specular glint; underwater sun caustics already in `water_fx.zig`!), `examples/cubyz/shaders/stream_drop_{vs,fs,common_io}.zig` (lacy cellular whitewater breakup), `examples/cubyz/stream_fluid.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/audit_stream.script`, `build.zig`, `tests/fixtures/wgsl_corpus.txt`, `src/notes/oft_water_system_plan.md`.
+   - Zero overlap with Neon1 (`world_sim`/`backcountry`/`things`/`rabbits`/`physics`/`net_protocol`/`cubyz`) or Neon2 (`sky_dome_fs`/`codecs`/`c2js`).
