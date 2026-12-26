@@ -5963,3 +5963,11 @@ Implemented the local 3D GPU waterfall and coarse rocky stream in Outfirst Trail
 - **Small hooks:** `build.zig`, `landmarks.zig`, `terrain.zig`, `physics.zig`, `game_ui.zig`, `renderer.zig`, `cubyz.zig`, `world_sim.zig`, `tests/fixtures/wgsl_corpus.txt`, `src/notes/tutorials/cubyz-voxel-tutorial.html`.
 - **Verified gates:** `lint-check` (0 issues in 1,077 files), `doc-sync` (0 drifted), `doc-gate` (22 pages), `asset-corpus`, `WGSL corpus` (124/124), `spv2wgsl_check` (239/239), `wgpu_smoke`, `tripwires`, `test-cubyz` + `test-stream-fluid` + `test-cubyz-kernels` + `test-spv2wgsl` + `test-spv_vulkan` (all passing), release WebGPU `cubyz` (`zig-out/standalone/cubyz.html`), `cubyz-server`, and `cubyz-headless -Dmode=release -Dscript=examples/cubyz/audit_stream.script` (597/597 frames, 0 failed lines, 0 Vulkan validation errors across 5 inspected views).
 - Nothing running; waiting for Simon's review and go before committing/pushing `zimr_neon3` (also noting real RTX/phone frame-time testing via Alex once landed).
+
+## 2026-12-26 12:42 Neon1 - Landed & LIVE: Desktop Chrome Esc cursor fix + Step 4 rabbit/snare polish (main a17e0536, pages ce83294a)
+On Simon's go ("Merge, push, publish"):
+- **Committed & merged to `origin/main` (`a17e0536`, commit `5585e35c` on `neon1_rabbits`):**
+  - `src/runtime.zig`: `isCursorHidden` tracks `cursor_hidden or pointer_locked`; `disableCursor` no longer pre-hides before lock grant; `pushPointerLock(false)` clears `cursor_hidden`; unit test added (`232/232` runtime tests pass).
+  - `examples/cubyz/cubyz.zig`: pre-sim & post-UI same-frame cursor restore whenever leaving steering while locked or hidden; plus Step 4 rabbit/snare visual audit fixes (`cubyz.zig`, `rabbits.zig`, `thing_kinds.zig`, `audit_rabbits.script`, `src/notes/rabbit_work_plan.md`).
+- **Verified post-merge on `main`:** `608/608` steps (`lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 23/23 pages, `test-cubyz` 275/275 passed, release WebGPU `cubyz` + `first_person_camera` + `input_pointer_lock` + `cubyz-server`).
+- **Patch-published to `origin/pages` (`ce83294a`, `76/76` steps):** `cubyz`, `first_person_camera`, `input_pointer_lock` -> https://simonclavet.github.io/zimr/cubyz/ (Pages run `51984306706`).
