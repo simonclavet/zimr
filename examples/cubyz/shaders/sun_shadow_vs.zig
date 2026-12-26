@@ -13,6 +13,7 @@ const vec4 = zm.vec4;
 const shader_io = @import("sun_shadow_vs_io.zig");
 const shader_externs = @import("sun_shadow_vs_externs");
 const block_size = @import("block_size.zig");
+const wind_sway = @import("wind_sway.zig");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
@@ -48,6 +49,7 @@ pub fn shaderMain(io_in: Io) Out {
 
     const quad_w: f32 = _f32(((word1 >> 8) & 15) + 1);
     const quad_h: f32 = _f32(((word1 >> 12) & 15) + 1);
+    const flags: u32 = (word1 >> 28) & 15;
     const raw_u: f32 = if (corner_id == 1 or corner_id == 2) 1.0 else 0.0;
     const raw_v: f32 = if (corner_id == 2 or corner_id == 3) 1.0 else 0.0;
     const cu: f32 = raw_u * quad_w;
@@ -83,7 +85,14 @@ pub fn shaderMain(io_in: Io) Out {
         oz = cv;
     }
 
-    const world_pos: Vec3 = block_size.placeInMeters(chunk_desc, vec3(lx + ox, ly + oy, lz + oz));
+    const raw_pos: Vec3 = block_size.placeInMeters(chunk_desc, vec3(lx + ox, ly + oy, lz + oz));
+    const world_pos: Vec3 = wind_sway.displace(
+        raw_pos,
+        io_in.u.wind_origin,
+        io_in.u.wind_params,
+        flags,
+        chunk_desc[3],
+    );
     const clip_pos: Vec = mulMatPoint(io_in.u.light_vp, world_pos);
     // What stands between the light and the map's box casts into the box too: it is drawn flat on the box's near side
     // instead of being cut off there. Its written depth stays the true one, in front of everything in the box.

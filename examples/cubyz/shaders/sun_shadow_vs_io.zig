@@ -13,6 +13,10 @@ pub const Attributes = struct {};
 /// Group 0, binding 0: texel-snapped orthographic light-space view-projection matrix.
 pub const Ubo = struct {
     light_vp: Mat,
+    /// xy = unit horizontal wind direction, z = continuous wind wave phase, w = foliage sway amplitude in meters.
+    wind_params: Vec,
+    /// xyz = floating_origin modulo `wind_sway.origin_period_m` (meters) matching `chunk_opaque_vs_io.Ubo`.
+    wind_origin: Vec,
 };
 
 /// Group 0, bindings 1 and 2: shared opaque face arena + per-chunk floating-origin descriptor table.

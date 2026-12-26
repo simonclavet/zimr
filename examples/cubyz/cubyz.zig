@@ -45,6 +45,7 @@ pub const buttons = @import("buttons.zig");
 pub const camera = @import("camera.zig");
 pub const hiker = @import("hiker.zig");
 pub const hiker_outline = @import("hiker_outline.zig");
+pub const weather_fx = @import("weather_fx.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const chat_log = @import("chat_log.zig");
@@ -5776,6 +5777,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(camera);
     refAllDecls(hiker);
     refAllDecls(hiker_outline);
+    refAllDecls(weather_fx);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
     refAllDecls(touch_controls);
@@ -6016,6 +6018,44 @@ test "the haze glows toward the sun and toward the moon, each with its own stren
     }
 }
 
+test "valley mist pools in lake hollows, spares high peaks, stays continuous flat, and never overflows" {
+    const start_m: f32 = 40.0;
+    const end_m: f32 = 160.0;
+    const density: f32 = 0.014;
+    const falloff: f32 = 1.0 / 16.0;
+
+    // Zero density or zero distance yields zero mist, and combinedFog reduces cleanly to fogAmount.
+    try expectEqual(@as(f32, 0.0), distance_fog.valleyMist(2.0, 2.0, 80.0, 0.0, falloff, 0.0, 0.0, 0.0));
+    try expectEqual(@as(f32, 0.0), distance_fog.valleyMist(2.0, 2.0, 0.0, density, falloff, 0.0, 0.0, 0.0));
+    try expectApproxEqAbs(
+        distance_fog.fogAmount(95.0, start_m, end_m),
+        distance_fog.combinedFog(95.0, start_m, end_m, 4.0, 4.0, 0.0, falloff, 10.0, 20.0, 1.5),
+        1.0e-6,
+    );
+
+    // Flat horizontal ray Taylor branch matches exact analytical formula right across flat_ray_epsilon.
+    const mist_flat: f32 = distance_fog.valleyMist(3.0, 3.0, 60.0, density, falloff, 12.0, -5.0, 2.0);
+    const mist_slight_slope: f32 = distance_fog.valleyMist(3.0, 3.03, 60.0, density, falloff, 12.0, -5.0, 2.0);
+    try expectApproxEqAbs(mist_flat, mist_slight_slope, 2.0e-3);
+
+    // A snowy mountain peak 85 m above the lake basin sees dramatically less mist than the lakeshore at the same range.
+    const mist_lake: f32 = distance_fog.valleyMist(2.0, 1.0, 75.0, density, falloff, 0.0, 0.0, 0.0);
+    const mist_peak: f32 = distance_fog.valleyMist(85.0, 88.0, 75.0, density, falloff, 0.0, 0.0, 0.0);
+    try expect(mist_lake > 0.30);
+    try expect(mist_peak < 0.02);
+    try expect(mist_lake > mist_peak * 15.0);
+
+    // Combined fog always reaches exact 1.0 at end_m and never produces NaN/Inf at extreme elevations.
+    try expectEqual(
+        @as(f32, 1.0),
+        distance_fog.combinedFog(end_m, start_m, end_m, 2.0, 12.0, density, falloff, 0.0, 0.0, 0.0),
+    );
+    const mist_deep: f32 = distance_fog.valleyMist(-1000.0, -900.0, 200.0, density, falloff, 0.0, 0.0, 0.0);
+    const mist_high: f32 = distance_fog.valleyMist(1000.0, 1200.0, 200.0, density, falloff, 0.0, 0.0, 0.0);
+    try expect(mist_deep == mist_deep and mist_deep >= 0.0 and mist_deep <= 0.85);
+    try expect(mist_high == mist_high and mist_high >= 0.0 and mist_high <= 0.85);
+}
+
 test "the shaders count as many blocks to a meter as the world does" {
     try expectEqual(_f32(voxel.blocks_per_m), block_size.blocks_per_m);
 }
@@ -6189,4 +6229,30 @@ test "a face is drawn a 64th of a pixel beyond its edges, but a side not beyond 
     const far_corner: Vec3 = vec3(483.0, 798.0, 1.5);
     const reached: Vec3 = closed_seams.cornerBeyondEdges(far_corner, vec3(1, 1, 1), vec3(0, 0, 1), eye, view_axis);
     try expect(length(reached - far_corner) < 0.08 * length(far_corner - eye));
+}
+
+test "cubyz: weather_fx module and /weather command" {
+    const weather_fx_mod = weather_fx;
+    _ = weather_fx_mod;
+
+    const alloc: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(alloc);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(alloc, &blocks);
+    defer items_reg.deinit();
+    var sw: world_sim.ServerWorld = .init(alloc, 7, &blocks, &items_reg);
+    defer sw.deinit();
+
+    var reply_buf: [128]u8 = undefined;
+    try expectEqual(world_sim.ServerWorld.WeatherPreset.auto, sw.weather_preset);
+    const r1: []const u8 = sw.executeCommand(0, "/weather rain", &reply_buf);
+    try expect(eql(u8, r1, "Weather set to rain"));
+    try expectEqual(world_sim.ServerWorld.WeatherPreset.rain, sw.weather_preset);
+    const r2: []const u8 = sw.executeCommand(0, "/weather snow", &reply_buf);
+    try expect(eql(u8, r2, "Weather set to snow"));
+    try expectEqual(world_sim.ServerWorld.WeatherPreset.snow, sw.weather_preset);
+    const r3: []const u8 = sw.executeCommand(0, "/weather mist", &reply_buf);
+    try expect(eql(u8, r3, "Weather set to mist"));
+    const r4: []const u8 = sw.executeCommand(0, "/weather clear", &reply_buf);
+    try expect(eql(u8, r4, "Weather set to clear"));
 }

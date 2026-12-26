@@ -15,6 +15,7 @@ const shader_io = @import("chunk_opaque_vs_io.zig");
 const shader_externs = @import("chunk_opaque_vs_externs");
 const block_size = @import("block_size.zig");
 const closed_seams = @import("closed_seams.zig");
+const wind_sway = @import("wind_sway.zig");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
@@ -157,9 +158,24 @@ pub fn shaderMain(io_in: Io) Out {
         ny = -1.0;
     }
 
+    // Unpack lighting, tint kind, and animation flags (`wind_sway_flag` = bit 3).
+    const sky_light: f32 = _f32((word0 >> 26) & 15) / 15.0;
+    const tint_kind: f32 = _f32((word0 >> 30) & 3);
+    const bl_r: f32 = _f32((word1 >> 16) & 15) / 15.0;
+    const bl_g: f32 = _f32((word1 >> 20) & 15) / 15.0;
+    const bl_b: f32 = _f32((word1 >> 24) & 15) / 15.0;
+    const flags: u32 = (word1 >> 28) & 15;
+
     // Extend the bottom edge of coarse-LOD side faces down by 0.25 voxel to seal 1-pixel ring seams.
     const skirt_drop: f32 = if (chunk_desc[3] >= 2.0 and dir >= 2 and raw_v < 0.5) 0.25 else 0.0;
-    const corner: Vec3 = block_size.placeInMeters(chunk_desc, vec3(lx + ox, ly + oy, lz + oz - skirt_drop));
+    const raw_corner: Vec3 = block_size.placeInMeters(chunk_desc, vec3(lx + ox, ly + oy, lz + oz - skirt_drop));
+    const corner: Vec3 = wind_sway.displace(
+        raw_corner,
+        io_in.u.wind_origin,
+        io_in.u.wind_params,
+        flags,
+        chunk_desc[3],
+    );
     const world_pos: Vec3 = closed_seams.cornerBeyondEdges(
         corner,
         vec3(ox, oy, oz),
@@ -167,14 +183,6 @@ pub fn shaderMain(io_in: Io) Out {
         vec3(io_in.u.camera_pos[0], io_in.u.camera_pos[1], io_in.u.camera_pos[2]),
         io_in.u.view_axis,
     );
-
-    // Unpack lighting, tint kind, and animation flags.
-    const sky_light: f32 = _f32((word0 >> 26) & 15) / 15.0;
-    const tint_kind: f32 = _f32((word0 >> 30) & 3);
-    const bl_r: f32 = _f32((word1 >> 16) & 15) / 15.0;
-    const bl_g: f32 = _f32((word1 >> 20) & 15) / 15.0;
-    const bl_b: f32 = _f32((word1 >> 24) & 15) / 15.0;
-    const flags: u32 = (word1 >> 28) & 15;
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
     // The skirt lies in the plane of the face below it. At the same depth the two took turns from pixel to pixel, and

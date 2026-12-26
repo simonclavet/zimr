@@ -2,6 +2,7 @@
 
 const zm = @import("zm");
 const Vec = zm.Vec;
+const Vec2 = zm.Vec2;
 const shader = @import("shader_interface");
 
 pub const Attributes = struct {};
@@ -22,4 +23,6 @@ pub const Builtins = struct {
 pub const Outputs = struct {
     /// xyz = unnormalized world-space view ray direction (Z-up), w = 0.
     ray_dir: Vec,
+    /// Screen-space UV `(0..1, y-down)` for blue-noise 3D volumetric cloud raymarch dithering.
+    v_uv: Vec2,
 };

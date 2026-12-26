@@ -1,0 +1,124 @@
+// Atmosphere, 3D clouds, dynamic valley mist, hybrid 3D god rays, lens flares, alpine Moon & GI audit:
+//   1. atmo_01_dawn.png         - Dawn (/time 450) looking N over lake & mountain: valley mist & sunrise glow
+//   2. atmo_02_noon.png         - Noon (/time 9000) over lake & snowy peak: 3D volumetric cumulus clouds & aerial depth
+//   3. atmo_03_sunset_lake.png  - Golden Hour (/time 17150) facing WNW toward setting sun: disc, flare, 3D sunset clouds & shafts
+//   4. atmo_04_sunset_woods.png - Golden Hour (/time 16900) walking into backlit western pines: 3D sunbeams + backlit leaves + GI
+//   5. atmo_05_moon_rise.png    - Moonrise (/time 18500) facing ESE toward rising alpine Moon above pines: maria + 22-deg halo + moonbeams
+//   6. atmo_06_aurora_night.png - Midnight (/time 20500) facing N over lake & snowy peak: Aurora Borealis + Milky Way + pinpoint stars
+//   7. atmo_07_side_beams.png   - Late Golden Hour (/time 16600) facing N (65 deg off-sun): proves 3D shadow-map shafts at side angles!
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 220 }
+// 1. Dawn valley mist & sunrise glow over lake and mountain.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 450" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 25 }
+.{ .capture_to = "atmo_01_dawn.png" }
+// 2. Crisp noon clearing overlooking lake, snow-capped peak & 3D volumetric cumulus clouds.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 9000" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 25 }
+.{ .capture_to = "atmo_02_noon.png" }
+// 3. Turn ~62 deg left toward WNW setting sun (/time 17150) to frame solar disc, flare, 3D sunset clouds & lake mist.
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 220, .y = 330 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16850" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 25 }
+.{ .capture_to = "atmo_03_sunset_lake.png" }
+// 4. Walk into the western pine edge at Golden Hour (/time 16900) for backlit canopy, 3D sunbeams & bounce GI.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16900" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .key_down = .w }
+.{ .advance = 90 }
+.{ .key_up = .w }
+.{ .advance = 20 }
+.{ .capture_to = "atmo_04_sunset_woods.png" }
+// 5. Turn ~180 deg toward ESE rising Moon (/time 18900) pitched upward to frame Moon + lunar maria + 22-deg halo + moonbeams.
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 840, .y = 290 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 840, .y = 305 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 18900" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 25 }
+.{ .capture_to = "atmo_05_moon_rise.png" }
+// 6. Turn back north toward lake & mountain at midnight (/time 20500) for Aurora Borealis + Milky Way + pinpoint stars.
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 820, .y = 325 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 20500" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 25 }
+.{ .capture_to = "atmo_06_aurora_night.png" }
+// 7. Keep facing N (sun ~65 deg off to the left!) at late Golden Hour (/time 16600) to prove 360-deg 3D shadow-map sunbeams!
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16600" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 25 }
+.{ .capture_to = "atmo_07_side_beams.png" }
+.quit

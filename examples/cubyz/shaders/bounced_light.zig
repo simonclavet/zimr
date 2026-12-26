@@ -156,7 +156,8 @@ pub fn Reading(comptime Io: type) type {
             // The points lie a block apart and know most of what a corner takes away. The mesh's own shade of it is
             // one of brightness: taken from light, it counts half.
             const flicker: f32 = io_in.u.straight_light[3];
-            const bounced: Vec = (near.sky + near.fire * splat(flicker)) * splat(face.corner_shade);
+            const corner_weight: f32 = lerp(@as(f32, 0.62), @as(f32, 1.0), face.corner_shade);
+            const bounced: Vec = (near.sky + near.fire * splat(flicker)) * splat(corner_weight);
             const all: Vec = sun + bounced;
             const fire: Vec3 = face.fire;
             return vec3(
