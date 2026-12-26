@@ -24,10 +24,14 @@
 const std = @import("std");
 const zm = @import("zm");
 
+const entities_fx = @import("entities_fx.zig");
+const items = @import("items.zig");
+const meshing = @import("meshing.zig");
 const physics = @import("physics.zig");
 const terrain = @import("terrain.zig");
 const things = @import("things.zig");
 const voxel = @import("voxel.zig");
+const world_sim = @import("world_sim.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -168,6 +172,28 @@ pub const ElevationBand = enum(u8) {
     foothill = 1,
     alpine = 2,
 };
+
+/// Crosshair trace inspection result when aiming at ground along a rabbit run.
+pub const TraceKind = enum(u8) {
+    fresh = 0,
+    old = 1,
+};
+
+const SurfaceCover = enum(u8) {
+    snow = 0,
+    dirt_or_sand = 1,
+    grass_or_forest = 2,
+};
+
+const ResolvedSurface = struct {
+    z_m: f64,
+    cover: SurfaceCover,
+};
+
+/// Render distances for live rabbits, anchored snares, and fuzzy ground traces.
+pub const rabbit_visual_radius_m: f64 = 88.0;
+pub const trace_visual_radius_m: f64 = 36.0;
+pub const trace_inspect_radius_m: f64 = 1.35;
 
 /// Sampled world point and unit horizontal tangent along a closed rabbit loop.
 pub const LoopSample = struct {
@@ -925,6 +951,556 @@ fn stepOneLiveRabbit(
     return bolted_now;
 }
 
+// ============================================================================
+// Procedural Visual Emitters (Bounding Rabbits, Fuzzy Traces, Bent/Sprung Snares)
+// ============================================================================
+
+fn appendBox(
+    out_boxes: []entities_fx.OrientedBoxInstance,
+    io_count: *usize,
+    box: entities_fx.OrientedBoxInstance,
+) void {
+    if (io_count.* < out_boxes.len) {
+        out_boxes[io_count.*] = box;
+        io_count.* += 1;
+    }
+}
+
+fn worldToLocalF32(origin: [3]i32, world_pos: [3]f64) [3]f32 {
+    return .{
+        @floatCast(world_pos[0] - _f64(origin[0])),
+        @floatCast(world_pos[1] - _f64(origin[1])),
+        @floatCast(world_pos[2] - _f64(origin[2])),
+    };
+}
+
+fn coverFromBlockType(bi: *const voxel.BuiltInBlocks, block_type: u16) SurfaceCover {
+    if (block_type == bi.snow) {
+        return .snow;
+    }
+    if (block_type == bi.dirt or block_type == bi.sand or
+        block_type == bi.scree_gravel or block_type == bi.river_pebbles)
+    {
+        return .dirt_or_sand;
+    }
+    return .grass_or_forest;
+}
+
+/// Snap `(x_m, y_m)` to the live loaded ground surface beneath canopies (skipping leaves/air/water),
+/// falling back to the analytic terrain height when chunks are not loaded.
+fn resolveLoadedSurface(
+    world: *const world_sim.ServerWorld,
+    gen: *const TerrainGenerator,
+    x_m: f64,
+    y_m: f64,
+    fallback_z_m: f64,
+) ResolvedSurface {
+    const bx: i32 = @floor(x_m * _f64(voxel.blocks_per_m));
+    const by: i32 = @floor(y_m * _f64(voxel.blocks_per_m));
+    const approx_bz: i32 = @floor(fallback_z_m * _f64(voxel.blocks_per_m));
+    if (entities_fx.findGroundBlock(world, .{ bx, by, approx_bz + 4 }, 10)) |ground_bz| {
+        const top_block: voxel.Block = world.getLoadedBlock(bx, by, ground_bz) orelse .air;
+        return .{
+            .z_m = _f64(ground_bz + 1) * _f64(voxel.block_m),
+            .cover = coverFromBlockType(&world.block_registry.built_ins, top_block.typ),
+        };
+    }
+    const sample: SurfaceSample = sampleSurfaceZ(gen, x_m, y_m);
+    return .{
+        .z_m = sample.z_m,
+        .cover = coverFromBlockType(&world.block_registry.built_ins, sample.col.biome.top_block_type),
+    };
+}
+
+/// Emit a 10-box procedural articulated bounding rabbit with forest tawny or winter snowshoe coat,
+/// upright/folded ears, bright white cottontail flash, and parabolic hop arc.
+fn appendRabbitBoxes(
+    rabbit: LiveRabbit,
+    ground_local: [3]f32,
+    is_snow_coat: bool,
+    time_sec: f32,
+    out_boxes: []entities_fx.OrientedBoxInstance,
+    io_count: *usize,
+) void {
+    const basis: entities_fx.YawTrigBasis = .fromPlayerYaw(-rabbit.yaw_rad);
+    const hop_arc: f32 = if (rabbit.hop_phase > 0.0) sinRad(rabbit.hop_phase * pi) else 0.0;
+    const hop_height_m: f32 = switch (rabbit.mode) {
+        .fleeing => 0.22 * hop_arc,
+        .returning => 0.14 * hop_arc,
+        .runway_loop => 0.10 * hop_arc,
+        .graze_wander => 0.07 * hop_arc,
+        else => 0.0,
+    };
+    const body_pitch: f32 = if (rabbit.hop_phase > 0.0)
+        -0.26 * cosRad(rabbit.hop_phase * pi)
+    else if (rabbit.mode == .alert)
+        -0.18
+    else if (rabbit.mode == .graze_wander)
+        0.16
+    else
+        0.0;
+
+    const base: [3]f32 = .{ ground_local[0], ground_local[1], ground_local[2] + hop_height_m };
+    const body_col: [3]f32 = if (is_snow_coat) .{ 0.90, 0.91, 0.94 } else .{ 0.56, 0.46, 0.36 };
+    const belly_col: [3]f32 = if (is_snow_coat) .{ 0.84, 0.86, 0.90 } else .{ 0.68, 0.59, 0.48 };
+    const ear_col: [3]f32 = if (is_snow_coat) .{ 0.82, 0.84, 0.88 } else .{ 0.44, 0.35, 0.27 };
+    const ear_tip_col: [3]f32 = if (is_snow_coat) .{ 0.18, 0.18, 0.20 } else .{ 0.36, 0.28, 0.21 };
+    const nose_col: [3]f32 = if (is_snow_coat) .{ 0.78, 0.68, 0.68 } else .{ 0.66, 0.52, 0.48 };
+    const tail_col: [3]f32 = .{ 0.97, 0.97, 0.99 };
+    const body_q: [4]f32 = basis.quatWithLean(body_pitch);
+
+    // 1. Torso & 2. Rounded haunches.
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ 0.01, 0.0, 0.115 }),
+        .{ 0.135, 0.076, 0.070 },
+        body_q,
+        body_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ -0.085, 0.0, 0.105 }),
+        .{ 0.082, 0.080, 0.074 },
+        body_q,
+        belly_col,
+        -1.0,
+    ));
+
+    // 3. Head & 4. Nose muzzle (lifted when alert, lowered slightly when grazing).
+    const head_z: f32 = if (rabbit.mode == .alert)
+        0.225
+    else if (rabbit.mode == .graze_wander and rabbit.hop_phase == 0.0)
+        0.145
+    else
+        0.185;
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ 0.145, 0.0, head_z }),
+        .{ 0.068, 0.056, 0.055 },
+        body_q,
+        body_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ 0.212, 0.0, head_z - 0.012 }),
+        .{ 0.024, 0.026, 0.020 },
+        body_q,
+        nose_col,
+        -1.0,
+    ));
+
+    // 5-6. Long upright ears (twitch subtly while alert/idle, fold sleekly backward when bolting).
+    const twitch: f32 = if (rabbit.mode == .alert)
+        sinRad(time_sec * 11.0 + _f32(rabbit.territory_id & 31)) * 0.08
+    else
+        0.0;
+    const ear_lean: f32 = -0.18 - rabbit.ear_fold * 1.02 + twitch;
+    const ear_q: [4]f32 = basis.quatWithLean(ear_lean);
+    const ear_x: f32 = 0.115 - rabbit.ear_fold * 0.055;
+    const ear_z: f32 = head_z + 0.098 - rabbit.ear_fold * 0.042;
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ ear_x, 0.032, ear_z }),
+        .{ 0.015, 0.019, 0.082 },
+        ear_q,
+        ear_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ ear_x, -0.032, ear_z }),
+        .{ 0.015, 0.019, 0.082 },
+        ear_q,
+        ear_tip_col,
+        -1.0,
+    ));
+
+    // 7. Bright white cottontail puff (flashes cleanly through pine undergrowth when bolting).
+    const tail_bob: f32 = 0.015 * hop_arc;
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ -0.175, 0.0, 0.118 + tail_bob }),
+        .{ 0.044, 0.044, 0.044 },
+        body_q,
+        tail_col,
+        -1.0,
+    ));
+
+    // 8-9. Articulated hind legs (kick back on launch, tuck under on landing).
+    const hind_kick: f32 = -0.55 * hop_arc;
+    const hind_q: [4]f32 = basis.quatWithLean(hind_kick);
+    const hind_x: f32 = -0.085 - 0.045 * hop_arc;
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ hind_x, 0.058, 0.042 }),
+        .{ 0.072, 0.024, 0.032 },
+        hind_q,
+        belly_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ hind_x, -0.058, 0.042 }),
+        .{ 0.072, 0.024, 0.032 },
+        hind_q,
+        belly_col,
+        -1.0,
+    ));
+
+    // 10. Forepaws reaching forward in bound.
+    const fore_q: [4]f32 = basis.quatWithLean(0.45 * hop_arc);
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(base, .{ 0.105 + 0.035 * hop_arc, 0.0, 0.038 }),
+        .{ 0.036, 0.052, 0.034 },
+        fore_q,
+        belly_col,
+        -1.0,
+    ));
+}
+
+/// Emit intentionally fuzzy natural traces along `terr`'s closed loop within `36 m` of `player_w`:
+/// - Snow: cool shadowed blue-gray Y-shaped 4-print paw clusters with wind-drifted gaps;
+/// - Dirt/sand: subtle dark pressed-earth Y-shaped paw prints;
+/// - Grass/forest (Locked D4): faint broken olive-straw pressed-grass strip + flanking blades +
+///   periodic pellet clusters, plus 3 slightly clearer pinch points (pellets + chewed pale twigs + fur tuft).
+fn appendTerritoryTraceBoxes(
+    world_seed: u64,
+    terr: *const RabbitTerritory,
+    visibility: f32,
+    world: *const world_sim.ServerWorld,
+    origin: [3]i32,
+    player_w: [3]f64,
+    out_boxes: []entities_fx.OrientedBoxInstance,
+    io_count: *usize,
+) void {
+    const max_r_sq: f64 = trace_visual_radius_m * trace_visual_radius_m;
+    const step_m: f32 = 1.55;
+    const raw_samples: usize = @trunc(@max(terr.perimeter_m / step_m, 12.0));
+    const sample_count: usize = @max(raw_samples, 12);
+
+    var s_idx: usize = 0;
+    while (s_idx < sample_count) : (s_idx += 1) {
+        if (io_count.* + 8 >= out_boxes.len) {
+            return;
+        }
+        const h: u64 = mix64(world_seed ^ @as(u64, terr.id) ^ (@as(u64, s_idx) *% 0x9E37_79B9_7F4A_7C15));
+        const gap_roll: f32 = _f32(unitFromU64(h));
+        // Keep ~30% organic gaps even when fresh, and fade out progressively as `visibility` drops.
+        if (gap_roll < 0.30 or gap_roll > 0.30 + 0.70 * visibility) {
+            continue;
+        }
+
+        const dist_m: f32 = (_f32(s_idx) + _f32(unitFromU64(mix64(h ^ 1)) * 0.45)) * step_m;
+        const sample: LoopSample = terr.sampleLoop(dist_m);
+        if (distSq2(sample.pos[0], sample.pos[1], player_w[0], player_w[1]) > max_r_sq) {
+            continue;
+        }
+        const surf: ResolvedSurface = resolveLoadedSurface(
+            world,
+            &world.terrain_generator,
+            sample.pos[0],
+            sample.pos[1],
+            sample.pos[2],
+        );
+        const tangent_yaw: f32 = atan2Rad(sample.tangent_xy[1], sample.tangent_xy[0]);
+        const yaw_jitter: f32 = _f32((unitFromU64(mix64(h ^ 2)) - 0.5) * 0.32);
+        const basis: entities_fx.YawTrigBasis = .fromPlayerYaw(-(tangent_yaw + yaw_jitter));
+        const base: [3]f32 = worldToLocalF32(origin, .{ sample.pos[0], sample.pos[1], surf.z_m });
+        const fade_scale: f32 = 0.55 + 0.45 * visibility;
+
+        switch (surf.cover) {
+            .snow => {
+                // Y-shaped 4-print snowshoe/cottontail cluster: 2 long hind prints ahead, 2 small front behind.
+                const track_col: [3]f32 = .{ 0.56, 0.62, 0.72 };
+                const q: [4]f32 = basis.quatWithLean(0.0);
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ 0.085, 0.044, 0.008 }),
+                    .{ 0.058 * fade_scale, 0.021 * fade_scale, 0.007 },
+                    q,
+                    track_col,
+                    -1.0,
+                ));
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ 0.085, -0.044, 0.008 }),
+                    .{ 0.058 * fade_scale, 0.021 * fade_scale, 0.007 },
+                    q,
+                    track_col,
+                    -1.0,
+                ));
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ -0.035, 0.014, 0.008 }),
+                    .{ 0.028 * fade_scale, 0.019 * fade_scale, 0.007 },
+                    q,
+                    track_col,
+                    -1.0,
+                ));
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ -0.105, -0.014, 0.008 }),
+                    .{ 0.028 * fade_scale, 0.019 * fade_scale, 0.007 },
+                    q,
+                    track_col,
+                    -1.0,
+                ));
+            },
+            .dirt_or_sand => {
+                // Darker pressed-earth Y-shaped paw prints.
+                const earth_col: [3]f32 = .{ 0.28, 0.22, 0.16 };
+                const q: [4]f32 = basis.quatWithLean(0.0);
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ 0.080, 0.042, 0.008 }),
+                    .{ 0.052 * fade_scale, 0.019 * fade_scale, 0.007 },
+                    q,
+                    earth_col,
+                    -1.0,
+                ));
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ 0.080, -0.042, 0.008 }),
+                    .{ 0.052 * fade_scale, 0.019 * fade_scale, 0.007 },
+                    q,
+                    earth_col,
+                    -1.0,
+                ));
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ -0.050, 0.0, 0.008 }),
+                    .{ 0.026 * fade_scale, 0.018 * fade_scale, 0.007 },
+                    q,
+                    earth_col,
+                    -1.0,
+                ));
+            },
+            .grass_or_forest => {
+                // Locked D4: subtle broken pressed-grass/straw runway + flanking parted blades + occasional pellets.
+                const strip_col: [3]f32 = .{ 0.40, 0.36, 0.23 };
+                const blade_col: [3]f32 = .{ 0.31, 0.41, 0.22 };
+                const pellet_col: [3]f32 = .{ 0.22, 0.18, 0.11 };
+                const flat_q: [4]f32 = basis.quatWithLean(0.0);
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ 0.0, 0.0, 0.009 }),
+                    .{ 0.22 * fade_scale, 0.088 * fade_scale, 0.008 },
+                    flat_q,
+                    strip_col,
+                    -1.0,
+                ));
+                // Flanking bent meadow blades hugging the narrow runway edge.
+                const side_sign: f32 = if ((h & 4) == 0) 1.0 else -1.0;
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ 0.04, side_sign * 0.115, 0.028 }),
+                    .{ 0.042 * fade_scale, 0.014, 0.030 * fade_scale },
+                    basis.quatWithLean(0.28),
+                    blade_col,
+                    -1.0,
+                ));
+                if ((s_idx % 4) == 0) {
+                    // Small cluster of 3 dark olive-brown rabbit droppings right on the strip.
+                    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                        basis.place(base, .{ -0.03, 0.02, 0.016 }),
+                        .{ 0.014, 0.014, 0.011 },
+                        flat_q,
+                        pellet_col,
+                        -1.0,
+                    ));
+                    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                        basis.place(base, .{ 0.02, -0.02, 0.016 }),
+                        .{ 0.014, 0.013, 0.011 },
+                        flat_q,
+                        pellet_col,
+                        -1.0,
+                    ));
+                    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                        basis.place(base, .{ 0.05, 0.03, 0.016 }),
+                        .{ 0.013, 0.014, 0.011 },
+                        flat_q,
+                        pellet_col,
+                        -1.0,
+                    ));
+                }
+            },
+        }
+    }
+
+    // 3 pinch-point anchor sign clusters around the loop (chewed pale twigs + fur tuft + pellets).
+    for (terr.pinch_points) |wp_idx| {
+        if (io_count.* + 7 >= out_boxes.len) {
+            return;
+        }
+        const wi: usize = @min(@as(usize, wp_idx), waypoint_count - 1);
+        const wp: [3]f64 = terr.waypoints[wi];
+        if (distSq2(wp[0], wp[1], player_w[0], player_w[1]) > max_r_sq) {
+            continue;
+        }
+        const surf: ResolvedSurface = resolveLoadedSurface(
+            world,
+            &world.terrain_generator,
+            wp[0],
+            wp[1],
+            wp[2],
+        );
+        const next_wp: [3]f64 = terr.waypoints[(wi + 1) % waypoint_count];
+        const yaw: f32 = atan2Rad(_f32(next_wp[1] - wp[1]), _f32(next_wp[0] - wp[0]));
+        const basis: entities_fx.YawTrigBasis = .fromPlayerYaw(-yaw);
+        const base: [3]f32 = worldToLocalF32(origin, .{ wp[0], wp[1], surf.z_m });
+        const fade_scale: f32 = 0.55 + 0.45 * visibility;
+
+        const chewed_col: [3]f32 = .{ 0.84, 0.77, 0.58 };
+        const pellet_col: [3]f32 = .{ 0.21, 0.17, 0.10 };
+        const fur_col: [3]f32 = if (terr.is_snow_coat) .{ 0.90, 0.90, 0.93 } else .{ 0.74, 0.67, 0.58 };
+
+        // Two freshly chewed pale-wood twig tips beside the runway.
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+            basis.place(base, .{ 0.06, 0.14, 0.018 }),
+            .{ 0.085 * fade_scale, 0.012, 0.012 },
+            basis.yaw_rad + 0.42,
+            0.0,
+            chewed_col,
+            -1.0,
+        ));
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+            basis.place(base, .{ -0.05, -0.13, 0.018 }),
+            .{ 0.072 * fade_scale, 0.011, 0.011 },
+            basis.yaw_rad - 0.58,
+            0.0,
+            chewed_col,
+            -1.0,
+        ));
+
+        // Snagged pale fur tuft catching light ~11 cm off the ground beside the run.
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(base, .{ 0.0, 0.16, 0.105 }),
+            .{ 0.026 * fade_scale, 0.022 * fade_scale, 0.018 * fade_scale },
+            basis.quatWithLean(0.20),
+            fur_col,
+            -1.0,
+        ));
+
+        // Four dark olive pellets clustered cleanly in the runway center.
+        const flat_q: [4]f32 = basis.quatWithLean(0.0);
+        const pellet_offsets = [_][3]f32{
+            .{ -0.04, 0.01, 0.016 },
+            .{ 0.00, -0.03, 0.016 },
+            .{ 0.03, 0.02, 0.016 },
+            .{ 0.06, -0.01, 0.016 },
+        };
+        for (pellet_offsets) |off| {
+            appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                basis.place(base, off),
+                .{ 0.015, 0.014, 0.012 },
+                flat_q,
+                pellet_col,
+                -1.0,
+            ));
+        }
+    }
+}
+
+/// Emit an anchored spring-pole rabbit snare: bent down under tension when `.armed`, or snapped
+/// upright with a swaying caught rabbit (matching snowshoe/forest coat) when `.caught`.
+fn appendSnareBoxes(
+    snare: SnareRecord,
+    ground_local: [3]f32,
+    is_snow_coat: bool,
+    bark_layer: f32,
+    time_sec: f32,
+    out_boxes: []entities_fx.OrientedBoxInstance,
+    io_count: *usize,
+) void {
+    const basis: entities_fx.YawTrigBasis = .fromPlayerYaw(-snare.facing_yaw);
+    const sprung: bool = snare.state == .caught;
+
+    // 1. Driven hazel anchor stake.
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(ground_local, .{ -0.24, 0.0, 0.28 }),
+        .{ 0.026, 0.026, 0.28 },
+        basis.quatWithLean(if (sprung) 0.06 else 0.34),
+        .{ 0.58, 0.42, 0.24 },
+        bark_layer,
+    ));
+
+    // 2. Spring sapling pole: arched low when armed, snapped high upright when caught.
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(ground_local, .{ -0.02, 0.0, if (sprung) 0.68 else 0.42 }),
+        .{ 0.26, 0.022, 0.022 },
+        basis.quatWithLean(if (sprung) -0.32 else 0.76),
+        .{ 0.64, 0.48, 0.28 },
+        bark_layer,
+    ));
+
+    // 3. Small ground trigger twig peg holding the bent snare loop.
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(ground_local, .{ 0.14, 0.0, 0.045 }),
+        .{ 0.016, 0.095, 0.016 },
+        basis.quatWithLean(0.0),
+        .{ 0.56, 0.41, 0.24 },
+        bark_layer,
+    ));
+
+    // 4. Bark-cord snare noose (open suspended loop ~16 cm up when armed; taut vertical cord when sprung).
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+        basis.place(ground_local, .{ 0.14, 0.0, if (sprung) 0.50 else 0.18 }),
+        if (sprung) .{ 0.013, 0.013, 0.175 } else .{ 0.013, 0.090, 0.090 },
+        basis.yaw_rad,
+        0.0,
+        .{ 0.80, 0.70, 0.48 },
+        -1.0,
+    ));
+
+    if (sprung) {
+        // Caught rabbit hanging cleanly beneath the upright sprung pole, gently swaying in the breeze.
+        const bob: f32 = sinRad(time_sec * 2.2 + _f32(snare.thing_id & 63)) * 0.014;
+        const body_col: [3]f32 = if (is_snow_coat) .{ 0.88, 0.90, 0.93 } else .{ 0.62, 0.52, 0.42 };
+        const head_col: [3]f32 = if (is_snow_coat) .{ 0.92, 0.93, 0.96 } else .{ 0.68, 0.58, 0.48 };
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+            basis.place(ground_local, .{ 0.14, 0.0, 0.26 + bob }),
+            .{ 0.135, 0.088, 0.088 },
+            basis.yaw_rad + 0.18,
+            0.0,
+            body_col,
+            -1.0,
+        ));
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+            basis.place(ground_local, .{ 0.26, 0.0, 0.31 + bob }),
+            .{ 0.065, 0.058, 0.058 },
+            basis.yaw_rad + 0.18,
+            0.0,
+            head_col,
+            -1.0,
+        ));
+        // Ears + bright white cottontail puff on caught rabbit.
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ 0.24, 0.025, 0.38 + bob }),
+            .{ 0.015, 0.018, 0.065 },
+            basis.quatWithLean(-0.45),
+            head_col,
+            -1.0,
+        ));
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+            basis.place(ground_local, .{ 0.01, 0.0, 0.26 + bob }),
+            .{ 0.040, 0.040, 0.040 },
+            basis.yaw_rad,
+            0.0,
+            .{ 0.96, 0.96, 0.98 },
+            -1.0,
+        ));
+    }
+}
+
+/// Quiet physical ground-tie cue beneath an aimed complete `2 twigs + 1 bark cord` pile (zero neon glow).
+fn appendPileTieCue(
+    ground_local: [3]f32,
+    facing_yaw: f32,
+    out_boxes: []entities_fx.OrientedBoxInstance,
+    io_count: *usize,
+) void {
+    const basis: entities_fx.YawTrigBasis = .fromPlayerYaw(-facing_yaw);
+    const cue_col: [3]f32 = .{ 0.86, 0.78, 0.56 };
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(ground_local, .{ 0.0, 0.0, 0.014 }),
+        .{ 0.22, 0.012, 0.008 },
+        basis.quatWithLean(0.0),
+        cue_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(ground_local, .{ 0.0, 0.0, 0.014 }),
+        .{ 0.012, 0.22, 0.008 },
+        basis.quatWithLean(0.0),
+        cue_col,
+        -1.0,
+    ));
+}
+
 /// Complete rabbit ecology, territory cache, live roaming simulation, and snare hazard manager.
 pub const RabbitWorld = struct {
     allocator: Allocator,
@@ -1623,6 +2199,207 @@ pub const RabbitWorld = struct {
         }
         return null;
     }
+
+    /// Inspect whether a ground position `pos` lies on a visible rabbit run (`fresh` while alive,
+    /// `old` while fading over 1 day after the rabbit was caught, or `null` once gone/off-path).
+    pub fn inspectTraceAt(
+        self: *RabbitWorld,
+        gen: *const TerrainGenerator,
+        pos: [3]f64,
+        world_time_sec: f64,
+    ) Allocator.Error!?TraceKind {
+        const hit: NearestLoopHit = (try self.findNearestLoop(gen, pos[0], pos[1], trace_inspect_radius_m)) orelse
+            return null;
+        if (self.traceVisibility(hit.rabbit_id, world_time_sec) <= 0.05) {
+            return null;
+        }
+        return if (self.rabbitStatus(hit.rabbit_id) == .alive) .fresh else .old;
+    }
+
+    /// Ray-pick an anchored `.fast` snare along `(ray_origin, ray_dir)` within `max_dist_m`.
+    /// Returns the closest hit snare's `ThingId`, or `null` if none is aimed at.
+    pub fn pickTargetedSnare(
+        self: *const RabbitWorld,
+        ray_origin: [3]f64,
+        ray_dir: [3]f32,
+        max_dist_m: f32,
+    ) ?ThingId {
+        const dir_x: f64 = _f64(ray_dir[0]);
+        const dir_y: f64 = _f64(ray_dir[1]);
+        const dir_z: f64 = _f64(ray_dir[2]);
+        const dir_len_sq: f64 = dir_x * dir_x + dir_y * dir_y + dir_z * dir_z;
+        if (dir_len_sq < 1e-8) {
+            return null;
+        }
+        const inv_len: f64 = 1.0 / @sqrt(dir_len_sq);
+        const ux: f64 = dir_x * inv_len;
+        const uy: f64 = dir_y * inv_len;
+        const uz: f64 = dir_z * inv_len;
+
+        const max_d: f64 = _f64(max_dist_m);
+        const hit_radius_sq: f64 = 0.42 * 0.42;
+        var best_t: f64 = max_d + 1.0;
+        var best_id: ?ThingId = null;
+
+        for (self.snares.items) |snare| {
+            const center_z: f64 = snare.world_pos[2] + if (snare.state == .caught) @as(f64, 0.36) else 0.24;
+            const ox: f64 = snare.world_pos[0] - ray_origin[0];
+            const oy: f64 = snare.world_pos[1] - ray_origin[1];
+            const oz: f64 = center_z - ray_origin[2];
+            const t: f64 = ox * ux + oy * uy + oz * uz;
+            if (t < 0.0 or t > max_d or t >= best_t) {
+                continue;
+            }
+            const px: f64 = ox - ux * t;
+            const py: f64 = oy - uy * t;
+            const pz: f64 = oz - uz * t;
+            if (px * px + py * py + pz * pz <= hit_radius_sq) {
+                best_t = t;
+                best_id = snare.thing_id;
+            }
+        }
+        return best_id;
+    }
+
+    /// Emit all procedural rabbit-ecology 3D boxes in floating-origin local space:
+    ///   1. Anchored spring-pole snares (bent when armed, upright with caught rabbit when sprung);
+    ///   2. Articulated bounding live rabbits (forest tawny or winter snowshoe coat + white cottontail);
+    ///   3. Intentionally fuzzy natural traces along nearby loops (snow/dirt Y-tracks, no-snow D4
+    ///      broken grass runway + flanking blades + pellets + 3 pinch-point chewed twigs & fur tufts);
+    ///   4. Subtle low ground-tie cue when aiming at a valid `2 twigs + 1 bark cord` pile.
+    pub fn emitWorldBoxes(
+        self: *const RabbitWorld,
+        world: *const world_sim.ServerWorld,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        world_time_sec: f64,
+        aimed_pile_opt: ?MakeSnarePile,
+        out_boxes: []entities_fx.OrientedBoxInstance,
+        io_count: *usize,
+    ) void {
+        const player_w: [3]f64 = phys_world.worldPositionF64();
+        const origin: [3]i32 = phys_world.floating_origin;
+        const bark_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.spruce_bark));
+        const visual_r_sq: f64 = rabbit_visual_radius_m * rabbit_visual_radius_m;
+
+        // 1. Anchored spring-pole snares (priority Tier 1 so traps stay visible from afar).
+        for (self.snares.items) |snare| {
+            if (io_count.* + 12 >= out_boxes.len) {
+                break;
+            }
+            if (distSq2(snare.world_pos[0], snare.world_pos[1], player_w[0], player_w[1]) > visual_r_sq) {
+                continue;
+            }
+            const is_snow_coat: bool = if (snare.paired_rabbit_id != invalid_rabbit_id) blk: {
+                if (self.territories.get(snare.paired_rabbit_id)) |terr_opt| {
+                    if (terr_opt) |terr| {
+                        break :blk terr.is_snow_coat;
+                    }
+                }
+                break :blk false;
+            } else false;
+            const surf: ResolvedSurface = resolveLoadedSurface(
+                world,
+                &world.terrain_generator,
+                snare.world_pos[0],
+                snare.world_pos[1],
+                snare.world_pos[2],
+            );
+            const snare_local: [3]f32 = worldToLocalF32(origin, .{
+                snare.world_pos[0],
+                snare.world_pos[1],
+                surf.z_m,
+            });
+            appendSnareBoxes(
+                snare,
+                snare_local,
+                is_snow_coat or surf.cover == .snow,
+                bark_layer,
+                _f32(world_time_sec),
+                out_boxes,
+                io_count,
+            );
+        }
+
+        // 2. Live bounding rabbits within view range.
+        for (self.live_rabbits.items) |rabbit| {
+            if (io_count.* + 12 >= out_boxes.len) {
+                break;
+            }
+            if (distSq2(rabbit.pos[0], rabbit.pos[1], player_w[0], player_w[1]) > visual_r_sq) {
+                continue;
+            }
+            const is_snow_coat: bool = if (self.territories.get(rabbit.territory_id)) |terr_opt|
+                if (terr_opt) |terr| terr.is_snow_coat else false
+            else
+                false;
+            const surf: ResolvedSurface = resolveLoadedSurface(
+                world,
+                &world.terrain_generator,
+                rabbit.pos[0],
+                rabbit.pos[1],
+                rabbit.pos[2],
+            );
+            const rab_local: [3]f32 = worldToLocalF32(origin, .{ rabbit.pos[0], rabbit.pos[1], surf.z_m });
+            appendRabbitBoxes(
+                rabbit,
+                rab_local,
+                is_snow_coat,
+                _f32(world_time_sec),
+                out_boxes,
+                io_count,
+            );
+        }
+
+        // 3. Subtle ground-tie cue when aiming at a complete `2 twigs + 1 bark cord` pile.
+        if (aimed_pile_opt) |pile| {
+            if (io_count.* + 4 <= out_boxes.len) {
+                const surf: ResolvedSurface = resolveLoadedSurface(
+                    world,
+                    &world.terrain_generator,
+                    pile.center_pos[0],
+                    pile.center_pos[1],
+                    pile.center_pos[2],
+                );
+                const cue_local: [3]f32 = worldToLocalF32(origin, .{
+                    pile.center_pos[0],
+                    pile.center_pos[1],
+                    surf.z_m,
+                });
+                appendPileTieCue(cue_local, pile.facing_yaw, out_boxes, io_count);
+            }
+        }
+
+        // 4. Intentionally fuzzy ground traces along nearby territories (culled at `36 m`).
+        const MapType = AutoHashMapUnmanaged(RabbitId, ?RabbitTerritory);
+        var terr_it: MapType.ValueIterator = self.territories.valueIterator();
+        while (terr_it.next()) |terr_opt| {
+            if (io_count.* + 16 >= out_boxes.len) {
+                break;
+            }
+            const terr: *const RabbitTerritory = if (terr_opt.*) |*t| t else continue;
+            if (player_w[0] < terr.bounds_min_xy[0] - trace_visual_radius_m or
+                player_w[0] > terr.bounds_max_xy[0] + trace_visual_radius_m or
+                player_w[1] < terr.bounds_min_xy[1] - trace_visual_radius_m or
+                player_w[1] > terr.bounds_max_xy[1] + trace_visual_radius_m)
+            {
+                continue;
+            }
+            const vis: f32 = self.traceVisibility(terr.id, world_time_sec);
+            if (vis <= 0.05) {
+                continue;
+            }
+            appendTerritoryTraceBoxes(
+                self.world_seed,
+                terr,
+                vis,
+                world,
+                origin,
+                player_w,
+                out_boxes,
+                io_count,
+            );
+        }
+    }
 };
 
 // ============================================================================
@@ -2255,4 +3032,83 @@ test "rabbits: rabbits.bin roundtrip and CRC32 corruption rejection" {
     // Flipping any byte trips CRC32.
     bytes[bytes.len / 2] ^= 0x5A;
     try expect(decodeRabbitsBin(bytes, &dst_world) == error.CorruptRabbitsArchive);
+}
+
+test "rabbits: procedural emitters draw bounding rabbits, fuzzy traces, and bent vs sprung snares" {
+    var reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer reg.deinit();
+    var item_reg: items.ItemRegistry = try .initDefault(testing_allocator, &reg);
+    defer item_reg.deinit();
+    var sw: world_sim.ServerWorld = .init(testing_allocator, 7777, &reg, &item_reg);
+    defer sw.deinit();
+
+    const terr: RabbitTerritory = findFirstTerritory(&sw.terrain_generator) orelse return error.NoTerritoryFound;
+    const wp: [3]f64 = terr.waypoints[0];
+    var phys_world: physics.VoxelPhysicsWorld = try .init(testing_allocator, &sw, .{ wp[0], wp[1] - 4.0, wp[2] + 1.0 });
+    defer phys_world.deinit();
+
+    var rw: RabbitWorld = .init(testing_allocator, 7777);
+    defer rw.deinit();
+    const near = [_]PlayerPresence{.{ .pos = .{ wp[0], wp[1] - 4.0, wp[2] } }};
+    _ = try rw.step(&sw.terrain_generator, 0.0, 1.0 / 60.0, &near);
+    try expectEqual(@as(usize, 1), rw.live_rabbits.items.len);
+
+    // Fresh trace inspection returns `.fresh`, far off-path returns `null`.
+    const fresh_kind: ?TraceKind = try rw.inspectTraceAt(&sw.terrain_generator, wp, 0.0);
+    try expectEqual(@as(?TraceKind, .fresh), fresh_kind);
+    const far_kind: ?TraceKind = try rw.inspectTraceAt(
+        &sw.terrain_generator,
+        .{ terr.anchor[0] + 55.0, terr.anchor[1] + 55.0, wp[2] },
+        0.0,
+    );
+    try expectEqual(@as(?TraceKind, null), far_kind);
+
+    // Emit boxes with a live rabbit, an armed snare, and an aimed pile cue.
+    try rw.snares.append(testing_allocator, .{
+        .thing_id = 77,
+        .world_pos = wp,
+        .facing_yaw = 0.4,
+        .paired_rabbit_id = terr.id,
+        .built_order = 1,
+        .state = .armed,
+    });
+    const boxes: []entities_fx.OrientedBoxInstance = try testing_allocator.alloc(
+        entities_fx.OrientedBoxInstance,
+        512,
+    );
+    defer testing_allocator.free(boxes);
+
+    var armed_count: usize = 0;
+    const dummy_pile: MakeSnarePile = .{
+        .twig_ids = .{ 1, 2 },
+        .cord_id = 3,
+        .center_pos = .{ wp[0] + 1.0, wp[1], wp[2] },
+        .facing_yaw = 0.4,
+        .paired_rabbit_id = terr.id,
+    };
+    rw.emitWorldBoxes(&sw, &phys_world, 1.0, dummy_pile, boxes, &armed_count);
+    // Snare (4) + live rabbit (10) + pile cue (2) + fuzzy traces (> 10).
+    try expect(armed_count >= 28);
+    // Armed spring-pole box (index 1) sits bent low (`z` well below caught upright height).
+    const armed_pole_z: f32 = boxes[1].center_pad[2];
+
+    // Ray-pick targets the armed snare cleanly, and misses when aimed away.
+    const ray_origin: [3]f64 = .{ wp[0], wp[1] - 2.0, wp[2] + 0.3 };
+    try expectEqual(@as(?ThingId, 77), rw.pickTargetedSnare(ray_origin, .{ 0.0, 1.0, 0.0 }, 3.4));
+    try expectEqual(@as(?ThingId, null), rw.pickTargetedSnare(ray_origin, .{ 0.0, -1.0, 0.0 }, 3.4));
+
+    // Trigger catch -> snare snaps upright higher, adds caught rabbit boxes, trace becomes `.old`, then fades out.
+    try rw.catchRabbitInSnare(terr.id, 0, 100.0);
+    try expectEqual(@as(?TraceKind, .old), try rw.inspectTraceAt(&sw.terrain_generator, wp, 100.0 + 300.0));
+    try expectEqual(@as(?TraceKind, null), try rw.inspectTraceAt(
+        &sw.terrain_generator,
+        wp,
+        100.0 + day_duration_s + 10.0,
+    ));
+
+    var caught_count: usize = 0;
+    rw.emitWorldBoxes(&sw, &phys_world, 100.0 + day_duration_s + 10.0, null, boxes, &caught_count);
+    // Only the caught snare (8 boxes: 4 snare + 4 caught rabbit) remains once traces fade and live rabbit is gone.
+    try expectEqual(@as(usize, 8), caught_count);
+    try expect(boxes[1].center_pad[2] > armed_pole_z + 0.18);
 }

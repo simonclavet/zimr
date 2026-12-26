@@ -857,13 +857,8 @@ pub const RecipeBook = struct {
             &.{.{ .item_id = built_in_items.river_pebbles, .count = 1 }},
             .fromBaseItem(built_in_items.river_stone, 3),
         );
-        try self.addRecipe(
-            &.{
-                .{ .item_id = built_in_items.firewood_twig, .count = 2 },
-                .{ .item_id = built_in_items.plant_fiber, .count = 1 },
-            },
-            .fromBaseItem(built_in_items.rabbit_snare, 1),
-        );
+        // Rabbit snares are crafted in place by piling 2 twigs + 1 bark cord on the ground (`rabbits.zig`),
+        // never pre-crafted in the inventory.
         try self.addRecipe(
             &.{
                 .{ .item_id = built_in_items.firewood_twig, .count = 4 },

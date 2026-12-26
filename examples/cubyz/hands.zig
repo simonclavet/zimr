@@ -33,7 +33,20 @@ pub const Button = enum { hit, use, take };
 
 /// One thing the hands do, and its times.
 pub const Act = struct {
-    pub const Kind = enum { blow, strike_match, set_cube, lay_down, take, eat, tie_flag, set_trap };
+    pub const Kind = enum {
+        blow,
+        strike_match,
+        set_cube,
+        lay_down,
+        take,
+        eat,
+        tie_flag,
+        set_trap,
+        make_snare,
+        dismantle_snare,
+        strip_bark,
+        twist_cord,
+    };
 
     kind: Kind,
     /// From its beginning to its effect, in seconds.
@@ -54,6 +67,19 @@ pub const Act = struct {
     pub const eat_berries: Act = .{ .kind = .eat, .lands_s = 0.8, .lasts_s = 0.8, .needs_holding = true };
     pub const tie_flag: Act = .{ .kind = .tie_flag, .lands_s = 0.8, .lasts_s = 0.8, .needs_holding = true };
     pub const set_trap: Act = .{ .kind = .set_trap, .lands_s = 1.5, .lasts_s = 1.5, .needs_holding = true };
+    /// Deliberate in-place tying of a ground pile (`2 twigs + 1 bark cord`) into an anchored snare (3.5 s).
+    pub const make_snare: Act = .{ .kind = .make_snare, .lands_s = 3.5, .lasts_s = 3.5, .needs_holding = true };
+    /// Untying an unused armed snare in place (cord frayed/lost, twigs dropped loose).
+    pub const dismantle_snare: Act = .{
+        .kind = .dismantle_snare,
+        .lands_s = 1.2,
+        .lasts_s = 1.2,
+        .needs_holding = true,
+    };
+    /// Deliberate stripping of inner bark from a living trunk to twist into a physical bark cord.
+    pub const strip_bark: Act = .{ .kind = .strip_bark, .lands_s = 2.4, .lasts_s = 2.4, .needs_holding = true };
+    /// Twisting gathered plant fiber into a physical loose bark cord on the ground.
+    pub const twist_cord: Act = .{ .kind = .twist_cord, .lands_s = 1.6, .lasts_s = 1.6, .needs_holding = true };
 
     /// A blow that the next one can follow after `pace_s`. It meets what it is aimed at while the arm is farthest out.
     pub fn blow(pace_s: f32) Act {
@@ -137,6 +163,15 @@ pub const Hands = struct {
     pub fn longWork(self: *const Hands) ?Act.Kind {
         const work: Work = self.work orelse return null;
         return if (work.act.needs_holding) work.act.kind else null;
+    }
+
+    /// Completion fraction `[0, 1]` of the active hold action, or `null` when idle / instant.
+    pub fn workProgress(self: *const Hands) ?f32 {
+        const work: Work = self.work orelse return null;
+        if (!work.act.needs_holding or work.act.lands_s <= 1e-4) {
+            return null;
+        }
+        return clamp(work.age_s / work.act.lands_s, 0.0, 1.0);
     }
 
     /// Goes through a frame that came `elapsed_s` after the last one, with what each button asks for now. One act at

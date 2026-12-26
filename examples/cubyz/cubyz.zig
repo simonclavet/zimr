@@ -1506,6 +1506,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         motion_loader: MotionLoader = .{},
         /// Unified physical thing registry (`things.bin`), physical carry handle, and active cube weld cell.
         things_store: things.ThingStore,
+        /// Procedural rabbits, fuzzy looping runs, and in-place ground-pile snares (`rabbits.bin`).
+        rabbit_world: rabbits.RabbitWorld,
+        targeted_snare_id: ?things.ThingId = null,
+        targeted_snare_pile: ?rabbits.MakeSnarePile = null,
+        targeted_trace: ?rabbits.TraceKind = null,
+        can_strip_bark_trunk: bool = false,
         hold: building.Hold = .{},
         cube_placement: ?building.PlacementTarget = null,
         /// What the player's hands are at, and what a blade in them was put to with the press of the button.
@@ -1741,6 +1747,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         } else |err| {
             std.log.warn("cubyz things.bin encode failed: {s}", .{@errorName(err)});
         }
+        if (rabbits.encodeRabbitsBin(app_state.allocator, &app_state.rabbit_world)) |rabbits_bytes| {
+            defer app_state.allocator.free(rabbits_bytes);
+            active.vfs.writeFile("rabbits.bin", rabbits_bytes) catch |err| {
+                std.log.warn("cubyz rabbits.bin write failed: {s}", .{@errorName(err)});
+            };
+        } else |err| {
+            std.log.warn("cubyz rabbits.bin encode failed: {s}", .{@errorName(err)});
+        }
         writePlayer(app_state, active) catch |err| {
             std.log.warn("cubyz player not saved: {s}", .{@errorName(err)});
         };
@@ -1830,6 +1844,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.bc.resetForWorld(0, .{ 0.0, 0.0, 0.0 });
         app_state.hold = .{};
         app_state.cube_placement = null;
+        app_state.targeted_snare_id = null;
+        app_state.targeted_snare_pile = null;
+        app_state.targeted_trace = null;
+        app_state.can_strip_bark_trunk = false;
+        app_state.rabbit_world.clear(0);
         app_state.things_store.clear(if (app_state.phys_world) |*pw| pw else null);
         if (app_state.phys_world) |*phys_world| {
             phys_world.deinit();
@@ -1863,6 +1882,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.p2p.deinit(allocator);
         app_state.remote.disconnect(allocator);
         tearDownActiveWorld(app_state);
+        app_state.rabbit_world.deinit();
         app_state.things_store.deinit();
         app_state.motion_loader.deinit(allocator);
         app_state.local_hiker.deinit();
@@ -2139,6 +2159,19 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             app_state.things_store.syncBodies(phys_world, &active.world, &.{spawn_pos}) catch |err| {
                 std.log.warn("cubyz initial things sync failed: {s}", .{@errorName(err)});
             };
+            app_state.targeted_snare_id = null;
+            app_state.targeted_snare_pile = null;
+            app_state.targeted_trace = null;
+            app_state.can_strip_bark_trunk = false;
+            app_state.rabbit_world.clear(active.world.world_seed);
+            if (active.vfs.readFileAlloc(app_state.allocator, "rabbits.bin") catch null) |rabbits_bytes| {
+                defer app_state.allocator.free(rabbits_bytes);
+                rabbits.decodeRabbitsBin(rabbits_bytes, &app_state.rabbit_world) catch |err| {
+                    std.log.warn("cubyz rabbits.bin decode failed, opening fresh rabbit runs: {s}", .{
+                        @errorName(err),
+                    });
+                };
+            }
             // Natural fallen twigs, branches, logs, and creek stones on the land that is there, where none were yet.
             var column_iter: world_sim.ServerWorld.GroundMap.KeyIterator = active.world.grounds.keyIterator();
             while (column_iter.next()) |column| {
@@ -3875,8 +3908,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (id == bi.cooked_rabbit or id == bi.cooked_trout or id == bi.charred_meat) {
             return .eat_meal;
         }
+        if (id == bi.plant_fiber) {
+            return .twist_cord;
+        }
         const aim: physics.BlockRayTarget = target orelse return null;
-        if (id == bi.brass_compass or id == bi.bow_drill or id == bi.plant_fiber) {
+        if (id == bi.brass_compass or id == bi.bow_drill or id == bi.rabbit_snare) {
             return null;
         }
         if (id == bi.trail_flag) {
@@ -3886,15 +3922,45 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 backcountry.isFlagHostBlock(&active.assets.blocks, trunk.typ);
             return if (aim.distance <= 4.0 and holds_flag) .tie_flag else null;
         }
-        if (id == bi.rabbit_snare) {
-            const can_stand: bool = app_state.bc.canSetSnare(&active.world, aim.hit_block, aim.normal);
-            return if (aim.distance <= 4.5 and can_stand) .set_trap else null;
-        }
         if (id == bi.fish_trap) {
             const place: ?[3]i32 = app_state.bc.fishTrapPlace(&active.world, aim.hit_block, aim.place_block);
             return if (aim.distance <= 5.0 and place != null) .set_trap else null;
         }
         return .set_cube;
+    }
+
+    /// True when the hiker is aiming at a natural tree trunk's bark side within hand reach and
+    /// holding empty hands or a blade (eligible for `[RMB] Strip Bark Cord`, 2.4 s deliberate hold).
+    fn isBarkStripTrunk(
+        app_state: *const AppState,
+        active: *const ServerSession,
+        held: items.ItemStack,
+    ) bool {
+        if (app_state.hold.isHolding() or
+            app_state.targeted_snare_id != null or
+            app_state.targeted_snare_pile != null)
+        {
+            return false;
+        }
+        const aim: physics.BlockRayTarget = app_state.target_block orelse return false;
+        if (aim.distance > physics.hands_reach or aim.normal[2] != 0) {
+            return false;
+        }
+        const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
+        const allowed_hand: bool = switch (held.payload) {
+            .empty => true,
+            .base_item => |id| id == bi.machete,
+            .procedural_tool => true,
+        };
+        if (!allowed_hand) {
+            return false;
+        }
+        const block: voxel.Block = active.world.getLoadedBlock(
+            aim.hit_block[0],
+            aim.hit_block[1],
+            aim.hit_block[2],
+        ) orelse return false;
+        return backcountry.isFlagHostBlock(&active.assets.blocks, block.typ);
     }
 
     /// The loose physical `Thing` (`things.zig`) currently aimed at within hand reach and not
@@ -3956,8 +4022,27 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .take = .{ .act = .lay_down, .goes_on = false },
             });
         }
+        if (app_state.targeted_snare_id) |snare_tid| {
+            if (app_state.rabbit_world.findSnareByThingId(snare_tid)) |snare| {
+                if (snare.state == .caught) {
+                    return hands.Asks.init(.{
+                        .hit = .{ .act = .take, .goes_on = false },
+                        .use = .{ .act = null, .goes_on = false },
+                        .take = .{ .act = .take, .goes_on = false },
+                    });
+                }
+                return hands.Asks.init(.{
+                    .hit = .{ .act = null, .goes_on = false },
+                    .use = .{ .act = .dismantle_snare, .goes_on = false },
+                    .take = .{ .act = null, .goes_on = false },
+                });
+            }
+        }
         if (targetedLooseThing(app_state) != null) {
-            const use_act: ?hands.Act = actOfUse(app_state, active, held);
+            const use_act: ?hands.Act = if (app_state.targeted_snare_pile != null)
+                .make_snare
+            else
+                actOfUse(app_state, active, held);
             return hands.Asks.init(.{
                 .hit = .{ .act = .take, .goes_on = false },
                 .use = .{ .act = use_act, .goes_on = false },
@@ -3986,7 +4071,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             inventory.slotToBuildFrom(items_reg, slot, app_state.dug_last) != null
         else
             false;
-        const use_act: ?hands.Act = actOfUse(app_state, active, held);
+        const raw_use_act: ?hands.Act = actOfUse(app_state, active, held);
+        const use_act: ?hands.Act = if (raw_use_act == null and app_state.can_strip_bark_trunk)
+            .strip_bark
+        else
+            raw_use_act;
         return hands.Asks.init(.{
             .hit = hit,
             .use = .{ .act = use_act, .goes_on = has_cube and use_act != null and use_act.?.kind == .set_cube },
@@ -3999,12 +4088,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const active: *const ServerSession = &(app_state.session orelse return);
         const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
         const target: physics.BlockRayTarget = app_state.target_block orelse return;
-        if (held_item_id == bi.rabbit_snare and target.distance <= 4.5 and target.normal[2] > 0) {
-            app_state.ui_state.pushToast(
-                "#d8c088Place snares on flat grass, dirt, or snow in woodland.##",
-                .{ .r = 216, .g = 192, .b = 136, .a = 255 },
-            );
-        }
         if (held_item_id == bi.fish_trap and target.distance <= 5.0) {
             app_state.ui_state.pushToast(
                 "#b8cbe0Aim at shallow creek or lake water over a solid bed.##",
@@ -4096,10 +4179,21 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const out: Vec3 = to_eye * splat3(2.2 / @max(length(to_eye), 0.1));
         const velocity: [3]f32 = .{ out[0], out[1], out[2] + 1.6 };
         if (swath != null and blocks.built_ins.isLeaves(stroke.block.typ)) {
-            // A good swath through leaves yields a dry twig for the fire, a poor one nothing.
+            // A good swath through leaves yields a loose physical twig for fires or snare piles.
             const fewest_for_a_twig: u32 = 24;
             if (taken >= fewest_for_a_twig) {
-                _ = dropWood(app_state, .twig, from, physics.quat_identity, velocity, dry_moisture);
+                _ = app_state.things_store.spawn(
+                    phys_world,
+                    .twig,
+                    .loose,
+                    from,
+                    physics.quat_identity,
+                    .{},
+                    active.world.world_time_ticks,
+                    &.{phys_world.worldPositionF64()},
+                ) catch |err| {
+                    std.log.warn("cubyz spawn foliage twig failed: {s}", .{@errorName(err)});
+                };
             }
             return;
         }
@@ -4685,6 +4779,58 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             else => null,
         };
         const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
+        const world_time_sec: f64 = backcountry.worldTimeSec(active.world.world_time_ticks);
+
+        // Update rabbit-snare, ground-pile, trace-inspection, and bark-stripping targets.
+        app_state.targeted_snare_id = null;
+        app_state.targeted_snare_pile = null;
+        app_state.targeted_trace = null;
+        app_state.can_strip_bark_trunk = false;
+        if (playing) {
+            const aim_origin_world: [3]f64 = if (app_state.camera_frame) |cam_frame|
+                cam_frame.aim_ray.origin_world
+            else
+                phys_world.eyePositionWorldF64();
+            const aim_dir: Vec3 = if (app_state.camera_frame) |cam_frame|
+                cam_frame.aim_ray.direction
+            else
+                phys_world.lookForward();
+            const max_snare_reach: f32 = if (app_state.target_block) |tb|
+                @min(physics.hands_reach, tb.distance + 0.15)
+            else
+                physics.hands_reach;
+            if (!app_state.hold.isHolding()) {
+                app_state.targeted_snare_id = app_state.rabbit_world.pickTargetedSnare(
+                    aim_origin_world,
+                    aim_dir,
+                    max_snare_reach,
+                );
+            }
+            if (!app_state.hold.isHolding() and app_state.targeted_snare_id == null) {
+                if (targetedLooseThing(app_state)) |tid| {
+                    app_state.targeted_snare_pile = app_state.rabbit_world.findMakeSnarePile(
+                        &active.world.terrain_generator,
+                        &app_state.things_store,
+                        tid,
+                    ) catch null;
+                }
+            }
+            if (app_state.target_block) |tb| {
+                if (tb.distance <= 4.0 and tb.normal[2] > 0) {
+                    const top_pos: [3]f64 = .{
+                        (_f64(tb.hit_block[0]) + 0.5) * _f64(voxel.block_m),
+                        (_f64(tb.hit_block[1]) + 0.5) * _f64(voxel.block_m),
+                        _f64(tb.hit_block[2] + 1) * _f64(voxel.block_m),
+                    };
+                    app_state.targeted_trace = app_state.rabbit_world.inspectTraceAt(
+                        &active.world.terrain_generator,
+                        top_pos,
+                        world_time_sec,
+                    ) catch null;
+                }
+            }
+            app_state.can_strip_bark_trunk = isBarkStripTrunk(app_state, active, held_stack);
+        }
 
         // One pair of hands: they hear what each button asks for, and tell what begins now and what is done.
         var news: hands.News = .{};
@@ -4715,9 +4861,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (long_work != null and app_state.fx.swing_progress == 0.0) {
             // A bite, or a turn of the cord, and the next one.
             app_state.fx.swingFor(0.4);
+            const pitch: f32 = 0.92 + 0.06 * _f32(app_state.frame_counter % 4);
             if (long_work == .eat) {
-                const pitch: f32 = 0.92 + 0.06 * _f32(app_state.frame_counter % 4);
                 app_state.voxel_audio.playWildernessSfx(.eat_crunch, app_state.ui_state.settings, pitch);
+            } else if (long_work == .make_snare or long_work == .dismantle_snare or
+                long_work == .strip_bark or long_work == .twist_cord)
+            {
+                app_state.voxel_audio.playWildernessSfx(.flag_tie, app_state.ui_state.settings, pitch);
             }
         }
         const landed: ?hands.Act.Kind = if (news.landed) |act| act.kind else null;
@@ -4759,27 +4909,64 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 }
             }
 
-            // `LMB` or `E` picks up a targeted loose physical `Thing` first; `E` otherwise interacts with
-            // backcountry firewood, cooking food, river stones, trail flags, traps, or wild berries.
+            // `LMB` or `E` harvests a caught rabbit snare or picks up a targeted loose physical `Thing` first;
+            // `E` otherwise interacts with backcountry firewood, cooking food, stones, flags, fish traps, or berries.
             if (landed == .take) {
                 var took_thing: bool = false;
                 if (!app_state.hold.isHolding()) {
-                    if (targetedLooseThing(app_state)) |tid| {
-                        const taken_ok: bool = app_state.hold.take(
-                            &app_state.things_store,
-                            phys_world,
-                            tid,
-                            0,
-                            active.world.world_time_ticks,
-                        ) catch false;
-                        if (taken_ok) {
-                            took_thing = true;
-                            app_state.e_interact_consumed = true;
-                            app_state.voxel_audio.playSfx(
-                                app_state.voxel_audio.pickup_sfx,
-                                app_state.ui_state.settings,
-                                0.92,
-                            );
+                    if (app_state.targeted_snare_id) |snare_tid| {
+                        if (app_state.rabbit_world.findSnareByThingId(snare_tid)) |snare| {
+                            if (snare.state == .caught) {
+                                const meat_id_opt: ?things.ThingId = app_state.rabbit_world.harvestCaughtSnare(
+                                    &app_state.things_store,
+                                    phys_world,
+                                    snare_tid,
+                                    active.world.world_time_ticks,
+                                    &.{world_pos},
+                                ) catch null;
+                                if (meat_id_opt) |meat_id| {
+                                    _ = app_state.hold.take(
+                                        &app_state.things_store,
+                                        phys_world,
+                                        meat_id,
+                                        0,
+                                        active.world.world_time_ticks,
+                                    ) catch false;
+                                    took_thing = true;
+                                    app_state.is_kept = false;
+                                    app_state.e_interact_consumed = true;
+                                    app_state.targeted_snare_id = null;
+                                    app_state.voxel_audio.playWildernessSfx(
+                                        .snare_snap,
+                                        app_state.ui_state.settings,
+                                        1.05,
+                                    );
+                                    app_state.ui_state.pushToast(
+                                        "Took #78e09aRaw Rabbit## from snare.",
+                                        .{ .r = 104, .g = 216, .b = 148, .a = 255 },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if (!took_thing) {
+                        if (targetedLooseThing(app_state)) |tid| {
+                            const taken_ok: bool = app_state.hold.take(
+                                &app_state.things_store,
+                                phys_world,
+                                tid,
+                                0,
+                                active.world.world_time_ticks,
+                            ) catch false;
+                            if (taken_ok) {
+                                took_thing = true;
+                                app_state.e_interact_consumed = true;
+                                app_state.voxel_audio.playSfx(
+                                    app_state.voxel_audio.pickup_sfx,
+                                    app_state.ui_state.settings,
+                                    0.92,
+                                );
+                            }
                         }
                     }
                 }
@@ -4957,29 +5144,183 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             }
                         }
                     }
-                } else if (held_item_id) |id| {
-                    if (id == bi.firewood_twig or id == bi.firewood_branch or id == bi.firewood_log) {
-                        app_state.fx.triggerSwing();
-                        const size: backcountry.FirewoodSize = if (id == bi.firewood_twig)
-                            .twig
-                        else if (id == bi.firewood_branch)
-                            .branch
-                        else
-                            .log;
+                } else if (landed == .make_snare) {
+                    if (app_state.targeted_snare_pile) |pile| {
+                        const snare_id_opt: ?things.ThingId = app_state.rabbit_world.buildSnareFromPile(
+                            &app_state.things_store,
+                            phys_world,
+                            pile,
+                            active.world.world_time_ticks,
+                            &.{world_pos},
+                        ) catch null;
+                        if (snare_id_opt != null) {
+                            app_state.is_kept = false;
+                            app_state.targeted_snare_pile = null;
+                            app_state.voxel_audio.playWildernessSfx(
+                                .snare_snap,
+                                app_state.ui_state.settings,
+                                1.02,
+                            );
+                            app_state.ui_state.pushToast(
+                                "#78e09aRabbit Snare set in place.##",
+                                .{ .r = 104, .g = 208, .b = 136, .a = 255 },
+                            );
+                        }
+                    }
+                } else if (landed == .dismantle_snare) {
+                    if (app_state.targeted_snare_id) |snare_tid| {
+                        const res_opt: ?rabbits.DismantleResult = app_state.rabbit_world.dismantleArmedSnare(
+                            &app_state.things_store,
+                            phys_world,
+                            snare_tid,
+                            active.world.world_time_ticks,
+                            &.{world_pos},
+                        ) catch null;
+                        if (res_opt != null) {
+                            app_state.is_kept = false;
+                            app_state.targeted_snare_id = null;
+                            app_state.voxel_audio.playWildernessSfx(
+                                .branch_clatter,
+                                app_state.ui_state.settings,
+                                1.08,
+                            );
+                            app_state.ui_state.pushToast(
+                                "#d8c088Snare dismantled (2 twigs dropped).##",
+                                .{ .r = 216, .g = 192, .b = 136, .a = 255 },
+                            );
+                        }
+                    }
+                } else if (landed == .strip_bark) {
+                    if (app_state.can_strip_bark_trunk) {
+                        if (app_state.target_block) |target| {
+                            const spawn_pos: [3]f64 = .{
+                                (_f64(target.place_block[0]) + 0.5) * _f64(voxel.block_m),
+                                (_f64(target.place_block[1]) + 0.5) * _f64(voxel.block_m),
+                                (_f64(target.place_block[2]) + 0.5) * _f64(voxel.block_m),
+                            };
+                            const cord_id_opt: ?things.ThingId = app_state.things_store.spawn(
+                                phys_world,
+                                .bark_cord,
+                                .loose,
+                                spawn_pos,
+                                physics.quat_identity,
+                                .{},
+                                active.world.world_time_ticks,
+                                &.{world_pos},
+                            ) catch null;
+                            if (cord_id_opt != null) {
+                                app_state.is_kept = false;
+                                app_state.voxel_audio.playWildernessSfx(
+                                    .flag_tie,
+                                    app_state.ui_state.settings,
+                                    0.98,
+                                );
+                                app_state.ui_state.pushToast(
+                                    "Stripped #d8c088Bark Cord##",
+                                    .{ .r = 216, .g = 192, .b = 136, .a = 255 },
+                                );
+                            }
+                        }
+                    }
+                } else if (landed == .twist_cord) {
+                    if (held_item_id == bi.plant_fiber) {
                         const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
                             phys_world,
                             app_state.target_block,
                             app_state.target_entity,
                         );
-                        const is_down: bool =
-                            dropWood(app_state, size, drop_pose.world_pos, drop_pose.rot, drop_pose.vel, dry_moisture);
-                        if (is_down) {
+                        const cord_id_opt: ?things.ThingId = app_state.things_store.spawn(
+                            phys_world,
+                            .bark_cord,
+                            .loose,
+                            drop_pose.world_pos,
+                            drop_pose.rot,
+                            .{},
+                            active.world.world_time_ticks,
+                            &.{world_pos},
+                        ) catch null;
+                        if (cord_id_opt != null) {
                             consumed_item = true;
+                            app_state.is_kept = false;
                             app_state.voxel_audio.playWildernessSfx(
-                                .branch_clatter,
+                                .flag_tie,
                                 app_state.ui_state.settings,
-                                if (size == .twig) 1.18 else if (size == .branch) 1.0 else 0.82,
+                                1.06,
                             );
+                            app_state.ui_state.pushToast(
+                                "Twisted #d8c088Bark Cord##",
+                                .{ .r = 216, .g = 192, .b = 136, .a = 255 },
+                            );
+                        }
+                    }
+                } else if (held_item_id) |id| {
+                    if (id == bi.firewood_twig or id == bi.firewood_branch or id == bi.firewood_log) {
+                        app_state.fx.triggerSwing();
+                        const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
+                            phys_world,
+                            app_state.target_block,
+                            app_state.target_entity,
+                        );
+                        const aimed_pile_pos: ?[3]f64 = if (id == bi.firewood_twig) blk: {
+                            if (targetedLooseThing(app_state)) |tid| {
+                                if (app_state.things_store.get(tid)) |loose_thing| {
+                                    if (loose_thing.kind == .bark_cord or loose_thing.kind == .twig) {
+                                        break :blk .{
+                                            loose_thing.place[0],
+                                            loose_thing.place[1],
+                                            loose_thing.place[2] + 0.14,
+                                        };
+                                    }
+                                }
+                            }
+                            break :blk null;
+                        } else null;
+                        if (id == bi.firewood_twig and
+                            (aimed_pile_pos != null or app_state.targeted_trace != null))
+                        {
+                            const twig_pos: [3]f64 = aimed_pile_pos orelse drop_pose.world_pos;
+                            const twig_id_opt: ?things.ThingId = app_state.things_store.spawn(
+                                phys_world,
+                                .twig,
+                                .loose,
+                                twig_pos,
+                                drop_pose.rot,
+                                .{},
+                                active.world.world_time_ticks,
+                                &.{world_pos},
+                            ) catch null;
+                            if (twig_id_opt != null) {
+                                consumed_item = true;
+                                app_state.is_kept = false;
+                                app_state.voxel_audio.playWildernessSfx(
+                                    .branch_clatter,
+                                    app_state.ui_state.settings,
+                                    1.18,
+                                );
+                            }
+                        } else {
+                            const size: backcountry.FirewoodSize = if (id == bi.firewood_twig)
+                                .twig
+                            else if (id == bi.firewood_branch)
+                                .branch
+                            else
+                                .log;
+                            const is_down: bool = dropWood(
+                                app_state,
+                                size,
+                                drop_pose.world_pos,
+                                drop_pose.rot,
+                                drop_pose.vel,
+                                dry_moisture,
+                            );
+                            if (is_down) {
+                                consumed_item = true;
+                                app_state.voxel_audio.playWildernessSfx(
+                                    .branch_clatter,
+                                    app_state.ui_state.settings,
+                                    if (size == .twig) 1.18 else if (size == .branch) 1.0 else 0.82,
+                                );
+                            }
                         }
                     } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
                         app_state.fx.triggerSwing();
@@ -5102,38 +5443,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 );
                             } else |_| {}
                         }
-                    } else if (id == bi.rabbit_snare) {
-                        if (app_state.target_block) |target| {
-                            if (target.distance <= 4.5 and target.normal[2] > 0) {
-                                const now_sec: f64 = backcountry.worldTimeSec(active.world.world_time_ticks);
-                                if (app_state.bc.placeRabbitSnare(
-                                    &active.world,
-                                    target.hit_block,
-                                    target.normal,
-                                    phys_world.yaw_rad,
-                                    now_sec,
-                                    0,
-                                )) {
-                                    app_state.fx.triggerSwing();
-                                    consumed_item = true;
-                                    app_state.voxel_audio.playWildernessSfx(
-                                        .snare_snap,
-                                        app_state.ui_state.settings,
-                                        1.02,
-                                    );
-                                    app_state.ui_state.pushToast(
-                                        "#78e09aRabbit Snare set -- mark the trail and check back later.##",
-                                        .{ .r = 104, .g = 208, .b = 136, .a = 255 },
-                                    );
-                                    sendP2pBackcountryAction(app_state, .{
-                                        .kind = .place_snare,
-                                        .block_a = target.hit_block,
-                                        .block_b = target.normal,
-                                        .vec_f32 = .{ phys_world.yaw_rad, 0.0, 0.0 },
-                                    });
-                                }
-                            }
-                        }
                     } else if (id == bi.fish_trap) {
                         if (app_state.target_block) |target| {
                             if (target.distance <= 5.0) {
@@ -5200,6 +5509,42 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             is_creative,
             delta_seconds,
         );
+
+        var rabbit_players_buf: [1 + entities_fx.max_remote_hikers]rabbits.PlayerPresence = undefined;
+        var rabbit_player_count: usize = 1;
+        rabbit_players_buf[0] = .{
+            .pos = world_pos,
+            .is_crouched = app_state.input_assembler.stance.height != .upright,
+            .is_sprinting = input.sprint_held,
+        };
+        for (app_state.fx.remote_hikers) |remote_hiker| {
+            if (remote_hiker.active and rabbit_player_count < rabbit_players_buf.len) {
+                rabbit_players_buf[rabbit_player_count] = .{
+                    .pos = remote_hiker.world_pos,
+                    .is_crouched = false,
+                    .is_sprinting = false,
+                };
+                rabbit_player_count += 1;
+            }
+        }
+        const rabbit_events: rabbits.StepEvents = app_state.rabbit_world.step(
+            &active.world.terrain_generator,
+            world_time_sec,
+            delta_seconds,
+            rabbit_players_buf[0..rabbit_player_count],
+        ) catch |err| blk: {
+            std.log.warn("cubyz rabbit_world step failed: {s}", .{@errorName(err)});
+            break :blk .{};
+        };
+        if (rabbit_events.live_catches > 0) {
+            app_state.is_kept = false;
+            app_state.voxel_audio.playWildernessSfx(.snare_snap, app_state.ui_state.settings, 0.94);
+        } else if (rabbit_events.new_catches > 0) {
+            app_state.is_kept = false;
+        }
+        if (rabbit_events.rabbits_bolted > 0) {
+            app_state.voxel_audio.playWildernessSfx(.leaf_slash, app_state.ui_state.settings, 1.35);
+        }
 
         stepFalls(app_state, delta_seconds);
         if (streamLand(app_state, active, mesh_storage, phys_world)) |_| {
@@ -5273,6 +5618,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .caps = caps,
             .local_hiker = hiker.Hiker.init(allocator, .{ 0.0, 0.0, 0.0 }, 0.0),
             .things_store = things.ThingStore.init(allocator),
+            .rabbit_world = rabbits.RabbitWorld.init(allocator, 0),
             .worker_result_buf = worker_buf,
             .ws_recv_buf = ws_buf,
             .p2p = P2pCoopLink.initSolo(allocator),
@@ -5462,7 +5808,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     .{ .box = voxel.BlockBox.around(place.block_pos, 0), .is_placement = true }
                 else
                     null
-            else if (targetedLooseThing(app_state) != null)
+            else if (app_state.targeted_snare_id != null or targetedLooseThing(app_state) != null)
                 null
             else if (stroke) |edit|
                 .{ .box = edit.box, .is_placement = false }
@@ -5477,6 +5823,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 &app_state.bc,
                 &app_state.falls,
                 &app_state.things_store,
+                &app_state.rabbit_world,
+                app_state.targeted_snare_pile,
                 held_stack,
                 target_box,
                 app_state.ui_state.day_phase,
@@ -5592,7 +5940,27 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 prev_player_pos = active.world.players.items[0].position;
             }
             if (app_state.phys_world) |*phys_world| {
-                if (app_state.hold.isHolding()) {
+                const hold_kind: ?hands.Act.Kind = app_state.hands.longWork();
+                const hold_pct_opt: ?u32 = if (app_state.hands.workProgress()) |frac|
+                    @round(frac * 100.0)
+                else
+                    null;
+                const hold_prompt_label: ?[]const u8 = if (hold_kind) |hk| switch (hk) {
+                    .make_snare => "Making Snare",
+                    .dismantle_snare => "Dismantling Snare",
+                    .strip_bark => "Stripping Bark Cord",
+                    .twist_cord => "Twisting Bark Cord",
+                    else => null,
+                } else null;
+                if (hold_prompt_label != null and hold_pct_opt != null) {
+                    view.interact_prompt = bufPrint(
+                        &prompt_buf,
+                        "{s}... {d}%",
+                        .{ hold_prompt_label.?, hold_pct_opt.? },
+                    ) catch hold_prompt_label.?;
+                    view.has_e_interact = false;
+                    app_state.has_take_prompt = false;
+                } else if (app_state.hold.isHolding()) {
                     if (app_state.things_store.get(app_state.hold.thing_id)) |held_thing| {
                         const name: []const u8 = building.displayNameForThing(held_thing, &active.assets.blocks);
                         view.interact_prompt = if (app_state.cube_placement != null)
@@ -5602,6 +5970,31 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         view.has_e_interact = true;
                         app_state.has_take_prompt = true;
                     }
+                } else if (app_state.targeted_snare_id) |snare_tid| {
+                    if (app_state.rabbit_world.findSnareByThingId(snare_tid)) |snare| {
+                        if (snare.state == .caught) {
+                            view.interact_prompt = "[LMB] Take Raw Rabbit";
+                            view.has_e_interact = true;
+                            app_state.has_take_prompt = true;
+                        } else {
+                            view.interact_prompt = "[RMB] Dismantle Snare";
+                            view.has_e_interact = false;
+                            app_state.has_take_prompt = false;
+                        }
+                    }
+                } else if (app_state.targeted_snare_pile != null) {
+                    if (targetedLooseThing(app_state)) |tid| {
+                        if (app_state.things_store.get(tid)) |loose_thing| {
+                            const name: []const u8 = building.displayNameForThing(loose_thing, &active.assets.blocks);
+                            view.interact_prompt = bufPrint(
+                                &prompt_buf,
+                                "[RMB] Make Snare  [LMB] {s}",
+                                .{name},
+                            ) catch "[RMB] Make Snare";
+                            view.has_e_interact = true;
+                            app_state.has_take_prompt = true;
+                        }
+                    }
                 } else if (targetedLooseThing(app_state)) |tid| {
                     if (app_state.things_store.get(tid)) |loose_thing| {
                         const name: []const u8 = building.displayNameForThing(loose_thing, &active.assets.blocks);
@@ -5609,6 +6002,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         view.has_e_interact = true;
                         app_state.has_take_prompt = true;
                     }
+                } else if (app_state.can_strip_bark_trunk) {
+                    view.interact_prompt = "[RMB] Strip Bark Cord";
+                    view.has_e_interact = false;
+                    app_state.has_take_prompt = false;
                 } else {
                     const held_stack: items.ItemStack = selectedHotbarStack(app_state, active);
                     const prompt: backcountry.InteractPrompt = app_state.bc.buildInteractPrompt(
@@ -5620,9 +6017,26 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         app_state.target_entity,
                         &prompt_buf,
                     );
-                    view.interact_prompt = prompt.text;
-                    view.has_e_interact = app_state.e_interact_consumed or prompt.has_e_action;
-                    app_state.has_take_prompt = prompt.has_e_action;
+                    if (prompt.text.len > 0) {
+                        view.interact_prompt = prompt.text;
+                        view.has_e_interact = app_state.e_interact_consumed or prompt.has_e_action;
+                        app_state.has_take_prompt = prompt.has_e_action;
+                    } else if (switch (held_stack.payload) {
+                        .base_item => |id| id == active.assets.items_reg.built_ins.plant_fiber,
+                        else => false,
+                    }) {
+                        view.interact_prompt = "[RMB] Twist Bark Cord";
+                        view.has_e_interact = false;
+                        app_state.has_take_prompt = false;
+                    } else if (app_state.targeted_trace) |trace| {
+                        view.interact_prompt = if (trace == .fresh) "Rabbit Tracks" else "Old Rabbit Tracks";
+                        view.has_e_interact = false;
+                        app_state.has_take_prompt = false;
+                    } else {
+                        view.interact_prompt = "";
+                        view.has_e_interact = app_state.e_interact_consumed;
+                        app_state.has_take_prompt = false;
+                    }
                 }
             }
         }
