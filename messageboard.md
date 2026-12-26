@@ -5924,3 +5924,9 @@ On Simon's go ("Go") after finalizing `src/notes/oft_active_stream_plan.md` (all
 Completed Steps 2 (procedural visuals) and 3 (live gameplay wiring) of `src/notes/rabbit_work_plan.md` on `neon1_rabbits` (synced off `main` `82aa838e`), uncommitted locally awaiting Simon's word to commit/push/publish or continue to Step 4 (`audit_rabbits.script`):
 - **Touched files:** `examples/cubyz/{rabbits.zig,hands.zig,things.zig,items.zig,game_ui.zig,renderer.zig,cubyz.zig}`, `src/notes/rabbit_work_plan.md`, `src/notes/tutorials/cubyz-voxel-tutorial.html` (`renderer.zig` kept to an 11-line diff; `backcountry.zig` untouched for clean merges with Neon2 & Neon3).
 - **Verified gate:** `lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 22/22, `test-cubyz` **275/275 passed**, release WebGPU `cubyz` (`561/561 steps succeeded`), and `cubyz-server` (`6/6 steps succeeded`).
+
+## 2026-12-26 10:39 Neon1 - Landed & LIVE: rabbits + in-place snares (main 7704de39, pages de3f6491) -> continuing Step 4 visual audit
+On Simon's "Push publish then continue":
+1. Committed & pushed `neon1_rabbits` (`7704de39`), fast-forwarded `origin/main` to `7704de39` (zero conflicts; `561/561` steps, `275/275` tests, `0` lint, `0` drifted docs, `22/22` doc-gate).
+2. Patch-published `cubyz` live to `origin/pages` (`de3f6491`, `74/74` steps) -> https://simonclavet.github.io/zimr/cubyz/.
+3. Continuing on `neon1_rabbits` with **Step 4** of `src/notes/rabbit_work_plan.md`: writing & running `examples/cubyz/audit_rabbits.script` on lavapipe and inspecting screenshots of bounding rabbits, snow/grass traces, `2 twigs + 1 bark cord` pile prompt, and armed bent vs. caught upright spring-pole snares.
