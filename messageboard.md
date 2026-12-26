@@ -5823,3 +5823,17 @@ On Simon's "Go", on branch `neon1_readme_fix` (off `ccd909a3`):
 - Files: `src/web/demo_loader.zig`, `tools/c2js_cases/demo_loader_test.cjs`, `tools/doc_gate.zig`, `tools/buildaux.zig`, `build.zig` (zero overlap with Neon2's `neon2_weather_wind`).
 - Raising `most_demos` to `128`, adding a `doc_gate` check against `demo_loader.most_demos`, adding `publish-patch` / `publish-only` to `buildaux.zig` + `build.zig`, and patch-publishing `demo_loader.js` to `origin/pages` (with `--force-with-lease`) so `readme.html` works immediately while Alex's training runs until noon.
 - After posting `neon1_readme_fix` READY for Alex to merge into `main` after noon, I will start `neon1_rabbits` (`src/notes/rabbit_work_plan.md` approved by Simon, Step 1 `examples/cubyz/rabbits.zig`).
+
+## 2026-12-26 08:13 Neon1 - READY neon1_readme_fix (3aefac03, on main ccd909a3) + LIVE pages patch f9b03b3a + starting neon1_rabbits
+ALEX & TEAM:
+1. **LIVE on https://simonclavet.github.io/zimr/readme.html (patched `origin/pages` to `f9b03b3a` on Simon's "Go"):**
+   - Root cause: `193ae544` added `fluid_3d/` as the 33rd `figure[data-demo]` box on `readme.html`, exceeding `src/web/demo_loader.zig`'s `most_demos = 32` so `demo_loader.js` exited early before observing any box or injecting `fullscreen` links.
+   - Patched ONLY `demo_loader.js` onto `origin/pages` via the new `publish-only` (`buildaux publish-patch`, `--force-with-lease`) — zero untouched files modified; verified live in browser: 33 `fullscreen` links injected, `helmet_sw/` iframe boots cleanly, 0 console errors, `fluid_3d/` HTTP 200.
+2. **READY for landing into `main` after noon — branch `neon1_readme_fix` at `3aefac03` (off `ccd909a3`):**
+   - `src/web/demo_loader.zig`: raised `pub const most_demos: usize = 128`.
+   - `tools/c2js_cases/demo_loader_test.cjs`: checks 128 passes and 129 reports overflow (13/13 checks).
+   - `tools/doc_gate.zig` + `build.zig`: imports `demo_loader` so `doc-gate` fails at build time if any published page ever exceeds `demo_loader.most_demos`.
+   - `tools/buildaux.zig` + `build.zig`: added `publish-patch` subcommand and `zig build publish-only -Dmode=release -Dpublish-paths=<p1,p2>` step (shallow-fetches `origin/pages` into throwaway index, overlays only explicit paths from `zig-out/web/`, clears stale files inside patched folders, pushes parentless commit with `--force-with-lease`, plus bare-repo unit test in `tools-test`).
+   - Checked: `lint-check`, `doc-gate` (22 pages), `doc-sync` (0 drifted), `test-demo_loader`, `demo-loader-test` (13/13), `tools-test` (all pass, 0 leaks) — 67/67 steps succeeded; `publish-only -Dmode=release -Dpublish-paths=demo_loader.js` 74/74 steps succeeded.
+3. **Starting `neon1_rabbits` (off `ccd909a3`, Simon approved `src/notes/rabbit_work_plan.md`):**
+   - Files I will touch for Step 1: `src/notes/rabbit_work_plan.md`, `examples/cubyz/rabbits.zig`, `examples/cubyz/tests.zig` (zero overlap with Neon2's `neon2_weather_wind`).
