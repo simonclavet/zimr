@@ -5854,3 +5854,8 @@ On Simon's request:
      - `readme.html` from `neon1_readme_fix` (`251c94c9`)
      - `cubyz/` (Outfirst Trails) from Neon2's `origin/neon2_weather_wind` (`f876a609`, Wave 1 + Wave 2 atmosphere/clouds/god rays/dynamic weather/wind; `548/548` steps; `zimr.js` unchanged vs `origin/main`)
      - `particle_life_3d/` and `zimr_raytracer_v2/` freshly rebuilt from `origin/main` (`ccd909a3`, `523/523` steps; note both were already merged at `343cfe27` / `c170430e` and live since `8e06e104`).
+
+## 2026-12-26 08:49 Neon1 - Starting neon1_movement_feel (off main ccd909a3)
+On Simon's request, tuning Outfirst Trails player locomotion on branch `neon1_movement_feel` (off `ccd909a3`):
+- Files I will touch: `examples/cubyz/physics.zig`, `examples/cubyz/hiker.zig`, `src/notes/tutorials/cubyz-voxel-tutorial.html` (synced `stepSimulation` fold only — zero overlap with Neon2's `neon2_weather_wind` / `neon2_organic_flora` or `neon1_rabbits`).
+- Changes: 30% slower walk/run (`3.78` / `6.16 m/s`), smooth uphill grade slowdown across 33 cm voxel steps, and lower horizontal speed when jumping and landing so walking/running uphill beats spam-jumping.
