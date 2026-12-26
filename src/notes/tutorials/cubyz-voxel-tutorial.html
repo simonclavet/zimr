@@ -5214,39 +5214,100 @@ pub fn renderUiFrame(
     applyTheme(ui, state, atlas);
     handleShortcuts(frame, ui, state, view);
 
+    if (state.screen != state.last_screen) {
+        state.last_screen = state.screen;
+        state.modal_frames_open = 0;
+        state.dragging_inventory_slot = null;
+    } else if (state.screen != .in_game and state.screen != .title) {
+        state.modal_frames_open +|= 1;
+    }
+
     const screen_width: f32 = @max(frame.window.widthf(), 320.0);
     const screen_height: f32 = @max(frame.window.heightf(), 240.0);
+    const screen_before_draw: MenuScreen = state.screen;
     var action: UiAction = .none;
+    var modal_rect: ?z.Rectangle = null;
 
     if (state.screen != .worlds) {
         z.userfile.hidePicker();
     }
-    if (state.screen != .pause or !view.is_file_ready) {
+    if (state.screen != .worlds or !view.is_file_ready) {
         z.userfile.hideSave();
     }
 
     switch (state.screen) {
         .title =&gt; action = drawTitleScreen(ui, state, view, screen_width, screen_height),
-        .worlds =&gt; action = drawWorldsScreen(ui, state, screen_width, screen_height),
-        .multiplayer =&gt; action = drawMultiplayerScreen(ui, state, view, screen_width, screen_height),
-        .settings =&gt; action = drawSettingsScreen(ui, state, screen_width, screen_height),
+        .worlds =&gt; {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawWorldsScreen(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
+        .host_dialog =&gt; {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawHostDialog(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
+        .join_dialog =&gt; {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawJoinDialog(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
+        .settings =&gt; {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawSettingsScreen(ui, state, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
         .in_game =&gt; drawInGameHud(ui, state, view, screen_width, screen_height),
         .pause =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            action = drawPauseModal(ui, state, view, screen_width, screen_height);
+            const out: ModalOutcome = drawPauseModal(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
         .inventory =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            drawInventoryModal(ui, state, view, screen_width, screen_height);
+            const out: ModalOutcome = drawInventoryModal(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
         .sign_editor =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            action = drawSignEditorModal(ui, state, screen_width, screen_height);
+            const out: ModalOutcome = drawSignEditorModal(ui, state, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
         .frame_costs =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            action = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
+            const out: ModalOutcome = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
+    }
+
+    if (modal_rect) |rect| {
+        const drag_active: bool = state.dragging_inventory_slot != null or ui.ctx.drag_drop.phase != .idle;
+        const clicked_outside: bool = shouldCloseOnOutsideClick(
+            rect,
+            ui.ctx.input.mouse_pos,
+            ui.ctx.input.mouse_left_clicked,
+            state.modal_frames_open,
+            drag_active,
+        );
+        if (clicked_outside and state.screen == screen_before_draw and action == .none) {
+            state.screen = if (view.world != null) .in_game else .title;
+        }
     }
 
     // A touch screen has the frame's numbers under the day and the place instead.
@@ -5256,7 +5317,7 @@ pub fn renderUiFrame(
     if (state.show_f8_skin_inspector) {
         drawF8SkinInspector(ui, state);
     }
-    if (state.show_f9_physics and state.screen == .in_game) {
+    if (state.show_f9_physics and state.settings.dev_cheats and state.screen == .in_game) {
         const phys_action: UiAction = drawF9PhysicsInspector(ui, view, screen_width);
         if (action == .none) {
             action = phys_action;
@@ -13098,6 +13159,9 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>UiAction</code></td><td>High-level request returned from <code>renderUiFrame</code> to <code>ClientApp.updateFrame</code> (<code>cubyz.zig</code>).</td></tr>
 <tr><td><code>LiveWorldView</code></td><td>Snapshot of live world, renderer, worker, audio, network, physics, and backcountry stats passed into <code>renderUiFrame</code> each frame by <code>ClientApp</code> (<code>cubyz.zig</code>).</td></tr>
 <tr><td><code>UiSkinAtlas</code></td><td>Procedural 256x64 pixel-art 9-slice UI atlas uploaded once at startup (<code>ClientApp.initState</code>).</td></tr>
+<tr><td><code>pointInRect</code></td><td>True when <code>pos</code> lies inside or on the border of <code>rect</code>.</td></tr>
+<tr><td><code>shouldCloseOnOutsideClick</code></td><td>True when a left click landed outside the active centered modal dialog and should close it cleanly back to gameplay (ignoring the opening frame and any active inventory drag).</td></tr>
+<tr><td><code>shouldDropDraggedSlot</code></td><td>True when a dragged Backpack slot was released outside the modal dialog without landing on another inventory slot, meaning its stack should be dropped physically into the world.</td></tr>
 <tr><td><code>UiState</code></td><td>Explicit, zero-global UI state owned by <code>ClientApp</code> in <code>cubyz.zig</code>.</td></tr>
 <tr><td><code>ItemVisual</code></td><td>Fallback color swatch and 2-letter tag shown in an item slot when its baked 3D icon is unavailable.</td></tr>
 <tr><td><code>visualForItemStack</code></td><td>Look up the fallback color swatch and short 2-letter code for an item stack.</td></tr>

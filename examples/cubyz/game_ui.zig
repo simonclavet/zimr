@@ -39,9 +39,12 @@ const length = zm.length;
 const splat2 = zm.splat2;
 const bufPrint = std.fmt.bufPrint;
 const cut = std.mem.cut;
+const eql = std.mem.eql;
 const parseInt = std.fmt.parseInt;
 const splitScalar = std.mem.splitScalar;
 const startsWith = std.mem.startsWith;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
 
 pub const Ui = z.ui_real.Ui;
 pub const Preset = z.ui_real.Preset;
@@ -56,7 +59,8 @@ pub const ToastEntry = z.ui_real.ToastEntry;
 pub const MenuScreen = enum {
     title,
     worlds,
-    multiplayer,
+    host_dialog,
+    join_dialog,
     settings,
     in_game,
     pause,
@@ -69,9 +73,9 @@ pub const MenuScreen = enum {
     /// on, or their fires would stand still while one of them reads a menu.
     pub fn worldGoesOn(self: MenuScreen, has_friends: bool) bool {
         return switch (self) {
-            .in_game, .inventory, .sign_editor, .frame_costs => true,
+            .in_game, .inventory, .sign_editor, .frame_costs, .host_dialog, .join_dialog => true,
             .pause, .settings => has_friends,
-            .title, .worlds, .multiplayer => false,
+            .title, .worlds => false,
         };
     }
 };
@@ -95,7 +99,7 @@ pub const ClientSettings = struct {
     sfx_volume: f32 = 0.85,
     mouse_sensitivity: f32 = 1.0,
     invert_y: bool = false,
-    /// Whether the player can fly, with the H key and the thumbs' FLY: a help for who builds the game, no part of it.
+    /// Whether dev HUD info, relay settings, and flight cheats are shown.
     dev_cheats: bool = false,
 };
 
@@ -124,7 +128,8 @@ pub const UiAction = union(enum) {
     save_world: void,
     export_world: void,
     save_sign: void,
-    return_to_title: void,
+    /// Player dragged an inventory slot outside the Backpack dialog to drop its stack into the world.
+    drop_inventory_slot: usize,
     run_local_net_handshake: void,
     connect_remote_server: void,
     disconnect_remote_server: void,
@@ -184,6 +189,8 @@ pub const LiveWorldView = struct {
     player_flying: bool = false,
     player_in_water: bool = false,
     pointer_locked: bool = false,
+    /// True while startup auto-quickstart is still opening the latest local world.
+    is_auto_launching: bool = false,
     /// The thumbs' controls while the player points with a finger, else null: the HUD then makes room for them.
     thumbs: ?*const touch_controls.TouchControls = null,
     target_block: ?[3]i32 = null,
@@ -485,8 +492,8 @@ fn copyIntoBuf(dst_buf: []u8, out_len: *usize, text: []const u8) void {
 const panel_margin: f32 = 8.0;
 
 /// Center the next modal window cleanly inside `(screen_width, screen_height)` with an optional
-/// vertical nudge (`y_bias`). Shared by all modal screens so resizing the browser or desktop window
-/// keeps dialogs centered.
+/// vertical nudge (`y_bias`), returning the exact screen rectangle occupied by the modal so
+/// outside-click dismissal and drag-out-to-drop bounds match pixel for pixel.
 fn positionCenteredModal(
     ui: Ui,
     panel_width: f32,
@@ -494,14 +501,50 @@ fn positionCenteredModal(
     screen_width: f32,
     screen_height: f32,
     y_bias: f32,
-) void {
+) z.Rectangle {
     const pos_x: f32 = (screen_width - panel_width) * 0.5;
     // A panel as high as a phone held sideways starts at the margin, whatever the bias.
     const lowest_top: f32 = @max(panel_margin, screen_height - panel_height - panel_margin);
     const pos_y: f32 = clamp((screen_height - panel_height) * 0.5 + y_bias, panel_margin, lowest_top);
     ui.setNextWindowPos(.{ pos_x, pos_y }, .{ .once = false });
     ui.setNextWindowSize(.{ panel_width, panel_height }, .{ .once = false });
+    return .{ .x = pos_x, .y = pos_y, .width = panel_width, .height = panel_height };
 }
+
+/// True when `pos` lies inside or on the border of `rect`.
+pub fn pointInRect(pos: Vec2, rect: z.Rectangle) bool {
+    return pos[0] >= rect.x and pos[0] <= rect.x + rect.width and
+        pos[1] >= rect.y and pos[1] <= rect.y + rect.height;
+}
+
+/// True when a left click landed outside the active centered modal dialog and should close it
+/// cleanly back to gameplay (ignoring the opening frame and any active inventory drag).
+pub fn shouldCloseOnOutsideClick(
+    modal_rect: z.Rectangle,
+    mouse_pos: Vec2,
+    mouse_clicked: bool,
+    frames_open: u8,
+    drag_active: bool,
+) bool {
+    return frames_open >= 1 and mouse_clicked and !drag_active and !pointInRect(mouse_pos, modal_rect);
+}
+
+/// True when a dragged Backpack slot was released outside the modal dialog without landing on
+/// another inventory slot, meaning its stack should be dropped physically into the world.
+pub fn shouldDropDraggedSlot(
+    modal_rect: z.Rectangle,
+    mouse_pos: Vec2,
+    is_last_frame: bool,
+    dropped_into_slot: bool,
+) bool {
+    return is_last_frame and !dropped_into_slot and !pointInRect(mouse_pos, modal_rect);
+}
+
+/// Outcome of drawing one centered modal dialog: an optional `UiAction` plus its screen rectangle.
+const ModalOutcome = struct {
+    action: UiAction = .none,
+    rect: z.Rectangle = .{ .x = 0.0, .y = 0.0, .width = 0.0, .height = 0.0 },
+};
 
 /// A panel's side: the length it wants, or what the screen has.
 fn fitToScreen(wanted: f32, screen: f32) f32 {
@@ -518,6 +561,25 @@ fn sameLineIfRoom(ui: Ui, next_width: f32) void {
     }
 }
 
+/// How large `text` comes out of a draw list's `addText`, which sets the letters 1 px apart: `calcTextSize` measures
+/// the widgets' own texts, which have no such gap.
+fn drawnTextSize(ui: Ui, text: []const u8, font_size: f32) Vec2 {
+    const measured: Vec2 = ui.calcTextSize(text) * splat2(font_size / ui.style().font_size);
+    return measured + Vec2{ _f32(text.len -| 1), 0 };
+}
+
+/// Draw a borderless single line of text with a subtle 1 px drop shadow onto `list`.
+fn drawShadowedText(
+    list: z.ui_real.DrawListHandle,
+    text: []const u8,
+    pos: Vec2,
+    font_size: f32,
+    color: Color,
+) void {
+    list.addText(text, pos + Vec2{ 1, 1 }, font_size, .{ .r = 0, .g = 0, .b = 0, .a = 200 });
+    list.addText(text, pos, font_size, color);
+}
+
 /// The world for whoever has no other.
 const first_world: WorldSummary = .fromName("Emerald Valley", 0x5A17_C0B12, .survival);
 
@@ -526,7 +588,10 @@ const first_world: WorldSummary = .fromName("Emerald Valley", 0x5A17_C0B12, .sur
 /// `UiState` never allocates or leaks heap memory.
 pub const UiState = struct {
     screen: MenuScreen = .title,
-    return_screen: MenuScreen = .title,
+    return_screen: MenuScreen = .pause,
+    last_screen: MenuScreen = .title,
+    /// Frames the current modal has been visible, preventing the click that opened it from closing it.
+    modal_frames_open: u8 = 0,
     settings: ClientSettings = .{},
     settings_tab: usize = 0,
 
@@ -556,7 +621,9 @@ pub const UiState = struct {
 
     // In-game HUD & Inventory state.
     selected_hotbar_slot: usize = 0,
-    inventory_tab: usize = 0, // 0 = Backpack & Crafting, 1 = Crafting Recipes
+    inventory_tab: usize = 0, // 0 = Backpack, 1 = Crafting
+    /// Slot index currently being dragged out of the Backpack modal, or `null` when idle.
+    dragging_inventory_slot: ?usize = null,
     day_phase: f32 = 0.42,
     show_f3_debug: bool = false,
     show_f8_skin_inspector: bool = false,
@@ -1003,7 +1070,9 @@ pub fn handleShortcuts(
     if (z.isKeyPressed(frame.input, .f8)) {
         state.show_f8_skin_inspector = !state.show_f8_skin_inspector;
     }
-    if (z.isKeyPressed(frame.input, .f9)) {
+    if (!state.settings.dev_cheats) {
+        state.show_f9_physics = false;
+    } else if (z.isKeyPressed(frame.input, .f9)) {
         state.show_f9_physics = !state.show_f9_physics;
     }
 
@@ -1013,6 +1082,7 @@ pub fn handleShortcuts(
         if (state.screen != .in_game and keyboard_captured) {
             return;
         }
+        const fallback: MenuScreen = if (view.world != null) .in_game else .title;
         switch (state.screen) {
             .in_game => {
                 if (state.chat_open) {
@@ -1023,8 +1093,8 @@ pub fn handleShortcuts(
                     state.screen = .pause;
                 }
             },
-            .pause, .inventory, .sign_editor, .frame_costs => state.screen = .in_game,
-            .worlds, .multiplayer => state.screen = .title,
+            .pause, .inventory, .sign_editor, .frame_costs, .host_dialog, .join_dialog => state.screen = fallback,
+            .worlds => state.screen = if (view.world != null) .pause else .title,
             .settings => state.screen = state.return_screen,
             .title => {},
         }
@@ -1070,8 +1140,8 @@ pub fn handleShortcuts(
     }
 }
 
-/// Render the centered hero title card shown on launch (and after returning from a world).
-/// Called by `renderUiFrame` when `state.screen == .title`.
+/// Draw a quiet borderless line while auto-quickstart opens the latest local world, or a minimal
+/// fallback card if no world could be opened automatically.
 fn drawTitleScreen(
     ui: Ui,
     state: *UiState,
@@ -1079,12 +1149,21 @@ fn drawTitleScreen(
     screen_width: f32,
     screen_height: f32,
 ) UiAction {
-    var action: UiAction = .none;
+    if (view.is_auto_launching) {
+        const list: z.ui_real.DrawListHandle = ui.getBackgroundDrawList();
+        const label: []const u8 = "Entering trail...";
+        const size: f32 = 18.0;
+        const measured: Vec2 = drawnTextSize(ui, label, size);
+        const pos: Vec2 = .{ (screen_width - measured[0]) * 0.5, (screen_height - measured[1]) * 0.5 };
+        list.addText(label, pos + Vec2{ 1, 1 }, size, .{ .r = 0, .g = 0, .b = 0, .a = 200 });
+        list.addText(label, pos, size, .{ .r = 244, .g = 238, .b = 224, .a = 240 });
+        return .none;
+    }
 
-    // Centered hero title card.
-    const panel_width: f32 = fitToScreen(440.0, screen_width);
-    const panel_height: f32 = fitToScreen(388.0, screen_height);
-    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, -12.0);
+    var action: UiAction = .none;
+    const panel_width: f32 = fitToScreen(340.0, screen_width);
+    const panel_height: f32 = fitToScreen(216.0, screen_height);
+    _ = positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("##cubyz_title", .{
         .flags = .{
@@ -1096,78 +1175,50 @@ fn drawTitleScreen(
         },
     })) |window| {
         defer window.close();
-        ui.richText("#ffd264**OUTFIRST TRAILS** ##*Backcountry Voxel Survival*");
-        ui.richTextWrapped(
-            "Untouched peaks, physics campfires, no map -- pure Zig #7cd6ffVulkan## & #78e09aWebGPU##.",
-            panel_width - 32.0,
-        );
+        ui.richText("#ffd264**OUTFIRST TRAILS**##");
         ui.separator();
 
-        const button_width: f32 = panel_width - 30.0;
-        if (ui.button("Play Singleplayer", .{ .size = .{ button_width, 42 } })) {
-            state.screen = .worlds;
-        }
-        // A phone's button has room for so many letters.
-        var launch_room: [40]u8 = undefined;
-        var launch_label: []const u8 = "Quick Launch Trailhead";
-        if (state.worlds.at(state.selected_world_index)) |world| {
-            if (world.is_saved) {
-                launch_label = bufPrint(&launch_room, "Continue {s}", .{world.nameSlice()}) catch "Continue";
-            }
-        }
-        if (ui.button(launch_label, .{ .size = .{ button_width, 40 } })) {
+        const button_width: f32 = panel_width - 28.0;
+        const half_width: f32 = (button_width - ui.style().item_spacing[0]) * 0.5;
+        if (ui.button("Continue", .{ .size = .{ button_width, 42 } })) {
             action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
         }
-        if (ui.button("Co-op P2P / Join by Code", .{ .size = .{ button_width, 40 } })) {
-            state.screen = .multiplayer;
+        if (ui.button("Worlds", .{ .size = .{ half_width, 36 } })) {
+            state.screen = .worlds;
         }
-        if (ui.button("Settings", .{ .size = .{ button_width, 40 } })) {
-            state.return_screen = .title;
-            state.screen = .settings;
+        ui.sameLine(.{});
+        if (ui.button("Join", .{ .size = .{ half_width, 36 } })) {
+            state.screen = .join_dialog;
         }
         if (comptime z.host.drives_own_frames) {
-            if (ui.button("Quit", .{ .size = .{ button_width, 36 } })) {
+            if (ui.button("Quit", .{ .size = .{ button_width, 34 } })) {
                 action = .quit;
             }
         }
-
-        ui.separator();
-        var cap_buf: [140]u8 = undefined;
-        const cap_line: []const u8 = bufPrint(
-            &cap_buf,
-            "#9fb2c8GPU: {d} array layers | dual-src={s} | {d:.0} fps##",
-            .{
-                view.caps.max_texture_array_layers,
-                if (view.caps.flags.dual_source_blend) "yes" else "fallback",
-                view.fps,
-            },
-        ) catch "GPU ready";
-        ui.richTextWrapped(cap_line, panel_width - 32.0);
     }
 
     return action;
 }
 
-/// Render the Singleplayer Worlds list, new-world form, and `.cubyzsave` file-picker overlay.
-/// Called by `renderUiFrame` when `state.screen == .worlds`; returns `.launch_world` when the
-/// player picks or creates a world.
+/// Render the Worlds list, new-world form, save/export actions, and `.cubyzsave` file-picker overlay.
+/// Called by `renderUiFrame` when `state.screen == .worlds`.
 fn drawWorldsScreen(
     ui: Ui,
     state: *UiState,
+    view: LiveWorldView,
     screen_width: f32,
     screen_height: f32,
-) UiAction {
+) ModalOutcome {
     var action: UiAction = .none;
+    const has_world: bool = view.world != null;
     const panel_width: f32 = fitToScreen(620.0, screen_width);
-    const panel_height: f32 = fitToScreen(460.0, screen_height);
-    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+    const panel_height: f32 = fitToScreen(if (has_world) 500.0 else 460.0, screen_height);
+    const rect: z.Rectangle = positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
-    if (ui.window("Singleplayer Worlds", .{
+    if (ui.window("Worlds", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
     })) |window| {
         defer window.close();
-        ui.richText("#ffd264**Select a World** ##or create a new procedural seed:");
-        ui.separator();
 
         for (state.worlds.all(), 0..) |*world, world_index| {
             const name: []const u8 = world.nameSlice();
@@ -1202,7 +1253,7 @@ fn drawWorldsScreen(
             state.new_world_gamemode = if (state.new_world_gamemode == .survival) .creative else .survival;
         }
         sameLineIfRoom(ui, 180.0);
-        if (ui.button("Create & Launch", .{ .size = .{ 180, 32 } })) {
+        if (ui.button("Create & Play", .{ .size = .{ 180, 32 } })) {
             const typed_name: []const u8 = state.new_world_name_buf[0..state.new_world_name_len];
             const wanted: []const u8 = if (typed_name.len > 0) typed_name else "Untitled World";
             var name_room: [world_list.longest_name]u8 = undefined;
@@ -1219,18 +1270,18 @@ fn drawWorldsScreen(
         }
 
         ui.separator();
-        if (ui.button("Play Selected", .{ .size = .{ 150, 36 } })) {
+        if (ui.button("Play Selected", .{ .size = .{ 140, 36 } })) {
             action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
         }
-        sameLineIfRoom(ui, 170.0);
+        sameLineIfRoom(ui, 166.0);
         const import_origin: Vec2 = ui.getCursorScreenPos();
-        _ = ui.button("Import .cubyzsave", .{ .size = .{ 170, 36 } });
-        z.userfile.setPickerRect(import_origin[0], import_origin[1], 170.0, 36.0, ".cubyzsave");
-        sameLineIfRoom(ui, 110.0);
+        _ = ui.button("Import .cubyzsave", .{ .size = .{ 166, 36 } });
+        z.userfile.setPickerRect(import_origin[0], import_origin[1], 166.0, 36.0, ".cubyzsave");
+        sameLineIfRoom(ui, 104.0);
         // What is deleted does not come back, so it takes a second press within a few seconds.
         const is_asking: bool = state.delete_question_s > 0.0;
         const is_pressed: bool =
-            ui.button(if (is_asking) "Really?" else "Delete", .{ .size = .{ 110, 36 } });
+            ui.button(if (is_asking) "Really?" else "Delete", .{ .size = .{ 104, 36 } });
         if (is_pressed) {
             state.delete_question_s = if (is_asking) 0.0 else 3.0;
             const deleted: ?*WorldSummary = if (is_asking) state.worlds.at(state.selected_world_index) else null;
@@ -1244,13 +1295,30 @@ fn drawWorldsScreen(
                 state.pushToast("#ff9070World deleted##", .{ .r = 228, .g = 92, .b = 76, .a = 255 });
             }
         }
-        sameLineIfRoom(ui, 84.0);
-        if (ui.button("Back", .{ .size = .{ 84, 36 } })) {
-            state.screen = .title;
+        sameLineIfRoom(ui, 82.0);
+        if (ui.button("Back", .{ .size = .{ 82, 36 } })) {
+            state.screen = if (has_world) .pause else .title;
+        }
+
+        if (has_world) {
+            if (ui.button("Save Now", .{ .size = .{ 126, 32 } })) {
+                action = .save_world;
+            }
+            sameLineIfRoom(ui, 210.0);
+            const save_origin: Vec2 = ui.getCursorScreenPos();
+            const for_the_file: []const u8 =
+                if (comptime z.host.kind == .web) "Download Save File" else "Save File As...";
+            const export_label: []const u8 = if (view.is_file_ready) for_the_file else "Export .cubyzsave";
+            if (ui.button(export_label, .{ .size = .{ 210, 32 } })) {
+                action = .export_world;
+            }
+            if (view.is_file_ready) {
+                z.userfile.setSaveRect(save_origin[0], save_origin[1], 210.0, 32.0);
+            }
         }
     }
 
-    return action;
+    return .{ .action = action, .rect = rect };
 }
 
 /// The line with the player's name, which may change at any time: friends see it as it is typed. A given name is the
@@ -1258,7 +1326,7 @@ fn drawWorldsScreen(
 /// the next one without a keyboard.
 fn drawNameLine(ui: Ui, state: *UiState, width: f32) UiAction {
     var action: UiAction = .none;
-    const label: []const u8 = "Your Name";
+    const label: []const u8 = "Name";
     const button_width: f32 = 80.0;
     const gaps: f32 = 2.0 * ui.style().item_spacing[0];
     const mine: *player_names.PlayerName = &state.player_name;
@@ -1279,116 +1347,160 @@ fn drawNameLine(ui: Ui, state: *UiState, width: f32) UiAction {
     return action;
 }
 
-/// Render the Co-op P2P Join-by-Code & Dedicated Multiplayer screen (16-player star P2P hosting
-/// and direct code join on Native + WebGPU, plus encrypted binary WebSocket server cross-play).
-fn drawMultiplayerScreen(
+/// Minimal Host dialog: shows the live P2P join code with one-click Copy, screen name, and Stop Hosting.
+fn drawHostDialog(
     ui: Ui,
     state: *UiState,
     view: LiveWorldView,
     screen_width: f32,
     screen_height: f32,
-) UiAction {
+) ModalOutcome {
     var action: UiAction = .none;
-    const panel_width: f32 = fitToScreen(640.0, screen_width);
-    const panel_height: f32 = fitToScreen(560.0, screen_height);
-    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+    const panel_width: f32 = fitToScreen(364.0, screen_width);
+    const panel_height: f32 = fitToScreen(204.0, screen_height);
+    const rect: z.Rectangle = positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
-    if (ui.window("Co-op P2P & Multiplayer", .{
+    if (ui.window("Host", .{
+        .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
+    })) |window| {
+        defer window.close();
+        const button_width: f32 = panel_width - 28.0;
+        const half_width: f32 = (button_width - ui.style().item_spacing[0]) * 0.5;
+
+        if (view.p2p_active) {
+            var code_buf: [144]u8 = undefined;
+            const code_line: []const u8 = if (view.p2p_is_ready)
+                (bufPrint(&code_buf, "Join Code: #ffd264**{s}**##  #9fb2c8({d}/16)##", .{
+                    view.p2p_code,
+                    view.p2p_player_count,
+                }) catch "Hosting")
+            else if (view.p2p_code.len > 0)
+                (bufPrint(&code_buf, "#ffd264**{s}**##  #9fb2c8({s})##", .{
+                    view.p2p_code,
+                    view.p2p_status,
+                }) catch view.p2p_status)
+            else
+                (bufPrint(&code_buf, "#ffd264{s}##", .{view.p2p_status}) catch "Starting...");
+            ui.richTextWrapped(code_line, button_width);
+            if (ui.button("Copy Join Code", .{ .size = .{ button_width, 40 } })) {
+                action = .copy_p2p_code;
+            }
+        } else {
+            ui.richText("#9fb2c8Starting co-op session...##");
+            if (ui.button("Start Hosting", .{ .size = .{ button_width, 40 } })) {
+                action = .host_p2p_world;
+            }
+        }
+
+        const name_action: UiAction = drawNameLine(ui, state, button_width);
+        if (name_action != .none) {
+            action = name_action;
+        }
+
+        ui.separator();
+        if (view.p2p_active) {
+            if (ui.button("Stop Hosting", .{ .size = .{ half_width, 34 } })) {
+                action = .stop_p2p_world;
+                state.screen = .pause;
+            }
+            ui.sameLine(.{});
+            if (ui.button("Done", .{ .size = .{ half_width, 34 } })) {
+                state.screen = .in_game;
+            }
+        } else {
+            if (ui.button("Back", .{ .size = .{ button_width, 34 } })) {
+                state.screen = .pause;
+            }
+        }
+    }
+    return .{ .action = action, .rect = rect };
+}
+
+/// Minimal Join dialog: just Join Code, Screen Name, and Join button (plus dev relay/dedicated server
+/// controls only when `state.settings.dev_cheats` is enabled).
+fn drawJoinDialog(
+    ui: Ui,
+    state: *UiState,
+    view: LiveWorldView,
+    screen_width: f32,
+    screen_height: f32,
+) ModalOutcome {
+    var action: UiAction = .none;
+    const show_dev: bool = state.settings.dev_cheats;
+    const has_status: bool = view.p2p_active or !eql(u8, view.p2p_status, "Solo");
+    const base_h: f32 = if (has_status) 192.0 else 166.0;
+    const panel_width: f32 = fitToScreen(if (show_dev) 540.0 else 364.0, screen_width);
+    const panel_height: f32 = fitToScreen(if (show_dev) 496.0 else base_h, screen_height);
+    const rect: z.Rectangle = positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+
+    if (ui.window("Join", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
     })) |window| {
         defer window.close();
         const text_width: f32 = panel_width - 28.0;
-        ui.richTextWrapped("#ffd264**16-Player Peer-to-Peer Co-op** ##(Native + WebGPU, No Accounts)", text_width);
-        action = drawNameLine(ui, state, text_width);
-        _ = ui.inputText("Join Code", &state.p2p_join_code_buf, &state.p2p_join_code_len, .{});
-        _ = ui.inputText("Relay URL", &state.p2p_signal_url_buf, &state.p2p_signal_url_len, .{});
 
-        var p2p_line_buf: [160]u8 = undefined;
-        const p2p_line: []const u8 = if (view.p2p_active)
-            (bufPrint(&p2p_line_buf, "#78e09aCo-op ({s}):## #ffd264{s}## ({d}/16) -- {s}", .{
-                if (view.p2p_is_host) "Host" else "Guest",
-                view.p2p_code,
-                view.p2p_player_count,
-                view.p2p_status,
-            }) catch "Co-op active")
-        else
-            (bufPrint(&p2p_line_buf, "#9fb2c8Co-op Status: #7cd6ff{s}##", .{view.p2p_status}) catch "Solo");
-        ui.richTextWrapped(p2p_line, text_width);
-
-        if (ui.button("Join by Code", .{ .size = .{ 148, 36 } })) {
-            action = .join_p2p_world;
+        const submitted_code: bool = ui.inputText("Join Code", &state.p2p_join_code_buf, &state.p2p_join_code_len, .{
+            .hint = "e.g. witty-5",
+            .enter_returns_true = true,
+        });
+        const name_action: UiAction = drawNameLine(ui, state, text_width);
+        if (name_action != .none) {
+            action = name_action;
         }
-        sameLineIfRoom(ui, 176.0);
-        if (ui.button("Host Selected World", .{ .size = .{ 176, 36 } })) {
-            action = .host_p2p_world;
-        }
-        if (view.p2p_active) {
-            sameLineIfRoom(ui, 108.0);
-            if (ui.button("Copy Code", .{ .size = .{ 108, 36 } })) {
-                action = .copy_p2p_code;
-            }
-            sameLineIfRoom(ui, 118.0);
-            if (ui.button("Leave Co-op", .{ .size = .{ 118, 36 } })) {
-                action = .stop_p2p_world;
-            }
-        }
-
-        ui.separator();
-        ui.richTextWrapped(
-            "#78e09a**Dedicated Encrypted WebSocket Server**## (X25519 + ChaCha20-Poly1305 + MLDSA44)",
-            text_width,
-        );
-
-        _ = ui.inputText("Server URL", &state.server_addr_buf, &state.server_addr_len, .{});
-        if (ui.inputText("Account Phrase", &state.account_phrase_buf, &state.account_phrase_len, .{})) {
-            state.refreshAccountFingerprint();
-        }
-
-        var fingerprint_buf: [96]u8 = undefined;
-        const fingerprint_line: []const u8 = bufPrint(
-            &fingerprint_buf,
-            "#9fb2c8Key Fingerprint (Ed25519/ECDSA/MLDSA44): #ffd264{s}##",
-            .{state.account_fingerprint_buf[0..state.account_fingerprint_len]},
-        ) catch "Key ready";
-        ui.richTextWrapped(fingerprint_line, text_width);
-
-        var conn_buf: [144]u8 = undefined;
-        const conn_line: []const u8 = bufPrint(
-            &conn_buf,
-            "#9fb2c8Remote Server Status: #7cd6ff{s}##",
-            .{view.remote_status},
-        ) catch "Offline";
-        ui.richText(conn_line);
-
-        if (view.remote_connected or view.remote_connecting) {
-            if (ui.button("Disconnect Server", .{ .size = .{ 190, 34 } })) {
-                action = .disconnect_remote_server;
-            }
-        } else {
-            if (ui.button("Connect via WebSocket", .{ .size = .{ 200, 34 } })) {
-                action = .connect_remote_server;
-            }
-        }
-        sameLineIfRoom(ui, 190.0);
-        if (ui.button("Test Local Handshake", .{ .size = .{ 190, 34 } })) {
-            action = .run_local_net_handshake;
-        }
-        sameLineIfRoom(ui, 96.0);
-        if (ui.button("Back", .{ .size = .{ 96, 34 } })) {
-            state.screen = .title;
-        }
-
-        if (view.last_net_handshake_ok) {
-            var status_buf: [128]u8 = undefined;
-            const status_line: []const u8 = bufPrint(
-                &status_buf,
-                "#78e09aHandshake verified:## sealed {d} bytes with zero C crypto libraries.",
-                .{view.last_net_encrypted_bytes},
-            ) catch "Handshake verified";
+        if (has_status) {
+            var status_buf: [144]u8 = undefined;
+            const status_line: []const u8 = bufPrint(&status_buf, "#7cd6ff{s}##", .{view.p2p_status}) catch
+                view.p2p_status;
             ui.richTextWrapped(status_line, text_width);
         }
+
+        if (view.p2p_active and !view.p2p_is_host) {
+            if (ui.button("Leave", .{ .size = .{ text_width, 40 } })) {
+                action = .stop_p2p_world;
+            }
+        } else if (ui.button("Join", .{ .size = .{ text_width, 40 } }) or submitted_code) {
+            action = .join_p2p_world;
+        }
+
+        if (show_dev) {
+            ui.separator();
+            ui.richText("#ffd264**Dev: Relay & Dedicated Server**##");
+            _ = ui.inputText("Relay URL", &state.p2p_signal_url_buf, &state.p2p_signal_url_len, .{});
+            _ = ui.inputText("Server URL", &state.server_addr_buf, &state.server_addr_len, .{});
+            if (ui.inputText("Account Phrase", &state.account_phrase_buf, &state.account_phrase_len, .{})) {
+                state.refreshAccountFingerprint();
+            }
+            var fingerprint_buf: [96]u8 = undefined;
+            const fingerprint_line: []const u8 = bufPrint(
+                &fingerprint_buf,
+                "#9fb2c8Key Fingerprint: #ffd264{s}## | Status: #7cd6ff{s}##",
+                .{ state.account_fingerprint_buf[0..state.account_fingerprint_len], view.remote_status },
+            ) catch "Key ready";
+            ui.richTextWrapped(fingerprint_line, text_width);
+
+            if (view.remote_connected or view.remote_connecting) {
+                if (ui.button("Disconnect Server", .{ .size = .{ 180, 32 } })) {
+                    action = .disconnect_remote_server;
+                }
+            } else if (ui.button("Connect WebSocket", .{ .size = .{ 180, 32 } })) {
+                action = .connect_remote_server;
+            }
+            sameLineIfRoom(ui, 180.0);
+            if (ui.button("Test Handshake", .{ .size = .{ 180, 32 } })) {
+                action = .run_local_net_handshake;
+            }
+            if (view.last_net_handshake_ok) {
+                var hs_buf: [128]u8 = undefined;
+                const hs_line: []const u8 = bufPrint(
+                    &hs_buf,
+                    "#78e09aHandshake verified:## sealed {d} bytes.",
+                    .{view.last_net_encrypted_bytes},
+                ) catch "Handshake verified";
+                ui.richTextWrapped(hs_line, text_width);
+            }
+        }
     }
-    return action;
+    return .{ .action = action, .rect = rect };
 }
 
 /// A checkbox with an edge around its box. The themes for games fill the box in nearly the colour of the window behind
@@ -1406,18 +1518,18 @@ fn edgedCheckbox(ui: Ui, label: []const u8, value: *bool) void {
 }
 
 /// Render the tabbed Settings dialog (Graphics, Audio, Controls) and return to `state.return_screen`
-/// (either `.title` or `.pause`) when the player clicks Done. Called by `renderUiFrame`.
+/// when the player clicks Done. Called by `renderUiFrame`.
 fn drawSettingsScreen(
     ui: Ui,
     state: *UiState,
     screen_width: f32,
     screen_height: f32,
-) UiAction {
+) ModalOutcome {
     var action: UiAction = .none;
     const panel_width: f32 = fitToScreen(560.0, screen_width);
     const panel_height: f32 = fitToScreen(440.0, screen_height);
     const tab_width: f32 = @min(130.0, (panel_width - 44.0) / 3.0);
-    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+    const rect: z.Rectangle = positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("Settings", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
@@ -1526,12 +1638,12 @@ fn drawSettingsScreen(
                 ui.richText("  #90d8ffSpace##   Jump, swim up");
                 ui.richText("  #90d8ffC##       Crouch, sink in water");
             }
-            ui.richText("  #90d8ffE / I##   Inventory & Crafting Workbench");
+            ui.richText("  #90d8ffE / I##   Backpack & Crafting");
             ui.richText("  #90d8ff1 - 9##   Select Hotbar Slot (or Wheel)");
             ui.richText("  #90d8ffT##       Open Chat & Slash Commands");
             ui.richText("  #90d8ffF3##      Toggle Telemetry Overlay");
             ui.richText("  #90d8ffF8##      Toggle UI Skin Inspector");
-            ui.richText("  #90d8ffEsc##     Pause / Back");
+            ui.richText("  #90d8ffEsc##     Menu / Back");
             ui.richText("#ffd264**Touch**##");
             ui.richText("  Left thumb: walk; past the ring: run");
             ui.richText("  Right thumb: look");
@@ -1550,7 +1662,7 @@ fn drawSettingsScreen(
             }
         }
     }
-    return action;
+    return .{ .action = action, .rect = rect };
 }
 
 /// In letters small enough for an upright phone.
@@ -1572,13 +1684,13 @@ fn drawFrameCostsPanel(
     view: LiveWorldView,
     screen_width: f32,
     screen_height: f32,
-) UiAction {
-    const costs: *const frame_costs.FrameCosts = view.costs orelse return .none;
+) ModalOutcome {
+    const costs: *const frame_costs.FrameCosts = view.costs orelse return .{};
     var action: UiAction = .none;
     const is_running: bool = costs.running != null;
     const panel_width: f32 = fitToScreen(420.0, screen_width);
     const panel_height: f32 = fitToScreen(if (is_running) 150.0 else 430.0, screen_height);
-    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+    const rect: z.Rectangle = positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("What a Frame Costs", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
@@ -1610,7 +1722,7 @@ fn drawFrameCostsPanel(
             }
         }
     }
-    return action;
+    return .{ .action = action, .rect = rect };
 }
 
 /// UV rectangle inside the baked 3D isometric item-icon atlas produced by `BlockIconBaker` (`renderer.zig`).
@@ -1754,9 +1866,12 @@ fn touchBannerSize(state: *const UiState, view: LiveWorldView, canvas_w: f32) Ve
 /// What a line of the toasts takes of a touch screen's height, in logical pixels.
 const touch_toast_height: f32 = 36.0;
 
-/// Where a touch screen's toasts begin: under the day and the place.
+/// Where a touch screen's toasts begin: under the dev banner when enabled, or neatly near the top.
 fn touchToastY(state: *const UiState, view: LiveWorldView, canvas_w: f32) f32 {
-    return 2.0 * panel_margin + touchBannerSize(state, view, canvas_w)[1];
+    if (state.settings.dev_cheats) {
+        return 2.0 * panel_margin + touchBannerSize(state, view, canvas_w)[1];
+    }
+    return panel_margin + 28.0;
 }
 
 fn thumbButtonLabel(role: touch_controls.Role, goes_up: bool) []const u8 {
@@ -1773,13 +1888,6 @@ fn thumbButtonLabel(role: touch_controls.Role, goes_up: bool) []const u8 {
     };
 }
 
-/// How large `text` comes out of a draw list's `addText`, which sets the letters 1 px apart: `calcTextSize` measures
-/// the widgets' own texts, which have no such gap.
-fn drawnTextSize(ui: Ui, text: []const u8, font_size: f32) Vec2 {
-    const measured: Vec2 = ui.calcTextSize(text) * splat2(font_size / ui.style().font_size);
-    return measured + Vec2{ _f32(text.len -| 1), 0 };
-}
-
 /// Draw the thumbs' controls where `touch_controls.Layout` places them: the stick under the thumb that holds it, or
 /// faint where it waits for one, the round buttons, and the crosshair's prompt with their names in it.
 fn drawThumbControls(
@@ -1790,10 +1898,13 @@ fn drawThumbControls(
     const list: z.ui_real.DrawListHandle = ui.getBackgroundDrawList();
     const layout: *const touch_controls.Layout = &thumbs.layout;
     const rim: Color = .{ .r = 226, .g = 232, .b = 240, .a = 190 };
+    const soft_rim: Color = .{ .r = 226, .g = 232, .b = 240, .a = 132 };
     const lit_rim: Color = .{ .r = 251, .g = 191, .b = 36, .a = 255 };
     const face: Color = .{ .r = 15, .g = 23, .b = 42, .a = 110 };
+    const soft_face: Color = .{ .r = 15, .g = 23, .b = 42, .a = 72 };
     const pressed_face: Color = .{ .r = 148, .g = 163, .b = 184, .a = 150 };
     const label_color: Color = .{ .r = 248, .g = 250, .b = 252, .a = 245 };
+    const soft_label: Color = .{ .r = 248, .g = 250, .b = 252, .a = 212 };
 
     if (thumbs.stickPull()) |thumb| {
         const pull_length: f32 = length(thumb.pull);
@@ -1811,13 +1922,18 @@ fn drawThumbControls(
     const goes_up: bool = layout.buttons.get(.sink) != null;
     for (std.enums.values(touch_controls.Role)) |role| {
         const button: touch_controls.Circle = layout.buttons.get(role) orelse continue;
+        const is_utility: bool = role == .menu or role == .pack or role == .fly;
         const is_lit: bool = role == .take or (role == .fly and view.player_flying);
-        list.addCircleFilled(button.center, button.radius, if (thumbs.isHeld(role)) pressed_face else face);
-        list.addCircle(button.center, button.radius, if (is_lit) lit_rim else rim, 2.0);
+        const is_held: bool = thumbs.isHeld(role);
+        const fill_col: Color = if (is_held) pressed_face else if (is_utility) soft_face else face;
+        const rim_col: Color = if (is_lit) lit_rim else if (is_utility and !is_held) soft_rim else rim;
+        const text_col: Color = if (is_utility and !is_held and !is_lit) soft_label else label_color;
+        list.addCircleFilled(button.center, button.radius, fill_col);
+        list.addCircle(button.center, button.radius, rim_col, 2.0);
         const label: []const u8 = thumbButtonLabel(role, goes_up);
         const label_size: f32 = clamp(0.4 * button.radius, 11.0, 18.0);
         const measured: Vec2 = drawnTextSize(ui, label, label_size);
-        list.addText(label, button.center - measured * Vec2{ 0.5, 0.5 }, label_size, label_color);
+        list.addText(label, button.center - measured * Vec2{ 0.5, 0.5 }, label_size, text_col);
     }
 
     if (view.interact_prompt.len > 0) {
@@ -1838,8 +1954,7 @@ fn drawThumbControls(
             }
             const measured: Vec2 = drawnTextSize(ui, line, touch_font_size);
             const corner: Vec2 = .{ (layout.screen[0] - measured[0]) / 2.0, bottom - measured[1] };
-            list.addText(line, corner + Vec2{ 1, 1 }, touch_font_size, .{ .r = 0, .g = 0, .b = 0, .a = 200 });
-            list.addText(line, corner, touch_font_size, .{ .r = 246, .g = 235, .b = 212, .a = 255 });
+            drawShadowedText(list, line, corner, touch_font_size, .{ .r = 246, .g = 235, .b = 212, .a = 255 });
             bottom -= measured[1];
         }
     }
@@ -1892,15 +2007,14 @@ fn drawNeeds(
         const measured: Vec2 = drawnTextSize(ui, line.text, font_size);
         const corner: Vec2 = .{ middle - measured[0] / 2.0, line_bottom - measured[1] };
         // Dark behind the letters, for they stand over snow, too.
-        list.addText(line.text, corner + Vec2{ 1, 1 }, font_size, .{ .r = 0, .g = 0, .b = 0, .a = 200 });
-        list.addText(line.text, corner, font_size, line.color);
+        drawShadowedText(list, line.text, corner, font_size, line.color);
         line_bottom -= measured[1] + 4.0;
     }
 }
 
-/// Draw the full gameplay HUD: center reticle, contextual interaction prompt, top-left day/biome
-/// ribbon, the two lines about hunger and cold, 9-slot hotbar, bottom-left chat box, and compact
-/// top-right quick action buttons.
+/// Draw the full gameplay HUD: center reticle, borderless contextual prompt, minimal top-left
+/// whisper (full world/biome/elevation banner only when `dev_cheats` is enabled), hunger/cold lines,
+/// translucent 9-slot hotbar, auto-hiding chat, and a subtle top-right desktop `Menu` button.
 fn drawInGameHud(
     ui: Ui,
     state: *UiState,
@@ -1912,123 +2026,173 @@ fn drawInGameHud(
     const canvas_h: f32 = _f32(@max(ui.ctx.canvas_h, 1));
     _ = screen_width;
     _ = screen_height;
+    const is_touch: bool = view.thumbs != null;
+    const bg_list: z.ui_real.DrawListHandle = ui.getBackgroundDrawList();
 
     drawFriendLabels(ui, view);
 
-    // 1. Center reticle + quiet contextual prompt directly beneath it.
+    // 1. Center reticle + quiet borderless contextual prompt directly beneath it.
     if (state.screen == .in_game and !state.chat_open) {
         ui.drawCrosshair(state.settings.crosshair_style, 16.0, 2.0, .{ .r = 248, .g = 248, .b = 242, .a = 235 });
         if (view.thumbs) |thumbs| {
             drawThumbControls(ui, view, thumbs);
         } else if (view.interact_prompt.len > 0) {
-            const prompt_w: f32 = 380.0;
-            const prompt_h: f32 = 32.0;
-            ui.setNextWindowPos(.{ (canvas_w - prompt_w) * 0.5, canvas_h * 0.5 + 24.0 }, .{ .once = false });
-            ui.setNextWindowSize(.{ prompt_w, prompt_h }, .{ .once = false });
-            if (ui.window("##hud_prompt", .{
-                .flags = .{
-                    .no_title_bar = true,
-                    .no_resize = true,
-                    .no_move = true,
-                    .no_scrollbar = true,
-                    .no_saved_settings = true,
-                    .no_inputs = true,
-                    .no_background = true,
-                },
-            })) |prompt_win| {
-                defer prompt_win.close();
-                var pbuf: [140]u8 = undefined;
-                const pline: []const u8 = bufPrint(&pbuf, "#f6ebd4{s}##", .{view.interact_prompt}) catch
-                    view.interact_prompt;
-                ui.richText(pline);
-            }
+            const prompt_size: f32 = ui.style().font_size;
+            const measured: Vec2 = drawnTextSize(ui, view.interact_prompt, prompt_size);
+            const corner: Vec2 = .{ (canvas_w - measured[0]) * 0.5, canvas_h * 0.5 + 26.0 };
+            drawShadowedText(
+                bg_list,
+                view.interact_prompt,
+                corner,
+                prompt_size,
+                .{ .r = 246, .g = 235, .b = 212, .a = 250 },
+            );
         }
     }
 
-    // 2. Top-left click-through status ribbon (never steals mouse capture).
-    const is_touch: bool = view.thumbs != null;
+    // 2. Top-left info: full dev banner when `dev_cheats` is on; otherwise borderless minimal whisper only when needed.
     ui.pushStyle("font_size", if (is_touch) touch_font_size else ui.style().font_size);
     defer ui.popStyle();
-    // The chat being typed in takes its place on a touch screen.
-    const banner: ?z.ui_real.WindowHandle = if (is_touch and state.chat_open)
-        null
-    else
-        ui.beginHudLayer("##hud_banner", .{
-            .anchor = .top_left,
-            .offset = if (is_touch) .{ panel_margin, panel_margin } else .{ 16, 14 },
-            .size = if (is_touch) touchBannerSize(state, view, canvas_w) else .{ 520, 88 },
-            .show_background = true,
-        });
-    if (banner) |hud_layer| {
-        defer hud_layer.close();
-        const world_name: []const u8 = if (state.worlds.at(state.active_world_index)) |world|
-            world.nameSlice()
+    if (state.settings.dev_cheats) {
+        // The chat being typed in takes its place on a touch screen.
+        const banner: ?z.ui_real.WindowHandle = if (is_touch and state.chat_open)
+            null
         else
-            "Backcountry";
-        var title_buf: [144]u8 = undefined;
-        const mode_tag: []const u8 = if (view.player_flying)
-            "#7cd6ffFLY##"
-        else if (view.player_in_water)
-            "#64b8ffSWIM##"
-        else if (view.player_grounded)
-            "#78e09aHIKE##"
-        else
-            "#ffd264AIR##";
-        const title_line: []const u8 = bufPrint(&title_buf, "#ffd264**{s}**## Day {d} ({s}) [{s}]", .{
-            world_name,
-            view.clock_day_number + 1,
-            view.clock_phase_label,
-            mode_tag,
-        }) catch world_name;
-        ui.richText(title_line);
+            ui.beginHudLayer("##hud_banner", .{
+                .anchor = .top_left,
+                .offset = if (is_touch) .{ panel_margin, panel_margin } else .{ 16, 14 },
+                .size = if (is_touch) touchBannerSize(state, view, canvas_w) else .{ 520, 88 },
+                .show_background = true,
+            });
+        if (banner) |hud_layer| {
+            defer hud_layer.close();
+            const world_name: []const u8 = if (state.worlds.at(state.active_world_index)) |world|
+                world.nameSlice()
+            else
+                "Backcountry";
+            var title_buf: [144]u8 = undefined;
+            const mode_tag: []const u8 = if (view.player_flying)
+                "#7cd6ffFLY##"
+            else if (view.player_in_water)
+                "#64b8ffSWIM##"
+            else if (view.player_grounded)
+                "#78e09aHIKE##"
+            else
+                "#ffd264AIR##";
+            const title_line: []const u8 = bufPrint(&title_buf, "#ffd264**{s}**## Day {d} ({s}) [{s}]", .{
+                world_name,
+                view.clock_day_number + 1,
+                view.clock_phase_label,
+                mode_tag,
+            }) catch world_name;
+            ui.richText(title_line);
 
-        if (view.world) |world| {
-            const player_block: [3]i32 = voxel.blockAt(view.player_world_pos);
-            const biome_stale: bool = world.world_seed != state.last_biome_world_seed or
-                player_block[0] != state.last_biome_xy[0] or
-                player_block[1] != state.last_biome_xy[1];
-            if (biome_stale) {
-                state.last_biome_world_seed = world.world_seed;
-                state.last_biome_xy = .{ player_block[0], player_block[1] };
-                const generator: *const terrain.TerrainGenerator = &world.terrain_generator;
-                const column: terrain.ColumnSample = generator.sampleColumn(player_block[0], player_block[1]);
-                const x_m: f32 = @floatCast(view.player_world_pos[0]);
-                const y_m: f32 = @floatCast(view.player_world_pos[1]);
-                state.last_biome_kind = column.biome.kind;
-                state.is_in_woods = generator.woodsAt(&column, x_m, y_m) > 0.5;
+            if (view.world) |world| {
+                const player_block: [3]i32 = voxel.blockAt(view.player_world_pos);
+                const biome_stale: bool = world.world_seed != state.last_biome_world_seed or
+                    player_block[0] != state.last_biome_xy[0] or
+                    player_block[1] != state.last_biome_xy[1];
+                if (biome_stale) {
+                    state.last_biome_world_seed = world.world_seed;
+                    state.last_biome_xy = .{ player_block[0], player_block[1] };
+                    const generator: *const terrain.TerrainGenerator = &world.terrain_generator;
+                    const column: terrain.ColumnSample = generator.sampleColumn(player_block[0], player_block[1]);
+                    const x_m: f32 = @floatCast(view.player_world_pos[0]);
+                    const y_m: f32 = @floatCast(view.player_world_pos[1]);
+                    state.last_biome_kind = column.biome.kind;
+                    state.is_in_woods = generator.woodsAt(&column, x_m, y_m) > 0.5;
+                }
+                var pos_buf: [144]u8 = undefined;
+                const keys_help: []const u8 = if (is_touch) "" else " | [I] Pack [E] Pick up [R] Flip/Color";
+                const pos_line: []const u8 = bufPrint(
+                    &pos_buf,
+                    "#9fb2c8Elev {d:.0} m | #78e09a{s}##{s}",
+                    .{
+                        view.player_world_pos[2],
+                        if (state.is_in_woods) "woods" else @tagName(state.last_biome_kind),
+                        keys_help,
+                    },
+                ) catch "Ready";
+                ui.richText(pos_line);
             }
-            var pos_buf: [144]u8 = undefined;
-            const keys_help: []const u8 = if (is_touch) "" else " | [I] Pack [E] Pick up [R] Flip/Color";
-            const pos_line: []const u8 = bufPrint(
-                &pos_buf,
-                "#9fb2c8Elev {d:.0} m | #78e09a{s}##{s}",
-                .{
-                    view.player_world_pos[2],
-                    if (state.is_in_woods) "woods" else @tagName(state.last_biome_kind),
-                    keys_help,
-                },
-            ) catch "Ready";
-            ui.richText(pos_line);
+            if (view.p2p_active) {
+                var p2p_hud_buf: [144]u8 = undefined;
+                ui.richText(coopLine(view, &p2p_hud_buf));
+            } else if (view.thumbs) |thumbs| {
+                if (!thumbs.isLearned()) {
+                    ui.richText("#b8cbe0Left thumb: walk, right: look##");
+                }
+            } else if (state.screen == .in_game and !view.pointer_locked and !state.chat_open) {
+                ui.richText("#b8cbe0Click viewport to lock mouse | WASD + LMB/RMB + E##");
+            }
+            if (is_touch and state.show_f3_debug) {
+                var numbers_buf: [128]u8 = undefined;
+                ui.richText(bufPrint(&numbers_buf, "#78e09a{d:.0} fps##  {d:.0} ms, cpu {d:.1}, gpu {d:.1}  {d}k", .{
+                    view.fps,
+                    view.frame_ms,
+                    view.cpu_ms,
+                    view.gpu_ms,
+                    view.drawn_faces / 1000,
+                }) catch "");
+            }
         }
+    } else if (!(is_touch and state.chat_open)) {
+        const whisper_pos: Vec2 = if (is_touch) .{ panel_margin, panel_margin } else .{ 16.0, 14.0 };
+        const whisper_size: f32 = if (is_touch) touch_font_size else 15.0;
+        var next_whisper_y: f32 = whisper_pos[1];
         if (view.p2p_active) {
-            var p2p_hud_buf: [144]u8 = undefined;
-            ui.richText(coopLine(view, &p2p_hud_buf));
+            var p2p_plain_buf: [96]u8 = undefined;
+            const p2p_plain: []const u8 = if (view.p2p_is_host and !view.p2p_is_ready)
+                view.p2p_status
+            else
+                (bufPrint(&p2p_plain_buf, "{s} {s} ({d}/16)", .{
+                    if (view.p2p_is_host) "Host" else "Co-op",
+                    view.p2p_code,
+                    view.p2p_player_count,
+                }) catch "Co-op");
+            drawShadowedText(
+                bg_list,
+                p2p_plain,
+                .{ whisper_pos[0], next_whisper_y },
+                whisper_size,
+                .{ .r = 250, .g = 216, .b = 112, .a = 235 },
+            );
+            next_whisper_y += whisper_size + 6.0;
         } else if (view.thumbs) |thumbs| {
             if (!thumbs.isLearned()) {
-                ui.richText("#b8cbe0Left thumb: walk, right: look##");
+                drawShadowedText(
+                    bg_list,
+                    "Left thumb: walk, right: look",
+                    .{ whisper_pos[0], next_whisper_y },
+                    whisper_size,
+                    .{ .r = 226, .g = 234, .b = 244, .a = 215 },
+                );
+                next_whisper_y += whisper_size + 6.0;
             }
         } else if (state.screen == .in_game and !view.pointer_locked and !state.chat_open) {
-            ui.richText("#b8cbe0Click viewport to lock mouse | WASD + LMB/RMB + E##");
+            drawShadowedText(
+                bg_list,
+                "Click to play",
+                .{ whisper_pos[0], next_whisper_y },
+                whisper_size,
+                .{ .r = 226, .g = 234, .b = 244, .a = 205 },
+            );
+            next_whisper_y += whisper_size + 6.0;
         }
         if (is_touch and state.show_f3_debug) {
-            var numbers_buf: [128]u8 = undefined;
-            ui.richText(bufPrint(&numbers_buf, "#78e09a{d:.0} fps##  {d:.0} ms, cpu {d:.1}, gpu {d:.1}  {d}k", .{
+            var fps_buf: [96]u8 = undefined;
+            const fps_line: []const u8 = bufPrint(&fps_buf, "{d:.0} fps  {d:.0} ms  {d}k", .{
                 view.fps,
                 view.frame_ms,
-                view.cpu_ms,
-                view.gpu_ms,
                 view.drawn_faces / 1000,
-            }) catch "");
+            }) catch "";
+            drawShadowedText(
+                bg_list,
+                fps_line,
+                .{ whisper_pos[0], next_whisper_y },
+                13.0,
+                .{ .r = 148, .g = 228, .b = 168, .a = 220 },
+            );
         }
     }
 
@@ -2039,8 +2203,7 @@ fn drawInGameHud(
         drawNeeds(ui, view, canvas_w * 0.5, needs_bottom, if (is_touch) touch_font_size else ui.style().font_size);
     }
 
-    // 4. Clean 9-Slot Hotbar at bottom-center (zero stat bars!). A touch screen's lies where the fingers find it
-    // (`touch_controls.Layout`), and they take a slot without the UI, which cannot tell one finger from another.
+    // 4. Clean 9-Slot Hotbar at bottom-center with a soft translucent backing (zero heavy slab).
     var slot_size: f32 = 50.0;
     var hotbar_size: Vec2 = .{ slot_size * 9.0 + 8.0 * 8.0 + 28.0, 76.0 };
     var hotbar_pos: Vec2 = z.ui_real.hudAnchorOrigin(canvas_w, canvas_h, hotbar_size, .bottom_center, .{ 0, 14 });
@@ -2053,6 +2216,15 @@ fn drawInGameHud(
         hotbar_padding = splat2(touch_controls.Hotbar.padding);
         slot_spacing = splat2(touch_controls.Hotbar.gap);
     }
+    const hotbar_rect: z.Rectangle = .{
+        .x = hotbar_pos[0],
+        .y = hotbar_pos[1],
+        .width = hotbar_size[0],
+        .height = hotbar_size[1],
+    };
+    bg_list.addRectFilled(hotbar_rect, .{ .r = 12, .g = 16, .b = 24, .a = 94 });
+    bg_list.addRectOutline(hotbar_rect, .{ .r = 196, .g = 208, .b = 224, .a = 54 });
+
     const hotbar_interactive: bool = state.screen == .in_game and !is_touch;
     ui.pushStyle("window_padding", hotbar_padding);
     ui.pushStyle("item_spacing", slot_spacing);
@@ -2066,6 +2238,7 @@ fn drawInGameHud(
             .no_move = true,
             .no_scrollbar = true,
             .no_saved_settings = true,
+            .no_background = true,
             .no_inputs = !hotbar_interactive,
         },
     })) |window| {
@@ -2124,94 +2297,115 @@ fn drawInGameHud(
     ui.popStyle();
     ui.popStyle();
 
-    // 5. Bottom-left chat log & interactive slash command bar. A touch screen shows only the lines that just came, in a
-    // panel no taller than they are, and while one types all of them, at the top, the line being typed first: its
-    // keyboard covers the lower half.
-    const is_touch_glance: bool = is_touch and !state.chat_open;
+    // 5. Auto-hiding chat log & interactive slash command bar on both desktop and touch.
+    // Quiet when nobody spoke recently; recent messages float borderlessly for 8 s; full panel while typing.
+    const is_glance: bool = !state.chat_open;
     const most_lines: usize = 6;
-    const first_line: usize = if (is_touch_glance) state.chat.firstAtAGlance() else state.chat.count -| most_lines;
-    if (is_touch_glance and first_line == state.chat.count) {
-        return;
-    }
-    const chat_width: f32 = fitToScreen(410.0, canvas_w - if (is_touch) touch_small_column else 0.0);
-    const chat_height: f32 = if (state.chat_open) 210.0 else 155.0;
-    var chat_pos: Vec2 = z.ui_real.hudAnchorOrigin(
-        canvas_w,
-        canvas_h,
-        .{ chat_width, chat_height },
-        .bottom_left,
-        .{ 16, 110 },
-    );
-    if (is_touch) {
-        const under_a_toast: f32 = touchToastY(state, view, canvas_w) + touch_toast_height;
-        chat_pos = .{ panel_margin, if (state.chat_open) panel_margin else under_a_toast };
-    }
-    ui.setNextWindowPos(chat_pos, .{ .once = false });
-    if (!is_touch_glance) {
-        ui.setNextWindowSize(.{ chat_width, chat_height }, .{ .once = false });
-    }
-    if (ui.window(if (is_touch_glance) "##hud_chat_glance" else "##hud_chat", .{
-        .flags = .{
-            .no_title_bar = true,
-            .no_resize = true,
-            .no_move = true,
-            .no_scrollbar = true,
-            .no_saved_settings = true,
-            .no_inputs = !state.chat_open,
-            .always_auto_resize = is_touch_glance,
-        },
-    })) |window| {
-        defer window.close();
-        if (is_touch and state.chat_open) {
-            drawChatInput(ui, state, view, chat_width);
-            ui.separator();
-        }
-        for (state.chat.lines[first_line..state.chat.count]) |*line| {
-            ui.richTextWrapped(line.slice(), chat_width - 28.0);
-        }
-        if (!is_touch and state.chat_open) {
-            ui.separator();
-            drawChatInput(ui, state, view, chat_width);
-        }
-    }
-
-    // 6. Compact top-right quick actions when in-game (Backpack, Physics F9, Edit Sign). The thumbs have their own.
-    if (state.screen == .in_game and !is_touch) {
-        const actions_width: f32 = 196.0;
-        const actions_height: f32 = 118.0;
-        const actions_pos: Vec2 = z.ui_real.hudAnchorOrigin(
+    const first_line: usize = if (is_glance) state.chat.firstAtAGlance() else state.chat.count -| most_lines;
+    if (!is_glance or first_line < state.chat.count) {
+        const chat_width: f32 = fitToScreen(410.0, canvas_w - if (is_touch) touch_small_column else 0.0);
+        const chat_height: f32 = if (state.chat_open) 210.0 else 155.0;
+        var chat_pos: Vec2 = z.ui_real.hudAnchorOrigin(
             canvas_w,
             canvas_h,
-            .{ actions_width, actions_height },
-            .top_right,
-            .{ 16, 14 },
+            .{ chat_width, chat_height },
+            .bottom_left,
+            .{ 16, 110 },
         );
-        ui.setNextWindowPos(actions_pos, .{ .once = false });
-        ui.setNextWindowSize(.{ actions_width, actions_height }, .{ .once = false });
-        if (ui.window("##hud_actions", .{
+        if (is_touch) {
+            const under_a_toast: f32 = touchToastY(state, view, canvas_w) + touch_toast_height;
+            chat_pos = .{ panel_margin, if (state.chat_open) panel_margin else under_a_toast };
+        }
+        ui.setNextWindowPos(chat_pos, .{ .once = false });
+        if (!is_glance) {
+            ui.setNextWindowSize(.{ chat_width, chat_height }, .{ .once = false });
+        }
+        if (ui.window(if (is_glance) "##hud_chat_glance" else "##hud_chat", .{
             .flags = .{
                 .no_title_bar = true,
                 .no_resize = true,
                 .no_move = true,
                 .no_scrollbar = true,
                 .no_saved_settings = true,
+                .no_inputs = !state.chat_open,
+                .no_background = is_glance,
+                .always_auto_resize = is_glance,
             },
         })) |window| {
             defer window.close();
-            if (ui.button("Backpack [I]", .{ .size = .{ actions_width - 28.0, 28 } })) {
-                state.screen = .inventory;
+            if (is_touch and state.chat_open) {
+                drawChatInput(ui, state, view, chat_width);
+                ui.separator();
             }
-            if (ui.button("Physics [F9]", .{ .size = .{ actions_width - 28.0, 28 } })) {
-                state.show_f9_physics = !state.show_f9_physics;
+            for (state.chat.lines[first_line..state.chat.count]) |*line| {
+                ui.richTextWrapped(line.slice(), chat_width - 28.0);
             }
-            if (ui.button("Edit Sign", .{ .size = .{ actions_width - 28.0, 28 } })) {
-                state.screen = .sign_editor;
+            if (!is_touch and state.chat_open) {
+                ui.separator();
+                drawChatInput(ui, state, view, chat_width);
+            }
+        }
+        if (state.chat_open and state.chat_frames_open >= 2 and ui.ctx.input.mouse_left_clicked) {
+            const chat_rect: z.Rectangle = .{
+                .x = chat_pos[0],
+                .y = chat_pos[1],
+                .width = chat_width,
+                .height = chat_height,
+            };
+            if (!pointInRect(ui.ctx.input.mouse_pos, chat_rect)) {
+                state.chat_open = false;
+            }
+        }
+    }
+
+    // 6. Subtle single top-right desktop `Menu` button for 1-click access to Host & Join.
+    if (state.screen == .in_game and !is_touch) {
+        const menu_w: f32 = 72.0;
+        const menu_h: f32 = 28.0;
+        const menu_pos: Vec2 = z.ui_real.hudAnchorOrigin(
+            canvas_w,
+            canvas_h,
+            .{ menu_w, menu_h },
+            .top_right,
+            .{ 14, 12 },
+        );
+        const prev_skin: ?*const GameSkin = ui.ctx.style.skin;
+        ui.ctx.style.skin = null;
+        defer ui.ctx.style.skin = prev_skin;
+        ui.pushStyle("window_padding", Vec2{ 0.0, 0.0 });
+        ui.pushStyle("button", Color{ .r = 16, .g = 22, .b = 32, .a = 112 });
+        ui.pushStyle("button_hovered", Color{ .r = 58, .g = 94, .b = 68, .a = 200 });
+        ui.pushStyle("button_active", Color{ .r = 210, .g = 162, .b = 64, .a = 230 });
+        ui.pushStyle("border", Color{ .r = 216, .g = 226, .b = 238, .a = 92 });
+        defer {
+            ui.popStyle();
+            ui.popStyle();
+            ui.popStyle();
+            ui.popStyle();
+            ui.popStyle();
+        }
+        ui.setNextWindowPos(menu_pos, .{ .once = false });
+        ui.setNextWindowSize(.{ menu_w, menu_h }, .{ .once = false });
+        if (ui.window("##hud_menu_btn", .{
+            .flags = .{
+                .no_title_bar = true,
+                .no_resize = true,
+                .no_move = true,
+                .no_scrollbar = true,
+                .no_saved_settings = true,
+                .no_background = true,
+            },
+        })) |window| {
+            defer window.close();
+            if (ui.button("Menu", .{ .size = .{ menu_w, menu_h } })) {
+                state.screen = .pause;
             }
         }
     }
 }
 
-/// Render the centered Pause modal (Resume, Save World, Export `.cubyzsave`, Settings, Return to Title).
+/// Render the streamlined Menu modal directly presenting `Host` and `Join` (or live co-op actions),
+/// screen name editing, and compact secondary navigation (`Worlds`, `Settings`, native `Quit`).
 /// Called by `renderUiFrame` when `state.screen == .pause`.
 fn drawPauseModal(
     ui: Ui,
@@ -2219,83 +2413,87 @@ fn drawPauseModal(
     view: LiveWorldView,
     screen_width: f32,
     screen_height: f32,
-) UiAction {
+) ModalOutcome {
     var action: UiAction = .none;
     const is_touch: bool = view.thumbs != null;
-    const panel_width: f32 = fitToScreen(384.0, screen_width);
-    const panel_height: f32 = fitToScreen(if (view.p2p_active or is_touch) 412.0 else 376.0, screen_height);
-    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+    const base_h: f32 = if (view.p2p_active) 206.0 else 178.0;
+    const extra_touch_h: f32 = if (is_touch) 42.0 else 0.0;
+    const panel_width: f32 = fitToScreen(364.0, screen_width);
+    const panel_height: f32 = fitToScreen(base_h + extra_touch_h, screen_height);
+    const rect: z.Rectangle = positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
-    if (ui.window("Paused", .{
+    if (ui.window("Menu", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
     })) |window| {
         defer window.close();
         const button_width: f32 = panel_width - 28.0;
-        const half_width: f32 = (button_width - ui.style().item_spacing[0]) * 0.5;
-        if (ui.button("Resume Game", .{ .size = .{ button_width, 38 } })) {
-            state.screen = .in_game;
+        const gap: f32 = ui.style().item_spacing[0];
+        const half_width: f32 = (button_width - gap) * 0.5;
+
+        if (view.p2p_active) {
+            var host_buf: [144]u8 = undefined;
+            ui.richText(coopLine(view, &host_buf));
+            if (ui.button("Copy Code", .{ .size = .{ half_width, 40 } })) {
+                action = .copy_p2p_code;
+            }
+            ui.sameLine(.{});
+            const stop_lbl: []const u8 = if (view.p2p_is_host) "Stop Hosting" else "Leave";
+            if (ui.button(stop_lbl, .{ .size = .{ half_width, 40 } })) {
+                action = .stop_p2p_world;
+            }
+        } else {
+            if (ui.button("Host", .{ .size = .{ half_width, 44 } })) {
+                action = .host_p2p_world;
+                state.screen = .host_dialog;
+            }
+            ui.sameLine(.{});
+            if (ui.button("Join", .{ .size = .{ half_width, 44 } })) {
+                state.screen = .join_dialog;
+            }
         }
-        // What the keyboard and the buttons beside the view open elsewhere.
+
+        const name_action: UiAction = drawNameLine(ui, state, button_width);
+        if (name_action != .none) {
+            action = name_action;
+        }
+
         if (is_touch) {
-            if (ui.button("Chat, Commands", .{ .size = .{ half_width, 36 } })) {
+            if (ui.button("Chat", .{ .size = .{ half_width, 34 } })) {
                 state.screen = .in_game;
                 openChat(state);
             }
             ui.sameLine(.{});
-            if (ui.button("Edit Sign", .{ .size = .{ half_width, 36 } })) {
+            if (ui.button("Edit Sign", .{ .size = .{ half_width, 34 } })) {
                 state.screen = .sign_editor;
             }
         }
-        if (view.p2p_active) {
-            var host_buf: [144]u8 = undefined;
-            ui.richText(coopLine(view, &host_buf));
-            if (ui.button("Copy Join Code", .{ .size = .{ half_width, 34 } })) {
-                action = .copy_p2p_code;
-            }
-            ui.sameLine(.{});
-            const stop_lbl: []const u8 = if (view.p2p_is_host) "Stop Hosting" else "Leave Co-op";
-            if (ui.button(stop_lbl, .{ .size = .{ half_width, 34 } })) {
-                action = .stop_p2p_world;
-            }
-            const name_action: UiAction = drawNameLine(ui, state, button_width);
-            if (name_action != .none) {
-                action = name_action;
-            }
-        } else {
-            if (ui.button("Host World (16p P2P Join Code)", .{ .size = .{ button_width, 36 } })) {
-                action = .host_p2p_world;
-            }
+
+        ui.separator();
+        const has_quit: bool = comptime z.host.drives_own_frames;
+        const footer_count: f32 = if (has_quit) 3.0 else 2.0;
+        const footer_w: f32 = (button_width - gap * (footer_count - 1.0)) / footer_count;
+        if (ui.button("Worlds", .{ .size = .{ footer_w, 34 } })) {
+            state.screen = .worlds;
         }
-        if (ui.button("Save World", .{ .size = .{ button_width, 36 } })) {
-            action = .save_world;
-        }
-        const save_origin: Vec2 = ui.getCursorScreenPos();
-        // A browser hands a file out only for a press on a file that is there, so it is made with a press of its own.
-        const for_the_file: []const u8 =
-            if (comptime z.host.kind == .web) "Download the File" else "Choose a Place for the File";
-        const label: []const u8 = if (view.is_file_ready) for_the_file else "Export as a File";
-        if (ui.button(label, .{ .size = .{ button_width, 36 } })) {
-            action = .export_world;
-        }
-        if (view.is_file_ready) {
-            z.userfile.setSaveRect(save_origin[0], save_origin[1], button_width, 36.0);
-        }
-        if (ui.button("Settings", .{ .size = .{ button_width, 36 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Settings", .{ .size = .{ footer_w, 34 } })) {
             state.return_screen = .pause;
             state.screen = .settings;
         }
-        const way_out: []const u8 =
-            if (view.is_kept_on_leaving) "Save and Return to Title" else "Return to Title Screen";
-        if (ui.button(way_out, .{ .size = .{ button_width, 36 } })) {
-            action = .return_to_title;
+        if (has_quit) {
+            ui.sameLine(.{});
+            if (ui.button("Quit", .{ .size = .{ footer_w, 34 } })) {
+                action = .quit;
+            }
         }
     }
-    return action;
+    return .{ .action = action, .rect = rect };
 }
 
-/// Draw one interactive inventory slot inside the Backpack & Hotbar modal, wiring up drag-and-drop
-/// (`swapOrMergeSlots`), shift-click quick move (`quickTransferSlot`), half split by a right click or by a finger that
-/// holds still (`splitSlotIntoEmpty`), and hotbar selection. Called in loops by `drawInventoryModal`.
+/// Draw one interactive inventory slot inside the Backpack modal, wiring up drag-and-drop
+/// (`swapOrMergeSlots`), drag-out-to-drop tracking, shift-click quick move (`quickTransferSlot`),
+/// half split by right click or hold-still (`splitSlotIntoEmpty`), and hotbar selection.
+/// Returns `true` if a dragged payload was dropped into this slot.
 fn drawInteractiveInventorySlot(
     ui: Ui,
     state: *UiState,
@@ -2305,9 +2503,9 @@ fn drawInteractiveInventorySlot(
     slot_index: usize,
     slot_px: f32,
     selected: bool,
-) void {
+) bool {
     if (slot_index >= inventory.slots.len) {
-        return;
+        return false;
     }
     const stack: items.ItemStack = inventory.slots[slot_index];
     const visual: ItemVisual = visualForItemStack(stack, item_registry);
@@ -2338,8 +2536,12 @@ fn drawInteractiveInventorySlot(
         .accept_drops = true,
     });
 
+    if (event.drag_started) {
+        state.dragging_inventory_slot = slot_index;
+    }
     if (event.dropped_from_id) |src_id| {
         swapOrMergeSlots(inventory, item_registry, @intCast(src_id), slot_index);
+        return true;
     } else if (event.shift_clicked) {
         _ = quickTransferSlot(inventory, item_registry, slot_index);
     } else if (event.right_clicked) {
@@ -2347,10 +2549,11 @@ fn drawInteractiveInventorySlot(
     } else if (event.left_clicked and slot_index < 9) {
         state.selected_hotbar_slot = slot_index;
     }
+    return false;
 }
 
 /// Format a recipe's ingredients into a compact string like `"1x Coal + 1x Stick"` for button labels
-/// inside the Crafting Recipes tab of `drawInventoryModal`.
+/// inside the Crafting tab of `drawInventoryModal`.
 fn formatRecipeIngredients(
     recipe: items.Recipe,
     item_registry: *const items.ItemRegistry,
@@ -2371,7 +2574,7 @@ fn formatRecipeIngredients(
     return out_buf[0..written];
 }
 
-/// Render the Inventory & Crafting Workbench modal (36-slot backpack + hotbar grid on tab 0,
+/// Render the Backpack modal (36-slot backpack + hotbar grid on tab 0 with drag-out-to-drop,
 /// one-click recipe crafting list on tab 1). Called by `renderUiFrame` when `state.screen == .inventory`.
 fn drawInventoryModal(
     ui: Ui,
@@ -2379,49 +2582,50 @@ fn drawInventoryModal(
     view: LiveWorldView,
     screen_width: f32,
     screen_height: f32,
-) void {
+) ModalOutcome {
     const maybe_inventory: ?*items.Inventory = activePlayerInventory(view);
     const maybe_item_reg: ?*const items.ItemRegistry = view.items_reg;
     const maybe_recipes: ?*const items.RecipeBook = view.recipes;
     if (maybe_inventory == null or maybe_item_reg == null) {
-        return;
+        return .{};
     }
     const inventory: *items.Inventory = maybe_inventory.?;
     const item_registry: *const items.ItemRegistry = maybe_item_reg.?;
 
     const is_narrow: bool = Ui.isNarrow(screen_width);
-    const panel_width: f32 = fitToScreen(760.0, screen_width);
-    const panel_height: f32 = fitToScreen(460.0, screen_height);
-    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, -24.0);
-    const tab_width: f32 = @min(180.0, (panel_width - 44.0) / 3.0);
+    const panel_width: f32 = fitToScreen(if (state.inventory_tab == 0) 586.0 else 660.0, screen_width);
+    const panel_height: f32 = fitToScreen(if (state.inventory_tab == 0) 372.0 else 440.0, screen_height);
+    const rect: z.Rectangle = positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, -24.0);
+    const tab_width: f32 = @min(156.0, (panel_width - 44.0) / 3.0);
     // Nine slots across, however narrow the panel.
     const slot_gap: f32 = if (is_narrow) 3.0 else ui.style().item_spacing[0];
     const slot_px: f32 = @min(52.0, @floor((panel_width - 36.0 - 8.0 * slot_gap) / 9.0));
+    var action: UiAction = .none;
+    var dropped_into_slot: bool = false;
 
-    if (ui.window("Inventory & Crafting Workbench", .{
+    if (ui.window("Backpack", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
     })) |window| {
         defer window.close();
 
-        if (ui.button(if (is_narrow) "Backpack" else "Backpack & Hotbar", .{ .size = .{ tab_width, 30 } })) {
+        if (ui.button("Backpack", .{ .size = .{ tab_width, 30 } })) {
             state.inventory_tab = 0;
         }
         ui.sameLine(.{});
-        if (ui.button(if (is_narrow) "Crafting" else "Crafting Recipes", .{ .size = .{ tab_width, 30 } })) {
+        if (ui.button("Crafting", .{ .size = .{ tab_width, 30 } })) {
             state.inventory_tab = 1;
         }
         ui.sameLine(.{});
-        const close_label: []const u8 = if (view.thumbs != null) "Close" else "Close [E]";
-        if (ui.button(close_label, .{ .size = .{ @min(110.0, tab_width), 30 } })) {
+        if (ui.button("Close", .{ .size = .{ @min(96.0, tab_width), 30 } })) {
             state.screen = .in_game;
         }
         ui.separator();
 
         if (state.inventory_tab == 0) {
             const help: []const u8 = if (view.thumbs != null)
-                "#9fb2c8Drag to move or swap | Hold still to split##"
+                "#9fb2c8Drag out to drop | Hold still to split##"
             else
-                "#9fb2c8Drag & drop slots to swap | Right-click to split | Shift+click to quick-move##";
+                "#9fb2c8Drag out to drop | Right-click to split | Shift+click to move##";
             ui.richText(help);
 
             // Render 3 backpack rows (slots 9..35) then separator then hotbar row (slots 0..8).
@@ -2435,7 +2639,18 @@ fn drawInventoryModal(
                         ui.sameLine(.{});
                     }
                     const slot_index: usize = 9 + row * 9 + col;
-                    drawInteractiveInventorySlot(ui, state, view, inventory, item_registry, slot_index, slot_px, false);
+                    if (drawInteractiveInventorySlot(
+                        ui,
+                        state,
+                        view,
+                        inventory,
+                        item_registry,
+                        slot_index,
+                        slot_px,
+                        false,
+                    )) {
+                        dropped_into_slot = true;
+                    }
                 }
             }
             ui.separator();
@@ -2444,7 +2659,7 @@ fn drawInventoryModal(
                 if (hotbar_col > 0) {
                     ui.sameLine(.{});
                 }
-                drawInteractiveInventorySlot(
+                if (drawInteractiveInventorySlot(
                     ui,
                     state,
                     view,
@@ -2453,13 +2668,11 @@ fn drawInventoryModal(
                     hotbar_col,
                     slot_px,
                     hotbar_col == state.selected_hotbar_slot,
-                );
+                )) {
+                    dropped_into_slot = true;
+                }
             }
         } else if (maybe_recipes) |recipe_book| {
-            ui.richTextWrapped(
-                "#ffd264**Available Recipes**## (click to craft directly into your backpack):",
-                panel_width - 36.0,
-            );
             for (recipe_book.recipes.items, 0..) |recipe, recipe_index| {
                 ui.pushIdInt(@intCast(recipe_index));
                 defer ui.popId();
@@ -2502,6 +2715,33 @@ fn drawInventoryModal(
             }
         }
     }
+
+    if (dropped_into_slot) {
+        state.dragging_inventory_slot = null;
+    } else if (state.dragging_inventory_slot) |dragged_slot| {
+        const mouse_pos: Vec2 = ui.ctx.input.mouse_pos;
+        if (shouldDropDraggedSlot(rect, mouse_pos, ui.ctx.drag_drop.is_last_frame, dropped_into_slot)) {
+            state.dragging_inventory_slot = null;
+            action = .{ .drop_inventory_slot = dragged_slot };
+        } else if (ui.ctx.drag_drop.phase == .active) {
+            if (!pointInRect(mouse_pos, rect)) {
+                const fg: z.ui_real.DrawListHandle = ui.getForegroundDrawList();
+                const drop_size: f32 = 14.0;
+                const drop_w: f32 = drawnTextSize(ui, "Drop", drop_size)[0];
+                drawShadowedText(
+                    fg,
+                    "Drop",
+                    mouse_pos + Vec2{ -drop_w * 0.5, 28.0 },
+                    drop_size,
+                    .{ .r = 255, .g = 214, .b = 110, .a = 245 },
+                );
+            }
+        } else {
+            state.dragging_inventory_slot = null;
+        }
+    }
+
+    return .{ .action = action, .rect = rect };
 }
 
 /// Render the 4-line wooden sign editor modal; returns `.save_sign` so `ClientApp` persists the
@@ -2511,11 +2751,11 @@ fn drawSignEditorModal(
     state: *UiState,
     screen_width: f32,
     screen_height: f32,
-) UiAction {
+) ModalOutcome {
     var action: UiAction = .none;
     const panel_width: f32 = fitToScreen(380.0, screen_width);
     const panel_height: f32 = fitToScreen(240.0, screen_height);
-    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+    const rect: z.Rectangle = positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
     if (ui.window("Edit Sign Text", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
@@ -2537,7 +2777,7 @@ fn drawSignEditorModal(
             state.screen = .in_game;
         }
     }
-    return action;
+    return .{ .action = action, .rect = rect };
 }
 
 /// Render the click-through F3 performance and engine telemetry overlay (FPS, GPU feature paths,
@@ -2546,7 +2786,7 @@ fn drawSignEditorModal(
 fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
     if (ui.beginHudLayer("##f3_debug", .{
         .anchor = .top_left,
-        .offset = .{ 16, 112 },
+        .offset = .{ 16, if (state.settings.dev_cheats) 112 else 44 },
         .size = .{ 640, 236 },
         .show_background = true,
     })) |hud_layer| {
@@ -2787,39 +3027,100 @@ pub fn renderUiFrame(
     applyTheme(ui, state, atlas);
     handleShortcuts(frame, ui, state, view);
 
+    if (state.screen != state.last_screen) {
+        state.last_screen = state.screen;
+        state.modal_frames_open = 0;
+        state.dragging_inventory_slot = null;
+    } else if (state.screen != .in_game and state.screen != .title) {
+        state.modal_frames_open +|= 1;
+    }
+
     const screen_width: f32 = @max(frame.window.widthf(), 320.0);
     const screen_height: f32 = @max(frame.window.heightf(), 240.0);
+    const screen_before_draw: MenuScreen = state.screen;
     var action: UiAction = .none;
+    var modal_rect: ?z.Rectangle = null;
 
     if (state.screen != .worlds) {
         z.userfile.hidePicker();
     }
-    if (state.screen != .pause or !view.is_file_ready) {
+    if (state.screen != .worlds or !view.is_file_ready) {
         z.userfile.hideSave();
     }
 
     switch (state.screen) {
         .title => action = drawTitleScreen(ui, state, view, screen_width, screen_height),
-        .worlds => action = drawWorldsScreen(ui, state, screen_width, screen_height),
-        .multiplayer => action = drawMultiplayerScreen(ui, state, view, screen_width, screen_height),
-        .settings => action = drawSettingsScreen(ui, state, screen_width, screen_height),
+        .worlds => {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawWorldsScreen(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
+        .host_dialog => {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawHostDialog(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
+        .join_dialog => {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawJoinDialog(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
+        .settings => {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawSettingsScreen(ui, state, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
         .in_game => drawInGameHud(ui, state, view, screen_width, screen_height),
         .pause => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            action = drawPauseModal(ui, state, view, screen_width, screen_height);
+            const out: ModalOutcome = drawPauseModal(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
         .inventory => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            drawInventoryModal(ui, state, view, screen_width, screen_height);
+            const out: ModalOutcome = drawInventoryModal(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
         .sign_editor => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            action = drawSignEditorModal(ui, state, screen_width, screen_height);
+            const out: ModalOutcome = drawSignEditorModal(ui, state, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
         .frame_costs => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            action = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
+            const out: ModalOutcome = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
+    }
+
+    if (modal_rect) |rect| {
+        const drag_active: bool = state.dragging_inventory_slot != null or ui.ctx.drag_drop.phase != .idle;
+        const clicked_outside: bool = shouldCloseOnOutsideClick(
+            rect,
+            ui.ctx.input.mouse_pos,
+            ui.ctx.input.mouse_left_clicked,
+            state.modal_frames_open,
+            drag_active,
+        );
+        if (clicked_outside and state.screen == screen_before_draw and action == .none) {
+            state.screen = if (view.world != null) .in_game else .title;
+        }
     }
 
     // A touch screen has the frame's numbers under the day and the place instead.
@@ -2829,7 +3130,7 @@ pub fn renderUiFrame(
     if (state.show_f8_skin_inspector) {
         drawF8SkinInspector(ui, state);
     }
-    if (state.show_f9_physics and state.screen == .in_game) {
+    if (state.show_f9_physics and state.settings.dev_cheats and state.screen == .in_game) {
         const phys_action: UiAction = drawF9PhysicsInspector(ui, view, screen_width);
         if (action == .none) {
             action = phys_action;
@@ -2838,4 +3139,33 @@ pub fn renderUiFrame(
     drawLiveToasts(ui, state, view);
 
     return action;
+}
+
+test "MenuScreen.worldGoesOn keeps world live during host and join dialogs" {
+    try expect(MenuScreen.host_dialog.worldGoesOn(false));
+    try expect(MenuScreen.join_dialog.worldGoesOn(false));
+    try expect(MenuScreen.inventory.worldGoesOn(false));
+    try expect(!MenuScreen.pause.worldGoesOn(false));
+    try expect(MenuScreen.pause.worldGoesOn(true));
+}
+
+test "shouldCloseOnOutsideClick dismisses dialogs outside bounds and ignores opening frame or drag" {
+    const modal: z.Rectangle = .{ .x = 460.0, .y = 240.0, .width = 360.0, .height = 240.0 };
+    try expect(!shouldCloseOnOutsideClick(modal, .{ 100.0, 100.0 }, true, 0, false));
+    try expect(!shouldCloseOnOutsideClick(modal, .{ 600.0, 320.0 }, true, 2, false));
+    try expect(!shouldCloseOnOutsideClick(modal, .{ 100.0, 100.0 }, false, 2, false));
+    try expect(!shouldCloseOnOutsideClick(modal, .{ 100.0, 100.0 }, true, 2, true));
+    try expect(shouldCloseOnOutsideClick(modal, .{ 100.0, 100.0 }, true, 1, false));
+    try expect(shouldCloseOnOutsideClick(modal, .{ 900.0, 360.0 }, true, 5, false));
+}
+
+test "shouldDropDraggedSlot triggers only on release outside the Backpack dialog" {
+    const modal: z.Rectangle = .{ .x = 300.0, .y = 120.0, .width = 680.0, .height = 440.0 };
+    try expect(!shouldDropDraggedSlot(modal, .{ 120.0, 300.0 }, false, false));
+    try expect(!shouldDropDraggedSlot(modal, .{ 500.0, 300.0 }, true, false));
+    try expect(!shouldDropDraggedSlot(modal, .{ 120.0, 300.0 }, true, true));
+    try expect(shouldDropDraggedSlot(modal, .{ 120.0, 300.0 }, true, false));
+    try expect(shouldDropDraggedSlot(modal, .{ 1100.0, 620.0 }, true, false));
+    try expectEqual(false, pointInRect(.{ 299.0, 200.0 }, modal));
+    try expectEqual(true, pointInRect(.{ 300.0, 200.0 }, modal));
 }

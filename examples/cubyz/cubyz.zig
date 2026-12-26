@@ -1540,6 +1540,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         keep_in_s: f32 = 0.0,
         opfs_list_handle: z.web.storage.Handle = 0,
         opening: ?WorldOpening = null,
+        /// True once startup auto-quickstart has launched the latest local world.
+        did_auto_launch: bool = false,
         last_archive_bytes: ?[]u8 = null,
         /// Whether the menu offers that as a file: until the menu is left and the world goes on.
         is_archive_current: bool = false,
@@ -2204,13 +2206,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
         app_state.ui_state.screen = .in_game;
 
-        var msg_buf: [120]u8 = undefined;
-        const toast_msg: []const u8 = bufPrint(
-            &msg_buf,
-            "#78e09aEntered {s}## ({d} chunks meshed)",
-            .{ world_name, mesh_storage.entries.count() },
-        ) catch "World loaded";
-        app_state.ui_state.pushToast(toast_msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
+        if (app_state.ui_state.settings.dev_cheats) {
+            var msg_buf: [120]u8 = undefined;
+            const toast_msg: []const u8 = bufPrint(
+                &msg_buf,
+                "#78e09aEntered {s}## ({d} chunks meshed)",
+                .{ world_name, mesh_storage.entries.count() },
+            ) catch "World loaded";
+            app_state.ui_state.pushToast(toast_msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
+        }
     }
 
     /// Builds the land right around a place, in meters, here and now, so that a world does not open on an empty sky.
@@ -3374,7 +3378,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             "Your friend closed the world, or lost the line");
                         tearDownActiveWorld(app_state);
                         app_state.ui_state.active_world_index = null;
-                        app_state.ui_state.screen = .multiplayer;
+                        app_state.ui_state.screen = .join_dialog;
                         app_state.ui_state.pushToast("#ff9c54You are out of your friend's world.##", .{
                             .r = 240,
                             .g = 128,
@@ -4382,15 +4386,164 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.ui_state.pushToast(toast_msg, .{ .r = 236, .g = 112, .b = 80, .a = 255 });
     }
 
+    /// Drop the entire stack in `slot_index` physically into the world ahead of the hiker when
+    /// dragged outside the Backpack dialog. Firewood, river stones, and raw meat spawn their real
+    /// backcountry rigid bodies; blocks, food, gear, and forged tools toss forward with a pickup delay.
+    fn dropInventorySlot(app_state: *AppState, slot_index: usize) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        if (active.world.players.items.len == 0) {
+            return;
+        }
+        const inv_id: items.InventoryId = active.world.players.items[0].inventory_id;
+        const inventory: *items.Inventory = active.world.inventories.get(inv_id) orelse return;
+        if (slot_index >= inventory.slots.len or inventory.slots[slot_index].isEmpty()) {
+            return;
+        }
+        const stack: items.ItemStack = inventory.slots[slot_index];
+        const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
+        const eye_world: [3]f64 = phys_world.eyePositionWorldF64();
+        const forward: Vec3 = phys_world.horizontalForward();
+        const right: Vec3 = phys_world.horizontalRight();
+        const base_pos: [3]f64 = .{
+            eye_world[0] + _f64(forward[0]) * 1.05,
+            eye_world[1] + _f64(forward[1]) * 1.05,
+            eye_world[2] - 0.25,
+        };
+        const toss_vel: [3]f32 = .{ forward[0] * 2.5, forward[1] * 2.5, 1.05 };
+        var dropped_count: u16 = 0;
+
+        switch (stack.payload) {
+            .empty => return,
+            .base_item => |id| {
+                if (id == bi.firewood_twig or id == bi.firewood_branch or id == bi.firewood_log) {
+                    const size: backcountry.FirewoodSize = if (id == bi.firewood_twig)
+                        .twig
+                    else if (id == bi.firewood_branch)
+                        .branch
+                    else
+                        .log;
+                    var piece: u16 = 0;
+                    while (piece < stack.count) : (piece += 1) {
+                        const lateral: f64 = if (stack.count > 1) (_f64(piece % 5) - 2.0) * 0.14 else 0.0;
+                        const lift: f64 = _f64(piece / 5) * 0.14;
+                        const piece_pos: [3]f64 = .{
+                            base_pos[0] + _f64(right[0]) * lateral,
+                            base_pos[1] + _f64(right[1]) * lateral,
+                            base_pos[2] + lift,
+                        };
+                        const rot: Quat = zm.quatFromAxisAngle(
+                            vec(0.0, 0.0, 1.0),
+                            phys_world.yaw_rad + _f32(piece) * 0.42,
+                        );
+                        if (dropWood(app_state, size, piece_pos, rot, toss_vel, dry_moisture)) {
+                            dropped_count += 1;
+                        }
+                    }
+                    if (dropped_count > 0) {
+                        app_state.voxel_audio.playWildernessSfx(.branch_clatter, app_state.ui_state.settings, 1.0);
+                    }
+                } else if (id == bi.river_stone) {
+                    var piece: u16 = 0;
+                    while (piece < stack.count) : (piece += 1) {
+                        const lateral: f64 = if (stack.count > 1) (_f64(piece % 5) - 2.0) * 0.12 else 0.0;
+                        const lift: f64 = _f64(piece / 5) * 0.12;
+                        const piece_pos: [3]f64 = .{
+                            base_pos[0] + _f64(right[0]) * lateral,
+                            base_pos[1] + _f64(right[1]) * lateral,
+                            base_pos[2] + lift,
+                        };
+                        if (phys_world.spawnHearthStoneBody(piece_pos, physics.quat_identity, toss_vel, id)) |_| {
+                            dropped_count += 1;
+                        } else |_| {}
+                    }
+                    if (dropped_count > 0) {
+                        app_state.voxel_audio.playWildernessSfx(.cairn_clink, app_state.ui_state.settings, 0.90);
+                    }
+                } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
+                    const kind: backcountry.CookingFoodKind = if (id == bi.raw_rabbit) .rabbit else .trout;
+                    var piece: u16 = 0;
+                    while (piece < stack.count) : (piece += 1) {
+                        const lateral: f64 = if (stack.count > 1) (_f64(piece % 4) - 1.5) * 0.14 else 0.0;
+                        const lift: f64 = _f64(piece / 4) * 0.12;
+                        const piece_pos: [3]f64 = .{
+                            base_pos[0] + _f64(right[0]) * lateral,
+                            base_pos[1] + _f64(right[1]) * lateral,
+                            base_pos[2] + lift,
+                        };
+                        const cook_id: u32 = app_state.bc.spawnCookingFood(
+                            phys_world,
+                            &active.assets.items_reg,
+                            kind,
+                            piece_pos,
+                            physics.quat_identity,
+                            toss_vel,
+                            0.0,
+                        ) catch 0;
+                        if (cook_id != 0) {
+                            sendP2pBackcountryAction(app_state, .{
+                                .kind = .drop_food,
+                                .thing_id = cook_id,
+                                .arg_u8 = @backingInt(kind),
+                                .pos_f64 = piece_pos,
+                                .vec_f32 = toss_vel,
+                                .turn_f32 = physics.quat_identity,
+                            });
+                            dropped_count += 1;
+                        }
+                    }
+                    if (dropped_count > 0) {
+                        app_state.voxel_audio.playSfx(
+                            app_state.voxel_audio.place_sfx,
+                            app_state.ui_state.settings,
+                            0.88,
+                        );
+                    }
+                } else {
+                    const block_type: u16 = active.assets.items_reg.specOf(id).placed_block_type orelse 0;
+                    const visual: game_ui.ItemVisual = game_ui.visualForItemStack(stack, &active.assets.items_reg);
+                    const drop_tint: ?[3]f32 = if (block_type != 0)
+                        null
+                    else
+                        .{ _f32(visual.color.r) / 255.0, _f32(visual.color.g) / 255.0, _f32(visual.color.b) / 255.0 };
+                    if (phys_world.spawnDroppedStack(base_pos, toss_vel, block_type, stack, drop_tint)) |_| {
+                        dropped_count = stack.count;
+                        app_state.voxel_audio.playSfx(
+                            app_state.voxel_audio.place_sfx,
+                            app_state.ui_state.settings,
+                            0.90,
+                        );
+                    } else |_| {}
+                }
+            },
+            .procedural_tool => {
+                const visual: game_ui.ItemVisual = game_ui.visualForItemStack(stack, &active.assets.items_reg);
+                const drop_tint: [3]f32 = .{
+                    _f32(visual.color.r) / 255.0,
+                    _f32(visual.color.g) / 255.0,
+                    _f32(visual.color.b) / 255.0,
+                };
+                if (phys_world.spawnDroppedStack(base_pos, toss_vel, 0, stack, drop_tint)) |_| {
+                    dropped_count = stack.count;
+                    app_state.voxel_audio.playSfx(app_state.voxel_audio.place_sfx, app_state.ui_state.settings, 0.86);
+                } else |_| {}
+            },
+        }
+
+        if (dropped_count > 0) {
+            if (dropped_count >= inventory.slots[slot_index].count) {
+                inventory.slots[slot_index] = items.ItemStack.empty;
+            } else {
+                inventory.slots[slot_index].count -= dropped_count;
+            }
+            app_state.is_kept = false;
+        }
+    }
+
     /// Whether a finger is what the player points with, and where the thumbs' controls lie on the screen now. Called
     /// once a frame by `updateFrame`, before anything reads or draws them.
     fn placeTouchControls(frame: *const z.Frame, app_state: *AppState) void {
-        const was_in_use: bool = app_state.touch.is_in_use;
         app_state.touch.is_in_use = z.pointerKind(frame.input) != .mouse;
-        if (app_state.touch.is_in_use and !was_in_use) {
-            // Until the woods run well on phones: the numbers that tell what holds a phone back.
-            app_state.ui_state.show_f3_debug = true;
-        }
         if (app_state.touch.is_in_use) {
             app_state.ui_state.chat.greetThumbs();
         }
@@ -5747,6 +5900,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         if (comptime z.host.kind == .headless) {
             if (app_state.frame_counter == 10 and app_state.session == null) {
+                app_state.did_auto_launch = true;
+                launchSelectedWorld(frame, app_state, app_state.ui_state.selected_world_index);
+            }
+        } else if (!app_state.did_auto_launch and app_state.session == null and app_state.opening == null) {
+            const list_ready: bool = if (comptime z.host.kind == .web) app_state.opfs_list_handle == 0 else true;
+            if (list_ready) {
+                app_state.did_auto_launch = true;
                 launchSelectedWorld(frame, app_state, app_state.ui_state.selected_world_index);
             }
         }
@@ -5954,6 +6114,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .has_bounced_light = render_stats.has_bounced_light,
             .eye_in_water = render_stats.eye_in_water,
             .pointer_locked = z.isPointerLocked(frame.input),
+            .is_auto_launching = app_state.session == null and (app_state.opening != null or
+                app_state.opfs_list_handle != 0 or
+                (!app_state.did_auto_launch and comptime z.host.kind != .headless)),
             .thumbs = if (app_state.touch.is_in_use) &app_state.touch else null,
             .workers_parallel = z.jobs.parallel(),
             .worker_jobs_active = activeChunkJobCount(app_state),
@@ -6163,15 +6326,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .save_world => saveOrExportActiveWorld(app_state, .to_keep),
             .export_world => saveOrExportActiveWorld(app_state, .as_a_file),
             .save_sign => saveSignFromEditor(app_state),
-            .return_to_title => {
-                z.enableCursor(frame.input);
-                app_state.remote.disconnect(app_state.allocator);
-                app_state.p2p.stop(app_state.allocator);
-                app_state.fx.clearRemoteHikers();
-                tearDownActiveWorld(app_state);
-                app_state.ui_state.active_world_index = null;
-                app_state.ui_state.screen = .title;
-            },
+            .drop_inventory_slot => |slot_idx| dropInventorySlot(app_state, slot_idx),
             .run_local_net_handshake => runLocalHandshakeCheck(app_state),
             .connect_remote_server => beginRemoteServerConnect(app_state),
             .disconnect_remote_server => app_state.remote.disconnect(app_state.allocator),

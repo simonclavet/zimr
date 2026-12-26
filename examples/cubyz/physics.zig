@@ -277,6 +277,14 @@ pub const DynamicBodyEntry = struct {
     item_id: u16 = 0,
     stack_count: u16 = 1,
     age_sec: f32 = 0.0,
+    /// Minimum age before magnetic pickup pulls an `.item_drop` into the backpack.
+    pickup_delay_sec: f32 = 0.55,
+    /// True when tossed out of the backpack: stays resting ahead until walked over after `pickup_delay_sec`.
+    dropped_by_player: bool = false,
+    /// Forged tool carried by an `.item_drop` so durability survives dropping and picking back up.
+    dropped_tool: ?items.ProceduralTool = null,
+    /// Optional RGB override for non-block `.item_drop` parcels tossed out of the backpack.
+    drop_tint: ?[3]f32 = null,
 };
 
 /// Result of raycasting dynamic rigid bodies via `VoxelPhysicsWorld.pickDynamicEntity`.
@@ -1729,6 +1737,64 @@ pub const VoxelPhysicsWorld = struct {
         return entity_id;
     }
 
+    /// Spawn a tumbling rigid-body stack dragged out of the backpack. Unlike freshly mined blocks
+    /// (`spawnTumblingDrop`), a player-dropped stack waits `2.2 s` before auto-collection and only
+    /// scoops back up once the hiker walks close (`1.45 m`), so it rests ahead without boomeranging.
+    pub fn spawnDroppedStack(
+        self: *VoxelPhysicsWorld,
+        world_pos: [3]f64,
+        initial_vel: [3]f32,
+        block_type: u16,
+        stack: items.ItemStack,
+        drop_tint: ?[3]f32,
+    ) !u32 {
+        self.enforceClassCap(.item_drop, max_physics_drops);
+        const entity_id: u32 = self.next_entity_id;
+        self.next_entity_id += 1;
+
+        const handle: phys.BodyHandle = try self.phys_world.createBody(.{
+            .shape = self.drop_box_shape,
+            .position = self.worldToLocal(world_pos),
+            .rotation = quatFromAxisAngle(vec(0.4, 0.8, 0.3), 0.7),
+            .motion_type = .dynamic,
+            .override_mass = 2.0,
+            .friction = 0.65,
+            .restitution = 0.16,
+            .linear_damping = 0.18,
+            .angular_damping = 0.24,
+            .category = collision_layer_dynamic,
+            .user_data = entity_id,
+        });
+        errdefer _ = self.phys_world.removeBody(handle.index());
+
+        const body_index: phys.BodyIndex = handle.index();
+        self.phys_world.motion[body_index].lin_vel = vec(initial_vel[0], initial_vel[1], initial_vel[2]);
+        self.phys_world.motion[body_index].ang_vel = vec(1.8, -1.4, 2.2);
+
+        const item_id: u16 = switch (stack.payload) {
+            .base_item => |id| id,
+            .procedural_tool, .empty => 0,
+        };
+        const tool_opt: ?items.ProceduralTool = switch (stack.payload) {
+            .procedural_tool => |tool| tool,
+            .base_item, .empty => null,
+        };
+        try self.dynamic_bodies.append(self.allocator, .{
+            .entity_id = entity_id,
+            .kind = .item_drop,
+            .handle = handle,
+            .half_extent = @splat(drop_half_extent),
+            .block_type = block_type,
+            .item_id = item_id,
+            .stack_count = stack.count,
+            .pickup_delay_sec = 2.2,
+            .dropped_by_player = true,
+            .dropped_tool = tool_opt,
+            .drop_tint = drop_tint,
+        });
+        return entity_id;
+    }
+
     /// Spawn a throwable wooden crate or heavier stone boulder with `launch_vel`.
     /// Called by `ClientApp.throwCrateFromCamera` (hotkey `G` / F9 button) and `populateSpawnSandbox`.
     pub fn spawnCrateOrBoulder(
@@ -2175,10 +2241,10 @@ pub const VoxelPhysicsWorld = struct {
         items_registry: *const items.ItemRegistry,
         player_inventory: ?*items.Inventory,
     ) u32 {
-        const tumbles_s: f32 = 0.55;
         const taken_at_m: f32 = 1.15;
         // It may have rolled away a little.
         const comes_from_m: f32 = stroke_reach + 1.0;
+        const dropped_pickup_m: f32 = 1.45;
         const eye_local: Vec3 = self.eyePositionLocal();
         const eye: Vec = vec(eye_local[0], eye_local[1], eye_local[2]);
         const inventory: *items.Inventory = player_inventory orelse return 0;
@@ -2191,11 +2257,16 @@ pub const VoxelPhysicsWorld = struct {
                 continue;
             }
             const body: *phys.Body = &self.phys_world.bodies.data[entry.handle.index()];
-            const stack: items.ItemStack = .fromBaseItem(entry.item_id, entry.stack_count);
+            const stack: items.ItemStack = if (entry.dropped_tool) |tool|
+                items.ItemStack.fromTool(tool)
+            else
+                items.ItemStack.fromBaseItem(entry.item_id, entry.stack_count);
+            const pickup_origin: Vec = if (entry.dropped_by_player) self.player.position else eye;
+            const pickup_range: f32 = if (entry.dropped_by_player) dropped_pickup_m else comes_from_m;
             const comes: bool = body.in_broadphase and
-                entry.age_sec >= tumbles_s and
-                length3(eye - body.com_pos) < comes_from_m and
-                inventory.simulateInsertRemaining(items_registry, stack) < entry.stack_count;
+                entry.age_sec >= entry.pickup_delay_sec and
+                length3(pickup_origin - body.com_pos) < pickup_range and
+                inventory.simulateInsertRemaining(items_registry, stack) < stack.count;
             body.mask = if (comes) touches_nothing else touches_all;
             if (!comes) {
                 continue;
@@ -2210,7 +2281,7 @@ pub const VoxelPhysicsWorld = struct {
                 }
                 continue;
             }
-            const speed: f32 = @min(2.0 + 20.0 * (entry.age_sec - tumbles_s), 12.0);
+            const speed: f32 = @min(2.0 + 20.0 * (entry.age_sec - entry.pickup_delay_sec), 12.0);
             const flight: Vec = to_player * splat(speed / distance_m);
             self.phys_world.setLinearVelocity(self.allocator, entry.handle, flight) catch |err| {
                 std.log.warn("cubyz: a dug block cannot fly: {s}", .{@errorName(err)});
@@ -2995,17 +3066,27 @@ pub const VoxelPhysicsWorld = struct {
 
             switch (entry.kind) {
                 .item_drop => {
-                    const box_visual: entities_fx.BoxVisual = entities_fx.boxVisualForBlock(
-                        block_registry,
-                        entry.block_type,
-                    );
-                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
-                        body_pos,
-                        entry.half_extent,
-                        body_rot,
-                        box_visual.tint,
-                        box_visual.layer,
-                    );
+                    if (entry.drop_tint) |tint| {
+                        out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                            body_pos,
+                            entry.half_extent,
+                            body_rot,
+                            tint,
+                            _f32(@backingInt(meshing.BlockTextureLayer.snow)),
+                        );
+                    } else {
+                        const box_visual: entities_fx.BoxVisual = entities_fx.boxVisualForBlock(
+                            block_registry,
+                            entry.block_type,
+                        );
+                        out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                            body_pos,
+                            entry.half_extent,
+                            body_rot,
+                            box_visual.tint,
+                            box_visual.layer,
+                        );
+                    }
                     io_count.* += 1;
                 },
                 .crate => {
@@ -4639,4 +4720,54 @@ test "PathConstraint minecart, 4-corner buoyant boat, entity raycast, explosion 
     // Verify radial explosion wakes and imparts impulse to nearby dynamic bodies.
     const blasted: u32 = bubble.sim.applyRadialExplosion(.{ 5.0, 8.0, 11.2 }, 6.0, 140.0);
     try expect(blasted >= 2);
+}
+
+test "player-dropped stack waits before pickup, stays ahead without boomeranging, and keeps tool durability" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var sw: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer sw.deinit();
+
+    var sim: VoxelPhysicsWorld = try .init(gpa, &sw, .{ 5.0, 5.0, 11.0 });
+    defer sim.deinit();
+
+    var slots: [9]items.ItemStack = @splat(items.ItemStack.empty);
+    var pack: items.Inventory = .{ .slots = &slots, .is_active = true };
+
+    var pickaxe: items.ProceduralTool = items_reg.forgeTool(
+        0x1234,
+        items_reg.built_ins.iron_ingot,
+        items_reg.built_ins.stick,
+        items_reg.built_ins.stick,
+    );
+    _ = pickaxe.consumeDurability(7);
+    const saved_durability: u32 = pickaxe.durability;
+
+    // Dropped 2.2 m ahead of the player: must NOT boomerang back even after 3 seconds while standing still.
+    _ = try sim.spawnDroppedStack(
+        .{ 5.0, 7.2, 11.2 },
+        .{ 0.0, 0.0, 0.0 },
+        0,
+        items.ItemStack.fromTool(pickaxe),
+        .{ 0.65, 0.70, 0.78 },
+    );
+    sim.dynamic_bodies.items[0].age_sec = 3.0;
+    try expectEqual(@as(u32, 0), sim.stepDynamicDropsCollection(&items_reg, &pack));
+    try expectEqual(@as(usize, 1), sim.dynamic_bodies.items.len);
+
+    // Walking close while still under the 2.2 s delay must also keep it on the ground.
+    sim.player.position = vec(5.0, 7.2, 11.2);
+    sim.dynamic_bodies.items[0].age_sec = 1.0;
+    try expectEqual(@as(u32, 0), sim.stepDynamicDropsCollection(&items_reg, &pack));
+    try expectEqual(@as(usize, 1), sim.dynamic_bodies.items.len);
+
+    // Walking over it after the delay collects it cleanly with identical forged tool durability.
+    sim.dynamic_bodies.items[0].age_sec = 2.5;
+    try expectEqual(@as(u32, 1), sim.stepDynamicDropsCollection(&items_reg, &pack));
+    try expectEqual(@as(usize, 0), sim.dynamic_bodies.items.len);
+    try expect(pack.slots[0].payload == .procedural_tool);
+    try expectEqual(saved_durability, pack.slots[0].payload.procedural_tool.durability);
 }
