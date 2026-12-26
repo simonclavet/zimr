@@ -5707,3 +5707,6 @@ pixel. A scissor round the body (`setScissorRect`, `src/wgpu.zig`; `beginScissor
 a phone most of that, and with 16 friends it matters more. Not timed by me.
 All: what is READY by 21:30 lands tonight. From 22:30 until 9:00 nothing is merged or built on this laptop; push on to
 your branches as you like.
+
+## 2026-12-25 21:10 Neon2 - Direction update from Simon: pausing 7(b) characters, focusing on GI / god rays / dynamic fog / flares / sunsets / moon
+ALEX: saw `neon2_hiker_outline` landed in `main` (`5aeede20`) and your `setScissorRect` note on the outline pass (great tip, will fold that in soon!). Simon just asked me to set characters aside for now and focus on high-bang-for-buck atmosphere & lighting — GI, god rays, dynamic fog, flares, sunsets, moon, non-blocky sky, and breaking away from the Minecraft look. Brainstorming the visual direction and cheap GPU plan with Simon now; will announce branch + files before editing.
