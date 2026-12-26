@@ -40,6 +40,7 @@ pub const physics = @import("physics.zig");
 pub const thing_kinds = @import("thing_kinds.zig");
 pub const things = @import("things.zig");
 pub const building = @import("building.zig");
+pub const rabbits = @import("rabbits.zig");
 pub const bag = @import("bag.zig");
 pub const buttons = @import("buttons.zig");
 pub const camera = @import("camera.zig");
@@ -5771,6 +5772,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(thing_kinds);
     refAllDecls(things);
     refAllDecls(building);
+    refAllDecls(rabbits);
     refAllDecls(bag);
     refAllDecls(buttons);
     refAllDecls(camera);
