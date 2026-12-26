@@ -46,6 +46,7 @@ pub const camera = @import("camera.zig");
 pub const hiker = @import("hiker.zig");
 pub const hiker_outline = @import("hiker_outline.zig");
 pub const weather_fx = @import("weather_fx.zig");
+pub const flora_overlay = @import("flora_overlay.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const chat_log = @import("chat_log.zig");
@@ -5778,6 +5779,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(hiker);
     refAllDecls(hiker_outline);
     refAllDecls(weather_fx);
+    refAllDecls(flora_overlay);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
     refAllDecls(touch_controls);

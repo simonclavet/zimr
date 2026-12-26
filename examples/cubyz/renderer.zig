@@ -46,6 +46,7 @@ const camera = @import("camera.zig");
 const hiker = @import("hiker.zig");
 const hiker_outline = @import("hiker_outline.zig");
 const weather_fx = @import("weather_fx.zig");
+const flora_overlay = @import("flora_overlay.zig");
 const things = @import("things.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 
@@ -2582,6 +2583,7 @@ pub const WorldRenderer = struct {
     hdr_comp_pipe: CustomPipeline,
     hiker_outline: hiker_outline.HikerOutline,
     weather: weather_fx.WeatherRenderer,
+    flora: flora_overlay.FloraOverlayRenderer,
 
     slots: []GpuChunkSlot,
     pos_to_slot: std.hash_map.Custom(voxel.ChunkPosition, u32, voxel.ChunkPosition.HashContext, 80) = .empty,
@@ -3135,6 +3137,14 @@ pub const WorldRenderer = struct {
         var weather_renderer: weather_fx.WeatherRenderer = try .init(allocator, frame.gpu);
         errdefer weather_renderer.deinit();
 
+        var flora_renderer: flora_overlay.FloraOverlayRenderer = try .init(
+            allocator,
+            frame.gpu,
+            block_atlas.ground_tex,
+            sun_shadow_rt.asTexture(),
+        );
+        errdefer flora_renderer.deinit();
+
         var self: WorldRenderer = .{
             .allocator = allocator,
             .caps = caps,
@@ -3192,6 +3202,7 @@ pub const WorldRenderer = struct {
             .hdr_comp_pipe = hdr_comp_pipe,
             .hiker_outline = local_outline,
             .weather = weather_renderer,
+            .flora = flora_renderer,
             .slots = slots,
             .staging_origins = staging_origins,
             .staging_aabb_min = staging_aabb_min,
@@ -3381,6 +3392,7 @@ pub const WorldRenderer = struct {
     pub fn deinit(self: *WorldRenderer) void {
         self.dropBouncedPicture();
         self.cull_pipe.deinit();
+        self.flora.deinit();
         self.weather.deinit();
         self.hiker_outline.deinit();
         self.hdr_comp_pipe.deinit();
@@ -3467,6 +3479,7 @@ pub const WorldRenderer = struct {
         self.resident_chunk_count = 0;
         self.last_synced_mesh_revision = 0;
         self.last_uploaded_origin = .{ 0x7FFF_FFFF, 0, 0 };
+        self.flora.reset();
         self.fire_occ_atlas.has_data = false;
         self.shadow_view = null;
         self.is_bounced_old = true;
@@ -3931,6 +3944,14 @@ pub const WorldRenderer = struct {
             eye_pos3,
             frame.time.time,
             frame.time.delta_time,
+        );
+        self.flora.syncIfDirty(
+            frame.gpu,
+            world,
+            floating_origin,
+            eye_pos3,
+            self.last_synced_mesh_revision,
+            resolution_scale,
         );
         const atmosphere: AtmospherePalette = applyWeatherToAtmosphere(evaluateAtmosphere(day_phase), weather_snap);
         const wind_params: Vec = vec4(
@@ -4600,6 +4621,32 @@ pub const WorldRenderer = struct {
                 }
                 visible_chunks += 1;
             }
+        }
+
+        // 5b2. Wave 3 visual-only organic softening: smooth 12-sided cylindrical tree trunks + zero-discard
+        // 3D wind-swaying meadow grass, alpine wildflowers & feathery conifer/broadleaf boughs.
+        // Drawn before entities and sky dome so hardware Early-Z masks sky & volumetric god rays around boughs.
+        if (changes.has_land) {
+            self.flora.draw(hdr_pass, .{
+                .view_proj = view_proj,
+                .eye_pos_local = eye_pos3,
+                .floating_origin = floating_origin,
+                .wind_params = wind_params,
+                .wind_origin = wind_origin,
+                .sun_dir = active_sun_dir,
+                .sun_color = world_sun_color,
+                .sky_ambient = world_sky_ambient,
+                .fog_color = active_fog_color,
+                .camera_pos_falloff = world_camera_pos,
+                .params = land_settings.params,
+                .fire_pos_rad = fire_pos_rad,
+                .fire_col_int = fire_col_int,
+                .sun_shadow_params = sun_shadow_params,
+                .sun_light_vp = self.shadow_light_vp,
+                .origin_weather = land_settings.origin_in_turn,
+                .resolution_scale = resolution_scale,
+                .time_sec = frame.time.time,
+            });
         }
 
         // 5c. 3D world entities (articulated mobs, spinning drops, voxel break particles, 3D signs).

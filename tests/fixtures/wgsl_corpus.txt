@@ -206,6 +206,29 @@ shader examples/cubyz/shaders/entity_box_vs
   output 00ba80d6c8c4cb039e78122be0a54aff 422b4c7d1a3ad9a98bc034f3df9c0a8e
   output 87cd032ce189c698b19da78b4ae36481 422b4c7d1a3ad9a98bc034f3df9c0a8e
 
+shader examples/cubyz/shaders/flora_frond_fs
+  interface @fragment entry
+  interface entry in @location(0) albedo_ao: vec4<f32>
+  interface entry in @location(1) world_pos_sky: vec4<f32>
+  interface entry in @location(2) normal_tip: vec4<f32>
+  interface entry out @location(0) out_color: vec4<f32>
+  interface @group(1) @binding(0) var sun_shadow: texture_2d<f32>
+  interface @group(1) @binding(1) var sun_shadow_sampler: sampler
+  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, array<vec4<f32>, 4>, vec4<f32>}
+  output 44031d4aabdbd4a771bf7f2c4fa98869 8b255f5e096b26e439db5896d1502d26
+
+shader examples/cubyz/shaders/flora_frond_vs
+  interface @vertex entry
+  interface entry in @builtin(instance_index) instance_index: u32
+  interface entry in @builtin(vertex_index) vertex_index: u32
+  interface entry out @builtin(position) position: vec4<f32>
+  interface entry out @location(0) albedo_ao: vec4<f32>
+  interface entry out @location(1) world_pos_sky: vec4<f32>
+  interface entry out @location(2) normal_tip: vec4<f32>
+  interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>}
+  interface @group(0) @binding(1) var<storage, read> flora: {array<vec4<f32>>}
+  output bd343675d9b32d24270b5ee56f7ab94c a2a75134a226083447a15542cab76bda
+
 shader examples/cubyz/shaders/god_rays_fs
   interface @fragment entry
   interface entry in @location(0) v_uv: vec2<f32>
@@ -335,6 +358,31 @@ shader examples/cubyz/shaders/thing_shadow_fs
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {array<vec4<f32>, 4>}
   output ff232a00b93dbbd857574f472d10a6fe 7dadf4c96666312fb63d98fc290342b7
+
+shader examples/cubyz/shaders/trunk_cyl_fs
+  interface @fragment entry
+  interface entry in @location(0) uv_layer_ao: vec4<f32>
+  interface entry in @location(1) world_pos_sky: vec4<f32>
+  interface entry in @location(2) normal_height: vec4<f32>
+  interface entry out @location(0) out_color: vec4<f32>
+  interface @group(1) @binding(0) var block_atlas: texture_2d_array<f32>
+  interface @group(1) @binding(1) var block_atlas_sampler: sampler
+  interface @group(1) @binding(2) var sun_shadow: texture_2d<f32>
+  interface @group(1) @binding(3) var sun_shadow_sampler: sampler
+  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, array<vec4<f32>, 4>, vec4<f32>}
+  output a9128fce6afdaecd1401e429472e9ae1 d0da59e53743c53105127bc062ffdce9
+
+shader examples/cubyz/shaders/trunk_cyl_vs
+  interface @vertex entry
+  interface entry in @builtin(instance_index) instance_index: u32
+  interface entry in @builtin(vertex_index) vertex_index: u32
+  interface entry out @builtin(position) position: vec4<f32>
+  interface entry out @location(0) uv_layer_ao: vec4<f32>
+  interface entry out @location(1) world_pos_sky: vec4<f32>
+  interface entry out @location(2) normal_height: vec4<f32>
+  interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>}
+  interface @group(0) @binding(1) var<storage, read> trunks: {array<vec4<f32>>}
+  output c41867cbce14fba90aa94d2b420d0666 58c08a8427ac814e1be89253e4034cf7
 
 shader examples/cubyz/shaders/weather_particle_fs
   interface @fragment entry

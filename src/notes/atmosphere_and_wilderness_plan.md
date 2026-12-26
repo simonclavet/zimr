@@ -152,11 +152,21 @@ zero NVIDIA flag-loop traps):
 
 ## 4. Wave 3 — Visual-Only Soft Foliage, Meadow Grass & Cylindrical Trunks (`neon2_organic_flora`)
 
-- **100% pure cube physics preserved** in `world_sim.zig`, collision, `felling.zig`, and networking.
-- **Visual Foliage Fronds & Meadow Grass (`foliage_overlay.zig`):** Chunk-local lightweight instanced
-  cards emitted on exposed leaf faces (feathery pine/oak/birch bough cutouts) and sunlit grass tops
-  (wind-rippled meadow grass & ferns), fading smoothly out at ~45–55 m for mobile 60fps.
-- **Visual 8-Sided Cylindrical Trunks (`meshing.zig` / `trunk_overlay.zig`):** Vertical natural log
-  columns render as smooth-shaded 8-sided tapered bark cylinders sized cleanly to the 33 cm cube
-  footprint (with subtle root flare where logs meet dirt/grass), while crafted planks & built structures
-  stay crisp and square.
+- **100% pure 33 cm cube physics preserved** in `world_sim.zig`, collision, digging, building, `felling.zig`,
+  and networking.
+- **Zero-VBO, Zero-`discard` 3D Organic Flora (`flora_overlay.zig` + `shaders/flora_frond_{vs,fs}.zig`):**
+  - Single GPU-instanced Pass 5b2 draw (`36` opaque vertices per clump, **zero fragment `discard`** for full
+    hardware Early-Z on WebGPU & Adreno mobile; `7,600` desktop / `3,200` mobile balanced 50/50 between ground
+    & canopy, `10 ns` palette pre-filter, rebuilt only when camera moves `> 7 m` or chunks edit).
+  - Expands into 4 arched Breath-of-the-Wild meadow grass blades, 3 lush stems + 3 dainty cupped 4-petal alpine
+    wildflower rosettes, and 6 drooping evergreen conifer boughs or billowy broadleaf oak/birch/maple/berry
+    clusters covering outer silhouette corners and top crowns, synced identically to Wave 2 `wind_sway`, shadows,
+    golden-hour backlit `SSS`, rain wetness, and snow frost.
+- **Smooth 12-Sided Root-Flared Cylindrical Trunks (`shaders/trunk_cyl_{vs,fs}.zig`):**
+  - Wraps standing natural vertical log columns (`1x1` AND `2x2 -> 1x1` old-growth trunks per `flora.zig`, up to
+    `384` desktop / `220` mobile in 1 draw call) with 12-sided smooth-shaded, 4-lobe root-flared, seam-free
+    bark-textured cylinders (`block_atlas` + 4-tap PCF `sun_shadow`), while crafted `oak_planks`, fences, and
+    player-built cabins remain crisp and square.
+- **Visual audit:** `examples/cubyz/audit_flora.script` (6 shots: noon meadow, western birch/pine woods closeup,
+  golden-hour backlit boughs, rainstorm wet bark & grass, winter snow-frosted woods, night Aurora forest).
+
