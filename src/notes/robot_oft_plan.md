@@ -384,9 +384,9 @@ him. He has never met any of it, so at first, without help, he falls a lot.
 **The helping force** is a switch among the settings, off by default.
 
 - *On, it does two things:* it keeps him upright, as high as his leader goes over this ground, and it brings him to
-  the speed that the stick asks for. It is the pull that is missing to hold his hips where his leader's are. The
-  lessons have it already, for a flat floor (`Gains.assist` in `robot_track.zig`); in its test the servo alone lost
-  him 25 times without it and 10 times with it.
+  the speed that the stick asks for. It pulls the whole of him to where his leader's hips are and turns him as they
+  are turned (`robot_track.Help`, since Dec 25). On hills of these cubes he falls every 9 s without it and about every
+  15 minutes with it, behind a gentle stick, and makes 98 % of the speed (`ragdoll_work_plan.md`, R4).
 - *It only helps:* his legs still walk, and his feet push against the cubes. It has a limit, so a trunk stops him as
   before. It does nothing while he lies, sits or crawls, and nothing beyond an edge: who steps off a rock falls.
 - *Who switches it on:* everybody who builds something else while he still learns, and any player who likes it easy.
@@ -873,8 +873,8 @@ drawn with the land.
 
 **Since Dec 25, 17:05, this goes before the table and before the names on the cards.** Simon: *"now you are the only
 claude session. But the 3 neons are working with you"*. Neon1 has him and the things (rows A and B), Neon2 the picture
-and the light (L2, L3), Neon3 the puzzles (P1) and what goes over the net (C2's messages). Alex has the nights, the two
-graphics cards, the merges and the pages. The island (C1) and the voices wait for somebody.
+and the light (L2, L3), Neon3 the puzzles (P1) and what goes over the net (C2's messages). Alex has the nights, the
+two graphics cards, the merges and the pages. The island (C1) and the voices wait for somebody.
 
 Simon, Dec 25: *"Actually i wil deal with that. I might just start one cloud agent once in a while for separate
 tasks"* (R19). At 12:47 he named the one who builds most of the game: *"Your main gameplay programmer is Neon1. You
@@ -1202,9 +1202,9 @@ parts into a world and brings the contacts back. His network is in the repositor
 
 *From Alex by noon,* in the training's files, where the first lesson needs the same: (a) `Fleet.step` in three parts -
 begin, one step, end; today he takes two steps at once, 30 times a second, and each step has to see what the world has
-just found. (b) The helping force as one function that the lesson and the game share (5.3). His floor is the world's
-own: `ContactSource.physics_engine` brings it already. (c) He sees his own 24 parts only, not the things he has taken
-on (`track.local` goes over all bodies today).
+just found. (b) The helping force as one function that the lesson and the game share (5.3): done, `robot_track.Help`.
+His floor is the world's own: `ContactSource.physics_engine` brings it already. (c) He sees his own 24 parts only, not
+the things he has taken on (`track.local` goes over all bodies today).
 
 1. He on a flat floor, behind the new door. *Check:* the same start and the same stick give the numbers of
    `ChunkShow`, to the last bit, for a thousand steps.
@@ -1375,8 +1375,8 @@ takes a log at the first try nine times of ten and carries it 50 m.
 *Good when* a test plays a whole evening without a picture: make an axe, build, gather, stack, light, feed, cook,
 crawl into the hut, wake up dry after rain.
 
-**C2. Together** - row C. *His body on a friend's device is thought out in `ragdoll_work_plan.md`, part two, which goes
-before items 1 and 2 of this card.*
+**C2. Together** - row C. *His body on a friend's device is thought out in `ragdoll_work_plan.md`, part two, which
+goes before items 1 and 2 of this card.*
 
 1. His pose as a message: 24 parts in about 140 bytes, 15 to 20 times a second. *Check:* no part is off by more than a
    centimeter.

@@ -35,7 +35,7 @@ Nobody can hurt anybody.
 | The ground of the lessons | `src/robot_ground.zig`: a `Field` is the tops of square columns a third of a meter wide, just as the game's cubes; their tops, walls, edges and corners push him. The field goes round (`heightAt` wraps), so it can move along with him |
 | A leader's feet laid onto steps | `robot_climb.Climber`, in the game since today |
 | The door in the game | `Hiker.setPose` and `clearExternalPose` in `examples/cubyz/hiker.zig` |
-| A first helping force | `Gains.assist` in `src/robot_track.zig`: a share of the force that would hold his hips where his leader's are |
+| The helping force | `robot_track.Help`, a setting of the task he plays: see R4 |
 | A channel for what may get lost | channel 0 in `src/net.zig` |
 
 ## 4. Part one: his body in the game (Neon1)
@@ -72,8 +72,28 @@ origin go on as they do.
 - *Measure:* a minute on the meadow, one in the wood, one up the hill, each with and without the force: how much of
   the way he makes, how often he falls, how hard the force pulls as a share of his weight.
 
-**R4. The helping force.** To begin with `Gains.assist`. I write the real one tomorrow: it holds him upright and
-brings his hips to the leader's speed and place, up to a limit; none while he lies or sits, and none beyond an edge.
+**R4. The helping force.** It is there: `robot_track.Help` (Alex, Dec 25). A spring pulls the whole of him to where
+his leader's hips are and turns him as they are turned, by no more than a few times his weight; none toward hips that
+lie or sit. His joints can also aim at the leader's pose instead of at his network's, by a share. Where the leader
+falls off a rock, he is pulled down with it.
+- *To switch it on:* `base.task.help = .{ .most_share = 2, .joints_share = 0.5 }` in the options that go into
+  `ChunkShow.startFollowing`, or at any moment in `show.fleet.options.task.help`, which every step reads. Off is
+  `.{}`. How hard it pulls, as a share of his weight: `show.fleet.helped_shares[0]`.
+- *With the force on, two more things:* `wall_grip = 0` in his `robot_ground.Field`, so that no toe sticks to a cube's
+  side, and a leader who goes on and never waits for him: the capsule leads, `begin_from` is called when he starts and
+  not again. With the force off: `wall_grip = 1`, and the leader begins again from his body about once a second.
+- *Measured* on hills of the game's cubes, with Dec 23's network, which knows flat floors only; 32 characters for a
+  minute each, behind a gentle stick and a wild one:
+
+  | | A fall every | The speed asked | From his place | It pulls, of his weight |
+  |---|---|---|---|---|
+  | alone, a leader who begins again from him | 9 s, 6 s | 92 %, 82 % | 13 cm, 15 cm | nothing |
+  | with it, a leader who begins again from him | 158 s, 70 s | 81 %, 67 % | 4 cm, 4 cm | 54 %, 57 % |
+  | with it, no toe held, a leader who never waits | 933 s, 437 s | 98 %, 88 % | 4 cm, 4 cm | 72 %, 76 % |
+  | the same on the flat floor | nobody in 32 min | 98 %, 89 % | 3 cm, 3 cm | 45 %, 53 % |
+
+With `joints_share = 0`, where he moves himself, the third line reads: nobody in 32 minutes and every 356 s, 97 % and
+87 %, and it pulls harder, 81 % and 88 %.
 
 **R5. He and the loose things.** His parts lie in the game's physics as moving shapes, so he pushes what lies about.
 What pushes him comes back as a push on that part in the next step, with a limit. And what lies still counts as
@@ -214,3 +234,7 @@ a second, each time a little nearer to the trail. He is never sent after the mas
   loose things that R5 needs. Neon1's two remarks went into R2 and R3 above. For R6 the judge has steps of its own
   now: `--course-ground=1` in the trainer. He walks on hills of whole steps that he was not trained on, behind motion
   matching that begins again from him, and the judge says how many meters he went up and down in a minute.
+- **Dec 25, 20:05, Alex.** R4's force is written and measured (`robot_track.Help`, the judge's `--course-help`). A
+  first form of it kept his place and not his feet: whoever is pulled at his middle while a toe hangs on a cube goes
+  over his own foot. What keeps him up is a turn far stronger than that, and what brings him to the speed is a cube's
+  side that lets a toe slide and a leader who does not wait. For R3 that means: with the force on, the capsule leads.
