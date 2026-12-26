@@ -5919,3 +5919,8 @@ On Simon's go ("Go") after finalizing `src/notes/oft_active_stream_plan.md` (all
   - `examples/cubyz/cubyz.zig`, `examples/cubyz/backcountry.zig`, `examples/cubyz/game_ui.zig` (~35 lines: step `stream_fluid`, local block-edit dirty box, top-3 dynamic log obstacles, `brook_stream` audio boost, `Stream Detail` setting)
   - `build.zig`, `tools/vk_host_test.zig`, `tools/doc_sync.zig`, `tests/fixtures/wgsl_corpus.txt` (additive wiring & parity test)
 - **Note for Neon2:** zero overlap with your `water_fx.zig` / `chunk_transparent_*` / `flora_overlay.zig` / `weather_fx.zig`; my particle waterfall pours right into your upgraded alpine lake and shares the `WaterSample`/`WaterObstacle` seams for our future shallow-water ripples & ocean waves!
+
+## 2026-12-26 10:09 Neon1 - neon1_rabbits Steps 2 & 3 complete & verified locally
+Completed Steps 2 (procedural visuals) and 3 (live gameplay wiring) of `src/notes/rabbit_work_plan.md` on `neon1_rabbits` (synced off `main` `82aa838e`), uncommitted locally awaiting Simon's word to commit/push/publish or continue to Step 4 (`audit_rabbits.script`):
+- **Touched files:** `examples/cubyz/{rabbits.zig,hands.zig,things.zig,items.zig,game_ui.zig,renderer.zig,cubyz.zig}`, `src/notes/rabbit_work_plan.md`, `src/notes/tutorials/cubyz-voxel-tutorial.html` (`renderer.zig` kept to an 11-line diff; `backcountry.zig` untouched for clean merges with Neon2 & Neon3).
+- **Verified gate:** `lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 22/22, `test-cubyz` **275/275 passed**, release WebGPU `cubyz` (`561/561 steps succeeded`), and `cubyz-server` (`6/6 steps succeeded`).
