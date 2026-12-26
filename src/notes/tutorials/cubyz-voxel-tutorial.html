@@ -7107,6 +7107,8 @@ pub fn stepSimulation(
     self.submersion_fraction = self.sampleSubmersion(world);
     self.in_water = self.submersion_fraction &gt; 0.0;
 
+    const prev_x: f32 = self.player.position[0];
+    const prev_y: f32 = self.player.position[1];
     const prev_z: f32 = self.player.position[2];
     const was_grounded: bool = self.player.ground_state == .on_ground;
     const was_supported: bool = self.player.isSupported();
@@ -7119,6 +7121,10 @@ pub fn stepSimulation(
     const climbs_out: bool = bank_rise_m &gt; 0.0;
 
     if (self.flying) {
+        self.uphill_grade = 0.0;
+        self.landing_slow_s = 0.0;
+        self.fall_air_s = 0.0;
+        self.jumped_this_air = false;
         const fly_speed: f32 = if (input.sprint_held) 28.0 else 13.0;
         var vel_z: f32 = 0.0;
         if (input.fly_up_held or input.jump_held) {
@@ -7140,12 +7146,26 @@ pub fn stepSimulation(
         );
     } else {
         const raw_speed: f32 = if (input.crouch_held)
-            2.8
+            player_crouch_speed_mps
         else if (input.sprint_held)
-            8.8
+            player_run_speed_mps
         else
-            5.4;
+            player_walk_speed_mps;
         const base_speed: f32 = raw_speed * clamp(input.speed_scale, 0.1, 1.0);
+        const uphill_scale: f32 = @max(
+            1.0 / (1.0 + uphill_grade_drag * self.uphill_grade),
+            uphill_min_speed_scale,
+        );
+        const landing_frac: f32 = clamp(self.landing_slow_s / landing_slow_duration_s, 0.0, 1.0);
+        const landing_scale: f32 = 1.0 - (1.0 - landing_min_speed_scale) * landing_frac;
+        const is_air_limited: bool = !self.in_water and !climbs_out and
+            (jumps or self.jumped_this_air or (!was_grounded and self.fall_air_s &gt;= player_late_jump_s));
+        const target_speed: f32 = if (self.in_water)
+            base_speed
+        else if (is_air_limited)
+            @min(base_speed * jump_horiz_speed_scale, base_speed * landing_scale)
+        else
+            base_speed * uphill_scale * landing_scale;
 
         var vel_x: f32 = self.player.linear_velocity[0];
         var vel_y: f32 = self.player.linear_velocity[1];
@@ -7157,8 +7177,8 @@ pub fn stepSimulation(
         else
             3.5;
         const accel_blend: f32 = clamp(delta_seconds * surface_grip, 0.0, 1.0);
-        vel_x += (wish_x * base_speed - vel_x) * accel_blend;
-        vel_y += (wish_y * base_speed - vel_y) * accel_blend;
+        vel_x += (wish_x * target_speed - vel_x) * accel_blend;
+        vel_y += (wish_y * target_speed - vel_y) * accel_blend;
 
         if (self.in_water) {
             // Volume-weighted fluid buoyancy + drag + swim thrust.
@@ -7179,8 +7199,16 @@ pub fn stepSimulation(
                 vel_z = 0.0;
             }
             if (jumps) {
-                vel_z = 9.6; // ~1.92 m jump apex under -24 m/s^2 gravity
+                // Trim horizontal launch speed so jumping cannot preserve full flat sprint momentum uphill.
+                const horiz_speed: f32 = sqrt(vel_x * vel_x + vel_y * vel_y);
+                if (horiz_speed &gt; target_speed and horiz_speed &gt; 1.0e-5) {
+                    const trim: f32 = target_speed / horiz_speed;
+                    vel_x *= trim;
+                    vel_y *= trim;
+                }
+                vel_z = player_jump_vel_z; // ~1.92 m jump apex under -24 m/s^2 gravity
                 self.off_ground_s = player_late_jump_s;
+                self.jumped_this_air = true;
             } else {
                 vel_z += gravity_z * delta_seconds;
             }
@@ -7229,17 +7257,59 @@ pub fn stepSimulation(
             self.scratch.allocator(),
         );
 
-        // Bounce on high-restitution blocks when landing at speed.
+        // Decay existing post-landing recovery before checking for a fresh touchdown.
+        if (was_grounded and !self.in_water) {
+            self.landing_slow_s = @max(self.landing_slow_s - delta_seconds, 0.0);
+        }
+
+        // Plant feet on touchdown after a jump or real fall, and bounce on high-restitution blocks.
+        const was_jumping_air: bool = self.jumped_this_air;
         const just_landed: bool = !was_grounded and self.player.ground_state == .on_ground;
-        if (just_landed and !self.in_water and self.player.ground_restitution &gt; 0.15 and pre_step_vel_z &lt; -4.0) {
-            self.player.linear_velocity[2] = -pre_step_vel_z * self.player.ground_restitution;
+        if (just_landed and !self.in_water) {
+            const hard_landing: bool = was_jumping_air or
+                (self.fall_air_s &gt;= landing_fall_min_air_s and pre_step_vel_z &lt; -4.0);
+            if (hard_landing) {
+                self.player.linear_velocity[0] *= landing_horiz_keep;
+                self.player.linear_velocity[1] *= landing_horiz_keep;
+                self.landing_slow_s = landing_slow_duration_s;
+            }
+            if (self.player.ground_restitution &gt; 0.15 and pre_step_vel_z &lt; -4.0) {
+                self.player.linear_velocity[2] = -pre_step_vel_z * self.player.ground_restitution;
+            }
+        }
+        if (self.player.ground_state == .on_ground or self.in_water) {
+            self.jumped_this_air = false;
+        }
+        if (self.player.ground_state == .on_ground or self.in_water or climbs_out) {
+            self.fall_air_s = 0.0;
+        } else {
+            self.fall_air_s += delta_seconds;
         }
 
         // The feet take the blocks one by one, up and down; the eye glides after them. In a jump and in a fall it
         // goes with the body, but for what an edge lifts the feet over it.
+        const dx: f32 = self.player.position[0] - prev_x;
+        const dy: f32 = self.player.position[1] - prev_y;
         const rise: f32 = self.player.position[2] - prev_z;
         const is_on_foot: bool = !jumps and !climbs_out and (was_supported or self.player.isSupported());
         self.eye_spring.absorb(if (is_on_foot) rise else @max(rise - vel_z * delta_seconds, 0.0));
+
+        // Track uphill grade across discrete 33 cm voxel steps via a distance-domain leaky integrator so its
+        // spatial average matches the true geometric slope (`rise / run`) without per-step pulsing.
+        if (self.in_water) {
+            self.uphill_grade = 0.0;
+            self.landing_slow_s = 0.0;
+        } else if (is_on_foot and !was_jumping_air and !just_landed) {
+            const horiz_dist: f32 = sqrt(dx * dx + dy * dy);
+            const clamped_rise: f32 = clamp(rise, -player_step_height, player_step_height);
+            const dist_decay: f32 = exp(-horiz_dist / uphill_grade_window_m);
+            const idle_decay: f32 = if (horiz_dist &lt; 1.0e-3) exp(-delta_seconds / uphill_idle_decay_s) else 1.0;
+            const next_grade: f32 = self.uphill_grade * dist_decay * idle_decay +
+                clamped_rise / uphill_grade_window_m;
+            self.uphill_grade = clamp(next_grade, 0.0, 2.0);
+        } else if (!self.player.isSupported()) {
+            self.uphill_grade *= exp(-delta_seconds / 1.2);
+        }
     }
     if (self.player.ground_state == .on_ground) {
         self.off_ground_s = 0.0;
@@ -12692,6 +12762,11 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>camera_near_m</code></td><td>The world's picture begins this far before the eye: the camera shows nothing nearer (<code>WorldRenderer.renderWorld</code>).</td></tr>
 <tr><td><code>player_crouch_eye_drop</code></td><td>—</td></tr>
 <tr><td><code>player_step_height</code></td><td>How high a step the legs take without a jump: one block, and not two.</td></tr>
+<tr><td><code>player_walk_speed_mps</code></td><td>Flat-ground player locomotion speeds in meters per second (walk and run reduced 30% from 5.4 / 8.8 m/s).</td></tr>
+<tr><td><code>player_run_speed_mps</code></td><td>—</td></tr>
+<tr><td><code>player_crouch_speed_mps</code></td><td>—</td></tr>
+<tr><td><code>player_jump_vel_z</code></td><td>Initial upward speed of a jump, in meters per second (~1.92 m apex under <code>gravity_z</code>).</td></tr>
+<tr><td><code>jump_horiz_speed_scale</code></td><td>Maximum horizontal speed fraction while jumping or airborne (relative to flat walk/run speed), below steep-slope walking speed so bunny-hopping uphill is slower than walking or running.</td></tr>
 <tr><td><code>gravity_z</code></td><td>—</td></tr>
 <tr><td><code>floating_origin_threshold</code></td><td>—</td></tr>
 <tr><td><code>origin_step_m</code></td><td>The floating origin lies on the corner of a chunk and moves by whole chunks: as many meters as a chunk has blocks to a side are <code>voxel.blocks_per_m</code> chunks.</td></tr>
