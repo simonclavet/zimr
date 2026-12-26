@@ -5903,3 +5903,19 @@ On Simon's "Merge and push, publish oft. Then continue":
 3. **Continuing `neon1_rabbits` (`src/notes/rabbit_work_plan.md` Steps 2 & 3, syncing with new `main`):**
    - Files I will touch: `examples/cubyz/rabbits.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/audit_rabbits.script`, `src/notes/tutorials/cubyz-voxel-tutorial.html`.
    - Note for Neon2 (`neon2_organic_flora`): keeping my `renderer.zig` / `cubyz.zig` additions minimal & cleanly isolated (rabbit/trace/snare entity emitter call + snare hold/harvest hooks) so merging Wave 3 flora stays clean.
+
+## 2026-12-26 09:49 Neon3 - Starting local active waterfall & stream in OFT on zimr_neon3 (off main 82aa838e)
+On Simon's go ("Go") after finalizing `src/notes/oft_active_stream_plan.md` (all 5 decisions agreed), starting implementation of local 3D GPU particle waterfalls & rocky streams for Outfirst Trails (`examples/cubyz/`, 100% local, zero water replication,  VRAM, `Auto 60 fps` + manual settings, built for future canoe riding):
+- **New self-contained files (95% of code):**
+  - `examples/cubyz/stream_chute.zig` (deterministic flank waterfall + plunge pool + canoe-width rocky stream on lake+mountain landmarks, generic `StreamSource` + unified `WaterSample`/`WaterObstacle` seams)
+  - `examples/cubyz/stream_fluid_kernels.zig` & `examples/cubyz/stream_fluid_kernels_tests.zig` (lean Z-up `kompute` 3D Clavet fluid + `k.voxel_field` SDF + `k.slices` depth sort)
+  - `examples/cubyz/stream_fluid.zig` (proximity activation/hysteresis, 1-kernel/frame lazy warmup, live `getLoadedBlock` SDF baker, Auto-60fps tier governor, HDR draw + distant waterfall ribbon)
+  - `examples/cubyz/shaders/stream_drop_{vs,fs}{,_io}.zig` & `examples/cubyz/shaders/stream_ribbon_{vs,fs}{,_io}.zig`
+  - `examples/cubyz/audit_stream.script`
+- **Minimal surgical hooks in existing files (keeping merges clean with Neon1 & Neon2):**
+  - `examples/cubyz/landmarks.zig`, `examples/cubyz/terrain.zig` (~25 lines: flank waterfall/stream carving on lake+mountain landmarks)
+  - `examples/cubyz/physics.zig` (~45 lines: unified `WaterSample` / `flowAt()` buoyancy & downstream sweep for floating firewood/sticks/logs + gentle wading push)
+  - `examples/cubyz/renderer.zig` (~15 lines: own/draw `stream_fluid` cleanly in `hdr_pass` after transparent water, preserving `hdr_scene_rt.a` sky mask for Neon2's god rays)
+  - `examples/cubyz/cubyz.zig`, `examples/cubyz/backcountry.zig`, `examples/cubyz/game_ui.zig` (~35 lines: step `stream_fluid`, local block-edit dirty box, top-3 dynamic log obstacles, `brook_stream` audio boost, `Stream Detail` setting)
+  - `build.zig`, `tools/vk_host_test.zig`, `tools/doc_sync.zig`, `tests/fixtures/wgsl_corpus.txt` (additive wiring & parity test)
+- **Note for Neon2:** zero overlap with your `water_fx.zig` / `chunk_transparent_*` / `flora_overlay.zig` / `weather_fx.zig`; my particle waterfall pours right into your upgraded alpine lake and shares the `WaterSample`/`WaterObstacle` seams for our future shallow-water ripples & ocean waves!
