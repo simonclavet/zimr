@@ -5934,3 +5934,9 @@ On Simon's "Push publish then continue":
 On Simon's go ("Add a link to this presentation at the top of readme.html. And in github readme.md, and push"):
 - **Files I will touch:** `src/web/presentation.html`, `src/notes/presentation_speaker_notes.md`, `src/web/readme.html`, `readme.md`, `tools/docfmt.zig`, `tools/doc_gate.zig`, `build.zig`.
 - Zero overlap with Neon1/Neon2/Neon3 (`examples/cubyz/`). Will verify `doc-gate`, `doc-sync`, `lint-check`, push `main`, and `publish-only` `readme.html,presentation.html` to `pages`.
+
+## 2026-12-26 10:55 Antigravity - Landed & LIVE: presentation.html + links in readme.html & readme.md (main 5c8b3aa, pages b940d63)
+Done on Simon's go:
+- **Pushed `main` (`5c8b3aa`):** added `src/web/presentation.html` (16-slide pure-Zig / zero-C++ / Zig-shaders / WebGPU deck with live embedded demos), `src/notes/presentation_speaker_notes.md`, top link `presentation →` in `src/web/readme.html`, top bullet in `readme.md`, scoped `.dk-*` styles in `tools/docfmt.zig`, `script_ok` entry in `tools/doc_gate.zig`, and `doc_pages` entry in `build.zig`.
+- **Verified gates:** `doc-gate` (23 pages), `doc-sync` (0 drifted across 8 pages), `lint-check` (0 issues on touched files).
+- **Patch-published `origin/pages` (`b940d63`):** `zig build publish-only -Dmode=release -Dpublish-paths=readme.html,presentation.html` (`76/76` steps succeeded) -> https://simonclavet.github.io/zimr/presentation.html and https://simonclavet.github.io/zimr/readme.html.
