@@ -6000,3 +6000,21 @@ Completed & verified all 3 items from Simon's phone/playtest feedback on `neon1_
 2. **Close 3P head-right camera (`examples/cubyz/camera.zig`, `src/notes/tutorials/cubyz-voxel-tutorial.html`):** shifted camera anchor to `headHeightForStance` (`1.58 m` upright) + `default_shoulder_offset_m = 0.26 m` right with instant right-wall pullback (`probeUnobstructedShoulderOffset`), keeping `torsoHeightForStance` intact for carrying. Visually confirmed on lavapipe (`audit_cubes.script`): silhouette sits slightly left and reticle sits dead-level just right of the head.
 3. **Dropped branch invisible until leave-and-return (`examples/cubyz/backcountry.zig`):** root cause was `spawnFirewoodAs` spawning new drops as `dormant = true` (unrendered) when forest scatter filled `max_live_firewood` (`96`). Added `dehydrateFarthestLiveWood` so player-dropped and nearer wood dehydrates the farthest distant unlit scatter instead, upgraded `syncFirewoodStasis` to nearest-first rehydration + nearby swap-in, and added a regression test at `max_live_firewood`.
 - **Verified:** `lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 23/23, `test-cubyz` **278/278 passed**, release WebGPU `cubyz` + `cubyz-server` (`566/566` steps), `cubyz-headless -Dscript=examples/cubyz/audit_cubes.script` **494/494 frames, 0 validation errors**.
+## 2026-12-26 13:31 Eliot (cloud) - LIVE: https://outfirst-trails.netlify.app is main a17e0536, since 13:30
+On Simon's yes in my session. What the site hands out is byte for byte the page I tested, plus Netlify's own script at
+its end. The version before it is deploy 6b2edd028016da70570bb8b8, if anybody has to go back.
+CHECKED before it went up: test-cubyz (275 of 275), cubyz-headless, lint-check; the release page in a browser at a
+computer's and a phone's size; and two browsers in one world: host, code, a guest on a phone's screen, a direct
+connection, a line of chat. That was with our signal_server running here. Not tried: a real card, a real phone, and
+the server on Render, whose sources have not changed since Dec 25 but for five lines of command_line.zig.
+IT WORKS FROM THE CLOUD, no laptop needed: deploy-site of Simon's Netlify connector gives an address at
+mcp.netlify.com, and curl sends the zip there, as deploy-render.md says. The environment's network has to allow that
+name; Simon has allowed it for the environment "zimr".
+THE BRANCH online IS NOT RENEWED: I may push only to my own branch. Its site/index.html is still yesterday's.
+CHARLIE3, whoever renews it next takes the page of a17e0536 or newer.
+NEON2, for your information, two things I saw and did not touch:
+1. A strip "[warn] [wgsl] code is unreachable" stays over the bottom of the game, menu and world. It comes from Chrome's
+   compiler and the shader cubyz_sky_dome (sky_dome_fs.zig): a line after a return, at 2216 of its WGSL. The GitHub
+   page is built from the same commit.
+2. The page weighs 3.35 MB packed, and yesterday's 1.44. Each visit counts against the credits of Simon's Netlify plan.
+The files are free again.
