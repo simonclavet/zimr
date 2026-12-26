@@ -43,6 +43,7 @@ const _f32 = zm._f32;
 const TrimArgs = struct {
     @"--every": usize = 1,
     @"--root-positions-only": bool = false,
+    @"--compact": bool = false,
     input: []const u8,
     output: []const u8,
     @"first-frame": usize,
@@ -52,11 +53,14 @@ const TrimArgs = struct {
 
 const trim_cli: cli.Config(TrimArgs) = .{
     .prog = "zig build bvh-trim --",
-    .description = "Cuts a frame range out of a BVH file.",
+    .description = "Cuts a frame range out of a BVH or ZTAKE001 capture.",
     .args = .{
         .@"--every" = .{ .description = "keep one frame in this many of the range (default: every one)" },
         .@"--root-positions-only" = .{ .description = "leave out the position channels of every joint but the root" },
-        .input = .{ .description = "the .bvh to read" },
+        .@"--compact" = .{
+            .description = "write .ztake using compact encoding 1 (16-bit pos / 14-bit rot 2nd-order delta)",
+        },
+        .input = .{ .description = "the .bvh or .ztake to read" },
         .output = .{ .description = "the .bvh to write, or a .ztake: a baked take" },
         .drop = .{ .description = "joints to leave out: any whose name contains one of these, and their children" },
     },
@@ -111,7 +115,7 @@ pub fn main(init: std.process.Init) !void {
     _ = try in_file.readPositionalAll(io, source, 0);
 
     var diag: bvh.Diagnostic = .{};
-    var data: bvh.Data = bvh.parse(arena, source, &diag) catch |err| {
+    var data: bvh.Data = bvh.parseOrLoadBaked(arena, source, &diag) catch |err| {
         std.log.err("{s}: {s} at line {d} near \"{s}\"", .{
             in_path, @errorName(err), diag.line, diag.context,
         });
@@ -231,7 +235,10 @@ pub fn main(init: std.process.Init) !void {
         .motion = motion,
     };
 
-    const written: []u8 = if (is_baked) try bvh.bakeTake(arena, trimmed) else try bvh.encode(arena, trimmed);
+    const written: []u8 = if (is_baked)
+        if (args.@"--compact") try bvh.bakeTakeCompact(arena, trimmed) else try bvh.bakeTake(arena, trimmed)
+    else
+        try bvh.encode(arena, trimmed);
     // Read back what we're about to ship: same joints, same frames, same numbers. A trimmer that
     // writes a file it can't parse is worse than one that refuses to write at all.
     var check: bvh.Data = try bvh.parseOrLoadBaked(arena, written, null);
@@ -242,8 +249,9 @@ pub fn main(init: std.process.Init) !void {
         std.log.err("round trip changed the clip's shape - not written", .{});
         return error.RoundTripFailed;
     }
+    const max_tol: f32 = if (is_baked and args.@"--compact") 0.04 else 1.0e-3;
     for (check.motion, trimmed.motion) |got, want| {
-        if (@abs(got - want) > 1.0e-3) {
+        if (@abs(got - want) > max_tol) {
             std.log.err("round trip changed a channel by {d} - not written", .{@abs(got - want)});
             return error.RoundTripFailed;
         }

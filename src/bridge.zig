@@ -1051,8 +1051,10 @@ const HandleWatch = struct {
 
 const BridgeGlobals = struct {
     const Boot = struct {
-        stage: u32 = 0, // 0 idle, 1 adapter, 2 device, 3 instantiate, 5 the renderer worklet loads, 4 run
+        stage: u32 = 0, // 0 idle, 1 adapter, 2 device, 6 inflate wasm, 3 instantiate, 5 worklet loads, 4 run
         pending_promise: u32 = 0,
+        /// The wasm import object held across stage 6 while gzipped `WASM_BYTES_PROMISE` finishes inflating.
+        pending_imports: Value = undefined,
         /// The handle table's watch (`HandleWatch`).
         handle_watch: HandleWatch = .{},
         /// The app's compiled module, kept for the renderer worklet, which runs a second instance of it.
@@ -7761,9 +7763,9 @@ const ZimrBoot = struct {
                     advance(.{ .h = 0 });
                 }
             },
-            // Booting: an adapter (1), device (2) or instantiate (3) promise is pending. Poll it; advance on
-            // success, report + halt on rejection.
-            1, 2, 3 => {
+            // Booting: an adapter (1), device (2), gzip inflate (6), or instantiate (3) promise is pending.
+            // Poll it; advance on success, report + halt on rejection.
+            1, 2, 3, 6 => {
                 const promise_resolved: u32 = 1;
                 const promise_rejected: u32 = 2;
                 const status: u32 = js_promise_status(g.boot.pending_promise);
@@ -8181,22 +8183,39 @@ const ZimrBoot = struct {
                 }
 
                 // ---- instantiate the module ----
-                // Two delivery paths, both yielding a promise of {module, instance}
+                // Three delivery paths, all yielding a promise of {module, instance}
                 // that stage 3 unwraps identically:
-                //   * standalone build: the page inlines the wasm as WASM_BYTES, so
-                //     instantiate directly from the bytes.
+                //   * standalone build (gzip): the page starts inflating inlined gzip bytes into
+                //     WASM_BYTES_PROMISE (ArrayBuffer) while the GPU initializes; stage 6 awaits it.
+                //   * standalone build (raw): legacy WASM_BYTES Uint8Array instantiates directly.
                 //   * served gallery page: only WASM_URL is set, so stream-compile
                 //     the sibling .wasm as it downloads (instantiateStreaming).
                 const inline_bytes: Value = global().get("WASM_BYTES");
+                const inline_promise: Value = global().get("WASM_BYTES_PROMISE");
                 const web_assembly: Value = global().get("WebAssembly");
-                var instantiate_promise: Value = undefined;
-                if (inline_bytes.isNull()) {
+                if (!inline_bytes.isNull()) {
+                    const instantiate_promise: Value = web_assembly.call("instantiate", .{ inline_bytes, imports });
+                    g.boot.pending_promise = js_promise_register(instantiate_promise.h);
+                    g.boot.stage = 3;
+                } else if (!inline_promise.isNull()) {
+                    g.boot.pending_imports = imports;
+                    g.boot.pending_promise = js_promise_register(inline_promise.h);
+                    g.boot.stage = 6;
+                } else {
                     const wasm_url: Value = global().get("WASM_URL");
                     const fetch_response: Value = global().call("fetch", .{wasm_url});
-                    instantiate_promise = web_assembly.call("instantiateStreaming", .{ fetch_response, imports });
-                } else {
-                    instantiate_promise = web_assembly.call("instantiate", .{ inline_bytes, imports });
+                    const instantiate_promise: Value = web_assembly.call(
+                        "instantiateStreaming",
+                        .{ fetch_response, imports },
+                    );
+                    g.boot.pending_promise = js_promise_register(instantiate_promise.h);
+                    g.boot.stage = 3;
                 }
+            },
+            // Stage 6 -> 3: inlined gzipped standalone wasm finished inflating; instantiate it.
+            6 => {
+                const web_assembly: Value = global().get("WebAssembly");
+                const instantiate_promise: Value = web_assembly.call("instantiate", .{ v, g.boot.pending_imports });
                 g.boot.pending_promise = js_promise_register(instantiate_promise.h);
                 g.boot.stage = 3;
             },
@@ -8270,8 +8289,9 @@ export fn start() void {
     g.boot.tick_callback = func(&ZimrBoot.tick);
 
     // "bridge-hello" mode: the page loaded the bridge but ships no module to run
-    // (neither inlined WASM_BYTES nor a streamable WASM_URL). Nothing else to do.
-    const have_inline_bytes: bool = !global().get("WASM_BYTES").isNull();
+    // (neither inlined WASM_BYTES / WASM_BYTES_PROMISE nor a streamable WASM_URL). Nothing else to do.
+    const have_inline_bytes: bool = !global().get("WASM_BYTES").isNull() or
+        !global().get("WASM_BYTES_PROMISE").isNull();
     const have_wasm_url: bool = !global().get("WASM_URL").isNull();
     if (!have_inline_bytes and !have_wasm_url) {
         ZimrBoot.note("zimr bridge: mechanism online; no WASM_BYTES/WASM_URL on this page (bridge-hello mode).");

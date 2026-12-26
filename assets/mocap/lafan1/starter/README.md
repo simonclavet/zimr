@@ -15,18 +15,20 @@ The speeds are the anchor's, smoothed as the page smooths it; standing is under 
 The captures are Holden's **LaFAN resolved** (LAFAN1 on Geno, 60 fps), which the tree does not keep: `walk1_subject1`
 alone is 90 MB of text.
 
-## How they were made (Dec 21)
+## How they were made (Dec 21; compacted Dec 26)
 
-    zig build bvh-trim -- --every=2 --root-positions-only <LaFAN resolved>/walk1_subject1.bvh assets/mocap/lafan1/starter/walk1_subject1_from_3s.ztake 180 1800 Thumb Index Middle Ring Pinky
-    zig build bvh-trim -- --every=2 --root-positions-only <LaFAN resolved>/walk1_subject1.bvh assets/mocap/lafan1/starter/walk1_subject1_from_45s.ztake 2700 5400 Thumb Index Middle Ring Pinky
-    zig build bvh-trim -- --every=2 --root-positions-only <LaFAN resolved>/run1_subject2.bvh assets/mocap/lafan1/starter/run1_subject2_from_15s.ztake 900 1800 Thumb Index Middle Ring Pinky
-    zig build bvh-trim -- --every=2 --root-positions-only <LaFAN resolved>/run1_subject2.bvh assets/mocap/lafan1/starter/run1_subject2_from_120s.ztake 7200 1800 Thumb Index Middle Ring Pinky
+    zig build bvh-trim -- --every=2 --root-positions-only --compact <LaFAN resolved>/walk1_subject1.bvh assets/mocap/lafan1/starter/walk1_subject1_from_3s.ztake 180 1800 Thumb Index Middle Ring Pinky
+    zig build bvh-trim -- --every=2 --root-positions-only --compact <LaFAN resolved>/walk1_subject1.bvh assets/mocap/lafan1/starter/walk1_subject1_from_45s.ztake 2700 5400 Thumb Index Middle Ring Pinky
+    zig build bvh-trim -- --every=2 --root-positions-only --compact <LaFAN resolved>/run1_subject2.bvh assets/mocap/lafan1/starter/run1_subject2_from_15s.ztake 900 1800 Thumb Index Middle Ring Pinky
+    zig build bvh-trim -- --every=2 --root-positions-only --compact <LaFAN resolved>/run1_subject2.bvh assets/mocap/lafan1/starter/run1_subject2_from_120s.ztake 7200 1800 Thumb Index Middle Ring Pinky
 
 * One frame in two is kept (30 fps): the character follows its stick as well as at 60, on half the bytes.
 * The fingers are dropped, and every joint but the root keeps its rotations alone: its bone's length is the skeleton's.
-* A `.ztake` is the pipeline's baked take (`codecs.bvh.bakeTake`), checked in because its capture is not. The page's job
-  test reads all four (`zig build test-motion-matching-job`), so a change of the format shows there: run the commands
-  again.
+* `--compact` writes `ZTAKE001` `encoding = 1` (`codecs.bvh.bakeTakeCompact`: 16-bit root positions `<= 0.15 mm`, 14-bit
+  joint angles `<= 0.022 deg`, 2nd-order velocity-predicted deltas in zigzag LEB128), cutting the four takes from
+  1.65 MB (1.49 MB gzipped) down to 599 KB (473 KB gzipped).
+* A `.ztake` is the pipeline's baked take, checked in because its capture is not. The page's job test reads all four
+  (`zig build test-motion-matching-job`), so a change of the format shows there.
 
 ## How they were chosen
 

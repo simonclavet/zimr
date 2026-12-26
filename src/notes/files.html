@@ -10,7 +10,7 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-26 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1202 .zig files, 1,128,763 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1202 .zig files, 1,129,009 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>182 modules, 948 edges, 0 cycles</strong> (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -834,7 +834,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/bridge.zig</code></h3>
 <p>The browser runtime for the wgpu path: WASI shim, DOM/input glue, the WebGPU bridge (integer-registry handle protocol, encoder ops incl. copyTextureToBuffer), audio, and zimrRun boot. Bundled per-example and inlined by the standalone baker.</p>
-<p><em>L4 · 8,317 lines · 611 fns</em></p>
+<p><em>L4 · 8,337 lines · 611 fns</em></p>
 <p><strong>Deps:</strong> <code>src/dom_input.zig</code>, <code>src/page_audio.zig</code>, <code>wz</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/native_input.zig</code></h3>
@@ -859,7 +859,7 @@
 <p><strong>Dependents:</strong> <code>src/native_loop.zig</code>, <code>src/wgpu.zig</code></p>
 <h3><code>src/codecs.zig</code></h3>
 <p>Asset codecs: PNG encode/decode, JPEG decode, glTF/GLB parse (meshes, skins, animations, JOINTS/WEIGHTS → Mesh bone arrays), OBJ export support, TTF font parsing + atlas baking.</p>
-<p><em>L5 · 22,259 lines · 481 fns · 67 tests</em></p>
+<p><em>L5 · 22,445 lines · 488 fns · 68 tests</em></p>
 <p><strong>Deps:</strong> <code>src/bvh_synth.zig</code>, <code>src/codecs.zig</code>, <code>src/platform.zig</code>, <code>src/types.zig</code>, <code>src/web.zig</code>, <code>assets</code> (module), <code>zm</code> (module), <code>zn</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/canvas.zig</code>, <code>src/character_flow.zig</code>, <code>src/codecs.zig</code>, <code>src/draw3d.zig</code>, <code>src/errors.zig</code>, <code>src/gpu_learn_tests.zig</code>, <code>src/image.zig</code>, <code>src/mjcf.zig</code>, <code>src/motion_code.zig</code>, <code>src/motion_matching.zig</code>, <code>src/robot_bake_clip.zig</code>, <code>src/robot_bench.zig</code>, <code>src/robot_bmpc_dance.zig</code>, <code>src/robot_control.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_imaginer.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_latent_kit_tests.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mjcf.zig</code>, <code>src/robot_mocap_tutorial.zig</code>, <code>src/robot_mpc.zig</code>, <code>src/robot_physics.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_stream.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_world.zig</code>, <code>src/sound.zig</code>, <code>src/stream_measures.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/test_font_render.zig</code>, <code>src/tests.zig</code>, <code>src/tests/errors_test.zig</code>, <code>src/text2d.zig</code>, <code>src/ui.zig</code>, <code>src/urdf.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_texture.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/native_loop.zig</code></h3>
@@ -1769,12 +1769,12 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/files.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>37,738 lines</em></p>
+<p><em>37,748 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/files.md</code></h3>
 <p>Note: zimr file atlas</p>
-<p><em>60,189 lines</em></p>
+<p><em>60,205 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/first_run_handover.md</code></h3>
@@ -4508,7 +4508,7 @@
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/shaders/bounced_light.zig</code>, <code>examples/cubyz/shaders/entity_shader.zig</code>, <code>examples/cubyz/shaders/flora_frond_fs.zig</code>, <code>examples/cubyz/shaders/god_rays_fs.zig</code>, <code>examples/cubyz/shaders/land_shader.zig</code>, <code>examples/cubyz/shaders/thing_shadow.zig</code>, <code>examples/cubyz/shaders/trunk_cyl_fs.zig</code></p>
 <h3><code>examples/cubyz/shaders/sky_dome_fs.zig</code></h3>
 <p>examples/cubyz/shaders/sky_dome_fs.zig - almost-realistic Rayleigh/Mie alpine sky, 3D volumetric cumulus clouds (6-8 blue-noise-jittered raymarch steps + Beer-Powder sunset lighting), feathery high cirrus alpenglow, detailed alpine Moon with lunar maria &amp; 22-deg ice halo, pinpoint cubemap starfield, oblique Milky Way, and subtle northern Aurora Borealis.</p>
-<p><em>614 lines · 13 fns</em></p>
+<p><em>625 lines · 13 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/shaders/distance_fog.zig</code>, <code>examples/cubyz/shaders/sky_dome_fs_io.zig</code>, <code>sky_dome_fs_externs</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/cubyz/shaders/sky_dome_fs_io.zig</code></h3>
@@ -36210,12 +36210,12 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/bvh_trim.zig</code></h3>
 <p>tools/bvh_trim.zig - cut a frame range out of a BVH file.</p>
-<p><em>270 lines · 2 fns</em></p>
+<p><em>278 lines · 2 fns</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module), <code>codecs</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/c2js.zig</code></h3>
 <p>lint:off std-math: c2js is a standalone host-only transpiler - Zig-emitted C in, JavaScript out. It never reaches a shader, so the GPU-portability reason for the std.math ban does not apply, and it should stay extractable from zimr without dragging zimrmath along for a single NaN constant. c_to_js.zig - a single-file C -&gt; JavaScript transpiler, written in Zig.</p>
-<p><em>11,645 lines · 166 fns · 2 tests</em></p>
+<p><em>11,666 lines · 166 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module), <code>jobs_abi</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/c2js_cases/audio_page_test.cjs</code></h3>
@@ -37283,7 +37283,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>webtests/verify_imports.js</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>151 lines</em></p>
+<p><em>153 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>webtests/wgpu_smoke.zig</code></h3>
@@ -37539,27 +37539,27 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>assets/mocap/lafan1/starter/README.md</code></h3>
 <p>Note: The motion matching page's starter set</p>
-<p><em>49 lines</em></p>
+<p><em>51 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>assets/mocap/lafan1/starter/run1_subject2_from_120s.ztake</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>1,888 lines</em></p>
+<p><em>2,730 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>assets/mocap/lafan1/starter/run1_subject2_from_15s.ztake</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>1,836 lines</em></p>
+<p><em>2,114 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>assets/mocap/lafan1/starter/walk1_subject1_from_3s.ztake</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>1,998 lines</em></p>
+<p><em>2,507 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>assets/mocap/lafan1/starter/walk1_subject1_from_45s.ztake</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>5,463 lines</em></p>
+<p><em>6,188 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>assets/mocap/lafan1/walk1_subject2.bvh</code></h3>

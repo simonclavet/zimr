@@ -2,7 +2,7 @@
 
 *Generated 2026-12-26 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1202 .zig files, 1,128,763 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1202 .zig files, 1,129,009 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -1135,7 +1135,7 @@ src/raytracer.zig - Reusable host driver for `zimr`'s pure-Zig Embree-class GPU 
 
 The browser runtime for the wgpu path: WASI shim, DOM/input glue, the WebGPU bridge (integer-registry handle protocol, encoder ops incl. copyTextureToBuffer), audio, and zimrRun boot. Bundled per-example and inlined by the standalone baker.
 
-*L4 · 8,317 lines · 611 fns*  
+*L4 · 8,337 lines · 611 fns*  
 **Deps:** `src/dom_input.zig`, `src/page_audio.zig`, `wz` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -1175,7 +1175,7 @@ THE VULKAN HOST - the native twin of `bridge.zig`: the same GPU calls, answered 
 
 Asset codecs: PNG encode/decode, JPEG decode, glTF/GLB parse (meshes, skins, animations, JOINTS/WEIGHTS → Mesh bone arrays), OBJ export support, TTF font parsing + atlas baking.
 
-*L5 · 22,259 lines · 481 fns · 67 tests*  
+*L5 · 22,445 lines · 488 fns · 68 tests*  
 **Deps:** `src/bvh_synth.zig`, `src/codecs.zig`, `src/platform.zig`, `src/types.zig`, `src/web.zig`, `assets` (module), `zm` (module), `zn` (module)  
 **Dependents:** `build.zig (wired)`, `src/canvas.zig`, `src/character_flow.zig`, `src/codecs.zig`, `src/draw3d.zig`, `src/errors.zig`, `src/gpu_learn_tests.zig`, `src/image.zig`, `src/mjcf.zig`, `src/motion_code.zig`, `src/motion_matching.zig`, `src/robot_bake_clip.zig`, `src/robot_bench.zig`, `src/robot_bmpc_dance.zig`, `src/robot_control.zig`, `src/robot_dance.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_geno.zig`, `src/robot_gym.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_latent.zig`, `src/robot_latent_kit_tests.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_mocap_tutorial.zig`, `src/robot_mpc.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_ppo_track_tests.zig`, `src/robot_stream.zig`, `src/robot_track.zig`, `src/robot_world.zig`, `src/sound.zig`, `src/stream_measures.zig`, `src/sw_runtime.zig`, `src/test_font_render.zig`, `src/tests.zig`, `src/tests/errors_test.zig`, `src/text2d.zig`, `src/ui.zig`, `src/urdf.zig`, `src/wgpu_app.zig`, `src/wgpu_texture.zig`, `src/zimr.zig`
 
@@ -2631,7 +2631,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,738 lines*  
+*37,748 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2639,7 +2639,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*60,189 lines*  
+*60,205 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -7019,7 +7019,7 @@ examples/cubyz/shaders/shadow_map.zig - how much of the sun or the moon comes th
 
 examples/cubyz/shaders/sky_dome_fs.zig - almost-realistic Rayleigh/Mie alpine sky, 3D volumetric cumulus clouds (6-8 blue-noise-jittered raymarch steps + Beer-Powder sunset lighting), feathery high cirrus alpenglow, detailed alpine Moon with lunar maria & 22-deg ice halo, pinpoint cubemap starfield, oblique Milky Way, and subtle northern Aurora Borealis.
 
-*614 lines · 13 fns*  
+*625 lines · 13 fns*  
 **Deps:** `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/sky_dome_fs_io.zig`, `sky_dome_fs_externs` (module), `zm` (module)  
 **Dependents:** —
 
@@ -57745,7 +57745,7 @@ Build helper subcommands invoked by build.zig: dist-copy, check-wgsl-clean (ERRO
 
 tools/bvh_trim.zig - cut a frame range out of a BVH file.
 
-*270 lines · 2 fns*  
+*278 lines · 2 fns*  
 **Deps:** `cli` (module), `codecs` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -57753,7 +57753,7 @@ tools/bvh_trim.zig - cut a frame range out of a BVH file.
 
 lint:off std-math: c2js is a standalone host-only transpiler - Zig-emitted C in, JavaScript out. It never reaches a shader, so the GPU-portability reason for the std.math ban does not apply, and it should stay extractable from zimr without dragging zimrmath along for a single NaN constant. c_to_js.zig - a single-file C -> JavaScript transpiler, written in Zig.
 
-*11,645 lines · 166 fns · 2 tests*  
+*11,666 lines · 166 fns · 2 tests*  
 **Deps:** `cli` (module), `jobs_abi` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -59464,7 +59464,7 @@ External-check fixture: a host unit test (`project.addTest`) importing zm and zn
 
 (no description yet — add a //! header or a dict entry)
 
-*151 lines*  
+*153 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -59875,7 +59875,7 @@ Note: Three takes for walking aside and back
 
 Note: The motion matching page's starter set
 
-*49 lines*  
+*51 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -59883,7 +59883,7 @@ Note: The motion matching page's starter set
 
 (no description yet — add a //! header or a dict entry)
 
-*1,888 lines*  
+*2,730 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -59891,7 +59891,7 @@ Note: The motion matching page's starter set
 
 (no description yet — add a //! header or a dict entry)
 
-*1,836 lines*  
+*2,114 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -59899,7 +59899,7 @@ Note: The motion matching page's starter set
 
 (no description yet — add a //! header or a dict entry)
 
-*1,998 lines*  
+*2,507 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -59907,7 +59907,7 @@ Note: The motion matching page's starter set
 
 (no description yet — add a //! header or a dict entry)
 
-*5,463 lines*  
+*6,188 lines*  
 **Deps:** —  
 **Dependents:** —
 
