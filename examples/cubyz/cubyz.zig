@@ -45,6 +45,7 @@ pub const buttons = @import("buttons.zig");
 pub const camera = @import("camera.zig");
 pub const hiker = @import("hiker.zig");
 pub const hiker_outline = @import("hiker_outline.zig");
+pub const weather_fx = @import("weather_fx.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const chat_log = @import("chat_log.zig");
@@ -5776,6 +5777,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(camera);
     refAllDecls(hiker);
     refAllDecls(hiker_outline);
+    refAllDecls(weather_fx);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
     refAllDecls(touch_controls);
@@ -6227,4 +6229,30 @@ test "a face is drawn a 64th of a pixel beyond its edges, but a side not beyond 
     const far_corner: Vec3 = vec3(483.0, 798.0, 1.5);
     const reached: Vec3 = closed_seams.cornerBeyondEdges(far_corner, vec3(1, 1, 1), vec3(0, 0, 1), eye, view_axis);
     try expect(length(reached - far_corner) < 0.08 * length(far_corner - eye));
+}
+
+test "cubyz: weather_fx module and /weather command" {
+    const weather_fx_mod = weather_fx;
+    _ = weather_fx_mod;
+
+    const alloc: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(alloc);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(alloc, &blocks);
+    defer items_reg.deinit();
+    var sw: world_sim.ServerWorld = .init(alloc, 7, &blocks, &items_reg);
+    defer sw.deinit();
+
+    var reply_buf: [128]u8 = undefined;
+    try expectEqual(world_sim.ServerWorld.WeatherPreset.auto, sw.weather_preset);
+    const r1: []const u8 = sw.executeCommand(0, "/weather rain", &reply_buf);
+    try expect(eql(u8, r1, "Weather set to rain"));
+    try expectEqual(world_sim.ServerWorld.WeatherPreset.rain, sw.weather_preset);
+    const r2: []const u8 = sw.executeCommand(0, "/weather snow", &reply_buf);
+    try expect(eql(u8, r2, "Weather set to snow"));
+    try expectEqual(world_sim.ServerWorld.WeatherPreset.snow, sw.weather_preset);
+    const r3: []const u8 = sw.executeCommand(0, "/weather mist", &reply_buf);
+    try expect(eql(u8, r3, "Weather set to mist"));
+    const r4: []const u8 = sw.executeCommand(0, "/weather clear", &reply_buf);
+    try expect(eql(u8, r4, "Weather set to clear"));
 }

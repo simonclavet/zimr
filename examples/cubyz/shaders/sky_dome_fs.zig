@@ -461,24 +461,30 @@ pub fn shaderMain(io_in: Io) Out {
         const phase: f32 = mix(hg_back, hg_fwd, 0.62);
         const phase_boost: f32 = 0.68 + @min(phase, 4.2) * 0.44;
 
+        // Overcast storm decks (`cloud_coverage > 0.62`) develop moody slate bases while keeping sunset edges lit.
+        const storm_darken: f32 = smoothstep(0.62, 0.88, cloud_coverage);
+        const direct_storm_scale: f32 = 1.0 - 0.42 * storm_darken;
+        const top_storm_scale: f32 = 1.0 - 0.30 * storm_darken;
+        const bot_storm_scale: f32 = 1.0 - 0.54 * storm_darken;
+
         // Direct solar/lunar cloud illumination + sculpted sky/sunset-bounce ambient palette.
-        var direct_r: f32 = mix(0.06, 1.50, sun_vis_day) + sunset_amt * 1.18;
-        var direct_g: f32 = mix(0.08, 1.40, sun_vis_day) - sunset_amt * 0.20;
-        var direct_b: f32 = mix(0.14, 1.26, sun_vis_day) - sunset_amt * 0.84;
+        var direct_r: f32 = (mix(0.06, 1.50, sun_vis_day) + sunset_amt * 1.18) * direct_storm_scale;
+        var direct_g: f32 = (mix(0.08, 1.40, sun_vis_day) - sunset_amt * 0.20) * direct_storm_scale;
+        var direct_b: f32 = (mix(0.14, 1.26, sun_vis_day) - sunset_amt * 0.84) * direct_storm_scale;
         if (!use_sun) {
-            direct_r = 0.26 * moon_up_amt;
-            direct_g = 0.34 * moon_up_amt;
-            direct_b = 0.56 * moon_up_amt;
+            direct_r = 0.26 * moon_up_amt * direct_storm_scale;
+            direct_g = 0.34 * moon_up_amt * direct_storm_scale;
+            direct_b = 0.56 * moon_up_amt * direct_storm_scale;
         }
 
-        const amb_top_r: f32 = mix(0.05, 0.62, day_bright) + sunset_amt * 0.14;
-        const amb_top_g: f32 = mix(0.08, 0.74, day_bright) + sunset_amt * 0.01;
-        const amb_top_b: f32 = mix(0.16, 0.96, day_bright) - sunset_amt * 0.04;
+        const amb_top_r: f32 = (mix(0.05, 0.62, day_bright) + sunset_amt * 0.14) * top_storm_scale;
+        const amb_top_g: f32 = (mix(0.08, 0.74, day_bright) + sunset_amt * 0.01) * top_storm_scale;
+        const amb_top_b: f32 = (mix(0.16, 0.96, day_bright) - sunset_amt * 0.04) * top_storm_scale;
 
-        // Cloud undersides catch fiery coral-rose horizon bounce at sunset and cool alpine slate at noon/night.
-        const amb_bot_r: f32 = mix(0.025, 0.30, day_bright) + sunset_amt * 0.30;
-        const amb_bot_g: f32 = mix(0.04, 0.36, day_bright) + sunset_amt * 0.01;
-        const amb_bot_b: f32 = mix(0.08, 0.52, day_bright) + sunset_amt * 0.07;
+        // Cloud undersides catch fiery coral-rose horizon bounce at sunset and cool alpine slate in storms/noon/night.
+        const amb_bot_r: f32 = (mix(0.025, 0.30, day_bright) + sunset_amt * 0.30) * bot_storm_scale;
+        const amb_bot_g: f32 = (mix(0.04, 0.36, day_bright) + sunset_amt * 0.01) * bot_storm_scale;
+        const amb_bot_b: f32 = (mix(0.08, 0.52, day_bright) + sunset_amt * 0.07) * bot_storm_scale;
 
         var cloud_r: f32 = 0.0;
         var cloud_g: f32 = 0.0;

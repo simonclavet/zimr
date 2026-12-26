@@ -2654,6 +2654,26 @@ pub const ServerWorld = struct {
     pub const GroundMap =
         std.hash_map.Custom(voxel.ChunkPosition, voxel.GroundSpan, voxel.ChunkPosition.HashContext, 80);
 
+    /// Client-side alpine weather override set by `/weather clear|mist|rain|snow|auto`.
+    /// Purely visual (physics, blocks, and saves stay 100% pure cubes and deterministic).
+    pub const WeatherPreset = enum(u8) {
+        auto,
+        clear,
+        mist,
+        rain,
+        snow,
+
+        pub fn label(self: WeatherPreset) []const u8 {
+            return switch (self) {
+                .auto =&gt; "auto",
+                .clear =&gt; "clear",
+                .mist =&gt; "mist",
+                .rain =&gt; "rain",
+                .snow =&gt; "snow",
+            };
+        }
+    };
+
     allocator: Allocator,
     world_seed: u64,
     block_registry: *const voxel.BlockRegistry,
@@ -2673,6 +2693,8 @@ pub const ServerWorld = struct {
     pending_updates: ArrayList(BlockUpdateEvent) = .empty,
     tick_count: u64 = 0,
     world_time_ticks: u64 = 6000,
+    weather_preset: WeatherPreset = .auto,
+    weather_command_seq: u32 = 0,
     next_player_id: u32 = 1,
     total_chunks_generated: u64 = 0,
     total_chunks_loaded_from_disk: u64 = 0,
@@ -3574,6 +3596,27 @@ pub const ServerWorld = struct {
                 return bufPrint(out_reply, "Set world time to {d}", .{self.world_time_ticks}) catch out_reply[0..0];
             }
             return bufPrint(out_reply, "World time: {d}", .{self.world_time_ticks}) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/weather")) {
+            if (tokens.next()) |mode_text| {
+                const next_preset: WeatherPreset = if (eql(u8, mode_text, "auto"))
+                    .auto
+                else if (eql(u8, mode_text, "clear"))
+                    .clear
+                else if (eql(u8, mode_text, "mist") or eql(u8, mode_text, "fog"))
+                    .mist
+                else if (eql(u8, mode_text, "rain") or eql(u8, mode_text, "storm"))
+                    .rain
+                else if (eql(u8, mode_text, "snow"))
+                    .snow
+                else {
+                    return "Usage: /weather &lt;auto|clear|mist|rain|snow&gt;";
+                };
+                self.weather_preset = next_preset;
+                self.weather_command_seq +%= 1;
+                return bufPrint(out_reply, "Weather set to {s}", .{next_preset.label()}) catch out_reply[0..0];
+            }
+            return bufPrint(out_reply, "Weather: {s}", .{self.weather_preset.label()}) catch out_reply[0..0];
         }
         if (eql(u8, verb, "/tp") and player_index &lt; self.players.items.len) {
             const x_text: []const u8 = tokens.next() orelse return "Usage: /tp &lt;x&gt; &lt;y&gt; &lt;z&gt;";
@@ -6024,9 +6067,24 @@ pub const GpuFaceArena = struct {
         ny = -1.0;
     }
 
+    // Unpack lighting, tint kind, and animation flags (`wind_sway_flag` = bit 3).
+    const sky_light: f32 = _f32((word0 &gt;&gt; 26) &amp; 15) / 15.0;
+    const tint_kind: f32 = _f32((word0 &gt;&gt; 30) &amp; 3);
+    const bl_r: f32 = _f32((word1 &gt;&gt; 16) &amp; 15) / 15.0;
+    const bl_g: f32 = _f32((word1 &gt;&gt; 20) &amp; 15) / 15.0;
+    const bl_b: f32 = _f32((word1 &gt;&gt; 24) &amp; 15) / 15.0;
+    const flags: u32 = (word1 &gt;&gt; 28) &amp; 15;
+
     // Extend the bottom edge of coarse-LOD side faces down by 0.25 voxel to seal 1-pixel ring seams.
     const skirt_drop: f32 = if (chunk_desc[3] &gt;= 2.0 and dir &gt;= 2 and raw_v &lt; 0.5) 0.25 else 0.0;
-    const corner: Vec3 = block_size.placeInMeters(chunk_desc, vec3(lx + ox, ly + oy, lz + oz - skirt_drop));
+    const raw_corner: Vec3 = block_size.placeInMeters(chunk_desc, vec3(lx + ox, ly + oy, lz + oz - skirt_drop));
+    const corner: Vec3 = wind_sway.displace(
+        raw_corner,
+        io_in.u.wind_origin,
+        io_in.u.wind_params,
+        flags,
+        chunk_desc[3],
+    );
     const world_pos: Vec3 = closed_seams.cornerBeyondEdges(
         corner,
         vec3(ox, oy, oz),
@@ -6034,14 +6092,6 @@ pub const GpuFaceArena = struct {
         vec3(io_in.u.camera_pos[0], io_in.u.camera_pos[1], io_in.u.camera_pos[2]),
         io_in.u.view_axis,
     );
-
-    // Unpack lighting, tint kind, and animation flags.
-    const sky_light: f32 = _f32((word0 &gt;&gt; 26) &amp; 15) / 15.0;
-    const tint_kind: f32 = _f32((word0 &gt;&gt; 30) &amp; 3);
-    const bl_r: f32 = _f32((word1 &gt;&gt; 16) &amp; 15) / 15.0;
-    const bl_g: f32 = _f32((word1 &gt;&gt; 20) &amp; 15) / 15.0;
-    const bl_b: f32 = _f32((word1 &gt;&gt; 24) &amp; 15) / 15.0;
-    const flags: u32 = (word1 &gt;&gt; 28) &amp; 15;
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
     // The skirt lies in the plane of the face below it. At the same depth the two took turns from pixel to pixel, and
@@ -6314,9 +6364,73 @@ pub const GpuFaceArena = struct {
         lit_b += io_in.u.sun_color[2] * sss * 0.68;
     }
 
-    var color_r: f32 = albedo[0] * lit_r;
-    var color_g: f32 = albedo[1] * lit_g;
-    var color_b: f32 = albedo[2] * lit_b;
+    // Weather surface coupling (packed in free `origin_in_turn.zw`): gated by `sky_light` so cabin
+    // interiors, caves, and overhangs stay completely dry while exposed alpine rock, wood, and foliage react.
+    const wetness: f32 = io_in.u.origin_in_turn[2];
+    const snow_frost: f32 = io_in.u.origin_in_turn[3];
+    const outdoor_mask: f32 = clamp01((sky_light - 0.30) * 2.4);
+    const up_mask: f32 = clamp01((normal[2] - 0.25) * 1.6);
+
+    var surf_r: f32 = albedo[0];
+    var surf_g: f32 = albedo[1];
+    var surf_b: f32 = albedo[2];
+
+    // Rain wetness: porous rock/bark/grass darkens &amp; deepens in saturation when wet.
+    const wet_mask: f32 = wetness * outdoor_mask * (0.45 + 0.55 * up_mask);
+    if (wet_mask &gt; 0.005) {
+        const darken: f32 = 1.0 - 0.28 * wet_mask;
+        surf_r *= darken;
+        surf_g *= darken;
+        surf_b *= darken;
+    }
+
+    // Alpine snowfall: crisp patchy frost/snow dusting with fine alpine crystal grain on upward faces.
+    const frost_base: f32 = snow_frost * outdoor_mask * clamp01((normal[2] - 0.34) * 2.4);
+    if (frost_base &gt; 0.005) {
+        const wx: f32 = world_pos[0] + io_in.u.origin_in_turn[0];
+        const wy: f32 = world_pos[1] + io_in.u.origin_in_turn[1];
+        const drift: f32 = 0.72 + 0.28 * sinRad(wx * 0.48 + wy * 0.31) * cosRad(wx * 0.29 - wy * 0.53);
+        const grain: f32 = 0.90 + 0.10 * sinRad(wx * 5.3 + wy * 3.7) * cosRad(wx * 4.1 - wy * 6.2);
+        const frost_mix: f32 = clamp01(frost_base * drift * grain * 0.84);
+        surf_r = lerp(surf_r, 0.88, frost_mix);
+        surf_g = lerp(surf_g, 0.92, frost_mix);
+        surf_b = lerp(surf_b, 0.98, frost_mix);
+    }
+
+    var color_r: f32 = surf_r * lit_r;
+    var color_g: f32 = surf_g * lit_g;
+    var color_b: f32 = surf_b * lit_b;
+
+    // Glossy wet specular + storm-sky Fresnel reflection on rain-slick upward faces.
+    if (wet_mask &gt; 0.005 and up_mask &gt; 0.05) {
+        const eye_dot_n: f32 = from_eye[0] * normal[0] + from_eye[1] * normal[1] + from_eye[2] * normal[2];
+        const ndotv: f32 = clamp01(-eye_dot_n);
+        const fres1: f32 = 1.0 - ndotv;
+        const fres3: f32 = fres1 * fres1 * fres1;
+        const sky_sheen: f32 = fres3 * wet_mask * up_mask * (0.14 + 0.16 * day_bright) * ao;
+        color_r += io_in.u.fog_color[0] * sky_sheen;
+        color_g += io_in.u.fog_color[1] * sky_sheen;
+        color_b += io_in.u.fog_color[2] * sky_sheen;
+
+        // Wet Blinn-Phong glint from active sun/moon (zero `pow`: 5 squarings -&gt; exponent 32).
+        const hx: f32 = shadow_light_dir[0] - from_eye[0];
+        const hy: f32 = shadow_light_dir[1] - from_eye[1];
+        const hz: f32 = shadow_light_dir[2] - from_eye[2];
+        const h_inv: f32 = 1.0 / @max(sqrt(hx * hx + hy * hy + hz * hz), 1.0e-5);
+        const ndoth: f32 = clamp01((hx * normal[0] + hy * normal[1] + hz * normal[2]) * h_inv);
+        const sp2: f32 = ndoth * ndoth;
+        const sp4: f32 = sp2 * sp2;
+        const sp8: f32 = sp4 * sp4;
+        const sp16: f32 = sp8 * sp8;
+        const sp32: f32 = sp16 * sp16;
+        const wet_spec: f32 = sp32 * wet_mask * up_mask * sun_vis * (0.28 + 0.32 * day_bright) * ao;
+        const l_r: f32 = if (moon_active) daylight.moon_color[0] else io_in.u.sun_color[0];
+        const l_g: f32 = if (moon_active) daylight.moon_color[1] else io_in.u.sun_color[1];
+        const l_b: f32 = if (moon_active) daylight.moon_color[2] else io_in.u.sun_color[2];
+        color_r += l_r * wet_spec;
+        color_g += l_g * wet_spec;
+        color_b += l_b * wet_spec;
+    }
 
     // Combined far view-distance fog + closed-form dynamic height-layered valley mist.
     const mist_base_z: f32 = io_in.u.sky_ambient[3];
@@ -12460,6 +12574,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>FaceTintKind</code></td><td>Whether a face shows its picture's own colors, packed into bits 30..31 of <code>FaceData.word0</code>.</td></tr>
 <tr><td><code>FaceData</code></td><td>Compact 8-byte (<code>2 x u32</code>) quad descriptor pulled straight from GPU storage buffers by <code>shaders/chunk_opaque_vs.zig</code> with zero vertex buffers -- supports greedy merged rectangles up to 16x16 voxels with hardware <code>.repeat</code> texture tiling at zero extra bytes per face.</td></tr>
 <tr><td><code>FaceAppearance</code></td><td>Visual recipe for one <code>(block_type, face_direction)</code> pair: texture array layer, tint, and shader animation flag.</td></tr>
+<tr><td><code>wind_sway_flag</code></td><td>Set in <code>FaceAppearance.anim_flags</code> on living leaves, ferns, reeds, and berry bushes for GPU wind sway.</td></tr>
 <tr><td><code>appearanceForBlockFace</code></td><td>Decide which procedural texture layer, tint, and animation flag a block face uses (e.g.</td></tr>
 <tr><td><code>Light</code></td><td>Light in one voxel: the sky's, then a torch's red, green and blue, each from 0 to <code>whole_light</code>.</td></tr>
 <tr><td><code>whole_light</code></td><td>The sun at noon.</td></tr>
@@ -12910,6 +13025,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>camera</code></td><td>—</td></tr>
 <tr><td><code>hiker</code></td><td>—</td></tr>
 <tr><td><code>hiker_outline</code></td><td>—</td></tr>
+<tr><td><code>weather_fx</code></td><td>—</td></tr>
 <tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>backcountry</code></td><td>—</td></tr>
 <tr><td><code>chat_log</code></td><td>—</td></tr>

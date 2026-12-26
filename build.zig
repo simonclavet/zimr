@@ -4709,6 +4709,8 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "hiker_capsule_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "hiker_mask_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "hiker_outline_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "weather_particle_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "weather_particle_fs", shader_dir);
     mod.addImport("cubyz_menu_bg_io", ctx.shader_cache.get("menu_background_fs").?.io_mod);
     mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
     mod.addImport("cubyz_chunk_opaque_vs_io", ctx.shader_cache.get("chunk_opaque_vs").?.io_mod);
@@ -4734,6 +4736,7 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_hiker_capsule_vs_io", ctx.shader_cache.get("hiker_capsule_vs").?.io_mod);
     mod.addImport("cubyz_hiker_mask_fs_io", ctx.shader_cache.get("hiker_mask_fs").?.io_mod);
     mod.addImport("cubyz_hiker_outline_fs_io", ctx.shader_cache.get("hiker_outline_fs").?.io_mod);
+    mod.addImport("cubyz_weather_particle_vs_io", ctx.shader_cache.get("weather_particle_vs").?.io_mod);
     const opts: *Options = b.addOptions();
     opts.addOption(bool, "enable_client", true);
     mod.addOptions("cubyz_opts", opts);

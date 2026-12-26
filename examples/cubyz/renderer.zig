@@ -45,6 +45,7 @@ const growth_tone = @import("shaders/growth_tone.zig");
 const camera = @import("camera.zig");
 const hiker = @import("hiker.zig");
 const hiker_outline = @import("hiker_outline.zig");
+const weather_fx = @import("weather_fx.zig");
 const things = @import("things.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 
@@ -1811,6 +1812,63 @@ pub fn evaluateAtmosphere(day_phase: f32) AtmospherePalette {
     };
 }
 
+/// Modulate the clear-sky `AtmospherePalette` with live alpine weather (`overcast_amount`, `rain_amount`,
+/// `snow_amount`, `mist_multiplier`) so rainstorms turn slate-brooding, snowstorms turn cool silver-indigo,
+/// and misty dawns swell valley fog without touching clear-weather aesthetics.
+fn applyWeatherToAtmosphere(base: AtmospherePalette, weather: weather_fx.WeatherSnapshot) AtmospherePalette {
+    var out: AtmospherePalette = base;
+    out.mist_density = base.mist_density * weather.mist_multiplier;
+    const ov: f32 = weather.overcast_amount;
+    if (ov <= 0.004) {
+        return out;
+    }
+
+    const db: f32 = base.day_brightness;
+    const snow_tint: f32 = weather.snow_amount;
+    // Rain brings moody blue-slate storm air; snow brings crisp luminous silver-blue alpine air.
+    const storm_zen_r: f32 = mixF32(0.068, 0.165, snow_tint) * db + 0.012;
+    const storm_zen_g: f32 = mixF32(0.092, 0.205, snow_tint) * db + 0.018;
+    const storm_zen_b: f32 = mixF32(0.132, 0.275, snow_tint) * db + 0.036;
+
+    const storm_hor_r: f32 = mixF32(0.19, 0.44, snow_tint) * db + 0.024 + base.sunset_amount * 0.10;
+    const storm_hor_g: f32 = mixF32(0.24, 0.49, snow_tint) * db + 0.032 + base.sunset_amount * 0.02;
+    const storm_hor_b: f32 = mixF32(0.31, 0.58, snow_tint) * db + 0.056;
+
+    const storm_amb_r: f32 = mixF32(0.22, 0.40, snow_tint) * db + 0.035;
+    const storm_amb_g: f32 = mixF32(0.26, 0.45, snow_tint) * db + 0.045;
+    const storm_amb_b: f32 = mixF32(0.32, 0.54, snow_tint) * db + 0.075;
+
+    out.zenith_color = vec4(
+        mixF32(base.zenith_color[0], storm_zen_r, ov * 0.78),
+        mixF32(base.zenith_color[1], storm_zen_g, ov * 0.78),
+        mixF32(base.zenith_color[2], storm_zen_b, ov * 0.78),
+        base.zenith_color[3],
+    );
+    out.horizon_color = vec4(
+        mixF32(base.horizon_color[0], storm_hor_r, ov * 0.72),
+        mixF32(base.horizon_color[1], storm_hor_g, ov * 0.72),
+        mixF32(base.horizon_color[2], storm_hor_b, ov * 0.72),
+        base.horizon_color[3],
+    );
+    out.sky_ambient = vec4(
+        mixF32(base.sky_ambient[0], storm_amb_r, ov * 0.52),
+        mixF32(base.sky_ambient[1], storm_amb_g, ov * 0.52),
+        mixF32(base.sky_ambient[2], storm_amb_b, ov * 0.52),
+        base.sky_ambient[3],
+    );
+    const sun_keep: f32 = 1.0 - 0.54 * ov;
+    out.sun_color = vec4(
+        base.sun_color[0] * sun_keep,
+        base.sun_color[1] * sun_keep,
+        base.sun_color[2] * sun_keep,
+        base.sun_color[3],
+    );
+    out.sun_glow = base.sun_glow * (1.0 - 0.45 * ov);
+    // Keep mountain ridges dissolving into storm haze by lifting the mist altitude ceiling slightly in storms.
+    out.mist_falloff_inv_m = base.mist_falloff_inv_m * (1.0 - 0.34 * ov);
+    return out;
+}
+
 /// Extract the 6 normalized inward-facing frustum planes from a column-major WebGPU/Vulkan `[0, 1]`
 /// `view_proj` matrix (`dot(n, p) + d >= 0` means inside the frustum).
 /// Called every frame by `WorldRenderer.renderWorld` to feed both the GPU/CPU indirect culler
@@ -2523,6 +2581,7 @@ pub const WorldRenderer = struct {
     god_rays_pipe: CustomPipeline,
     hdr_comp_pipe: CustomPipeline,
     hiker_outline: hiker_outline.HikerOutline,
+    weather: weather_fx.WeatherRenderer,
 
     slots: []GpuChunkSlot,
     pos_to_slot: std.hash_map.Custom(voxel.ChunkPosition, u32, voxel.ChunkPosition.HashContext, 80) = .empty,
@@ -3073,6 +3132,9 @@ pub const WorldRenderer = struct {
         var local_outline: hiker_outline.HikerOutline = try .init(allocator, frame, hdr_width, hdr_height);
         errdefer local_outline.deinit();
 
+        var weather_renderer: weather_fx.WeatherRenderer = try .init(allocator, frame.gpu);
+        errdefer weather_renderer.deinit();
+
         var self: WorldRenderer = .{
             .allocator = allocator,
             .caps = caps,
@@ -3129,6 +3191,7 @@ pub const WorldRenderer = struct {
             .god_rays_pipe = god_rays_pipe,
             .hdr_comp_pipe = hdr_comp_pipe,
             .hiker_outline = local_outline,
+            .weather = weather_renderer,
             .slots = slots,
             .staging_origins = staging_origins,
             .staging_aabb_min = staging_aabb_min,
@@ -3318,6 +3381,7 @@ pub const WorldRenderer = struct {
     pub fn deinit(self: *WorldRenderer) void {
         self.dropBouncedPicture();
         self.cull_pipe.deinit();
+        self.weather.deinit();
         self.hiker_outline.deinit();
         self.hdr_comp_pipe.deinit();
         self.god_rays_pipe.deinit();
@@ -3860,7 +3924,22 @@ pub const WorldRenderer = struct {
         const proj_mat: Mat = perspectiveFovRh(fov_y_rad, aspect, physics.camera_near_m, view_distance_m);
         const view_proj: Mat = mulMat(proj_mat, view_mat);
         const frustum_planes: [6]Vec = extractFrustumPlanes(view_proj);
-        const atmosphere: AtmospherePalette = evaluateAtmosphere(day_phase);
+        const weather_snap: weather_fx.WeatherSnapshot = self.weather.stepAndSyncShelter(
+            frame.gpu,
+            world,
+            floating_origin,
+            eye_pos3,
+            frame.time.time,
+            frame.time.delta_time,
+        );
+        const atmosphere: AtmospherePalette = applyWeatherToAtmosphere(evaluateAtmosphere(day_phase), weather_snap);
+        const wind_params: Vec = vec4(
+            weather_snap.wind_dir[0],
+            weather_snap.wind_dir[1],
+            weather_snap.wind_phase,
+            weather_snap.foliage_sway_amp_m,
+        );
+        const wind_origin: Vec = weather_fx.packWindOrigin(floating_origin);
         const pixel_at_one_metre: f32 = 2.0 * tanRad(fov_y_rad * 0.5) / _f32(target_height);
         const view_axis: Vec = vec4(look_forward3[0], look_forward3[1], look_forward3[2], pixel_at_one_metre);
 
@@ -4126,7 +4205,12 @@ pub const WorldRenderer = struct {
             .ground_color = vec4(active_ground[0], active_ground[1], active_ground[2], live_mist_falloff),
             .params = vec4(frame.time.time, atmosphere.day_brightness, atmosphere.sunset_amount, atmosphere.sun_glow),
             .fog_range = vec4(fog_start, fog_end, eye_above_mist_m, if (eye_in_water) 1.0 else 0.0),
-            .cloud_params = vec4(_f32(self.hdr_width), _f32(self.hdr_height), cloud_steps_dial, 0.54),
+            .cloud_params = vec4(
+                _f32(self.hdr_width),
+                _f32(self.hdr_height),
+                cloud_steps_dial,
+                weather_snap.cloud_coverage,
+            ),
         });
 
         // 4b. Cluster top 8 dynamic firelights (campfires + active match flare + held torch).
@@ -4211,7 +4295,11 @@ pub const WorldRenderer = struct {
             self.shadow_view = shadow_view;
             self.shadow_light_vp = sun_light_vp;
             self.frames_since_shadow = 0;
-            self.sun_shadow_vs_res.writeUbo(.{ .light_vp = sun_light_vp });
+            self.sun_shadow_vs_res.writeUbo(.{
+                .light_vp = sun_light_vp,
+                .wind_params = wind_params,
+                .wind_origin = wind_origin,
+            });
             z.beginTextureModeRaw(frame.gl, self.sun_shadow_rt, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
             const shadow_pass: *z.PassState = frame.gl.pass;
             z.WgpuBackend.setPipelineHandle(shadow_pass, self.sun_shadow_pipeline.handle);
@@ -4299,6 +4387,8 @@ pub const WorldRenderer = struct {
             .view_proj = view_proj,
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
             .view_axis = view_axis,
+            .wind_params = wind_params,
+            .wind_origin = wind_origin,
         });
         const tone_turn_m: i32 = @trunc(growth_tone.turn_m);
         const land_settings: chunk_fs_io.Ubo = .{
@@ -4317,8 +4407,8 @@ pub const WorldRenderer = struct {
             .origin_in_turn = vec4(
                 _f32(@mod(floating_origin[0], tone_turn_m)),
                 _f32(@mod(floating_origin[1], tone_turn_m)),
-                0.0,
-                0.0,
+                weather_snap.wetness,
+                weather_snap.snow_frost,
             ),
         };
         if (bounced_settings) |light_settings| {
@@ -4340,6 +4430,8 @@ pub const WorldRenderer = struct {
                 .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
                 // No overlap: where two faces of water covered a pixel, it would be blended twice.
                 .view_axis = vec4(look_forward3[0], look_forward3[1], look_forward3[2], 0.0),
+                .wind_params = vec4(0.0, 0.0, 0.0, 0.0),
+                .wind_origin = vec4(0.0, 0.0, 0.0, 0.0),
             });
             const water_flag: f32 = if (eye_in_water) 1.0 else 0.0;
             if (use_dual_source) {
@@ -4583,6 +4675,33 @@ pub const WorldRenderer = struct {
             });
         }
 
+        // 5e2. Single-draw GPU-instanced alpine rain streaks, snowflakes, drifting leaves & forest motes.
+        const weather_light_dir: Vec = if (moon_active)
+            vec4(-atmosphere.sun_dir[0], -atmosphere.sun_dir[1], -atmosphere.sun_dir[2], 0.0)
+        else
+            atmosphere.sun_dir;
+        const weather_light_color: Vec = if (moon_active)
+            vec4(0.62, 0.78, 1.08, 1.0)
+        else
+            active_sun_color;
+        self.weather.draw(hdr_pass, .{
+            .view_proj = view_proj,
+            .eye_pos_local = eye_pos3,
+            .cam_right = cam_right,
+            .cam_up = cam_up,
+            .floating_origin = floating_origin,
+            .active_light_dir = weather_light_dir,
+            .active_light_color = weather_light_color,
+            .sky_ambient = atmosphere.sky_ambient,
+            .day_brightness = atmosphere.day_brightness,
+            .sunset_amount = atmosphere.sunset_amount,
+            .moon_active = moon_active,
+            .time_sec = frame.time.time,
+            .resolution_scale = resolution_scale,
+            .eye_in_water = eye_in_water,
+            .snap = weather_snap,
+        });
+
         // 5f. Highlight outline of what the hand would take (`less_equal_no_write`, alpha blended).
         if (target_box != null) {
             z.WgpuBackend.setPipelineHandle(hdr_pass, self.sel_pipeline.handle);
@@ -4672,13 +4791,19 @@ pub const WorldRenderer = struct {
             0.54 * atmosphere.night_amount
         else
             0.70 + 1.42 * atmosphere.sunset_amount;
-        const vol_3d_intensity: f32 = if (eye_in_water or !sun_shadow_active) 0.0 else elev_fade * vol_3d_base;
+        const vol_3d_intensity: f32 = if (eye_in_water or !sun_shadow_active)
+            0.0
+        else
+            elev_fade * vol_3d_base * weather_snap.god_ray_scale;
 
         const radial_base: f32 = if (is_moon_shaft)
             0.36 * atmosphere.night_amount
         else
             0.30 + 0.64 * atmosphere.sunset_amount;
-        const radial_intensity: f32 = if (eye_in_water) 0.0 else facing_fade * elev_fade * radial_base;
+        const radial_intensity: f32 = if (eye_in_water)
+            0.0
+        else
+            facing_fade * elev_fade * radial_base * weather_snap.god_ray_scale;
 
         const quarter_w: f32 = _f32(@max(self.hdr_width / 4, 1));
         const quarter_h: f32 = _f32(@max(self.hdr_height / 4, 1));

@@ -463,6 +463,9 @@ pub const FaceAppearance = struct {
     anim_flags: u4 = 0,
 };
 
+/// Set in `FaceAppearance.anim_flags` on living leaves, ferns, reeds, and berry bushes for GPU wind sway.
+pub const wind_sway_flag: u4 = 8;
+
 /// Decide which procedural texture layer, tint, and animation flag a block face uses (e.g. grass gets `grass_top` on
 /// top, `dirt` underneath, and `grass_side` on sides; logs get wood rings on top/bottom caps and bark on the sides).
 pub fn appearanceForBlockFace(
@@ -510,7 +513,11 @@ pub fn appearanceForBlockFace(
         };
     }
     if (block_type == built_in_blocks.oak_leaves) {
-        return .{ .texture_layer = @backingInt(BlockTextureLayer.oak_leaves), .tint = .growth };
+        return .{
+            .texture_layer = @backingInt(BlockTextureLayer.oak_leaves),
+            .tint = .growth,
+            .anim_flags = wind_sway_flag,
+        };
     }
     if (block_type == built_in_blocks.oak_planks) {
         return .{ .texture_layer = @backingInt(BlockTextureLayer.oak_planks) };
@@ -549,7 +556,11 @@ pub fn appearanceForBlockFace(
         };
     }
     if (block_type == built_in_blocks.spruce_leaves) {
-        return .{ .texture_layer = @backingInt(BlockTextureLayer.spruce_needles), .tint = .growth };
+        return .{
+            .texture_layer = @backingInt(BlockTextureLayer.spruce_needles),
+            .tint = .growth,
+            .anim_flags = wind_sway_flag,
+        };
     }
     if (block_type == built_in_blocks.birch_log) {
         const is_cap: bool = face_direction == .up or face_direction == .down;
@@ -561,7 +572,11 @@ pub fn appearanceForBlockFace(
         };
     }
     if (block_type == built_in_blocks.birch_leaves) {
-        return .{ .texture_layer = @backingInt(BlockTextureLayer.birch_leaves), .tint = .growth };
+        return .{
+            .texture_layer = @backingInt(BlockTextureLayer.birch_leaves),
+            .tint = .growth,
+            .anim_flags = wind_sway_flag,
+        };
     }
     if (block_type == built_in_blocks.pine_log) {
         const is_cap: bool = face_direction == .up or face_direction == .down;
@@ -573,10 +588,18 @@ pub fn appearanceForBlockFace(
         };
     }
     if (block_type == built_in_blocks.pine_leaves) {
-        return .{ .texture_layer = @backingInt(BlockTextureLayer.pine_needles), .tint = .growth };
+        return .{
+            .texture_layer = @backingInt(BlockTextureLayer.pine_needles),
+            .tint = .growth,
+            .anim_flags = wind_sway_flag,
+        };
     }
     if (block_type == built_in_blocks.maple_leaves) {
-        return .{ .texture_layer = @backingInt(BlockTextureLayer.maple_leaves), .tint = .growth };
+        return .{
+            .texture_layer = @backingInt(BlockTextureLayer.maple_leaves),
+            .tint = .growth,
+            .anim_flags = wind_sway_flag,
+        };
     }
     if (block_type == built_in_blocks.dead_log) {
         const is_cap: bool = face_direction == .up or face_direction == .down;
@@ -591,11 +614,19 @@ pub fn appearanceForBlockFace(
         return .{ .texture_layer = @backingInt(BlockTextureLayer.mossy_stone) };
     }
     if (block_type == built_in_blocks.fern) {
-        return .{ .texture_layer = @backingInt(BlockTextureLayer.fern), .tint = .growth };
+        return .{
+            .texture_layer = @backingInt(BlockTextureLayer.fern),
+            .tint = .growth,
+            .anim_flags = wind_sway_flag,
+        };
     }
     if (block_type == built_in_blocks.reed) {
         const layer: BlockTextureLayer = if (face_direction == .up) .reed_tips else .reed;
-        return .{ .texture_layer = @backingInt(layer), .tint = .growth };
+        return .{
+            .texture_layer = @backingInt(layer),
+            .tint = .growth,
+            .anim_flags = wind_sway_flag,
+        };
     }
     if (block_type == built_in_blocks.scree_gravel) {
         return .{ .texture_layer = @backingInt(BlockTextureLayer.scree_gravel) };
@@ -604,7 +635,11 @@ pub fn appearanceForBlockFace(
         return .{ .texture_layer = @backingInt(BlockTextureLayer.river_pebbles) };
     }
     if (block_type == built_in_blocks.berry_bush) {
-        return .{ .texture_layer = @backingInt(BlockTextureLayer.berry_bush), .tint = .growth };
+        return .{
+            .texture_layer = @backingInt(BlockTextureLayer.berry_bush),
+            .tint = .growth,
+            .anim_flags = wind_sway_flag,
+        };
     }
     return .{ .texture_layer = @backingInt(BlockTextureLayer.stone) };
 }

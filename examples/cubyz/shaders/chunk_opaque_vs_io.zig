@@ -19,6 +19,10 @@ pub const Ubo = struct {
     /// xyz = unit vector the camera looks along, w = the size of a pixel one metre in front of it, in metres; 0 there
     /// leaves the faces their own size.
     view_axis: Vec,
+    /// xy = unit horizontal wind direction, z = continuous wind wave phase, w = foliage sway amplitude in meters.
+    wind_params: Vec,
+    /// xyz = floating_origin modulo `wind_sway.origin_period_m` (meters) so origin rebasing never pops foliage phase.
+    wind_origin: Vec,
 };
 
 /// Group 0, bindings 1 and 2: packed 2 x u32 FaceData arena + the chunks' table.

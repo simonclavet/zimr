@@ -25,6 +25,8 @@ const sqrt = zm.sqrt;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const cosRad = zm.cosRad;
+const sinRad = zm.sinRad;
 const bounced_light = @import("bounced_light.zig");
 const crisp_texels = @import("crisp_texels.zig");
 const daylight = @import("daylight.zig");
@@ -323,9 +325,73 @@ pub fn LandShader(
                 lit_b += io_in.u.sun_color[2] * sss * 0.68;
             }
 
-            var color_r: f32 = albedo[0] * lit_r;
-            var color_g: f32 = albedo[1] * lit_g;
-            var color_b: f32 = albedo[2] * lit_b;
+            // Weather surface coupling (packed in free `origin_in_turn.zw`): gated by `sky_light` so cabin
+            // interiors, caves, and overhangs stay completely dry while exposed alpine rock, wood, and foliage react.
+            const wetness: f32 = io_in.u.origin_in_turn[2];
+            const snow_frost: f32 = io_in.u.origin_in_turn[3];
+            const outdoor_mask: f32 = clamp01((sky_light - 0.30) * 2.4);
+            const up_mask: f32 = clamp01((normal[2] - 0.25) * 1.6);
+
+            var surf_r: f32 = albedo[0];
+            var surf_g: f32 = albedo[1];
+            var surf_b: f32 = albedo[2];
+
+            // Rain wetness: porous rock/bark/grass darkens & deepens in saturation when wet.
+            const wet_mask: f32 = wetness * outdoor_mask * (0.45 + 0.55 * up_mask);
+            if (wet_mask > 0.005) {
+                const darken: f32 = 1.0 - 0.28 * wet_mask;
+                surf_r *= darken;
+                surf_g *= darken;
+                surf_b *= darken;
+            }
+
+            // Alpine snowfall: crisp patchy frost/snow dusting with fine alpine crystal grain on upward faces.
+            const frost_base: f32 = snow_frost * outdoor_mask * clamp01((normal[2] - 0.34) * 2.4);
+            if (frost_base > 0.005) {
+                const wx: f32 = world_pos[0] + io_in.u.origin_in_turn[0];
+                const wy: f32 = world_pos[1] + io_in.u.origin_in_turn[1];
+                const drift: f32 = 0.72 + 0.28 * sinRad(wx * 0.48 + wy * 0.31) * cosRad(wx * 0.29 - wy * 0.53);
+                const grain: f32 = 0.90 + 0.10 * sinRad(wx * 5.3 + wy * 3.7) * cosRad(wx * 4.1 - wy * 6.2);
+                const frost_mix: f32 = clamp01(frost_base * drift * grain * 0.84);
+                surf_r = lerp(surf_r, 0.88, frost_mix);
+                surf_g = lerp(surf_g, 0.92, frost_mix);
+                surf_b = lerp(surf_b, 0.98, frost_mix);
+            }
+
+            var color_r: f32 = surf_r * lit_r;
+            var color_g: f32 = surf_g * lit_g;
+            var color_b: f32 = surf_b * lit_b;
+
+            // Glossy wet specular + storm-sky Fresnel reflection on rain-slick upward faces.
+            if (wet_mask > 0.005 and up_mask > 0.05) {
+                const eye_dot_n: f32 = from_eye[0] * normal[0] + from_eye[1] * normal[1] + from_eye[2] * normal[2];
+                const ndotv: f32 = clamp01(-eye_dot_n);
+                const fres1: f32 = 1.0 - ndotv;
+                const fres3: f32 = fres1 * fres1 * fres1;
+                const sky_sheen: f32 = fres3 * wet_mask * up_mask * (0.14 + 0.16 * day_bright) * ao;
+                color_r += io_in.u.fog_color[0] * sky_sheen;
+                color_g += io_in.u.fog_color[1] * sky_sheen;
+                color_b += io_in.u.fog_color[2] * sky_sheen;
+
+                // Wet Blinn-Phong glint from active sun/moon (zero `pow`: 5 squarings -> exponent 32).
+                const hx: f32 = shadow_light_dir[0] - from_eye[0];
+                const hy: f32 = shadow_light_dir[1] - from_eye[1];
+                const hz: f32 = shadow_light_dir[2] - from_eye[2];
+                const h_inv: f32 = 1.0 / @max(sqrt(hx * hx + hy * hy + hz * hz), 1.0e-5);
+                const ndoth: f32 = clamp01((hx * normal[0] + hy * normal[1] + hz * normal[2]) * h_inv);
+                const sp2: f32 = ndoth * ndoth;
+                const sp4: f32 = sp2 * sp2;
+                const sp8: f32 = sp4 * sp4;
+                const sp16: f32 = sp8 * sp8;
+                const sp32: f32 = sp16 * sp16;
+                const wet_spec: f32 = sp32 * wet_mask * up_mask * sun_vis * (0.28 + 0.32 * day_bright) * ao;
+                const l_r: f32 = if (moon_active) daylight.moon_color[0] else io_in.u.sun_color[0];
+                const l_g: f32 = if (moon_active) daylight.moon_color[1] else io_in.u.sun_color[1];
+                const l_b: f32 = if (moon_active) daylight.moon_color[2] else io_in.u.sun_color[2];
+                color_r += l_r * wet_spec;
+                color_g += l_g * wet_spec;
+                color_b += l_b * wet_spec;
+            }
 
             // Combined far view-distance fog + closed-form dynamic height-layered valley mist.
             const mist_base_z: f32 = io_in.u.sky_ambient[3];

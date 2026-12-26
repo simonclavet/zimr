@@ -1,0 +1,166 @@
+// Wave 2 dynamic alpine weather, wind sway, rain, snow, mist & drifting canopy leaves visual audit:
+//   1. weather_02_valley_mist.png  - Dawn (/time 600, /weather mist) over lake & ridge: thick lake mist + dawn shafts
+//   2. weather_03_rain_storm.png   - Afternoon (/time 12000, /weather rain) over lake & pines: brooding 3D storm clouds, slanted rain & wet sheen
+//   3. weather_05_snow_day.png     - Alpine snowfall (/time 10000, /weather snow) over lake & pines: 6-fold snowflakes + frosted snow-dusted tops
+//   4. weather_04_rain_sunset.png  - Sunset rain shower (/time 16850, /weather rain) facing WNW woods: golden sunbreak glinting through rain
+//   5. weather_01_breezy_woods.png - Golden Hour clear woods (/time 16900, /weather clear): drifting autumn/birch/spruce leaves, motes & sway
+//   6. weather_06_snow_night.png   - Moonlit snowfall (/time 19000, /weather snow) facing ESE rising Moon: silver moonlit snowstorm + frost
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 220 }
+// 1. Dawn mist over alpine lake & mountain ridge (/time 600, /weather mist).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 600" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather mist" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 30 }
+.{ .capture_to = "weather_02_valley_mist.png" }
+// 2. Afternoon alpine rainstorm over lake & forest (/time 12000, /weather rain).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 12000" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather rain" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 30 }
+.{ .capture_to = "weather_03_rain_storm.png" }
+// 3. Alpine snowfall over lake & pine forest (/time 10000, /weather snow).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 10000" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather snow" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 30 }
+.{ .capture_to = "weather_05_snow_day.png" }
+// 4. Turn toward WNW sunset & walk into western pine woods for sunset rain shower & breezy drifting leaves.
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 220, .y = 330 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .w }
+.{ .advance = 90 }
+.{ .key_up = .w }
+.{ .advance = 6 }
+// 4a. Sunset rain shower (/time 16850, /weather rain).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16850" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather rain" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 30 }
+.{ .capture_to = "weather_04_rain_sunset.png" }
+// 4b. Clear golden-hour woods (/time 16900, /weather clear): drifting leaves + motes + backlit swaying pines.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16900" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather clear" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 30 }
+.{ .capture_to = "weather_01_breezy_woods.png" }
+// 5. Turn ~180 deg toward ESE rising Moon for moonlit alpine snowfall (/time 18900, /weather snow).
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 840, .y = 290 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 840, .y = 305 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 18900" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather snow" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 30 }
+.{ .capture_to = "weather_06_snow_night.png" }
+.quit
