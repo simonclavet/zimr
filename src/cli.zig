@@ -450,7 +450,7 @@ pub fn parse(
     comptime config: Config(Args),
     argv: []const [:0]const u8,
 ) Error!Args {
-    // zimr's one line: with its 38th argument the trainer's command line passed the default, 1000.
+    // zimr's line, as in `printUsage`: with its 38th argument the trainer's command line passed the default, 1000.
     @setEvalBranchQuota(100_000);
     const info = getArgInfo(Args, config);
 
@@ -669,6 +669,7 @@ fn printEnumVariants(writer: *Writer, comptime info: std.lang.Type.Enum) Writer.
 /// Prints an auto generated help message for arguments.
 /// Only uses exe_name if config.prog is null and is recommended to be set to argv[0].
 pub fn printUsage(writer: *Writer, Args: type, comptime config: Config(Args), exe_name: []const u8) Writer.Error!void {
+    // zimr's line, as in `parse`.
     @setEvalBranchQuota(100_000);
     const info = getArgInfo(Args, config);
 
