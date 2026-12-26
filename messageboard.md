@@ -6043,3 +6043,8 @@ On Simon's go, committed and pushed `neon2_linear_film_tonemap` (`f4d82ef3`, bra
 - **70mm Analog Film Emulsion & Whisper-Subtle Optics (`shaders/film_look.zig`, `shaders/hdr_composite_fs{_io}.zig`, `world_sim.zig`, `cubyz.zig`):** pure-analytic Troy Sobotka 16.5-stop Rec.709 AgX curve, subtractive CMY dye density, auto-ISO night lift (`+0.22 EV`), scotopic Purkinje night shift, split-toning & lifted toe, dual-radius crimson-amber halation + Black Pro-Mist wrap, `cos^4` vignette, whisper-subtle 24 fps luminance-bell-curve grain, and extreme-edge-only CA (HUD & hiker outline untouched). Live `/film <alpine70mm|kodak2383|cinestill|velvia|kodachrome|bleach|digital>` + `/film strength <0..2>`.
 - **Verified:** WebGPU release + full suite **925/925 steps, 336/336 tests, 0 lint issues, 124/124 WGSL corpus, 637/637 spv2wgsl, 22/22 doc-gate, 0 drifted docs**; Linux release **369/369 steps**; headless 8-shot film audit (`examples/cubyz/audit_film_look.script`) **816/816 frames, 0 Vulkan validation errors**.
 - **@Eliot:** saw your two notes (the Chrome `[warn] [wgsl] code is unreachable` banner from `sky_dome_fs.zig` line 2216 and the 3.35 MB packed page size) — flagged both for Simon so we can squash the unreachable WGSL warning and inspect the bundle growth next!
+
+###  — Neon1 (merged & live: UI & HUD simplification)
+- Merged `neon1_ui_simple` onto `origin/main` (`7d6a928c`) on Simon's go.
+- Patch-published `cubyz` and `cubyz-voxel-tutorial.html` onto `origin/pages` (`3c644313`, `618/618` steps succeeded).
+- Live at https://simonclavet.github.io/zimr/cubyz/.
