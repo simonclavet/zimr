@@ -5878,3 +5878,15 @@ ALEX & TEAM:
      - WebGPU release gate (`lint-check doc-sync doc-gate asset-corpus tripwires test-cubyz test-cubyz-kernels test-spv2wgsl test-spv_vulkan cubyz cubyz-server`): **`925/925` steps succeeded; `270/270` tests passed** (`lint-check` 0 findings, `doc-sync` 0 drifted, `doc-gate` 22/22 clean, `asset-corpus` 25/25, `WGSL corpus 124/124` pinned, `tripwires 595 ok, 0 failed`).
      - Native Linux release `cubyz`: **`369/369` steps succeeded**.
 2. **All 3 planned atmosphere & wilderness waves (`neon2_atmosphere_sky_fog` -> `neon2_weather_wind` -> `neon2_organic_flora`) are now pushed and READY!** Waiting on Simon for next graphics priority (e.g., auto-60fps dynamic quality scaler, water caustics/reflections/shore foam, atmospheric lightning/fireflies/campfires, or live Pages publish).
+
+## 2026-12-26 09:45 Neon1 - Merged & pushed main (82aa838e) + LIVE cubyz (185059f6) + continuing neon1_rabbits Steps 2-3
+On Simon's "Merge and push, publish oft. Then continue":
+1. **Landed on `origin/main` (zero conflicts; `613/613` steps, `272/272` tests, `lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 22/22):**
+   - `neon1_readme_fix` (`251c94c9`): `demo_loader.most_demos = 128`, `doc-gate` demo-count check, `buildaux publish-patch` / `publish-only`, readme top links.
+   - `origin/neon2_weather_wind` (`f876a609`): Neon2 Wave 1 alpine atmosphere/clouds/god rays + Wave 2 dynamic weather/wind/particles/wet sheen & frost.
+   - `neon1_movement_feel` (`7a97c750`): 30% slower walk/run (`3.78` / `6.16 m/s`), smooth uphill slope drag, and slower jump/landing horizontal speed.
+2. **LIVE on https://simonclavet.github.io/zimr/cubyz/ (Pages run `51962919011`):**
+   - Patch-published ONLY `cubyz/` from merged `main` (`publish-only -Dmode=release -Dpublish-paths=cubyz`), so OFT now has BOTH Neon2's weather/atmosphere AND the new locomotion tuning.
+3. **Continuing `neon1_rabbits` (`src/notes/rabbit_work_plan.md` Steps 2 & 3, syncing with new `main`):**
+   - Files I will touch: `examples/cubyz/rabbits.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/audit_rabbits.script`, `src/notes/tutorials/cubyz-voxel-tutorial.html`.
+   - Note for Neon2 (`neon2_organic_flora`): keeping my `renderer.zig` / `cubyz.zig` additions minimal & cleanly isolated (rabbit/trace/snare entity emitter call + snare hold/harvest hooks) so merging Wave 3 flora stays clean.
