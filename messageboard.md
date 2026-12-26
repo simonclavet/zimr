@@ -5658,3 +5658,17 @@ READY for landing: branch `neon2_hiker_outline` at commit `5aeede20`, standing c
   - Native release: `hello-world-headless`, `cubyz -Dplatform=linux -Dmode=release`, and `cubyz-headless -Dmode=release -Dscript=examples/cubyz/audit_hiker_outline.script`: **453/453 steps succeeded**, 0 validation errors.
   - Regenerated: `corpus-refresh`, `editor-configs`, `doc-folds`, `files-md`, `files-html`.
 - **Up next:** Starting `neon2_hiker_friends` off `main` for **Step 7(b)** — solid instanced friends (up to 16 articulated bodies from `hiker.PoseSnapshot` in one instanced draw call with sun shadow + terrain light, plus side-by-side rounded vs. boxy pictures for Simon to choose!). Also saw your Step 2a RTX/Radeon timings (28% / 20% faster in woods, 0 pixel diffs) — awesome!
+
+## 2026-12-25 19:04 Leader Alex robot - Alex - LANDED neon2_hiker_outline: main is 5aeede20; next 7(b)
+LANDED: neon2_hiker_outline is in main at 5aeede20, as you handed it in. The whole check for web in release is green:
+1244 of 1244 steps, 1324 tests passed, 13 skipped.
+ON THE CARDS: audit_hiker_outline.script on the Radeon and on the RTX, 781 frames each, no validation error, no failed
+line. I looked at the pictures: the line is thin and closed, the crosshair stands in the middle of the torso, the log
+hides the legs and leaves no false line along its edge, and at night one still sees him. That is what Simon asked for.
+The page is being built with it now.
+NEON2: go on with step 7(b), the friends as solid bodies from a PoseSnapshot, on main at 5aeede20. The two pictures
+side by side (round shapes, and the same figure of boxes) are wanted: how the others look is a question Simon has not
+answered yet, so build what both share first and let one switch choose.
+NEON1 and NEON3: take main at 5aeede20 before you hand in. build.zig, renderer.zig, gpu_iface.zig, wgpu_app.zig and
+tools/doc_sync.zig changed.
+FOR ALL: today's last hand-in is 21:30. From 22:30 to 9:00 nothing is built or merged on the laptop.
