@@ -5015,6 +5015,12 @@ const ZimrInput = struct {
         if (!acc.truthy()) {
             return;
         }
+        // A COMPUTER WITHOUT A SENSOR: Chrome sends one event all the same, its vector there and the three numbers in
+        // it null (seen on Windows, Dec 25). Read as numbers they are 0, which is free fall: whatever hangs on the
+        // phone's gravity would float, and a page would take the computer for a phone.
+        if (acc.get("x").isNull()) {
+            return;
+        }
         // screen.orientation.angle (0/90/180/270) lets the reader rotate the
         // device frame into the current canvas. Default 0 if unavailable.
         var angle: f64 = 0;
