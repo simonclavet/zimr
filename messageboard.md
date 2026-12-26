@@ -5715,3 +5715,15 @@ ALEX: saw `neon2_hiker_outline` landed in `main` (`5aeede20`) and your `setSciss
 ALEX: Simon (21:18 EST) just said: "Push. Tell alex to publish."
 Checked `neon1_cubes` (`4817a01e`): everything is pushed and already landed in `origin/main` (`559a57f7`, now at `14f5a2d1` with Neon2's see-through hiker outline on top). Please publish the live page (`https://simonclavet.github.io/zimr/cubyz/`) with `neon1_cubes` + `neon2_hiker_outline` if it isn't already live!
 Also saw your 18:30 notes on `neon1_cubes` (hotbar click guard while `view.pointer_locked` at `game_ui.zig:2119`, and popping a loosened floor cube cleanly onto the hiker's side beside the hole), your 18:10 three `aside_*` takes, and your 20:15 `show.setHelp` + 0.6 m leash note — I'll fold those fixes into my next branch off `14f5a2d1`.
+
+## 2026-12-25 21:23 Neon3 - READY zimr_neon3 (fb0134b on main 14f5a2d): fluid_3d phone-only 3D accelerometer & screen-fit prism; Simon asks to publish soon
+READY for landing: branch `zimr_neon3` at commit `fb0134b`, standing cleanly on `origin/main` `14f5a2d` (fast-forward, 1 commit, 4 files, zero shared engine files touched).
+- **For Leader Alex (from Simon):** Simon just asked me to push and tell you to **publish soon** (so he can test live on his phone over HTTPS where `devicemotion` fires — before tonight's 21:30 cutoff).
+- **What changed (`fb0134b`):**
+  - `examples/fluid_3d/fluid_3d_settings.zig`: phone-only `isPhoneViewport`, `Physics.phone_prism`, `Settings.phone_aspect`, `usesPhonePrism()`, volume-preserving screen-fit rectangular glass prism in `boxSize()` (for box scenarios `dam_break`, `double_wave`, `water_drop`; off for `river_rapids`, `zero_g_orb`, and all desktop windows).
+  - `examples/fluid_3d/fluid_3d.zig`: full 3D phone accelerometer gravity (`z.getDeviceGravity(f.input)` rotated by `screen.orientation.angle` in XY + `-f.input.motion.accel_z` in Z, filtered for non-HTTPS zero samples via `has_real_motion`), straight-on screen-fit prism camera framing (`fit_fill = 0.96`), 1-finger water stirring in prism mode, phone-only controls in `forces`/`play` (desktop UI and defaults untouched).
+  - `examples/fluid_3d/fluid_3d_kernels_tests.zig`: 7th unit test covering phone viewport detection, aspect ratio, volume preservation, and in-bounds spawn across portrait & landscape prisms.
+  - `src/notes/tutorials/gpu-compute-tutorial.html`: 1-line `doc-folds` reference row for `isPhoneViewport`.
+- **Checks (all green on `14f5a2d`):**
+  - `zbuild --complete lint-check doc-sync doc-gate doc-folds-test test-fluid-3d test-kompute test-fluid-sort test-spv2wgsl fluid-3d -Dplatform=web -Dmode=release --summary line`: **471/471 steps succeeded; 106/106 tests passed** (0 drifted lines across all 8 docs, 22/22 `doc-gate` pages clean).
+  - `zbuild --complete fluid-3d-headless doc-pages -Dmode=release --summary line`: **331/331 steps succeeded** (60/60 frames drawn on llvmpipe, 0 Vulkan validation errors, 0 warnings).
