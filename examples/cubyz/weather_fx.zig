@@ -33,6 +33,7 @@ const exp = zm.exp;
 const floori = zm.floori;
 const lerp = zm.lerp;
 const sinRad = zm.sinRad;
+const sqrt = zm.sqrt;
 const vec4 = zm.vec4;
 const clamp = zm.clamp;
 const _i32 = zm._i32;
@@ -92,6 +93,10 @@ pub const WeatherSnapshot = struct {
     snow_frost: f32 = 0.0,
     /// Multiplier on hybrid 3D + radial god rays (`> 1` in golden mist, dimmed during dense downpours).
     god_ray_scale: f32 = 1.0,
+    /// Instantaneous storm cloud sheet lightning & landscape flash intensity in `[0, 1]`.
+    lightning_flash: f32 = 0.0,
+    /// Unit horizontal direction `(lx, ly)` toward the flashing storm cell inside the 3D cumulus deck.
+    lightning_dir: [2]f32 = .{ -0.35, 0.94 },
 };
 
 /// Smooth client-side weather simulator supporting natural alpine breeze plus `/weather` overrides.
@@ -105,6 +110,10 @@ pub const WeatherState = struct {
     wind_base: f32 = 0.30,
     leaf_amount: f32 = 0.82,
     wind_phase: f32 = 0.0,
+    lightning_phase_s: f32 = 0.0,
+    lightning_period_s: f32 = 5.2,
+    lightning_dir: [2]f32 = .{ -0.35, 0.94 },
+    lightning_seq: u32 = 0,
     last_preset: world_sim.ServerWorld.WeatherPreset = .auto,
     last_cmd_seq: u32 = 0,
     initialized: bool = false,
@@ -152,6 +161,16 @@ pub const WeatherState = struct {
                 .wetness = 1.0,
                 .snow_frost = 0.0,
             },
+            .storm => .{
+                .rain = 1.0,
+                .snow = 0.0,
+                .overcast = 0.96,
+                .mist_boost = 0.70,
+                .wind_base = 1.28,
+                .leaf = 0.28,
+                .wetness = 1.0,
+                .snow_frost = 0.0,
+            },
             .snow => .{
                 .rain = 0.0,
                 .snow = 1.0,
@@ -180,6 +199,20 @@ pub const WeatherState = struct {
         };
     }
 
+    /// Crisp double-strike lightning envelope (`t` in seconds since strike start, active for `0.68 s`).
+    fn lightningEnvelope(age_s: f32) f32 {
+        if (age_s < 0.0 or age_s > 0.68) {
+            return 0.0;
+        }
+        // Main electric bolt peak at ~0.07 s + quick restrike flicker at ~0.28 s + exponential glow tail.
+        const d1: f32 = (age_s - 0.07) / 0.065;
+        const d2: f32 = (age_s - 0.28) / 0.085;
+        const p1: f32 = exp(-d1 * d1);
+        const p2: f32 = 0.88 * exp(-d2 * d2);
+        const tail: f32 = 0.35 * exp(-age_s * 5.2);
+        return clamp01(@max(p1, p2) + tail * 0.45);
+    }
+
     /// Advance weather transitions and continuous wind phase by `dt` seconds.
     pub fn step(
         self: *WeatherState,
@@ -188,6 +221,7 @@ pub const WeatherState = struct {
         time_sec: f32,
         dt: f32,
         eye_altitude_m: f32,
+        look_xy: [2]f32,
     ) WeatherSnapshot {
         const clamped_dt: f32 = clamp(dt, 0.0, 0.12);
         const target: Targets = targetsFor(preset, eye_altitude_m);
@@ -205,6 +239,22 @@ pub const WeatherState = struct {
             self.snow_frost = lerp(self.snow_frost, target.snow_frost, jump);
             self.wind_base = lerp(self.wind_base, target.wind_base, jump);
             self.leaf_amount = lerp(self.leaf_amount, target.leaf, jump);
+            if (preset == .storm) {
+                // Cue a dramatic opening thunderbolt ~0.35 s after entering `/weather storm`,
+                // framed ~22 deg left of the player's horizontal gaze so it flashes cleanly in view.
+                self.lightning_phase_s = 0.0;
+                self.lightning_period_s = 4.8;
+                const l_len: f32 = sqrt(look_xy[0] * look_xy[0] + look_xy[1] * look_xy[1]);
+                const fx: f32 = if (l_len > 1.0e-3) look_xy[0] / l_len else 0.0;
+                const fy: f32 = if (l_len > 1.0e-3) look_xy[1] / l_len else 1.0;
+                self.lightning_dir = .{
+                    fx * 0.927 - fy * 0.375,
+                    fy * 0.927 + fx * 0.375,
+                };
+            } else if (preset == .rain) {
+                self.lightning_phase_s = 3.2;
+                self.lightning_period_s = 10.5;
+            }
             self.last_preset = preset;
             self.last_cmd_seq = cmd_seq;
             self.initialized = true;
@@ -233,8 +283,27 @@ pub const WeatherState = struct {
             self.wind_phase -= 6283.1853;
         }
 
+        // Distant alpine storm cloud lightning active during heavy rainstorms and `/weather storm`.
+        var lightning_flash: f32 = 0.0;
+        if (self.rain_amount > 0.55) {
+            const is_thunder: bool = preset == .storm;
+            const period: f32 = if (is_thunder) 4.8 else 11.5;
+            self.lightning_phase_s += clamped_dt;
+            if (self.lightning_phase_s >= period) {
+                self.lightning_phase_s -= period;
+                self.lightning_seq +%= 1;
+                const az: f32 = 1.25 + 0.95 * sinRad(_f32(self.lightning_seq) * 2.17 + time_sec * 0.11);
+                self.lightning_dir = .{ cosRad(az), sinRad(az) };
+            }
+            const strike_age: f32 = self.lightning_phase_s - 0.32;
+            const storm_gain: f32 = if (is_thunder) 1.0 else 0.58;
+            lightning_flash = lightningEnvelope(strike_age) * storm_gain * clamp01((self.rain_amount - 0.55) * 2.5);
+        } else {
+            self.lightning_phase_s = 0.0;
+        }
+
         const foliage_sway_amp_m: f32 = 0.022 + 0.048 * wind_strength;
-        const cloud_coverage: f32 = lerp(@as(f32, 0.54), @as(f32, 0.87), self.overcast_amount);
+        const cloud_coverage: f32 = lerp(@as(f32, 0.54), @as(f32, 0.89), self.overcast_amount);
         const mist_multiplier: f32 = 1.0 + self.mist_boost * 1.65;
         const storm_amt: f32 = @max(self.rain_amount, self.snow_amount);
         const god_ray_scale: f32 = clamp(1.0 + self.mist_boost * 0.38 - storm_amt * 0.56, 0.34, 1.42);
@@ -253,6 +322,8 @@ pub const WeatherState = struct {
             .wetness = self.wetness,
             .snow_frost = self.snow_frost,
             .god_ray_scale = god_ray_scale,
+            .lightning_flash = lightning_flash,
+            .lightning_dir = self.lightning_dir,
         };
     }
 };
@@ -493,6 +564,7 @@ pub const WeatherRenderer = if (has_client) struct {
         world: *const world_sim.ServerWorld,
         floating_origin: [3]i32,
         eye_pos_local: Vec3,
+        look_forward: Vec3,
         time_sec: f32,
         dt: f32,
     ) WeatherSnapshot {
@@ -506,6 +578,7 @@ pub const WeatherRenderer = if (has_client) struct {
             time_sec,
             dt,
             eye_world_z,
+            .{ look_forward[0], look_forward[1] },
         );
 
         const half_dim: i32 = @intCast(shelter_dim / 2);
@@ -544,7 +617,9 @@ pub const WeatherRenderer = if (has_client) struct {
         moon_active: bool,
         time_sec: f32,
         resolution_scale: f32,
+        quality_density: f32,
         eye_in_water: bool,
+        fire_source: Vec,
         snap: WeatherSnapshot,
     };
 
@@ -554,15 +629,24 @@ pub const WeatherRenderer = if (has_client) struct {
             return;
         }
         const snap: WeatherSnapshot = args.snap;
-        const active_any: bool = snap.rain_amount > 0.008 or snap.snow_amount > 0.008 or snap.leaf_amount > 0.008;
+        const firefly_possible: bool = args.day_brightness < 0.62 and
+            snap.rain_amount < 0.25 and snap.snow_amount < 0.25;
+        const active_any: bool = snap.rain_amount > 0.008 or
+            snap.snow_amount > 0.008 or
+            snap.leaf_amount > 0.008 or
+            firefly_possible or
+            args.fire_source[3] > 0.05;
         if (!active_any) {
             return;
         }
 
-        const instance_count: u32 = if (args.resolution_scale < 0.70)
-            max_particles_mobile
+        const base_budget: f32 = if (args.resolution_scale < 0.70)
+            _f32(max_particles_mobile)
         else
-            max_particles_desktop;
+            _f32(max_particles_desktop);
+        const density_mul: f32 = clamp(args.quality_density, 0.25, 1.0);
+        const scaled_budget: f32 = clamp(base_budget * density_mul, 320.0, _f32(max_particles_desktop));
+        const instance_count: u32 = @trunc(scaled_budget);
 
         const grid_min_local_x: f32 = _f32(self.grid_origin_x - args.floating_origin[0]);
         const grid_min_local_y: f32 = _f32(self.grid_origin_y - args.floating_origin[1]);
@@ -616,6 +700,7 @@ pub const WeatherRenderer = if (has_client) struct {
                 args.sky_ambient[2],
                 if (args.moon_active) 1.0 else 0.0,
             ),
+            .fire_source = args.fire_source,
         });
 
         z.WgpuBackend.setPipelineHandle(hdr_pass, self.pipeline);
@@ -628,24 +713,36 @@ pub const WeatherRenderer = if (has_client) struct {
     }
 } else struct {};
 
-test "weather_fx: presets converge, wind phase advances monotonically, and wind_sway matches flags" {
+test "weather_fx: presets converge, storm lightning peaks cleanly, and wind_sway matches flags" {
     var ws: WeatherState = .{};
-    const s0: WeatherSnapshot = ws.step(.clear, 0, 1.0, 0.016, 42.0);
+    const look_n: [2]f32 = .{ 0.0, 1.0 };
+    const s0: WeatherSnapshot = ws.step(.clear, 0, 1.0, 0.016, 42.0, look_n);
     try expectApproxEqAbs(@as(f32, 0.0), s0.rain_amount, 1.0e-5);
     try expectApproxEqAbs(@as(f32, 0.0), s0.snow_amount, 1.0e-5);
+    try expectApproxEqAbs(@as(f32, 0.0), s0.lightning_flash, 1.0e-5);
     try expect(s0.leaf_amount > 0.7);
     try expectApproxEqAbs(@as(f32, 0.54), s0.cloud_coverage, 0.01);
 
-    // Explicit `/weather rain` jumps cleanly toward storm values and keeps wind phase monotonic.
+    // Explicit `/weather storm` cues an opening lightning strike and keeps wind phase monotonic.
     var prev_phase: f32 = s0.wind_phase;
-    var s_rain: WeatherSnapshot = ws.step(.rain, 1, 1.016, 0.016, 42.0);
+    var peak_flash: f32 = 0.0;
+    var step_i: usize = 0;
+    while (step_i < 45) : (step_i += 1) {
+        const t: f32 = 1.0 + _f32(step_i + 1) * 0.016;
+        const st: WeatherSnapshot = ws.step(.storm, 1, t, 0.016, 42.0, look_n);
+        try expect(st.wind_phase > prev_phase);
+        prev_phase = st.wind_phase;
+        peak_flash = @max(peak_flash, st.lightning_flash);
+    }
+    try expect(peak_flash > 0.85);
+    var s_rain: WeatherSnapshot = ws.step(.rain, 1, 1.016, 0.016, 42.0, look_n);
     try expect(s_rain.rain_amount > 0.65);
     try expect(s_rain.wind_phase > prev_phase);
     prev_phase = s_rain.wind_phase;
 
     var i: usize = 0;
     while (i < 90) : (i += 1) {
-        s_rain = ws.step(.rain, 1, 1.032 + _f32(i) * 0.033, 0.033, 42.0);
+        s_rain = ws.step(.rain, 1, 1.032 + _f32(i) * 0.033, 0.033, 42.0, look_n);
         try expect(s_rain.wind_phase > prev_phase);
         prev_phase = s_rain.wind_phase;
     }
@@ -654,10 +751,10 @@ test "weather_fx: presets converge, wind phase advances monotonically, and wind_
     try expect(s_rain.cloud_coverage > 0.80);
 
     // Explicit `/weather snow` swaps rain -> snow, clears wetness, and raises snow_frost.
-    var s_snow: WeatherSnapshot = ws.step(.snow, 2, 4.1, 0.033, 42.0);
+    var s_snow: WeatherSnapshot = ws.step(.snow, 2, 4.1, 0.033, 42.0, look_n);
     i = 0;
     while (i < 90) : (i += 1) {
-        s_snow = ws.step(.snow, 2, 4.133 + _f32(i) * 0.033, 0.033, 42.0);
+        s_snow = ws.step(.snow, 2, 4.133 + _f32(i) * 0.033, 0.033, 42.0, look_n);
     }
     try expect(s_snow.snow_amount > 0.98);
     try expect(s_snow.rain_amount < 0.02);

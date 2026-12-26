@@ -1262,46 +1262,73 @@ fn appendTerritoryTraceBoxes(
                 ));
             },
             .grass_or_forest => {
-                // Locked D4: subtle broken pressed-grass/straw runway + flanking parted blades + occasional pellets.
-                const strip_col: [3]f32 = .{ 0.40, 0.36, 0.23 };
-                const blade_col: [3]f32 = .{ 0.31, 0.41, 0.22 };
-                const pellet_col: [3]f32 = .{ 0.22, 0.18, 0.11 };
+                // Locked D4: subtle broken pressed-grass tufts blended in mossy olive + parted blades + pellets.
+                const moss_col: [3]f32 = .{ 0.31, 0.44, 0.20 };
+                const straw_col: [3]f32 = .{ 0.37, 0.43, 0.22 };
+                const blade_col: [3]f32 = .{ 0.26, 0.42, 0.18 };
+                const pellet_col: [3]f32 = .{ 0.21, 0.18, 0.11 };
                 const flat_q: [4]f32 = basis.quatWithLean(0.0);
-                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
-                    basis.place(base, .{ 0.0, 0.0, 0.009 }),
-                    .{ 0.22 * fade_scale, 0.088 * fade_scale, 0.008 },
-                    flat_q,
-                    strip_col,
+                const lat_jit: f32 = _f32((unitFromU64(mix64(h ^ 3)) - 0.5) * 0.08);
+                // 3 small irregular trampled-meadow patches instead of one rigid rectangular tile.
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+                    basis.place(base, .{ -0.09, lat_jit, 0.005 }),
+                    .{ 0.085 * fade_scale, 0.036 * fade_scale, 0.005 },
+                    basis.yaw_rad + 0.18,
+                    0.0,
+                    moss_col,
                     -1.0,
                 ));
-                // Flanking bent meadow blades hugging the narrow runway edge.
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+                    basis.place(base, .{ 0.03, -lat_jit * 0.7, 0.006 }),
+                    .{ 0.095 * fade_scale, 0.042 * fade_scale, 0.005 },
+                    basis.yaw_rad - 0.14,
+                    0.0,
+                    straw_col,
+                    -1.0,
+                ));
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+                    basis.place(base, .{ 0.14, lat_jit * 0.5, 0.005 }),
+                    .{ 0.070 * fade_scale, 0.032 * fade_scale, 0.005 },
+                    basis.yaw_rad + 0.22,
+                    0.0,
+                    moss_col,
+                    -1.0,
+                ));
+                // Flanking bent green meadow blades parted along both edges of the narrow 14 cm run.
                 const side_sign: f32 = if ((h & 4) == 0) 1.0 else -1.0;
                 appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
-                    basis.place(base, .{ 0.04, side_sign * 0.115, 0.028 }),
-                    .{ 0.042 * fade_scale, 0.014, 0.030 * fade_scale },
-                    basis.quatWithLean(0.28),
+                    basis.place(base, .{ 0.01, side_sign * 0.095, 0.024 }),
+                    .{ 0.032 * fade_scale, 0.011, 0.026 * fade_scale },
+                    basis.quatWithLean(0.32),
+                    blade_col,
+                    -1.0,
+                ));
+                appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+                    basis.place(base, .{ -0.07, -side_sign * 0.088, 0.020 }),
+                    .{ 0.026 * fade_scale, 0.010, 0.022 * fade_scale },
+                    basis.quatWithLean(-0.26),
                     blade_col,
                     -1.0,
                 ));
                 if ((s_idx % 4) == 0) {
-                    // Small cluster of 3 dark olive-brown rabbit droppings right on the strip.
+                    // Small cluster of 3 tiny dark olive-brown rabbit droppings right along the run.
                     appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
-                        basis.place(base, .{ -0.03, 0.02, 0.016 }),
-                        .{ 0.014, 0.014, 0.011 },
+                        basis.place(base, .{ -0.02, 0.02, 0.013 }),
+                        .{ 0.012, 0.012, 0.009 },
                         flat_q,
                         pellet_col,
                         -1.0,
                     ));
                     appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
-                        basis.place(base, .{ 0.02, -0.02, 0.016 }),
-                        .{ 0.014, 0.013, 0.011 },
+                        basis.place(base, .{ 0.02, -0.02, 0.013 }),
+                        .{ 0.012, 0.011, 0.009 },
                         flat_q,
                         pellet_col,
                         -1.0,
                     ));
                     appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
-                        basis.place(base, .{ 0.05, 0.03, 0.016 }),
-                        .{ 0.013, 0.014, 0.011 },
+                        basis.place(base, .{ 0.05, 0.025, 0.013 }),
+                        .{ 0.011, 0.012, 0.009 },
                         flat_q,
                         pellet_col,
                         -1.0,
@@ -1385,8 +1412,12 @@ fn appendTerritoryTraceBoxes(
     }
 }
 
-/// Emit an anchored spring-pole rabbit snare: bent down under tension when `.armed`, or snapped
-/// upright with a swaying caught rabbit (matching snowshoe/forest coat) when `.caught`.
+/// Emit an anchored spring-pole rabbit snare:
+/// - `.armed` (9 boxes): driven stake, arched 2-segment bent sapling pole, trigger twig peg,
+///   vertical lead cord, and a real 4-strand hollow open hemp noose loop (`z = 0.10..0.26 m`).
+/// - `.caught` (11 boxes): tall upright sprung beacon pole (`z = 1.18 m`), taut vertical cord,
+///   and a 7-part gently swaying caught rabbit (warm forest tawny or crisp snowshoe white coat,
+///   two long ears, cream belly, hind paws, and bright white cottontail puff).
 fn appendSnareBoxes(
     snare: SnareRecord,
     ground_local: [3]f32,
@@ -1397,83 +1428,179 @@ fn appendSnareBoxes(
     io_count: *usize,
 ) void {
     const basis: entities_fx.YawTrigBasis = .fromPlayerYaw(-snare.facing_yaw);
-    const sprung: bool = snare.state == .caught;
+    const wood_dark: [3]f32 = .{ 0.54, 0.39, 0.22 };
+    const wood_pole: [3]f32 = .{ 0.64, 0.48, 0.28 };
+    const cord_col: [3]f32 = .{ 0.84, 0.74, 0.50 };
 
-    // 1. Driven hazel anchor stake.
+    if (snare.state != .caught) {
+        // 1. Driven hazel anchor stake.
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ -0.26, 0.0, 0.20 }),
+            .{ 0.024, 0.024, 0.20 },
+            basis.quatWithLean(0.24),
+            wood_dark,
+            bark_layer,
+        ));
+        // 2-3. Arched 2-segment bent sapling pole curving low over the runway.
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ -0.19, 0.0, 0.30 }),
+            .{ 0.020, 0.020, 0.19 },
+            basis.quatWithLean(0.52),
+            wood_pole,
+            bark_layer,
+        ));
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ 0.01, 0.0, 0.43 }),
+            .{ 0.18, 0.018, 0.018 },
+            basis.quatWithLean(0.32),
+            wood_pole,
+            bark_layer,
+        ));
+        // 4. Small notched ground trigger twig peg.
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ 0.14, 0.0, 0.036 }),
+            .{ 0.015, 0.095, 0.015 },
+            basis.quatWithLean(0.0),
+            wood_dark,
+            bark_layer,
+        ));
+        // 5. Thin lead cord tying the arched pole tip to the open noose.
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ 0.14, 0.0, 0.33 }),
+            .{ 0.008, 0.008, 0.078 },
+            basis.quatWithLean(0.0),
+            cord_col,
+            -1.0,
+        ));
+        // 6-9. Real hollow 4-strand open hemp noose ring (16 cm diameter, see-through).
+        const flat_q: [4]f32 = basis.quatWithLean(0.0);
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ 0.14, 0.0, 0.255 }),
+            .{ 0.008, 0.078, 0.008 },
+            flat_q,
+            cord_col,
+            -1.0,
+        ));
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ 0.14, 0.0, 0.105 }),
+            .{ 0.008, 0.078, 0.008 },
+            flat_q,
+            cord_col,
+            -1.0,
+        ));
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ 0.14, 0.076, 0.180 }),
+            .{ 0.008, 0.008, 0.076 },
+            flat_q,
+            cord_col,
+            -1.0,
+        ));
+        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+            basis.place(ground_local, .{ 0.14, -0.076, 0.180 }),
+            .{ 0.008, 0.008, 0.076 },
+            flat_q,
+            cord_col,
+            -1.0,
+        ));
+        return;
+    }
+
+    // Caught state: snapped high upright beacon pole (`z = 1.18 m`) + taut cord + swaying caught rabbit.
+    // 1. Anchor stake.
     appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
-        basis.place(ground_local, .{ -0.24, 0.0, 0.28 }),
-        .{ 0.026, 0.026, 0.28 },
-        basis.quatWithLean(if (sprung) 0.06 else 0.34),
-        .{ 0.58, 0.42, 0.24 },
+        basis.place(ground_local, .{ -0.22, 0.0, 0.20 }),
+        .{ 0.024, 0.024, 0.20 },
+        basis.quatWithLean(0.05),
+        wood_dark,
         bark_layer,
     ));
-
-    // 2. Spring sapling pole: arched low when armed, snapped high upright when caught.
+    // 2. Tall upright sprung sapling pole (chest-high woodland beacon readable from 25 m away).
     appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
-        basis.place(ground_local, .{ -0.02, 0.0, if (sprung) 0.68 else 0.42 }),
-        .{ 0.26, 0.022, 0.022 },
-        basis.quatWithLean(if (sprung) -0.32 else 0.76),
-        .{ 0.64, 0.48, 0.28 },
+        basis.place(ground_local, .{ -0.15, 0.0, 0.62 }),
+        .{ 0.022, 0.022, 0.56 },
+        basis.quatWithLean(0.16),
+        wood_pole,
         bark_layer,
     ));
-
-    // 3. Small ground trigger twig peg holding the bent snare loop.
+    // 3. Upper sprung pole whip tip holding the hanging catch clear of the stake.
     appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
-        basis.place(ground_local, .{ 0.14, 0.0, 0.045 }),
-        .{ 0.016, 0.095, 0.016 },
+        basis.place(ground_local, .{ 0.00, 0.0, 1.12 }),
+        .{ 0.15, 0.016, 0.016 },
+        basis.quatWithLean(-0.18),
+        wood_pole,
+        bark_layer,
+    ));
+    // 4. Taut vertical bark-cord line dropping from pole tip to caught rabbit.
+    const bob: f32 = sinRad(time_sec * 2.2 + _f32(snare.thing_id & 63)) * 0.015;
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(ground_local, .{ 0.12, 0.0, 0.80 + bob * 0.4 }),
+        .{ 0.010, 0.010, 0.29 },
         basis.quatWithLean(0.0),
-        .{ 0.56, 0.41, 0.24 },
-        bark_layer,
-    ));
-
-    // 4. Bark-cord snare noose (open suspended loop ~16 cm up when armed; taut vertical cord when sprung).
-    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
-        basis.place(ground_local, .{ 0.14, 0.0, if (sprung) 0.50 else 0.18 }),
-        if (sprung) .{ 0.013, 0.013, 0.175 } else .{ 0.013, 0.090, 0.090 },
-        basis.yaw_rad,
-        0.0,
-        .{ 0.80, 0.70, 0.48 },
+        cord_col,
         -1.0,
     ));
 
-    if (sprung) {
-        // Caught rabbit hanging cleanly beneath the upright sprung pole, gently swaying in the breeze.
-        const bob: f32 = sinRad(time_sec * 2.2 + _f32(snare.thing_id & 63)) * 0.014;
-        const body_col: [3]f32 = if (is_snow_coat) .{ 0.88, 0.90, 0.93 } else .{ 0.62, 0.52, 0.42 };
-        const head_col: [3]f32 = if (is_snow_coat) .{ 0.92, 0.93, 0.96 } else .{ 0.68, 0.58, 0.48 };
-        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
-            basis.place(ground_local, .{ 0.14, 0.0, 0.26 + bob }),
-            .{ 0.135, 0.088, 0.088 },
-            basis.yaw_rad + 0.18,
-            0.0,
-            body_col,
-            -1.0,
-        ));
-        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
-            basis.place(ground_local, .{ 0.26, 0.0, 0.31 + bob }),
-            .{ 0.065, 0.058, 0.058 },
-            basis.yaw_rad + 0.18,
-            0.0,
-            head_col,
-            -1.0,
-        ));
-        // Ears + bright white cottontail puff on caught rabbit.
-        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
-            basis.place(ground_local, .{ 0.24, 0.025, 0.38 + bob }),
-            .{ 0.015, 0.018, 0.065 },
-            basis.quatWithLean(-0.45),
-            head_col,
-            -1.0,
-        ));
-        appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
-            basis.place(ground_local, .{ 0.01, 0.0, 0.26 + bob }),
-            .{ 0.040, 0.040, 0.040 },
-            basis.yaw_rad,
-            0.0,
-            .{ 0.96, 0.96, 0.98 },
-            -1.0,
-        ));
-    }
+    // 5-11. Articulated hanging rabbit (forest tawny or winter snowshoe coat, two ears, white tail).
+    const body_col: [3]f32 = if (is_snow_coat) .{ 0.90, 0.91, 0.95 } else .{ 0.60, 0.48, 0.35 };
+    const belly_col: [3]f32 = if (is_snow_coat) .{ 0.84, 0.86, 0.90 } else .{ 0.76, 0.67, 0.54 };
+    const ear_col: [3]f32 = if (is_snow_coat) .{ 0.20, 0.20, 0.23 } else .{ 0.46, 0.36, 0.26 };
+    const tail_col: [3]f32 = .{ 0.98, 0.98, 1.00 };
+    const rab_yaw: f32 = basis.yaw_rad + 0.25;
+
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+        basis.place(ground_local, .{ 0.12, 0.0, 0.38 + bob }),
+        .{ 0.088, 0.078, 0.125 },
+        rab_yaw,
+        0.08,
+        body_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+        basis.place(ground_local, .{ 0.16, 0.0, 0.37 + bob }),
+        .{ 0.056, 0.064, 0.095 },
+        rab_yaw,
+        0.08,
+        belly_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+        basis.place(ground_local, .{ 0.14, 0.0, 0.52 + bob }),
+        .{ 0.064, 0.056, 0.056 },
+        rab_yaw,
+        -0.12,
+        body_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(ground_local, .{ 0.13, 0.046, 0.49 + bob }),
+        .{ 0.015, 0.019, 0.076 },
+        basis.quatWithLean(-0.55),
+        ear_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromQuat(
+        basis.place(ground_local, .{ 0.13, -0.046, 0.49 + bob }),
+        .{ 0.015, 0.019, 0.076 },
+        basis.quatWithLean(-0.55),
+        ear_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+        basis.place(ground_local, .{ 0.03, 0.0, 0.33 + bob }),
+        .{ 0.048, 0.048, 0.048 },
+        rab_yaw,
+        0.0,
+        tail_col,
+        -1.0,
+    ));
+    appendBox(out_boxes, io_count, entities_fx.OrientedBoxInstance.fromYawPitch(
+        basis.place(ground_local, .{ 0.12, 0.0, 0.22 + bob }),
+        .{ 0.048, 0.058, 0.044 },
+        rab_yaw,
+        0.0,
+        belly_col,
+        -1.0,
+    ));
 }
 
 /// Quiet physical ground-tie cue beneath an aimed complete `2 twigs + 1 bark cord` pile (zero neon glow).
@@ -2237,12 +2364,12 @@ pub const RabbitWorld = struct {
         const uz: f64 = dir_z * inv_len;
 
         const max_d: f64 = _f64(max_dist_m);
-        const hit_radius_sq: f64 = 0.42 * 0.42;
         var best_t: f64 = max_d + 1.0;
         var best_id: ?ThingId = null;
 
         for (self.snares.items) |snare| {
-            const center_z: f64 = snare.world_pos[2] + if (snare.state == .caught) @as(f64, 0.36) else 0.24;
+            const center_z: f64 = snare.world_pos[2] + if (snare.state == .caught) @as(f64, 0.48) else 0.24;
+            const hit_r: f64 = if (snare.state == .caught) 0.52 else 0.44;
             const ox: f64 = snare.world_pos[0] - ray_origin[0];
             const oy: f64 = snare.world_pos[1] - ray_origin[1];
             const oz: f64 = center_z - ray_origin[2];
@@ -2253,7 +2380,7 @@ pub const RabbitWorld = struct {
             const px: f64 = ox - ux * t;
             const py: f64 = oy - uy * t;
             const pz: f64 = oz - uz * t;
-            if (px * px + py * py + pz * pz <= hit_radius_sq) {
+            if (px * px + py * py + pz * pz <= hit_r * hit_r) {
                 best_t = t;
                 best_id = snare.thing_id;
             }
@@ -3087,9 +3214,9 @@ test "rabbits: procedural emitters draw bounding rabbits, fuzzy traces, and bent
         .paired_rabbit_id = terr.id,
     };
     rw.emitWorldBoxes(&sw, &phys_world, 1.0, dummy_pile, boxes, &armed_count);
-    // Snare (4) + live rabbit (10) + pile cue (2) + fuzzy traces (> 10).
-    try expect(armed_count >= 28);
-    // Armed spring-pole box (index 1) sits bent low (`z` well below caught upright height).
+    // Snare (9) + live rabbit (10) + pile cue (2) + fuzzy traces (> 10).
+    try expect(armed_count >= 32);
+    // Armed spring-pole arch (index 1) sits bent low (`z` well below caught upright beacon height).
     const armed_pole_z: f32 = boxes[1].center_pad[2];
 
     // Ray-pick targets the armed snare cleanly, and misses when aimed away.
@@ -3097,7 +3224,7 @@ test "rabbits: procedural emitters draw bounding rabbits, fuzzy traces, and bent
     try expectEqual(@as(?ThingId, 77), rw.pickTargetedSnare(ray_origin, .{ 0.0, 1.0, 0.0 }, 3.4));
     try expectEqual(@as(?ThingId, null), rw.pickTargetedSnare(ray_origin, .{ 0.0, -1.0, 0.0 }, 3.4));
 
-    // Trigger catch -> snare snaps upright higher, adds caught rabbit boxes, trace becomes `.old`, then fades out.
+    // Trigger catch -> snare snaps upright high, adds articulated hanging rabbit, trace becomes `.old`, then fades.
     try rw.catchRabbitInSnare(terr.id, 0, 100.0);
     try expectEqual(@as(?TraceKind, .old), try rw.inspectTraceAt(&sw.terrain_generator, wp, 100.0 + 300.0));
     try expectEqual(@as(?TraceKind, null), try rw.inspectTraceAt(
@@ -3108,7 +3235,7 @@ test "rabbits: procedural emitters draw bounding rabbits, fuzzy traces, and bent
 
     var caught_count: usize = 0;
     rw.emitWorldBoxes(&sw, &phys_world, 100.0 + day_duration_s + 10.0, null, boxes, &caught_count);
-    // Only the caught snare (8 boxes: 4 snare + 4 caught rabbit) remains once traces fade and live rabbit is gone.
-    try expectEqual(@as(usize, 8), caught_count);
-    try expect(boxes[1].center_pad[2] > armed_pole_z + 0.18);
+    // Only the caught snare (11 boxes: 4 tall pole/cord + 7 articulated hanging rabbit) remains after trace fade.
+    try expectEqual(@as(usize, 11), caught_count);
+    try expect(boxes[1].center_pad[2] > armed_pole_z + 0.25);
 }

@@ -42,7 +42,7 @@ pub const Ubo = struct {
     view_axis: Vec,
     /// x = fog_start, y = fog_end, z = day_brightness, w = time_sec.
     params: Vec,
-    /// x = camera_underwater (0 or 1), y = unused, z = unused, w = unused.
+    /// x = camera_underwater (0 or 1), y = sunset_amount, z = wetness (chop + raindrop rings), w = overcast.
     water_state: Vec,
     /// x = grid_origin_local_x, y = grid_origin_local_y, z = wrap_x (0..127), w = wrap_y (0..127).
     water_grid: Vec,

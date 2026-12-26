@@ -65,9 +65,10 @@ pub fn shaderMain(io_in: Io) Out {
     );
 
     const day: f32 = io_in.u.sun_dir_day[3];
-    const water_r: f32 = (0.14 + 0.30 * io_in.u.sky_segs[0]) * (0.28 + 0.72 * day);
-    const water_g: f32 = (0.44 + 0.30 * io_in.u.sky_segs[1]) * (0.28 + 0.72 * day);
-    const water_b: f32 = (0.58 + 0.30 * io_in.u.sky_segs[2]) * (0.28 + 0.72 * day);
+    const lit: f32 = 0.14 + 0.86 * day;
+    const water_r: f32 = (0.015 + 0.22 * io_in.u.sky_segs[0]) * lit;
+    const water_g: f32 = (0.140 + 0.22 * io_in.u.sky_segs[1]) * lit;
+    const water_b: f32 = (0.240 + 0.24 * io_in.u.sky_segs[2]) * lit;
     const spec_glint: f32 = clamp01(0.35 + 0.65 * day);
 
     out.position = mulMatPoint(io_in.u.view_proj, local_pos);

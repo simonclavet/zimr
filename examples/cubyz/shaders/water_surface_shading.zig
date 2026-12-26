@@ -177,22 +177,23 @@ pub fn sweWindowWeight(
     return clamp01(in_x * in_y * in_z * swe_strength);
 }
 
-/// Compute deep-vs-shallow alpine water volumetric in-scatter RGB before Fresnel sky reflection and foam.
+/// Compute deep-vs-shallow alpine water volumetric in-scatter RGB in linear Rec.709 HDR
+/// before Fresnel sky reflection and lacy foam (matched to `water_fx.zig` + 70mm AgX film).
 pub fn waterVolumeScatter(
     eff_depth_m: f32,
     sky_light: f32,
     day_bright: f32,
     tex_luma: f32,
 ) Vec3 {
-    const col_factor: f32 = 1.0 - exp(-@max(eff_depth_m, 0.0) * 0.78);
-    const shallow_t: f32 = clamp01(1.0 - eff_depth_m * 0.58);
-    const base_lit: f32 = (0.18 + 0.44 * sky_light) * day_bright * (0.88 + 0.12 * tex_luma) * col_factor;
-    const deep_r: f32 = 0.025;
-    const deep_g: f32 = 0.20;
-    const deep_b: f32 = 0.39;
+    const col_factor: f32 = 1.0 - exp(-@max(eff_depth_m, 0.0) * 0.85);
+    const shallow_t: f32 = clamp01(1.0 - eff_depth_m * 0.52);
+    const base_lit: f32 = (0.14 + 0.62 * sky_light) * day_bright * (0.86 + 0.14 * tex_luma) * col_factor;
+    const deep_r: f32 = 0.004;
+    const deep_g: f32 = 0.052;
+    const deep_b: f32 = 0.155;
     return vec3(
-        lerp(deep_r, 0.085, shallow_t) * base_lit,
-        lerp(deep_g, 0.36, shallow_t) * base_lit,
-        lerp(deep_b, 0.44, shallow_t) * base_lit,
+        lerp(deep_r, 0.022, shallow_t) * base_lit,
+        lerp(deep_g, 0.220, shallow_t) * base_lit,
+        lerp(deep_b, 0.265, shallow_t) * base_lit,
     );
 }

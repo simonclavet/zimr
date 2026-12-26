@@ -47,6 +47,7 @@ pub const camera = @import("camera.zig");
 pub const hiker = @import("hiker.zig");
 pub const hiker_outline = @import("hiker_outline.zig");
 pub const weather_fx = @import("weather_fx.zig");
+pub const flora_overlay = @import("flora_overlay.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const chat_log = @import("chat_log.zig");
@@ -55,6 +56,7 @@ pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 pub const fire_occupancy = @import("fire_occupancy.zig");
 pub const frame_costs = @import("frame_costs.zig");
+pub const quality_scaler = @import("quality_scaler.zig");
 pub const flora = @import("flora.zig");
 pub const streaming = @import("streaming.zig");
 pub const column_kernel = @import("column_kernel.zig");
@@ -82,6 +84,7 @@ const shadow_map = @import("shaders/shadow_map.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 const crisp_texels = @import("shaders/crisp_texels.zig");
 const distance_fog = @import("shaders/distance_fog.zig");
+pub const film_look = @import("shaders/film_look.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -1543,6 +1546,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         keep_in_s: f32 = 0.0,
         opfs_list_handle: z.web.storage.Handle = 0,
         opening: ?WorldOpening = null,
+        /// True once startup auto-quickstart has launched the latest local world.
+        did_auto_launch: bool = false,
         last_archive_bytes: ?[]u8 = null,
         /// Whether the menu offers that as a file: until the menu is left and the world goes on.
         is_archive_current: bool = false,
@@ -1565,6 +1570,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         frame_began_ms: f64 = 0.0,
         last_frame: frame_costs.Frame = .{},
         costs: frame_costs.FrameCosts = .{},
+        quality: quality_scaler.QualityScaler = .{},
         frame_counter: u32 = 0,
         e_interact_consumed: bool = false,
     };
@@ -2196,6 +2202,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         app_state.sim_accum_sec = 0.0;
         app_state.phys_accum_sec = 0.0;
+        app_state.quality.reset(app_state.touch.is_in_use);
         app_state.ui_state.active_world_index = world_index;
         app_state.is_kept = true;
         app_state.keep_in_s = first_keep_after_s;
@@ -2207,13 +2214,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
         app_state.ui_state.screen = .in_game;
 
-        var msg_buf: [120]u8 = undefined;
-        const toast_msg: []const u8 = bufPrint(
-            &msg_buf,
-            "#78e09aEntered {s}## ({d} chunks meshed)",
-            .{ world_name, mesh_storage.entries.count() },
-        ) catch "World loaded";
-        app_state.ui_state.pushToast(toast_msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
+        if (app_state.ui_state.settings.dev_cheats) {
+            var msg_buf: [120]u8 = undefined;
+            const toast_msg: []const u8 = bufPrint(
+                &msg_buf,
+                "#78e09aEntered {s}## ({d} chunks meshed)",
+                .{ world_name, mesh_storage.entries.count() },
+            ) catch "World loaded";
+            app_state.ui_state.pushToast(toast_msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
+        }
     }
 
     /// Builds the land right around a place, in meters, here and now, so that a world does not open on an empty sky.
@@ -3383,7 +3392,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             "Your friend closed the world, or lost the line");
                         tearDownActiveWorld(app_state);
                         app_state.ui_state.active_world_index = null;
-                        app_state.ui_state.screen = .multiplayer;
+                        app_state.ui_state.screen = .join_dialog;
                         app_state.ui_state.pushToast("#ff9c54You are out of your friend's world.##", .{
                             .r = 240,
                             .g = 128,
@@ -3969,7 +3978,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             aim.hit_block[1],
             aim.hit_block[2],
         ) orelse return false;
-        return backcountry.isFlagHostBlock(&active.assets.blocks, block.typ);
+        return active.assets.blocks.built_ins.isTrunk(block.typ);
     }
 
     /// The loose physical `Thing` (`things.zig`) currently aimed at within hand reach and not
@@ -4047,13 +4056,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 });
             }
         }
-        if (targetedLooseThing(app_state) != null) {
+        if (app_state.targeted_snare_pile != null or targetedLooseThing(app_state) != null) {
+            const has_direct_loose: bool = targetedLooseThing(app_state) != null;
             const use_act: ?hands.Act = if (app_state.targeted_snare_pile != null)
                 .make_snare
             else
                 actOfUse(app_state, active, held);
             return hands.Asks.init(.{
-                .hit = .{ .act = .take, .goes_on = false },
+                .hit = .{ .act = if (has_direct_loose) .take else null, .goes_on = false },
                 .use = .{ .act = use_act, .goes_on = false },
                 .take = .{ .act = .take, .goes_on = false },
             });
@@ -4081,7 +4091,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         else
             false;
         const raw_use_act: ?hands.Act = actOfUse(app_state, active, held);
-        const use_act: ?hands.Act = if (raw_use_act == null and app_state.can_strip_bark_trunk)
+        const use_act: ?hands.Act = if (app_state.can_strip_bark_trunk)
             .strip_bark
         else
             raw_use_act;
@@ -4390,15 +4400,164 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.ui_state.pushToast(toast_msg, .{ .r = 236, .g = 112, .b = 80, .a = 255 });
     }
 
+    /// Drop the entire stack in `slot_index` physically into the world ahead of the hiker when
+    /// dragged outside the Backpack dialog. Firewood, river stones, and raw meat spawn their real
+    /// backcountry rigid bodies; blocks, food, gear, and forged tools toss forward with a pickup delay.
+    fn dropInventorySlot(app_state: *AppState, slot_index: usize) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        if (active.world.players.items.len == 0) {
+            return;
+        }
+        const inv_id: items.InventoryId = active.world.players.items[0].inventory_id;
+        const inventory: *items.Inventory = active.world.inventories.get(inv_id) orelse return;
+        if (slot_index >= inventory.slots.len or inventory.slots[slot_index].isEmpty()) {
+            return;
+        }
+        const stack: items.ItemStack = inventory.slots[slot_index];
+        const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
+        const eye_world: [3]f64 = phys_world.eyePositionWorldF64();
+        const forward: Vec3 = phys_world.horizontalForward();
+        const right: Vec3 = phys_world.horizontalRight();
+        const base_pos: [3]f64 = .{
+            eye_world[0] + _f64(forward[0]) * 1.05,
+            eye_world[1] + _f64(forward[1]) * 1.05,
+            eye_world[2] - 0.25,
+        };
+        const toss_vel: [3]f32 = .{ forward[0] * 2.5, forward[1] * 2.5, 1.05 };
+        var dropped_count: u16 = 0;
+
+        switch (stack.payload) {
+            .empty => return,
+            .base_item => |id| {
+                if (id == bi.firewood_twig or id == bi.firewood_branch or id == bi.firewood_log) {
+                    const size: backcountry.FirewoodSize = if (id == bi.firewood_twig)
+                        .twig
+                    else if (id == bi.firewood_branch)
+                        .branch
+                    else
+                        .log;
+                    var piece: u16 = 0;
+                    while (piece < stack.count) : (piece += 1) {
+                        const lateral: f64 = if (stack.count > 1) (_f64(piece % 5) - 2.0) * 0.14 else 0.0;
+                        const lift: f64 = _f64(piece / 5) * 0.14;
+                        const piece_pos: [3]f64 = .{
+                            base_pos[0] + _f64(right[0]) * lateral,
+                            base_pos[1] + _f64(right[1]) * lateral,
+                            base_pos[2] + lift,
+                        };
+                        const rot: Quat = zm.quatFromAxisAngle(
+                            vec(0.0, 0.0, 1.0),
+                            phys_world.yaw_rad + _f32(piece) * 0.42,
+                        );
+                        if (dropWood(app_state, size, piece_pos, rot, toss_vel, dry_moisture)) {
+                            dropped_count += 1;
+                        }
+                    }
+                    if (dropped_count > 0) {
+                        app_state.voxel_audio.playWildernessSfx(.branch_clatter, app_state.ui_state.settings, 1.0);
+                    }
+                } else if (id == bi.river_stone) {
+                    var piece: u16 = 0;
+                    while (piece < stack.count) : (piece += 1) {
+                        const lateral: f64 = if (stack.count > 1) (_f64(piece % 5) - 2.0) * 0.12 else 0.0;
+                        const lift: f64 = _f64(piece / 5) * 0.12;
+                        const piece_pos: [3]f64 = .{
+                            base_pos[0] + _f64(right[0]) * lateral,
+                            base_pos[1] + _f64(right[1]) * lateral,
+                            base_pos[2] + lift,
+                        };
+                        if (phys_world.spawnHearthStoneBody(piece_pos, physics.quat_identity, toss_vel, id)) |_| {
+                            dropped_count += 1;
+                        } else |_| {}
+                    }
+                    if (dropped_count > 0) {
+                        app_state.voxel_audio.playWildernessSfx(.cairn_clink, app_state.ui_state.settings, 0.90);
+                    }
+                } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
+                    const kind: backcountry.CookingFoodKind = if (id == bi.raw_rabbit) .rabbit else .trout;
+                    var piece: u16 = 0;
+                    while (piece < stack.count) : (piece += 1) {
+                        const lateral: f64 = if (stack.count > 1) (_f64(piece % 4) - 1.5) * 0.14 else 0.0;
+                        const lift: f64 = _f64(piece / 4) * 0.12;
+                        const piece_pos: [3]f64 = .{
+                            base_pos[0] + _f64(right[0]) * lateral,
+                            base_pos[1] + _f64(right[1]) * lateral,
+                            base_pos[2] + lift,
+                        };
+                        const cook_id: u32 = app_state.bc.spawnCookingFood(
+                            phys_world,
+                            &active.assets.items_reg,
+                            kind,
+                            piece_pos,
+                            physics.quat_identity,
+                            toss_vel,
+                            0.0,
+                        ) catch 0;
+                        if (cook_id != 0) {
+                            sendP2pBackcountryAction(app_state, .{
+                                .kind = .drop_food,
+                                .thing_id = cook_id,
+                                .arg_u8 = @backingInt(kind),
+                                .pos_f64 = piece_pos,
+                                .vec_f32 = toss_vel,
+                                .turn_f32 = physics.quat_identity,
+                            });
+                            dropped_count += 1;
+                        }
+                    }
+                    if (dropped_count > 0) {
+                        app_state.voxel_audio.playSfx(
+                            app_state.voxel_audio.place_sfx,
+                            app_state.ui_state.settings,
+                            0.88,
+                        );
+                    }
+                } else {
+                    const block_type: u16 = active.assets.items_reg.specOf(id).placed_block_type orelse 0;
+                    const visual: game_ui.ItemVisual = game_ui.visualForItemStack(stack, &active.assets.items_reg);
+                    const drop_tint: ?[3]f32 = if (block_type != 0)
+                        null
+                    else
+                        .{ _f32(visual.color.r) / 255.0, _f32(visual.color.g) / 255.0, _f32(visual.color.b) / 255.0 };
+                    if (phys_world.spawnDroppedStack(base_pos, toss_vel, block_type, stack, drop_tint)) |_| {
+                        dropped_count = stack.count;
+                        app_state.voxel_audio.playSfx(
+                            app_state.voxel_audio.place_sfx,
+                            app_state.ui_state.settings,
+                            0.90,
+                        );
+                    } else |_| {}
+                }
+            },
+            .procedural_tool => {
+                const visual: game_ui.ItemVisual = game_ui.visualForItemStack(stack, &active.assets.items_reg);
+                const drop_tint: [3]f32 = .{
+                    _f32(visual.color.r) / 255.0,
+                    _f32(visual.color.g) / 255.0,
+                    _f32(visual.color.b) / 255.0,
+                };
+                if (phys_world.spawnDroppedStack(base_pos, toss_vel, 0, stack, drop_tint)) |_| {
+                    dropped_count = stack.count;
+                    app_state.voxel_audio.playSfx(app_state.voxel_audio.place_sfx, app_state.ui_state.settings, 0.86);
+                } else |_| {}
+            },
+        }
+
+        if (dropped_count > 0) {
+            if (dropped_count >= inventory.slots[slot_index].count) {
+                inventory.slots[slot_index] = items.ItemStack.empty;
+            } else {
+                inventory.slots[slot_index].count -= dropped_count;
+            }
+            app_state.is_kept = false;
+        }
+    }
+
     /// Whether a finger is what the player points with, and where the thumbs' controls lie on the screen now. Called
     /// once a frame by `updateFrame`, before anything reads or draws them.
     fn placeTouchControls(frame: *const z.Frame, app_state: *AppState) void {
-        const was_in_use: bool = app_state.touch.is_in_use;
         app_state.touch.is_in_use = z.pointerKind(frame.input) != .mouse;
-        if (app_state.touch.is_in_use and !was_in_use) {
-            // Until the woods run well on phones: the numbers that tell what holds a phone back.
-            app_state.ui_state.show_f3_debug = true;
-        }
         if (app_state.touch.is_in_use) {
             app_state.ui_state.chat.greetThumbs();
         }
@@ -4816,7 +4975,36 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 );
             }
             if (!app_state.hold.isHolding() and app_state.targeted_snare_id == null) {
-                if (targetedLooseThing(app_state)) |tid| {
+                var pile_anchor_id: ?things.ThingId = targetedLooseThing(app_state);
+                if (pile_anchor_id == null) {
+                    if (app_state.target_block) |tb| {
+                        if (tb.distance <= physics.hands_reach) {
+                            const hit_pt: [3]f64 = .{
+                                aim_origin_world[0] + _f64(aim_dir[0]) * _f64(tb.distance),
+                                aim_origin_world[1] + _f64(aim_dir[1]) * _f64(tb.distance),
+                                aim_origin_world[2] + _f64(aim_dir[2]) * _f64(tb.distance),
+                            };
+                            var best_d2: f64 = 0.55 * 0.55;
+                            for (app_state.things_store.items.items) |*item| {
+                                if (item.where != .loose) {
+                                    continue;
+                                }
+                                if (item.kind != .twig and item.kind != .bark_cord) {
+                                    continue;
+                                }
+                                const dx: f64 = item.place[0] - hit_pt[0];
+                                const dy: f64 = item.place[1] - hit_pt[1];
+                                const dz: f64 = item.place[2] - hit_pt[2];
+                                const d2: f64 = dx * dx + dy * dy + dz * dz;
+                                if (d2 < best_d2) {
+                                    best_d2 = d2;
+                                    pile_anchor_id = item.id;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (pile_anchor_id) |tid| {
                     app_state.targeted_snare_pile = app_state.rabbit_world.findMakeSnarePile(
                         &active.world.terrain_generator,
                         &app_state.things_store,
@@ -5203,8 +5391,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     if (app_state.can_strip_bark_trunk) {
                         if (app_state.target_block) |target| {
                             const spawn_pos: [3]f64 = .{
-                                (_f64(target.place_block[0]) + 0.5) * _f64(voxel.block_m),
-                                (_f64(target.place_block[1]) + 0.5) * _f64(voxel.block_m),
+                                (_f64(target.place_block[0]) + 0.5) * _f64(voxel.block_m) +
+                                    _f64(target.normal[0]) * 0.28,
+                                (_f64(target.place_block[1]) + 0.5) * _f64(voxel.block_m) +
+                                    _f64(target.normal[1]) * 0.28,
                                 (_f64(target.place_block[2]) + 0.5) * _f64(voxel.block_m),
                             };
                             const cord_id_opt: ?things.ThingId = app_state.things_store.spawn(
@@ -5282,7 +5472,27 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     }
                                 }
                             }
-                            break :blk null;
+                            var best_d2: f64 = 1.55 * 1.55;
+                            var near_pos: ?[3]f64 = null;
+                            for (app_state.things_store.items.items) |*item| {
+                                if (item.where != .loose) {
+                                    continue;
+                                }
+                                if (item.kind != .bark_cord and item.kind != .twig) {
+                                    continue;
+                                }
+                                if (@abs(item.place[2] - drop_pose.world_pos[2]) > 1.85) {
+                                    continue;
+                                }
+                                const dx: f64 = item.place[0] - drop_pose.world_pos[0];
+                                const dy: f64 = item.place[1] - drop_pose.world_pos[1];
+                                const d2: f64 = dx * dx + dy * dy;
+                                if (d2 < best_d2) {
+                                    best_d2 = d2;
+                                    near_pos = .{ item.place[0], item.place[1], item.place[2] + 0.14 };
+                                }
+                            }
+                            break :blk near_pos;
                         } else null;
                         if (id == bi.firewood_twig and
                             (aimed_pile_pos != null or app_state.targeted_trace != null))
@@ -5704,6 +5914,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         if (comptime z.host.kind == .headless) {
             if (app_state.frame_counter == 10 and app_state.session == null) {
+                app_state.did_auto_launch = true;
+                launchSelectedWorld(frame, app_state, app_state.ui_state.selected_world_index);
+            }
+        } else if (!app_state.did_auto_launch and app_state.session == null and app_state.opening == null) {
+            const list_ready: bool = if (comptime z.host.kind == .web) app_state.opfs_list_handle == 0 else true;
+            if (list_ready) {
+                app_state.did_auto_launch = true;
                 launchSelectedWorld(frame, app_state, app_state.ui_state.selected_world_index);
             }
         }
@@ -5715,7 +5932,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         // The mouse steers only while one plays. Every menu lets go of it, also one that stops the world.
         const is_steering: bool = app_state.ui_state.screen == .in_game and !app_state.ui_state.chat_open;
-        if (!is_steering and z.isPointerLocked(frame.input)) {
+        if (!is_steering and (z.isPointerLocked(frame.input) or z.isCursorHidden(frame.input))) {
             z.enableCursor(frame.input);
         }
         if (!is_steering) {
@@ -5802,6 +6019,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             else
                 wished_scale;
             const changes: frame_costs.Changes = app_state.costs.changes();
+            const quality_paused: bool = app_state.costs.running != null or z.host.kind == .headless;
+            const quality_budgets: quality_scaler.QualityBudgets = app_state.quality.step(
+                active.world.quality_mode,
+                active.world.quality_command_seq,
+                app_state.last_frame.whole_ms,
+                app_state.last_frame.gpu_ms,
+                quality_paused,
+            );
             var bounced_light_wish: ?renderer.BouncedLightWish = null;
             if (app_state.mesh_storage) |*mesh_storage| {
                 if (app_state.ui_state.settings.bounced_light_enabled) {
@@ -5866,6 +6091,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 &app_state.eye,
                 bounced_light_wish,
                 changes,
+                quality_budgets,
                 local_view,
                 stream_opts,
             );
@@ -5934,6 +6160,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .stream_status = app_state.world_renderer.stream_fluid.hudStatus(),
             .eye_in_water = render_stats.eye_in_water,
             .pointer_locked = z.isPointerLocked(frame.input),
+            .is_auto_launching = app_state.session == null and (app_state.opening != null or
+                app_state.opfs_list_handle != 0 or
+                (!app_state.did_auto_launch and comptime z.host.kind != .headless)),
             .thumbs = if (app_state.touch.is_in_use) &app_state.touch else null,
             .workers_parallel = z.jobs.parallel(),
             .worker_jobs_active = activeChunkJobCount(app_state),
@@ -6030,6 +6259,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             view.has_e_interact = true;
                             app_state.has_take_prompt = true;
                         }
+                    } else {
+                        view.interact_prompt = "[RMB] Make Snare";
+                        view.has_e_interact = false;
+                        app_state.has_take_prompt = false;
                     }
                 } else if (targetedLooseThing(app_state)) |tid| {
                     if (app_state.things_store.get(tid)) |loose_thing| {
@@ -6150,15 +6383,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .save_world => saveOrExportActiveWorld(app_state, .to_keep),
             .export_world => saveOrExportActiveWorld(app_state, .as_a_file),
             .save_sign => saveSignFromEditor(app_state),
-            .return_to_title => {
-                z.enableCursor(frame.input);
-                app_state.remote.disconnect(app_state.allocator);
-                app_state.p2p.stop(app_state.allocator);
-                app_state.fx.clearRemoteHikers();
-                tearDownActiveWorld(app_state);
-                app_state.ui_state.active_world_index = null;
-                app_state.ui_state.screen = .title;
-            },
+            .drop_inventory_slot => |slot_idx| dropInventorySlot(app_state, slot_idx),
             .run_local_net_handshake => runLocalHandshakeCheck(app_state),
             .connect_remote_server => beginRemoteServerConnect(app_state),
             .disconnect_remote_server => app_state.remote.disconnect(app_state.allocator),
@@ -6191,6 +6416,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     z.requestQuit();
                 }
             },
+        }
+        // If UI input (Esc/I/Tab/T) left steering on this frame, release lock and restore the cursor before
+        // `showWantedCursor` runs at frame end rather than waiting an extra frame.
+        const still_steering: bool = app_state.ui_state.screen == .in_game and !app_state.ui_state.chat_open;
+        if (!still_steering and (z.isPointerLocked(frame.input) or z.isCursorHidden(frame.input))) {
+            z.enableCursor(frame.input);
         }
     }
 
@@ -6237,6 +6468,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(hiker);
     refAllDecls(hiker_outline);
     refAllDecls(weather_fx);
+    refAllDecls(flora_overlay);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
     refAllDecls(touch_controls);
@@ -6246,6 +6478,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(texture_levels);
     refAllDecls(fire_occupancy);
     refAllDecls(frame_costs);
+    refAllDecls(quality_scaler);
     refAllDecls(flora);
     refAllDecls(streaming);
     refAllDecls(column_kernel);
@@ -6267,6 +6500,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(needs);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
+    refAllDecls(film_look);
 }
 
 test "cubyz_compute buildChunkIndirectDraws passes visible, culls behind/outside, and protects near-camera AABB" {
@@ -6716,4 +6950,18 @@ test "cubyz: weather_fx module and /weather command" {
     try expect(eql(u8, r3, "Weather set to mist"));
     const r4: []const u8 = sw.executeCommand(0, "/weather clear", &reply_buf);
     try expect(eql(u8, r4, "Weather set to clear"));
+    try expectEqual(world_sim.ServerWorld.WeatherPreset.clear, sw.weather_preset);
+
+    try expectEqual(world_sim.ServerWorld.FilmStock.alpine70mm, sw.film_stock);
+    try expectApproxEqAbs(@as(f32, 1.0), sw.film_strength, 1.0e-5);
+    try expect(eql(u8, sw.executeCommand(0, "/film cinestill", &reply_buf), "Film stock set to cinestill"));
+    try expectEqual(world_sim.ServerWorld.FilmStock.cinestill, sw.film_stock);
+    try expect(eql(u8, sw.executeCommand(0, "/film off", &reply_buf), "Film stock set to digital"));
+    try expectEqual(world_sim.ServerWorld.FilmStock.digital, sw.film_stock);
+    try expect(eql(u8, sw.executeCommand(0, "/film 70mm", &reply_buf), "Film stock set to alpine70mm"));
+    try expectEqual(world_sim.ServerWorld.FilmStock.alpine70mm, sw.film_stock);
+    try expect(eql(u8, sw.executeCommand(0, "/film strength 1.5", &reply_buf), "Film strength set to 1.50"));
+    try expectApproxEqAbs(@as(f32, 1.5), sw.film_strength, 1.0e-5);
+    try expect(eql(u8, sw.executeCommand(0, "/film strength 5.0", &reply_buf), "Film strength set to 2.00"));
+    try expectApproxEqAbs(@as(f32, 2.0), sw.film_strength, 1.0e-5);
 }

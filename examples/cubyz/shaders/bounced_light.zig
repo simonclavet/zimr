@@ -4,10 +4,8 @@
 //! known at points in the air around the player; rays keep it up in every frame (`../bounced_light.zig`). A shader
 //! reads the eight points around the face it colors (`src/gpu/forest_light_points.zig`).
 //!
-//! LIGHT AND BRIGHTNESS. The game multiplies the colors of its pictures, as the screen shows them, with a brightness,
-//! and a screen shines with about the square of what it is given. Light adds up; brightness does not. So what comes
-//! straight from the sun, from the points and from the fires is added as light, the square of a brightness, and the
-//! root of the sum is the brightness that the colors are multiplied with.
+//! LIGHT AND RADIANCE. All rendering runs in scene-referred linear Rec.709 light, so direct sunlight, bounced sky
+//! and fire GI from the ray-traced points, local fire radiance, and torches add linearly without squaring or `sqrt`.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
@@ -15,7 +13,6 @@ const Vec3 = zm.Vec3;
 const lerp = zm.lerp;
 const max = zm.max;
 const splat = zm.splat;
-const sqrt = zm.sqrt;
 const vec = zm.vec;
 const vec2 = zm.vec2;
 const vec3 = zm.vec3;
@@ -126,17 +123,17 @@ pub fn Reading(comptime Io: type) type {
             );
         }
 
-        /// One color's brightness: the root of the light, where the points know it.
+        /// One color's linear radiance where the points know it.
         fn brightnessOf(
             light: f32,
             torch: f32,
             without: f32,
             known: f32,
         ) f32 {
-            return sqrt(lerp(without * without, max(light, torch * torch), known));
+            return lerp(without, max(light, torch), known);
         }
 
-        /// HOW BRIGHT A FACE OF THE LAND IS, with all the light that comes to it.
+        /// HOW BRIGHT A FACE OF THE LAND IS, with all the linear light that comes to it.
         pub fn litLand(io_in: Io, face: Face) Vec3 {
             return litBy(io_in, face, Points.gather(.of(io_in), placeOf(io_in, face.at), sideOf(face.normal)));
         }
@@ -147,23 +144,22 @@ pub fn Reading(comptime Io: type) type {
             return litBy(io_in, face, Points.gatherTurned(.of(io_in), placeOf(io_in, face.at), normal));
         }
 
-        /// With what the points near a face know.
+        /// With what the points near a face know, added directly in linear Rec.709 radiance.
         fn litBy(io_in: Io, face: Face, near: Gathered) Vec3 {
-            // Where no point knows anything, the land is as bright as without this light.
+            // Where no point knows anything, the land uses the direct linear approximation.
             const known: f32 = if (near.weight > 0.0) (1.0 - near.far_share) * io_in.u.light_shown[0] else 0.0;
             const sun_share: f32 = lerp(near.sun_share, face.map_light, face.map_share);
             const sun: Vec = io_in.u.straight_light * splat(face.facing * sun_share);
-            // The points lie a block apart and know most of what a corner takes away. The mesh's own shade of it is
-            // one of brightness: taken from light, it counts half.
+            // The points lie a block apart and capture broad occlusion; mesh corner AO preserves tight linear creases.
             const flicker: f32 = io_in.u.straight_light[3];
-            const corner_weight: f32 = lerp(@as(f32, 0.62), @as(f32, 1.0), face.corner_shade);
+            const corner_weight: f32 = lerp(@as(f32, 0.45), @as(f32, 1.0), face.corner_shade);
             const bounced: Vec = (near.sky + near.fire * splat(flicker)) * splat(corner_weight);
             const all: Vec = sun + bounced;
             const fire: Vec3 = face.fire;
             return vec3(
-                brightnessOf(all[0] + fire[0] * fire[0], face.torch[0], face.without[0], known),
-                brightnessOf(all[1] + fire[1] * fire[1], face.torch[1], face.without[1], known),
-                brightnessOf(all[2] + fire[2] * fire[2], face.torch[2], face.without[2], known),
+                brightnessOf(all[0] + fire[0], face.torch[0], face.without[0], known),
+                brightnessOf(all[1] + fire[1], face.torch[1], face.without[1], known),
+                brightnessOf(all[2] + fire[2], face.torch[2], face.without[2], known),
             );
         }
     };

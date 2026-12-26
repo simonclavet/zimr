@@ -1,0 +1,135 @@
+// Wave 3 visual-only organic flora softening visual audit:
+//   1. flora_01_meadow_noon.png   - Noon (/time 9000, /weather clear) across meadow & lake: lush waving 3D meadow grass + alpine wildflowers + softened lakeside trees
+//   2. flora_02_woods_closeup.png - Noon (/time 9000, /weather clear) inside western pine/oak/birch woods: smooth 12-sided root-flared cylindrical trunks & feathery boughs
+//   3. flora_03_sunset_boughs.png - Golden Hour (/time 16900, /weather clear) inside western woods: backlit glowing conifer needle sprays + warm rim light on round trunks
+//   4. flora_04_rain_woods.png    - Afternoon rainstorm (/time 12000, /weather rain) in woods: wet darkened glistening cylindrical bark + wet meadow grass + rain streaks
+//   5. flora_05_snow_woods.png    - Alpine snowfall (/time 10000, /weather snow) in woods: snow-frosted grass tips, frosted needle sprays & root collars + 6-fold snowflakes
+//   6. flora_06_moon_trunks.png   - Moonrise (/time 18900, /weather clear) looking ESE through cylindrical trunks & feathery pine crowns toward rising alpine Moon
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 180 }
+// 1. Noon meadow & lake panorama (/time 9000, /weather clear).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 9000" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather clear" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 18 }
+.{ .capture_to = "flora_01_meadow_noon.png" }
+// 2. Turn WNW and walk right into the western pine/oak/birch woods for trunk & canopy close-up.
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 220, .y = 345 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .w }
+.{ .advance = 95 }
+.{ .key_up = .w }
+.{ .advance = 12 }
+.{ .capture_to = "flora_02_woods_closeup.png" }
+// 3. Golden hour backlit boughs & warm rim-lit cylindrical trunks (/time 16900, /weather clear).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16900" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 18 }
+.{ .capture_to = "flora_03_sunset_boughs.png" }
+// 4. Afternoon alpine rainstorm on wet cylindrical bark & wet meadow grass (/time 12000, /weather rain).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 12000" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather rain" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 20 }
+.{ .capture_to = "flora_04_rain_woods.png" }
+// 5. Alpine snowfall frosting pine sprays, grass blades & cylindrical root collars (/time 10000, /weather snow).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 10000" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather snow" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 20 }
+.{ .capture_to = "flora_05_snow_woods.png" }
+// 6. Turn ~180 deg toward ESE rising Moon & Aurora over silhouetted pine crowns & meadow grass (/time 18900).
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 840, .y = 295 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .move = .{ .x = 200, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 840, .y = 310 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 18900" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather clear" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 18 }
+.{ .capture_to = "flora_06_moon_trunks.png" }
+.quit

@@ -25,6 +25,7 @@ const atan2Rad = zm.atan2Rad;
 const floori = zm.floori;
 const pi = zm.pi;
 const trunci = zm.trunci;
+const clamp = zm.clamp;
 const flora = @import("flora.zig");
 const landmarks = @import("landmarks.zig");
 const voxel = @import("voxel.zig");
@@ -39,6 +40,7 @@ const Crc32 = std.hash.Crc32;
 const bufPrint = std.fmt.bufPrint;
 const endsWith = std.mem.endsWith;
 const eql = std.mem.eql;
+const parseFloat = std.fmt.parseFloat;
 const parseInt = std.fmt.parseInt;
 const readInt = std.mem.readInt;
 const tokenizeAny = std.mem.tokenizeAny;
@@ -464,13 +466,14 @@ pub const ServerWorld = struct {
     pub const GroundMap =
         std.hash_map.Custom(voxel.ChunkPosition, voxel.GroundSpan, voxel.ChunkPosition.HashContext, 80);
 
-    /// Client-side alpine weather override set by `/weather clear|mist|rain|snow|auto`.
+    /// Client-side alpine weather override set by `/weather clear|mist|rain|storm|snow|auto`.
     /// Purely visual (physics, blocks, and saves stay 100% pure cubes and deterministic).
     pub const WeatherPreset = enum(u8) {
         auto,
         clear,
         mist,
         rain,
+        storm,
         snow,
 
         pub fn label(self: WeatherPreset) []const u8 {
@@ -479,7 +482,53 @@ pub const ServerWorld = struct {
                 .clear => "clear",
                 .mist => "mist",
                 .rain => "rain",
+                .storm => "storm",
                 .snow => "snow",
+            };
+        }
+    };
+
+    /// Client-side dynamic quality scaler mode set by `/quality auto|ultra|high|balanced|perf|min`.
+    pub const QualityMode = enum(u8) {
+        auto,
+        ultra,
+        high,
+        balanced,
+        performance,
+        minimal,
+
+        pub fn label(self: QualityMode) []const u8 {
+            return switch (self) {
+                .auto => "auto",
+                .ultra => "ultra",
+                .high => "high",
+                .balanced => "balanced",
+                .performance => "perf",
+                .minimal => "min",
+            };
+        }
+    };
+
+    /// Photochemical film-emulsion stock set by `/film <alpine70mm|kodak2383|cinestill|velvia|kodachrome|bleach>`.
+    /// Enum integer values match `shaders/film_look.zig` `profileFor(stock_id)` `0..6`.
+    pub const FilmStock = enum(u8) {
+        alpine70mm = 0,
+        kodak2383 = 1,
+        cinestill = 2,
+        velvia = 3,
+        kodachrome = 4,
+        bleach = 5,
+        digital = 6,
+
+        pub fn label(self: FilmStock) []const u8 {
+            return switch (self) {
+                .alpine70mm => "alpine70mm",
+                .kodak2383 => "kodak2383",
+                .cinestill => "cinestill",
+                .velvia => "velvia",
+                .kodachrome => "kodachrome",
+                .bleach => "bleach",
+                .digital => "digital",
             };
         }
     };
@@ -505,6 +554,10 @@ pub const ServerWorld = struct {
     world_time_ticks: u64 = 6000,
     weather_preset: WeatherPreset = .auto,
     weather_command_seq: u32 = 0,
+    quality_mode: QualityMode = .auto,
+    quality_command_seq: u32 = 0,
+    film_stock: FilmStock = .alpine70mm,
+    film_strength: f32 = 1.0,
     next_player_id: u32 = 1,
     total_chunks_generated: u64 = 0,
     total_chunks_loaded_from_disk: u64 = 0,
@@ -1415,18 +1468,83 @@ pub const ServerWorld = struct {
                     .clear
                 else if (eql(u8, mode_text, "mist") or eql(u8, mode_text, "fog"))
                     .mist
-                else if (eql(u8, mode_text, "rain") or eql(u8, mode_text, "storm"))
+                else if (eql(u8, mode_text, "rain"))
                     .rain
+                else if (eql(u8, mode_text, "storm") or eql(u8, mode_text, "thunder"))
+                    .storm
                 else if (eql(u8, mode_text, "snow"))
                     .snow
                 else {
-                    return "Usage: /weather <auto|clear|mist|rain|snow>";
+                    return "Usage: /weather <auto|clear|mist|rain|storm|snow>";
                 };
                 self.weather_preset = next_preset;
                 self.weather_command_seq +%= 1;
                 return bufPrint(out_reply, "Weather set to {s}", .{next_preset.label()}) catch out_reply[0..0];
             }
             return bufPrint(out_reply, "Weather: {s}", .{self.weather_preset.label()}) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/quality")) {
+            if (tokens.next()) |mode_text| {
+                const next_mode: QualityMode = if (eql(u8, mode_text, "auto"))
+                    .auto
+                else if (eql(u8, mode_text, "ultra"))
+                    .ultra
+                else if (eql(u8, mode_text, "high"))
+                    .high
+                else if (eql(u8, mode_text, "balanced") or eql(u8, mode_text, "med"))
+                    .balanced
+                else if (eql(u8, mode_text, "perf") or eql(u8, mode_text, "performance"))
+                    .performance
+                else if (eql(u8, mode_text, "min") or eql(u8, mode_text, "minimal"))
+                    .minimal
+                else {
+                    return "Usage: /quality <auto|ultra|high|balanced|perf|min>";
+                };
+                self.quality_mode = next_mode;
+                self.quality_command_seq +%= 1;
+                return bufPrint(out_reply, "Quality set to {s}", .{next_mode.label()}) catch out_reply[0..0];
+            }
+            return bufPrint(out_reply, "Quality: {s}", .{self.quality_mode.label()}) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/film")) {
+            if (tokens.next()) |arg| {
+                if (eql(u8, arg, "strength") or eql(u8, arg, "str")) {
+                    const val_text: []const u8 = tokens.next() orelse return "Usage: /film strength <0.0..2.0>";
+                    const parsed: f32 = parseFloat(f32, val_text) catch return "Invalid /film strength";
+                    self.film_strength = clamp(parsed, 0.0, 2.0);
+                    return bufPrint(
+                        out_reply,
+                        "Film strength set to {d:.2}",
+                        .{self.film_strength},
+                    ) catch out_reply[0..0];
+                }
+                const next_stock: FilmStock = if (eql(u8, arg, "alpine70mm") or
+                    eql(u8, arg, "alpine") or
+                    eql(u8, arg, "70mm"))
+                    .alpine70mm
+                else if (eql(u8, arg, "kodak2383") or eql(u8, arg, "kodak") or eql(u8, arg, "2383"))
+                    .kodak2383
+                else if (eql(u8, arg, "cinestill") or eql(u8, arg, "800t"))
+                    .cinestill
+                else if (eql(u8, arg, "velvia") or eql(u8, arg, "fuji"))
+                    .velvia
+                else if (eql(u8, arg, "kodachrome") or eql(u8, arg, "16mm"))
+                    .kodachrome
+                else if (eql(u8, arg, "bleach"))
+                    .bleach
+                else if (eql(u8, arg, "digital") or eql(u8, arg, "clean") or eql(u8, arg, "off"))
+                    .digital
+                else {
+                    return "Usage: /film <alpine70mm|kodak2383|cinestill|velvia|kodachrome|bleach|digital|strength>";
+                };
+                self.film_stock = next_stock;
+                return bufPrint(out_reply, "Film stock set to {s}", .{next_stock.label()}) catch out_reply[0..0];
+            }
+            return bufPrint(
+                out_reply,
+                "Film: {s} (strength {d:.2})",
+                .{ self.film_stock.label(), self.film_strength },
+            ) catch out_reply[0..0];
         }
         if (eql(u8, verb, "/tp") and player_index < self.players.items.len) {
             const x_text: []const u8 = tokens.next() orelse return "Usage: /tp <x> <y> <z>";

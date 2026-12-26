@@ -1,0 +1,219 @@
+// Waves 4-6 visual audit: Alpine Water Upgrade + Night & Storm Magic + Auto-60fps Quality Scaler:
+//   1. wm_01_lake_noon.png       - Noon (/time 9000, /weather clear) right on the lakeshore: white shore foam,
+//                                  lap ripples, turquoise shallows, underwater sun caustics & sky/cloud reflections
+//   2. wm_02_lake_sunset.png     - Golden Hour (/time 16900, /weather clear) at lakeshore: molten sunset mirror
+//                                  reflections across rippling water, glowing shore foam & dusk fireflies
+//   3. wm_03_storm_lightning.png - Alpine twilight thunderstorm (/time 18500, /weather storm, +22 frames): dark
+//                                  brooding storm clouds lit by sheet lightning, forked bolt & raindrop splash rings
+//   4. wm_04_night_fireflies.png - Starry Night (/time 19200, /weather clear) at lakeshore: bioluminescent HDR
+//                                  fireflies hugging meadow grass & reeds + emerald Aurora mirrored on the calm lake
+//   5. wm_05_campfire_embers.png - Starry Night (/time 19200, /weather clear) beside a freshly lit lakeside campfire:
+//                                  roaring flame, spiraling HDR campfire embers, wood-crackle glow & Aurora lake
+//   6. wm_06_quality_perf.png    - Noon (/time 9000, /weather clear, /quality perf): Auto-60fps dynamic quality scaler
+//                                  at Performance tier (0.70x scale, 5 cloud steps, 10 god-ray steps, lighter budgets)
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 165 }
+// Walk straight down to the Emerald Valley lakeshore (~9 m) and pitch gently down to frame shallow bed + foam + lake.
+.{ .key_down = .w }
+.{ .advance = 135 }
+.{ .key_up = .w }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 640, .y = 430 } }
+.{ .advance = 1 }
+.{ .release = .right }
+// 1. Noon alpine lakeshore close-up (/time 9000, /weather clear).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 9000" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather " }
+.{ .advance = 1 }
+.{ .text = "clear" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 14 }
+.{ .capture_to = "wm_01_lake_noon.png" }
+// 2. Golden hour molten sunset lake mirror & shoreline foam (/time 16900).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16900" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 16 }
+.{ .capture_to = "wm_02_lake_sunset.png" }
+// 3. Tilt gaze up to frame brooding twilight storm clouds + forked HDR lightning bolt beside the peak + raindrop rings!
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 640, .y = 285 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 18500" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather " }
+.{ .advance = 1 }
+.{ .text = "storm" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 22 }
+.{ .capture_to = "wm_03_storm_lightning.png" }
+// 4. Starry night with meadow-hugging HDR fireflies & emerald northern Aurora mirrored on the calm alpine lake!
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather " }
+.{ .advance = 1 }
+.{ .text = "clear" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 19200" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 18 }
+.{ .capture_to = "wm_04_night_fireflies.png" }
+// 5. Step back onto dry lakeshore grass, drop 4 dry twigs (spaced 18 frames), then strike match across y=510..565!
+.{ .key_down = .s }
+.{ .advance = 45 }
+.{ .key_up = .s }
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .left }
+.{ .advance = 2 }
+.{ .release = .left }
+.{ .advance = 3 }
+.{ .move = .{ .x = 640, .y = 545 } }
+.{ .advance = 4 }
+// Select slot 3 (Dry Twigs) and drop 4 dry twigs into a tight kindling nest right ahead.
+.{ .key_down = .three }
+.{ .advance = 1 }
+.{ .key_up = .three }
+.{ .advance = 2 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 18 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 18 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 18 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 20 }
+// Step back 12 frames so the resting twig cluster sits unobstructed in front of the hiker at y=505..545.
+.{ .key_down = .s }
+.{ .advance = 12 }
+.{ .key_up = .s }
+// Select slot 2 (Matches) and strike across y=505, 525, 545 waiting 24 frames (> 0.30 s `lands_s`) at each stop!
+.{ .key_down = .two }
+.{ .advance = 1 }
+.{ .key_up = .two }
+.{ .advance = 2 }
+.{ .move = .{ .x = 640, .y = 505 } }
+.{ .advance = 4 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 24 }
+.{ .move = .{ .x = 640, .y = 525 } }
+.{ .advance = 4 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 24 }
+.{ .move = .{ .x = 640, .y = 545 } }
+.{ .advance = 4 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 26 }
+// Lay 2 Medium Branches onto the lit twigs so the lakeside campfire builds warm flames + spiraling HDR embers!
+.{ .move = .{ .x = 640, .y = 515 } }
+.{ .advance = 3 }
+.{ .key_down = .four }
+.{ .advance = 1 }
+.{ .key_up = .four }
+.{ .advance = 2 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 18 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 60 }
+// Tilt gaze gently up to frame the crackling lakeside campfire, spiraling HDR embers, fireflies & Aurora lake!
+.{ .move = .{ .x = 640, .y = 455 } }
+.{ .advance = 10 }
+.{ .capture_to = "wm_05_campfire_embers.png" }
+// 6. Switch to noon Performance tier (`/quality perf`) verifying clean dynamic resolution & shader budgets.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 9000" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/quality " }
+.{ .advance = 1 }
+.{ .text = "perf" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 16 }
+.{ .capture_to = "wm_06_quality_perf.png" }
+.quit

@@ -1,0 +1,10 @@
+// The game's own seven takes, as the trainer's judge reads them (cut_game_takes.py).
+.{
+    .{ .name = "000_walk1_subject1_180", .use = .travel },
+    .{ .name = "001_walk1_subject1_2700", .use = .travel },
+    .{ .name = "002_run1_subject2_900", .use = .travel },
+    .{ .name = "003_run1_subject2_7200", .use = .travel },
+    .{ .name = "004_walk1_subject2_8880", .use = .travel },
+    .{ .name = "005_walk1_subject1_13080", .use = .travel },
+    .{ .name = "006_run1_subject5_4620", .use = .travel },
+}

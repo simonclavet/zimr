@@ -2807,7 +2807,7 @@ pub const input = struct {
 
     /// Reports whether the cursor is hidden, including via pointer-lock.
     pub fn isCursorHidden(state: *const InputState) bool {
-        return state.mouse.cursor_hidden;
+        return state.mouse.cursor_hidden or state.mouse.pointer_locked;
     }
 
     /// Returns whether the cursor is currently over the canvas.
@@ -2820,10 +2820,11 @@ pub const input = struct {
         return state.mouse.pointer_kind;
     }
 
-    /// The input side of locking the pointer for first-person controls: the cursor recorded as hidden, and hidden
-    /// in the browser. The lock itself is the platform's to grant (`wgpu_app.disableCursor`, which apps call).
+    /// The input side of locking the pointer for first-person controls. The cursor hides once the platform grants the
+    /// lock (`pushPointerLock`), not before - so a browser refusal or cooldown never leaves an unlocked cursor hidden.
+    /// The lock itself is the platform's to grant (`wgpu_app.disableCursor`, which apps call).
     pub fn disableCursor(state: *InputState) void {
-        state.mouse.cursor_hidden = true;
+        _ = state;
     }
 
     /// The input side of releasing the pointer: the cursor recorded as shown, and shown in the browser.
@@ -2832,9 +2833,13 @@ pub const input = struct {
     }
 
     /// The platform granted the pointer lock (`is_locked`) or ended it - a lock ends when focus leaves, and in a
-    /// browser when the user presses Escape.
+    /// browser when the user presses Escape. Releasing the lock also clears any hidden-cursor state so menus stay
+    /// usable.
     pub fn pushPointerLock(state: *InputState, is_locked: bool) void {
         state.mouse.pointer_locked = is_locked;
+        if (!is_locked) {
+            state.mouse.cursor_hidden = false;
+        }
     }
 
     /// Whether the pointer is locked: hidden, held still, its motion still reported (`getMouseDelta`).
@@ -7096,4 +7101,37 @@ test "a gamepad read lands at raylib's buttons and axes" {
     try expectEqual(@as(f32, 0.6), input.getGamepadAxisMovement(&input_state, 1, .right_trigger));
     input.setGamepad(&input_state, 1, null);
     try expect(!input.isGamepadAvailable(&input_state, 1));
+}
+
+test "pointer lock hides the cursor only while held, and releasing via Escape restores it" {
+    var input_state: input.InputState = .{};
+    try expect(!input.isPointerLocked(&input_state));
+    try expect(!input.isCursorHidden(&input_state));
+
+    // Requesting pointer lock must not hide the cursor before the platform grants it (e.g. during Chrome's post-Esc
+    // cooldown or in a sandboxed iframe).
+    input.disableCursor(&input_state);
+    try expect(!input.isPointerLocked(&input_state));
+    try expect(!input.isCursorHidden(&input_state));
+
+    // Platform grants pointer lock -> both locked and hidden.
+    input.pushPointerLock(&input_state, true);
+    try expect(input.isPointerLocked(&input_state));
+    try expect(input.isCursorHidden(&input_state));
+
+    // Platform ends pointer lock (browser Escape or window focus loss) -> cursor is visible again immediately.
+    input.pushPointerLock(&input_state, false);
+    try expect(!input.isPointerLocked(&input_state));
+    try expect(!input.isCursorHidden(&input_state));
+
+    // Explicit hideCursor / showCursor remains independent when unlocked, and a lock release still clears it.
+    input.hideCursor(&input_state);
+    try expect(input.isCursorHidden(&input_state));
+    input.showCursor(&input_state);
+    try expect(!input.isCursorHidden(&input_state));
+
+    input.hideCursor(&input_state);
+    input.pushPointerLock(&input_state, true);
+    input.pushPointerLock(&input_state, false);
+    try expect(!input.isCursorHidden(&input_state));
 }

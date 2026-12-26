@@ -4716,6 +4716,10 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "hiker_outline_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "weather_particle_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "weather_particle_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "trunk_cyl_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "trunk_cyl_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "flora_frond_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "flora_frond_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "stream_drop_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "stream_drop_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "stream_ribbon_vs", shader_dir);
@@ -4746,6 +4750,10 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_hiker_mask_fs_io", ctx.shader_cache.get("hiker_mask_fs").?.io_mod);
     mod.addImport("cubyz_hiker_outline_fs_io", ctx.shader_cache.get("hiker_outline_fs").?.io_mod);
     mod.addImport("cubyz_weather_particle_vs_io", ctx.shader_cache.get("weather_particle_vs").?.io_mod);
+    mod.addImport("cubyz_trunk_cyl_vs_io", ctx.shader_cache.get("trunk_cyl_vs").?.io_mod);
+    mod.addImport("cubyz_trunk_cyl_fs_io", ctx.shader_cache.get("trunk_cyl_fs").?.io_mod);
+    mod.addImport("cubyz_flora_frond_vs_io", ctx.shader_cache.get("flora_frond_vs").?.io_mod);
+    mod.addImport("cubyz_flora_frond_fs_io", ctx.shader_cache.get("flora_frond_fs").?.io_mod);
     mod.addImport("cubyz_stream_drop_vs_io", ctx.shader_cache.get("stream_drop_vs").?.io_mod);
     mod.addImport("cubyz_stream_ribbon_vs_io", ctx.shader_cache.get("stream_ribbon_vs").?.io_mod);
     const opts: *Options = b.addOptions();
