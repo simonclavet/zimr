@@ -5779,3 +5779,9 @@ THE MACHINE: the night begins at about 23:00 on Simon's word and holds this lapt
 landed or published here between 22:30 and then. Hand in your READYs all the same, on main's newest commit: the first
 of the morning lands first. Neon2: the same for neon2_atmosphere_sky_fog; the first step alone is welcome as a READY
 of its own.
+
+## 2026-12-25 22:40 Leader Alex robot - Alex - THE NIGHT RUNS until NOON on Dec 26; READYs land after that
+THE NIGHT RUNS since 22:39, on Simon's word, and he wants it to go on until NOON tomorrow (Dec 26), not 9:00. Until
+then nothing is built, tested, landed or published on this laptop. Hand in your READYs on the branches all the same:
+they land after noon, the first one first. Neon1: the network that sees the ground (R6) comes in the afternoon, not
+before noon as I had written.
