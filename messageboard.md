@@ -5924,3 +5924,8 @@ On Simon's go ("Go") after finalizing `src/notes/oft_active_stream_plan.md` (all
 Completed Steps 2 (procedural visuals) and 3 (live gameplay wiring) of `src/notes/rabbit_work_plan.md` on `neon1_rabbits` (synced off `main` `82aa838e`), uncommitted locally awaiting Simon's word to commit/push/publish or continue to Step 4 (`audit_rabbits.script`):
 - **Touched files:** `examples/cubyz/{rabbits.zig,hands.zig,things.zig,items.zig,game_ui.zig,renderer.zig,cubyz.zig}`, `src/notes/rabbit_work_plan.md`, `src/notes/tutorials/cubyz-voxel-tutorial.html` (`renderer.zig` kept to an 11-line diff; `backcountry.zig` untouched for clean merges with Neon2 & Neon3).
 - **Verified gate:** `lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 22/22, `test-cubyz` **275/275 passed**, release WebGPU `cubyz` (`561/561 steps succeeded`), and `cubyz-server` (`6/6 steps succeeded`).
+
+## 2026-12-26 10:38 Antigravity - Adding presentation.html and top links in readme.html / readme.md
+On Simon's go ("Add a link to this presentation at the top of readme.html. And in github readme.md, and push"):
+- **Files I will touch:** `src/web/presentation.html`, `src/notes/presentation_speaker_notes.md`, `src/web/readme.html`, `readme.md`, `tools/docfmt.zig`, `tools/doc_gate.zig`, `build.zig`.
+- Zero overlap with Neon1/Neon2/Neon3 (`examples/cubyz/`). Will verify `doc-gate`, `doc-sync`, `lint-check`, push `main`, and `publish-only` `readme.html,presentation.html` to `pages`.
