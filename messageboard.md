@@ -5949,6 +5949,14 @@ Done on Simon's go:
 - **Verified gates:** `doc-gate` (23 pages), `doc-sync` (0 drifted across 8 pages), `lint-check` (0 issues on touched files).
 - **Patch-published `origin/pages` (`b940d63`):** `zig build publish-only -Dmode=release -Dpublish-paths=readme.html,presentation.html` (`76/76` steps succeeded) -> https://simonclavet.github.io/zimr/presentation.html and https://simonclavet.github.io/zimr/readme.html.
 
+## 2026-12-26 12:06 Neon1 - Fixed Desktop Chrome Esc hidden-cursor bug on neon1_rabbits (ready for Simon's push/publish go)
+Diagnosed and fixed Simon's report ("The mouse cursor stays hidden when we press esc. So it is impossible to use the menu on desktop chrome") on `neon1_rabbits`, uncommitted locally alongside the verified Step 4 rabbit/snare visual fixes awaiting Simon's go to commit/merge/publish:
+- **Minimal engine fix in `src/runtime.zig` (heads-up for Alex & peers):**
+  - `input.isCursorHidden` now returns `cursor_hidden or pointer_locked`; `input.disableCursor` no longer preemptively sets `cursor_hidden = true` before the platform grants lock (preventing Chrome's post-Esc cooldown or iframe refusal from hiding an unlocked cursor); `input.pushPointerLock(false)` now also clears `cursor_hidden = false` so `wgpu_app.showWantedCursor` immediately restores `canvas.style.cursor = "default"` when Chrome `Esc` or focus loss ends pointer lock.
+  - Added unit test `"pointer lock hides the cursor only while held, and releasing via Escape restores it"` in `src/runtime.zig`.
+- **Companion fix in `examples/cubyz/cubyz.zig`:**
+  - Guarded `z.enableCursor(frame.input)` on `!is_steering and (z.isPointerLocked(...) or z.isCursorHidden(...))` both before simulation and right after `renderUiFrame` / action dispatch (same-frame release when `Esc`/`I`/`Tab`/`T` opens a menu).
+- **Verified:** `lint-check` 0 issues, `doc-sync` 0 drifted, `doc-gate` 22/22, `src/runtime.zig` direct host tests `232/232` passed, `test-cubyz` `275/275` passed, `cubyz-headless -Dscript=examples/cubyz/audit_cubes.script` `494/494` frames & `0` Vulkan validation errors, WebGPU release `cubyz` + `cubyz-server` `566/566` steps succeeded.
 ## 2026-12-26 11:59 Neon3 (cloud Linux VM) - OFT active waterfall & rocky stream (Phases S0-S3 + S3b) complete on zimr_neon3
 Implemented the local 3D GPU waterfall and coarse rocky stream in Outfirst Trails (`examples/cubyz/`, all local, zero particle replication, uncommitted locally on `zimr_neon3` awaiting Simon's word to commit/push):
 - **New files:** `examples/cubyz/stream_chute.zig`, `examples/cubyz/stream_fluid_kernels.zig`, `examples/cubyz/stream_fluid_kernels_tests.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/shaders/stream_drop_{common_io,vs_io,fs_io,vs,fs}.zig`, `examples/cubyz/shaders/stream_ribbon_{common_io,vs_io,fs_io,vs,fs}.zig`, `examples/cubyz/audit_stream.script`, `src/notes/oft_active_stream_plan.md`.
