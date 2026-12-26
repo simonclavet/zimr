@@ -75,10 +75,30 @@ pub fn shaderMain(io_in: Io) Out {
         col_g *= vein;
         col_b *= vein;
         shape_a = leaf_edge;
-    } else {
+    } else if (kind_f < 3.5) {
         // 3: Soft circular golden/silver forest sunbeam mote.
         const r2: f32 = u * u + v * v;
         shape_a = exp(-r2 * 4.8) * smoothstep(1.0, 0.25, r2);
+    } else if (kind_f < 4.5) {
+        // 4: Dusk/night bioluminescent firefly - bright pinpoint lantern core + warm chartreuse-gold halo.
+        const r2: f32 = u * u + v * v;
+        const core: f32 = exp(-r2 * 16.0);
+        const halo: f32 = exp(-r2 * 3.4) * 0.42;
+        const boost: f32 = 1.0 + core * 1.15;
+        col_r *= boost;
+        col_g *= boost;
+        col_b *= boost;
+        shape_a = clamp01((core * 0.92 + halo) * smoothstep(1.0, 0.35, r2));
+    } else {
+        // 5: Rising campfire ember spark - hot glowing stretched spark core + soft orange aura.
+        const e2: f32 = u * u * 7.5 + v * v * 3.8;
+        const core: f32 = exp(-e2 * 2.2);
+        const halo: f32 = exp(-e2 * 0.65) * 0.40;
+        const boost: f32 = 1.0 + core * 0.90;
+        col_r *= boost;
+        col_g *= boost;
+        col_b *= boost;
+        shape_a = clamp01((core + halo) * smoothstep(1.0, 0.25, u * u + v * v));
     }
 
     const alpha: f32 = clamp01(base_a * shape_a);

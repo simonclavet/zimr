@@ -31,4 +31,8 @@ pub const Ubo = struct {
     flare_color: Vec,
     /// x = 1 / god_ray_width, y = 1 / god_ray_height, z = 1 / scene_width, w = 1 / scene_height.
     texel_sizes: Vec,
+    /// x = film stock id (0..6), y = film strength (0..2), z = day_brightness (0.24..1.0), w = optics_ok (0 or 1).
+    film_params: Vec,
+    /// x = swapchain width in px, y = swapchain height in px, zw = unused.
+    screen_dims: Vec,
 };

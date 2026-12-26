@@ -47,6 +47,7 @@ pub const camera = @import("camera.zig");
 pub const hiker = @import("hiker.zig");
 pub const hiker_outline = @import("hiker_outline.zig");
 pub const weather_fx = @import("weather_fx.zig");
+pub const flora_overlay = @import("flora_overlay.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
 pub const chat_log = @import("chat_log.zig");
@@ -55,6 +56,7 @@ pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 pub const fire_occupancy = @import("fire_occupancy.zig");
 pub const frame_costs = @import("frame_costs.zig");
+pub const quality_scaler = @import("quality_scaler.zig");
 pub const flora = @import("flora.zig");
 pub const streaming = @import("streaming.zig");
 pub const column_kernel = @import("column_kernel.zig");
@@ -79,6 +81,7 @@ const shadow_map = @import("shaders/shadow_map.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 const crisp_texels = @import("shaders/crisp_texels.zig");
 const distance_fog = @import("shaders/distance_fog.zig");
+pub const film_look = @import("shaders/film_look.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -1564,6 +1567,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         frame_began_ms: f64 = 0.0,
         last_frame: frame_costs.Frame = .{},
         costs: frame_costs.FrameCosts = .{},
+        quality: quality_scaler.QualityScaler = .{},
         frame_counter: u32 = 0,
         e_interact_consumed: bool = false,
     };
@@ -2195,6 +2199,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         app_state.sim_accum_sec = 0.0;
         app_state.phys_accum_sec = 0.0;
+        app_state.quality.reset(app_state.touch.is_in_use);
         app_state.ui_state.active_world_index = world_index;
         app_state.is_kept = true;
         app_state.keep_in_s = first_keep_after_s;
@@ -6001,6 +6006,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             else
                 wished_scale;
             const changes: frame_costs.Changes = app_state.costs.changes();
+            const quality_paused: bool = app_state.costs.running != null or z.host.kind == .headless;
+            const quality_budgets: quality_scaler.QualityBudgets = app_state.quality.step(
+                active.world.quality_mode,
+                active.world.quality_command_seq,
+                app_state.last_frame.whole_ms,
+                app_state.last_frame.gpu_ms,
+                quality_paused,
+            );
             var bounced_light_wish: ?renderer.BouncedLightWish = null;
             if (app_state.mesh_storage) |*mesh_storage| {
                 if (app_state.ui_state.settings.bounced_light_enabled) {
@@ -6048,6 +6061,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 &app_state.eye,
                 bounced_light_wish,
                 changes,
+                quality_budgets,
                 local_view,
             );
             app_state.last_frame.drawing_ms = @floatCast(z.monotonicMilliseconds() - drawing_began_ms);
@@ -6411,6 +6425,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(hiker);
     refAllDecls(hiker_outline);
     refAllDecls(weather_fx);
+    refAllDecls(flora_overlay);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
     refAllDecls(touch_controls);
@@ -6418,6 +6433,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(texture_levels);
     refAllDecls(fire_occupancy);
     refAllDecls(frame_costs);
+    refAllDecls(quality_scaler);
     refAllDecls(flora);
     refAllDecls(streaming);
     refAllDecls(column_kernel);
@@ -6439,6 +6455,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(needs);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
+    refAllDecls(film_look);
 }
 
 test "cubyz_compute buildChunkIndirectDraws passes visible, culls behind/outside, and protects near-camera AABB" {
@@ -6888,4 +6905,18 @@ test "cubyz: weather_fx module and /weather command" {
     try expect(eql(u8, r3, "Weather set to mist"));
     const r4: []const u8 = sw.executeCommand(0, "/weather clear", &reply_buf);
     try expect(eql(u8, r4, "Weather set to clear"));
+    try expectEqual(world_sim.ServerWorld.WeatherPreset.clear, sw.weather_preset);
+
+    try expectEqual(world_sim.ServerWorld.FilmStock.alpine70mm, sw.film_stock);
+    try expectApproxEqAbs(@as(f32, 1.0), sw.film_strength, 1.0e-5);
+    try expect(eql(u8, sw.executeCommand(0, "/film cinestill", &reply_buf), "Film stock set to cinestill"));
+    try expectEqual(world_sim.ServerWorld.FilmStock.cinestill, sw.film_stock);
+    try expect(eql(u8, sw.executeCommand(0, "/film off", &reply_buf), "Film stock set to digital"));
+    try expectEqual(world_sim.ServerWorld.FilmStock.digital, sw.film_stock);
+    try expect(eql(u8, sw.executeCommand(0, "/film 70mm", &reply_buf), "Film stock set to alpine70mm"));
+    try expectEqual(world_sim.ServerWorld.FilmStock.alpine70mm, sw.film_stock);
+    try expect(eql(u8, sw.executeCommand(0, "/film strength 1.5", &reply_buf), "Film strength set to 1.50"));
+    try expectApproxEqAbs(@as(f32, 1.5), sw.film_strength, 1.0e-5);
+    try expect(eql(u8, sw.executeCommand(0, "/film strength 5.0", &reply_buf), "Film strength set to 2.00"));
+    try expectApproxEqAbs(@as(f32, 2.0), sw.film_strength, 1.0e-5);
 }

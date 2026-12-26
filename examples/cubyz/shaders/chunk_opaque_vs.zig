@@ -199,7 +199,9 @@ pub fn shaderMain(io_in: Io) Out {
     out.uv_layer_tint = vec4(along_u, along_v, tex_layer, tint_kind);
     out.world_pos_ao = vec4(corner[0], corner[1], corner[2], aoFactor(corner_ao));
     out.normal_sky = vec4(nx, ny, nz, sky_light);
-    out.block_light_anim = vec4(bl_r, bl_g, bl_b, _f32(flags));
+    // Strip vertex-only `wind_sway_flag` (bit 3) so fragment flags stay in `0..7` (`1=caustic, 2=torch, 4=turned`).
+    const frag_flags: u32 = flags & 7;
+    out.block_light_anim = vec4(bl_r, bl_g, bl_b, _f32(frag_flags));
     return out;
 }
 

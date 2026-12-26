@@ -1,0 +1,265 @@
+// Wave 7 visual audit: Full Scene-Referred Linear-Light HDR Pipeline + 70mm Film Emulsion & Optics (`/film`):
+//   1. film_01_noon_alpine70mm.png   - Noon (/time 9000) lakeshore & pine woods in default `alpine70mm` hero stock
+//   2. film_02_noon_digital.png      - Exact same noon frame in `/film digital` neutral linear-to-sRGB A/B baseline
+//   3. film_03_sunset_alpine70mm.png - Golden hour (/time 16900) lakeshore & sunset sky in `alpine70mm`
+//   4. film_04_sunset_cinestill.png  - Exact same golden hour in `/film cinestill` (pushed 35mm tungsten halation)
+//   5. film_05_sunset_velvia.png     - Exact same golden hour in `/film velvia` (clean painterly slide film)
+//   6. film_06_sunset_kodachrome.png - Exact same golden hour in `/film kodachrome` (1970s 16mm National Park)
+//   7. film_07_storm_alpine70mm.png  - Twilight thunderstorm (/time 18500, /weather storm) + lightning bolt in `alpine70mm`
+//   8. film_08_campfire_alpine70mm.png - Starry night (/time 19200) lit lakeside campfire + embers + fireflies + Aurora
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 165 }
+// Walk straight down to the Emerald Valley lakeshore (~9 m) and pitch gently down to frame lake + pines + sky.
+.{ .key_down = .w }
+.{ .advance = 135 }
+.{ .key_up = .w }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 640, .y = 420 } }
+.{ .advance = 1 }
+.{ .release = .right }
+// 1. Noon alpine lakeshore in default `alpine70mm` (/time 9000, /weather clear).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 9000" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather " }
+.{ .advance = 1 }
+.{ .text = "clear" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 14 }
+.{ .capture_to = "film_01_noon_alpine70mm.png" }
+// 2. Exact same noon lakeshore in `/film digital` neutral linear-to-sRGB A/B baseline.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/film " }
+.{ .advance = 1 }
+.{ .text = "digital" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 6 }
+.{ .capture_to = "film_02_noon_digital.png" }
+// 3. Golden hour molten sunset lake & backlit pines in default `/film alpine70mm` (/time 16900).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/film " }
+.{ .advance = 1 }
+.{ .text = "70mm" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16900" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 16 }
+.{ .capture_to = "film_03_sunset_alpine70mm.png" }
+// 4. Exact same golden hour in `/film cinestill` (pushed-to-the-limit 35mm crimson halation & cyan shadows).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/film " }
+.{ .advance = 1 }
+.{ .text = "cinestill" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 6 }
+.{ .capture_to = "film_04_sunset_cinestill.png" }
+// 5. Exact same golden hour in `/film velvia` (ultra-clean jewel-toned painterly slide film).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/film " }
+.{ .advance = 1 }
+.{ .text = "velvia" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 6 }
+.{ .capture_to = "film_05_sunset_velvia.png" }
+// 6. Exact same golden hour in `/film kodachrome` (vintage 1970s National Park 16mm film).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/film " }
+.{ .advance = 1 }
+.{ .text = "kodachrome" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 6 }
+.{ .capture_to = "film_06_sunset_kodachrome.png" }
+// 7. Return to hero `alpine70mm` and tilt up to frame twilight thunderstorm + forked HDR lightning bolt!
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/film " }
+.{ .advance = 1 }
+.{ .text = "70mm" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .right }
+.{ .advance = 1 }
+.{ .move = .{ .x = 640, .y = 285 } }
+.{ .advance = 1 }
+.{ .release = .right }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 18500" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather " }
+.{ .advance = 1 }
+.{ .text = "storm" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 22 }
+.{ .capture_to = "film_07_storm_alpine70mm.png" }
+// 8. Starry night (/time 19200, /weather clear) beside freshly lit lakeside campfire + embers + fireflies + Aurora!
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather " }
+.{ .advance = 1 }
+.{ .text = "clear" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 19200" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 8 }
+// Step back onto dry lakeshore grass, drop 4 dry twigs, strike match, and feed 2 branches for a roaring campfire!
+.{ .key_down = .s }
+.{ .advance = 45 }
+.{ .key_up = .s }
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 1 }
+.{ .press = .left }
+.{ .advance = 2 }
+.{ .release = .left }
+.{ .advance = 3 }
+.{ .move = .{ .x = 640, .y = 545 } }
+.{ .advance = 4 }
+.{ .key_down = .three }
+.{ .advance = 1 }
+.{ .key_up = .three }
+.{ .advance = 2 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 18 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 18 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 18 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 20 }
+.{ .key_down = .s }
+.{ .advance = 12 }
+.{ .key_up = .s }
+.{ .key_down = .two }
+.{ .advance = 1 }
+.{ .key_up = .two }
+.{ .advance = 2 }
+.{ .move = .{ .x = 640, .y = 505 } }
+.{ .advance = 4 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 24 }
+.{ .move = .{ .x = 640, .y = 525 } }
+.{ .advance = 4 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 24 }
+.{ .move = .{ .x = 640, .y = 545 } }
+.{ .advance = 4 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 26 }
+.{ .move = .{ .x = 640, .y = 515 } }
+.{ .advance = 3 }
+.{ .key_down = .four }
+.{ .advance = 1 }
+.{ .key_up = .four }
+.{ .advance = 2 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 18 }
+.{ .press = .right }
+.{ .advance = 2 }
+.{ .release = .right }
+.{ .advance = 58 }
+.{ .move = .{ .x = 640, .y = 455 } }
+.{ .advance = 10 }
+.{ .capture_to = "film_08_campfire_alpine70mm.png" }
+.quit
