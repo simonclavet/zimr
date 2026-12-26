@@ -64,6 +64,7 @@ const parseFloat = std.fmt.parseFloat;
 const parseInt = std.fmt.parseInt;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _i32 = zm._i32;
 const pi = zm.pi;
 const nan = zm.nan;
 const inf = zm.inf;
@@ -88,12 +89,14 @@ const Quat = zm.Quat;
 const qmul = zm.qmul;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const length3 = zm.length3;
+const dot3 = zm.dot3;
 const clamp01 = zm.clamp01;
 const Random = std.Random;
 const report = @import("test_report.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_critic = @import("robot_critic.zig");
 const robot_stream = @import("robot_stream.zig");
+const robot_ground = @import("robot_ground.zig");
 const character_input = @import("character_input.zig");
 const CharacterInput = character_input.CharacterInput;
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
@@ -15199,6 +15202,11 @@ pub const ChunkShow = struct {
         };
         const fleet: *robot_track.Fleet = try .init(arena, model, &.{clip}, options);
         errdefer fleet.deinit();
+        // On land, where there is any, as it is: a fleet's own is flat until somebody lays it (`ground_places`).
+        const has_land: bool = options.task.ground != null;
+        if (has_land) {
+            @memset(fleet.ground_places, .as_it_is);
+        }
         for (0..options.envs) |character| {
             fleet.startAt(character, 0, start_frame);
         }
@@ -15237,9 +15245,11 @@ pub const ChunkShow = struct {
             const head_heights: []f32 = try robot_track.referenceHeadHeights(arena, model, clip, options) orelse {
                 return error.HeadBodyMissing;
             };
+            // A leader's frames are where he walks, a take's on a floor at 0.
+            const clip_level: f32 = if (episodes == .follows) fleet.levelUnder(0) else 0;
             var highest_head: f32 = 0;
             for (head_heights) |height| {
-                highest_head = @max(highest_head, height);
+                highest_head = @max(highest_head, height - clip_level);
             }
             var free: dynaflow_learner.ActorSettings =
                 dynaflow_trainer.generationSettingsOf(settings, dynaflow.no_site);
@@ -15547,7 +15557,7 @@ pub const ChunkShow = struct {
         for (head_heights) |height| {
             highest_head = @max(highest_head, height);
         }
-        const standing_root: f32 = fleet.data[0].body_positions[fleet.root][2];
+        const standing_root: f32 = show.heightOverLevel(fleet.root);
         const hold_seconds: f32 = 0.3;
         const hold_rounded: u32 = @round(hold_seconds / show.decision_seconds);
         const watch_rounded: u32 = @round(probe.watch_seconds / show.decision_seconds);
@@ -15597,19 +15607,17 @@ pub const ChunkShow = struct {
     /// is not, until it is asked up. Down its whole watch, it begins again.
     fn watchObeying(show: *ChunkShow, obeying: Obeying, lies_as_asked: bool) void {
         const character: usize = 0;
-        const fleet: *const robot_track.Fleet = show.fleet;
-        const data: *const rbt.Data = &fleet.data[character];
         if (lies_as_asked) {
             show.is_rising = false;
             return;
         }
         if (!show.is_rising) {
-            show.is_rising = data.body_positions[fleet.root][2] < obeying.down_height;
+            show.is_rising = show.heightOverLevel(show.fleet.root) < obeying.down_height;
             show.up_streak = 0;
             show.down_decisions = 0;
             return;
         }
-        const is_up: bool = data.body_positions[obeying.head_body][2] >= obeying.up_height;
+        const is_up: bool = show.heightOverLevel(obeying.head_body) >= obeying.up_height;
         show.up_streak = if (is_up) show.up_streak + 1 else 0;
         show.is_rising = show.up_streak < obeying.hold_decisions;
         show.down_decisions += 1;
@@ -15784,7 +15792,7 @@ pub const ChunkShow = struct {
             }
             return;
         }
-        const head_height: f32 = fleet.data[character].body_positions[rising.head_body][2];
+        const head_height: f32 = show.heightOverLevel(rising.head_body);
         if (!show.is_rising) {
             const is_down: bool = if (show.following) |following|
                 show.followerIsDown(following, rising, head_height)
@@ -15819,6 +15827,14 @@ pub const ChunkShow = struct {
         if (has_held_up) {
             show.resumeTracking();
         }
+    }
+
+    /// How high a body of the show's one character is OVER THE LEVEL HE STANDS ON (`robot_track.Fleet.levelUnder`): the
+    /// floor's, 0, or the land's under him.
+    fn heightOverLevel(show: *const ChunkShow, body: usize) f32 {
+        const character: usize = 0;
+        const fleet: *const robot_track.Fleet = show.fleet;
+        return fleet.data[character].body_positions[body][2] - fleet.levelUnder(character);
     }
 
     /// WHETHER A FOLLOWER IS DOWN after a decision, its head at `head_height`: on the floor (`Rising.down_height`); or
@@ -20346,6 +20362,8 @@ const TakeLeader = struct {
     holds_still: bool = false,
     /// What it is asked to do, beside a velocity (`askedAt`).
     asked_action: CharacterInput.Action = .move,
+    /// How high the land he walks on lies over the take's floor.
+    land_height: f32 = 0,
     moved_by: Vec = vec_zero,
     roots: [1024]Vec = undefined,
     frames_made: usize = 0,
@@ -20362,6 +20380,7 @@ const TakeLeader = struct {
         @memcpy(out_coordinates, self.take.pose(self.next_frame));
         out_coordinates[0] += self.moved_by[0];
         out_coordinates[1] += self.moved_by[1];
+        out_coordinates[2] += self.land_height;
         self.roots[self.frames_made] = rootIn(out_coordinates);
         var asked: CharacterInput = askedAt(self.frames_made);
         asked.action = self.asked_action;
@@ -21048,19 +21067,20 @@ test "robot_lab: a follower with its head under six tenths of the highest is dow
 
 // -------- A policy that reads the input, obeying and following --------
 
-/// A POLICY THAT READS THE INPUT, and nobody's: the page's policy with the condition an input needs, looking
-/// `time_ahead` decisions ahead, and every weight zero - its chunk is the noise it is given. What it is told is all
-/// that is read of it. Memory: `arena`'s, the rest borrowed from `like`.
+/// A POLICY THAT READS THE INPUT, and the ground too where `told` says so, and nobody's: the page's policy with the
+/// condition that needs, looking `time_ahead` decisions ahead, and every weight zero - its chunk is the noise it is
+/// given. What it is told is all that is read of it. Memory: `arena`'s, the rest borrowed from `like`.
 fn blankInputPlayer(
     arena: Allocator,
     like: *const dynaflow_trainer.Player,
     time_ahead: u32,
+    told: dynaflow.AfterSites,
 ) !dynaflow_trainer.Player {
     const hidden: u32 = 8;
     var made: dynaflow_trainer.Player = like.*;
-    made.told = .input;
+    made.told = told;
     made.times_ahead = try arena.dupe(u32, &.{time_ahead});
-    made.layout.condition_width = dynaflow.toldConditionWidth(made.times_ahead, .input);
+    made.layout.condition_width = dynaflow.toldConditionWidth(made.times_ahead, told);
     const inputs: u32 = @intCast(made.layout.inputWidth());
     const outputs: u32 = @intCast(made.layout.outputWidth());
     made.forward = try dynaflow_learner.HostForward.init(arena, inputs, hidden, outputs);
@@ -21089,7 +21109,7 @@ test "robot_lab: a character that obeys is told its user's input itself where it
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
     const model: *rbt.Model = &made.imported.model;
-    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 4);
+    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 4, .input);
     const settings: dynaflow_learner.ActorSettings = player.trackingSettings();
     var show: ChunkShow = try .start(arena, model, &made.walk, 40, &player, made.base(), settings, .ordered);
     defer show.end();
@@ -21172,7 +21192,7 @@ test "robot_lab: a follower is told what its leader was asked for the frame its 
     const model: *rbt.Model = &made.imported.model;
     // It looks 2 decisions of 2 frames ahead, and its chunks go on for 3: the slot holds 6 frames after his moment, and
     // the sites show the fourth.
-    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 2);
+    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 2, .input);
     const settings: dynaflow_learner.ActorSettings = player.trackingSettings();
     var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .holds_still = true };
     var show: ChunkShow = try .startFollowing(arena, model, take_leader.leader(), &player, made.base(), settings);
@@ -21212,6 +21232,79 @@ test "robot_lab: a follower is told what its leader was asked for the frame its 
     }
 }
 
+test "robot_lab: high on land a follower is told what he is on a floor, and the step before him; flat, he is down" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const model: *rbt.Model = &made.imported.model;
+    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 4, .input_on_ground);
+    const settings: dynaflow_learner.ActorSettings = player.trackingSettings();
+    var floor_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .holds_still = true };
+    var on_floor: ChunkShow =
+        try .startFollowing(arena, model, floor_leader.leader(), &player, made.base(), settings);
+    defer on_floor.end();
+    beginAgainByPlaceAlone(&on_floor);
+    const root: Vec = rootIn(on_floor.fleet.data[0].joint_positions);
+    const facing: Vec = facingOf(&on_floor);
+    const ahead: Vec = vec(facing[0], -facing[2], 0);
+    // THE LAND: seven metres up and level about him, one step higher wherever a column's middle lies more than 1.1 m
+    // ahead of him. No such column is within the 0.6 m his level is read from, nor under his four nearest rows of
+    // looks, which end 0.68 m ahead; the farthest row, from 1.52 m on, is all on the step.
+    const land_height: f32 = 7;
+    const side: i32 = 16;
+    var tops: [side * side]f32 = undefined;
+    const under: robot_ground.Column = robot_ground.columnUnder(root);
+    for (0..side) |row| {
+        for (0..side) |place| {
+            const x: i32 = under[0] + _i32(place) - side / 2;
+            const y: i32 = under[1] + _i32(row) - side / 2;
+            const middle: Vec = vec((_f32(x) + 0.5) / 3.0, (_f32(y) + 0.5) / 3.0, 0);
+            const is_a_step_up: bool = dot3(middle - root, ahead) > 1.1;
+            const index: usize = @intCast(@mod(y, side) * side + @mod(x, side));
+            tops[index] = if (is_a_step_up) land_height + 1.0 / 3.0 else land_height;
+        }
+    }
+    var options: robot_track.Fleet.Options = made.base();
+    options.task.ground = .{ .side_bits = 4, .heights = &tops };
+    var land_leader: TakeLeader =
+        .{ .take = &made.walk, .next_frame = 40, .holds_still = true, .land_height = land_height };
+    var on_land: ChunkShow = try .startFollowing(arena, model, land_leader.leader(), &player, options, settings);
+    defer on_land.end();
+    beginAgainByPlaceAlone(&on_land);
+    try expectApproxEqAbs(on_floor.rising.?.down_height, on_land.rising.?.down_height, 1.0e-4);
+    on_floor.decide();
+    on_land.decide();
+    // Told the same but for the ground: a floor's is zeros, and here the step is one, as high as the game's cubes.
+    const ground_at: usize = player.layout.condition_width - robot_ground.look_width;
+    const told_on_floor: []const f32 = on_floor.chunk_actor.condition[0..player.layout.condition_width];
+    const told_on_land: []const f32 = on_land.chunk_actor.condition[0..player.layout.condition_width];
+    for (told_on_floor[0..ground_at], told_on_land[0..ground_at]) |floor_number, land_number| {
+        try expectApproxEqAbs(floor_number, land_number, 1.0e-3);
+    }
+    for (told_on_floor[ground_at..]) |number| {
+        try expectEqual(@as(f32, 0), number);
+    }
+    const looks: []const f32 = told_on_land[ground_at..];
+    for (looks[0..20]) |number| {
+        try expectApproxEqAbs(@as(f32, 0), number, 1.0e-4);
+    }
+    for (looks[30..35]) |number| {
+        try expectApproxEqAbs(@as(f32, 1), number, 1.0e-4);
+    }
+    // The land carries him as the floor does, and he is not down; laid flat on it, he is.
+    on_floor.decide();
+    on_land.decide();
+    const floor_root: Vec = rootIn(on_floor.fleet.data[0].joint_positions);
+    const land_root: Vec = rootIn(on_land.fleet.data[0].joint_positions);
+    try expect(length3(land_root - floor_root - vec(0, 0, land_height)) < 1.0e-3);
+    try expect(!on_land.is_rising);
+    layFlat(&on_land, vec(root[0], root[1], land_height + lying_height));
+    on_land.decide();
+    try expect(on_land.is_rising);
+}
+
 test "robot_lab: a tracked clip is told as an input too, where the policy reads one, and nothing of it while down" {
     const made: *FollowingGeno = try .init(testing_allocator);
     defer made.deinit(testing_allocator);
@@ -21219,7 +21312,7 @@ test "robot_lab: a tracked clip is told as an input too, where the policy reads 
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
     const model: *rbt.Model = &made.imported.model;
-    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 4);
+    var player: dynaflow_trainer.Player = try blankInputPlayer(arena, &made.player, 4, .input);
     const settings: dynaflow_learner.ActorSettings = player.trackingSettings();
     const start_frame: usize = 132;
     var show: ChunkShow =

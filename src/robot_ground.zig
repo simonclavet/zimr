@@ -129,6 +129,10 @@ pub const Place = struct {
     zero: f32 = 0,
     base: f32 = 0,
 
+    /// THE FIELD AS IT IS: its column 0, 0 at the world's, every top as high as it says. In the game the field is the
+    /// world about him.
+    pub const as_it_is: Place = .{ .steepness = 1 };
+
     /// HE BEGINS AT `here` ON THE FIELD's COLUMN `flat`: that column's top is his world's 0, so whatever stood on a
     /// floor stands as it did.
     pub fn beginningOn(
