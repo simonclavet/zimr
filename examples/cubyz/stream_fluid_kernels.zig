@@ -457,8 +457,8 @@ pub fn predict(particle: u32) void {
     const sunk_in_lake: bool = pos[2] < params.lake_cutoff_z - 0.45 and speed_sq < 0.0018;
     // Steady recirculation from the lower plunge pool & downstream reach keeps the waterfall curtain lush & non-stop
     // while holding the plunge-pool surface cleanly below the surrounding grass banks.
-    const pool_recycle: bool = pos[2] < params.lake_cutoff_z + 0.85 and
-        unitHash(particle, params.step_index, 9) < 0.022;
+    const pool_recycle: bool = pos[2] < params.lake_cutoff_z + 0.75 and
+        unitHash(particle, params.step_index, 9) < 0.032;
 
     if (exited_box or sunk_in_lake or pool_recycle) {
         const fresh: RespawnResult = respawnAtEmitter(particle);

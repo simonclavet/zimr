@@ -34,10 +34,11 @@ const _i32 = zm._i32;
 const _u32 = zm._u32;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
+const cosRad = zm.cosRad;
 const floori = zm.floori;
 const lerp = zm.lerp;
+const sinRad = zm.sinRad;
 const smoothStep = zm.smoothStep;
-const splat2 = zm.splat2;
 const sqrt = zm.sqrt;
 const vec4 = zm.vec4;
 
@@ -53,10 +54,24 @@ const has_client: bool = cubyz_opts.enable_client;
 const z = if (has_client) @import("zimr") else void;
 const drop_vs_io = if (has_client) @import("cubyz_stream_drop_vs_io") else void;
 const ribbon_vs_io = if (has_client) @import("cubyz_stream_ribbon_vs_io") else void;
+const mist_vs_io = if (has_client) @import("cubyz_stream_mist_vs_io") else void;
+const ssfr_splat_vs_io = if (has_client) @import("cubyz_stream_smooth_splat_vs_io") else void;
+const ssfr_blur_fs_io = if (has_client) @import("cubyz_stream_smooth_blur_fs_io") else void;
+const ssfr_comp_fs_io = if (has_client) @import("cubyz_stream_smooth_comp_fs_io") else void;
 const drop_vs_wgsl = if (has_client) @embedFile("stream_drop_vs.wgsl") else "";
 const drop_fs_wgsl = if (has_client) @embedFile("stream_drop_fs.wgsl") else "";
 const ribbon_vs_wgsl = if (has_client) @embedFile("stream_ribbon_vs.wgsl") else "";
 const ribbon_fs_wgsl = if (has_client) @embedFile("stream_ribbon_fs.wgsl") else "";
+const mist_vs_wgsl = if (has_client) @embedFile("stream_mist_vs.wgsl") else "";
+const mist_fs_wgsl = if (has_client) @embedFile("stream_mist_fs.wgsl") else "";
+const hdr_fullscreen_vs_wgsl = if (has_client) @embedFile("hdr_fullscreen_vs.wgsl") else "";
+const ssfr_splat_vs_wgsl = if (has_client) @embedFile("stream_smooth_splat_vs.wgsl") else "";
+const ssfr_depth_fs_wgsl = if (has_client) @embedFile("stream_smooth_depth_fs.wgsl") else "";
+const ssfr_thick_fs_wgsl = if (has_client) @embedFile("stream_smooth_thick_fs.wgsl") else "";
+const ssfr_blur_fs_wgsl = if (has_client) @embedFile("stream_smooth_blur_fs.wgsl") else "";
+const ssfr_comp_fs_wgsl = if (has_client) @embedFile("stream_smooth_comp_fs.wgsl") else "";
+const weather_fx = @import("weather_fx.zig");
+const mist_quad_count: u32 = 48;
 
 /// Proximity thresholds (meters) with hysteresis to avoid wake/sleep thrashing while hiking near a stream.
 pub const prewarm_distance_m: f32 = 62.0;
@@ -156,7 +171,7 @@ pub const QualityNotch = enum(u8) {
             .ultra_1k_1sub => 3.6,
             .coarse_2k_1sub, .coarse_2k_2sub => 5.6,
             .standard_4k_2sub => 8.2,
-            .rich_8k_2sub => 11.2,
+            .rich_8k_2sub => 14.5,
         };
     }
 
@@ -336,18 +351,138 @@ pub fn bakeWorldSdf(
     );
 }
 
+const ChannelPoint = struct {
+    xy: Vec2,
+    water_z_b: i32,
+    bed_z_b: i32,
+    half_width_m: f32,
+};
+
+/// Recenter an `is_stream` point onto the local stream channel centroid (`5 x 5` at `1 m` stride) so emitters
+/// sit squarely in the water channel and never drift onto a dry side embankment.
+fn recenterOnStreamChannel(gen: *const terrain.TerrainGenerator, seed_xy: Vec2) ?ChannelPoint {
+    var sum_x: f32 = 0.0;
+    var sum_y: f32 = 0.0;
+    var wet_count: u32 = 0;
+    for (0..5) |iy| {
+        const dy: f32 = _f32(iy) - 2.0;
+        const by: i32 = @floor((seed_xy[1] + dy) * voxel.blocks_per_m);
+        for (0..5) |ix| {
+            const dx: f32 = _f32(ix) - 2.0;
+            const bx: i32 = @floor((seed_xy[0] + dx) * voxel.blocks_per_m);
+            const col: terrain.ColumnSample = gen.sampleColumn(bx, by);
+            if (col.is_stream) {
+                sum_x += seed_xy[0] + dx;
+                sum_y += seed_xy[1] + dy;
+                wet_count += 1;
+            }
+        }
+    }
+    if (wet_count == 0) {
+        return null;
+    }
+    const inv_n: f32 = 1.0 / _f32(wet_count);
+    var cx: f32 = sum_x * inv_n;
+    var cy: f32 = sum_y * inv_n;
+    var col: terrain.ColumnSample = gen.sampleColumn(
+        floori(i32, cx * voxel.blocks_per_m),
+        floori(i32, cy * voxel.blocks_per_m),
+    );
+    if (!col.is_stream) {
+        cx = seed_xy[0];
+        cy = seed_xy[1];
+        col = gen.sampleColumn(
+            floori(i32, cx * voxel.blocks_per_m),
+            floori(i32, cy * voxel.blocks_per_m),
+        );
+        if (!col.is_stream) {
+            return null;
+        }
+    }
+    // Estimate safe channel half-width from wet cell count (clamped tightly inside water banks).
+    const est_hw: f32 = clamp(sqrt(_f32(wet_count)) * 0.22, 0.35, 0.78);
+    return .{
+        .xy = .{ cx, cy },
+        .water_z_b = col.water_level_z,
+        .bed_z_b = col.surface_height,
+        .half_width_m = est_hw,
+    };
+}
+
+/// Step one hop along a verified `is_stream` channel, ignoring every off-stream dry embankment column.
+fn stepAlongStreamChannel(
+    gen: *const terrain.TerrainGenerator,
+    from_xy: Vec2,
+    from_water_z_b: i32,
+    prefer_dir: ?Vec2,
+    prefer_up: bool,
+) ?ChannelPoint {
+    const radii = [2]f32{ 4.5, 3.0 };
+    const ring_steps: u32 = 24;
+    var best_score: f32 = -1.0e9;
+    var best_xy: Vec2 = from_xy;
+    var found: bool = false;
+
+    for (radii) |radius_m| {
+        for (0..ring_steps) |si| {
+            const ang: f32 = _f32(si) * (6.2831853 / _f32(ring_steps));
+            const dir_x: f32 = cosRad(ang);
+            const dir_y: f32 = sinRad(ang);
+            if (prefer_dir) |pdir| {
+                // Keep walking smoothly along the channel (reject sharp reversals > 78 deg).
+                if (dir_x * pdir[0] + dir_y * pdir[1] < 0.20) {
+                    continue;
+                }
+            }
+            const cand_x: f32 = from_xy[0] + dir_x * radius_m;
+            const cand_y: f32 = from_xy[1] + dir_y * radius_m;
+            const col: terrain.ColumnSample = gen.sampleColumn(
+                floori(i32, cand_x * voxel.blocks_per_m),
+                floori(i32, cand_y * voxel.blocks_per_m),
+            );
+            if (!col.is_stream) {
+                continue;
+            }
+            // Verify midpoint stays on-stream too so we never jump across a dry ridge into a parallel bend.
+            const mid_x: f32 = from_xy[0] + dir_x * (radius_m * 0.5);
+            const mid_y: f32 = from_xy[1] + dir_y * (radius_m * 0.5);
+            if (!gen.sampleColumn(
+                floori(i32, mid_x * voxel.blocks_per_m),
+                floori(i32, mid_y * voxel.blocks_per_m),
+            ).is_stream) {
+                continue;
+            }
+            const dz_b: f32 = _f32(col.water_level_z - from_water_z_b);
+            const signed_dz: f32 = if (prefer_up) dz_b else -dz_b;
+            const align_bonus: f32 = if (prefer_dir) |pdir| (dir_x * pdir[0] + dir_y * pdir[1]) * 3.0 else 0.0;
+            const score: f32 = signed_dz * 2.5 + align_bonus;
+            if (score > best_score) {
+                best_score = score;
+                best_xy = .{ cand_x, cand_y };
+                found = true;
+            }
+        }
+        if (found) {
+            break;
+        }
+    }
+    if (!found) {
+        return null;
+    }
+    return recenterOnStreamChannel(gen, best_xy);
+}
+
 /// Phase S3b backcountry creek adapter: if no landmark waterfall chute lies within `prewarm_distance_m`,
-/// scan a lightweight 9x9 ring (`4 m` stride = 81 column samples) around `player_pos` for a steep existing
-/// `terrain.zig` `is_stream` cascade and construct a generic `StreamSource` for it!
+/// scan a lightweight 9x9 ring (`4 m` stride = 81 column samples) around `player_pos` for an existing
+/// `terrain.zig` `is_stream` channel, trace bidirectionally along verified `is_stream` columns (never
+/// measuring cross-bank terrain slope!), and build a strictly channel-aligned `StreamSource`.
 pub fn findBackcountryCreekSource(
     gen: *const terrain.TerrainGenerator,
     player_pos: Vec3,
 ) stream_chute.StreamSource {
     var best_dist_sq: f32 = 62.0 * 62.0;
-    var best_xy: Vec2 = .{ 0.0, 0.0 };
-    var best_z: f32 = 0.0;
-    var best_dir: Vec2 = .{ 1.0, 0.0 };
-    var found: bool = false;
+    var best_seed_xy: Vec2 = .{ 0.0, 0.0 };
+    var found_seed: bool = false;
 
     const px: f32 = player_pos[0];
     const py: f32 = player_pos[1];
@@ -362,58 +497,108 @@ pub fn findBackcountryCreekSource(
             if (!col.is_stream) {
                 continue;
             }
-            // Check local bed slope across a 3 m span so only lively sloping cascades wake the fluid sim.
-            const step_b: i32 = 3 * voxel.blocks_per_m;
-            const gx_p: i32 = gen.sampleColumn(bx + step_b, by).surface_height;
-            const gx_n: i32 = gen.sampleColumn(bx - step_b, by).surface_height;
-            const gy_p: i32 = gen.sampleColumn(bx, by + step_b).surface_height;
-            const gy_n: i32 = gen.sampleColumn(bx, by - step_b).surface_height;
-            const down_x: f32 = _f32(gx_n - gx_p) * voxel.block_m;
-            const down_y: f32 = _f32(gy_n - gy_p) * voxel.block_m;
-            const grad: f32 = sqrt(down_x * down_x + down_y * down_y);
-            if (grad < 1.45) {
-                continue;
-            }
             const dx: f32 = sx - px;
             const dy: f32 = sy - py;
             const d2: f32 = dx * dx + dy * dy;
             if (d2 < best_dist_sq) {
                 best_dist_sq = d2;
-                best_xy = .{ sx, sy };
-                best_z = _f32(col.water_level_z + 1) * voxel.block_m;
-                best_dir = .{ down_x / grad, down_y / grad };
-                found = true;
+                best_seed_xy = .{ sx, sy };
+                found_seed = true;
             }
         }
     }
-
-    if (!found) {
+    if (!found_seed) {
         return .{};
     }
 
-    // Place one upstream emitter ~6 m uphill hugging the creek bed cleanly.
-    const up_xy: Vec2 = best_xy - best_dir * splat2(6.0);
-    const up_col: terrain.ColumnSample = gen.sampleColumn(
-        floori(i32, up_xy[0] * voxel.blocks_per_m),
-        floori(i32, up_xy[1] * voxel.blocks_per_m),
-    );
-    const up_z: f32 = _f32(up_col.surface_height) * voxel.block_m + 0.40;
+    const center: ChannelPoint = recenterOnStreamChannel(gen, best_seed_xy) orelse return .{};
+    const side_a1: ChannelPoint = stepAlongStreamChannel(gen, center.xy, center.water_z_b, null, true) orelse
+        return .{};
+
+    const a1_vec: Vec2 = side_a1.xy - center.xy;
+    const a1_len: f32 = sqrt(a1_vec[0] * a1_vec[0] + a1_vec[1] * a1_vec[1]);
+    if (a1_len < 1.0) {
+        return .{};
+    }
+    const dir_a: Vec2 = .{ a1_vec[0] / a1_len, a1_vec[1] / a1_len };
+    const dir_b: Vec2 = .{ -dir_a[0], -dir_a[1] };
+
+    const side_a2: ?ChannelPoint = stepAlongStreamChannel(gen, side_a1.xy, side_a1.water_z_b, dir_a, true);
+    const side_b1: ?ChannelPoint = stepAlongStreamChannel(gen, center.xy, center.water_z_b, dir_b, false);
+    const side_b2: ?ChannelPoint = if (side_b1) |b1| blk: {
+        const b1_vec: Vec2 = b1.xy - center.xy;
+        const b1_len: f32 = @max(sqrt(b1_vec[0] * b1_vec[0] + b1_vec[1] * b1_vec[1]), 1.0e-3);
+        const b1_dir: Vec2 = .{ b1_vec[0] / b1_len, b1_vec[1] / b1_len };
+        break :blk stepAlongStreamChannel(gen, b1.xy, b1.water_z_b, b1_dir, false);
+    } else null;
+
+    const end_a: ChannelPoint = side_a2 orelse side_a1;
+    const end_b: ChannelPoint = side_b2 orelse (side_b1 orelse center);
+
+    // Orient strictly from higher verified `is_stream` water elevation -> lower verified `is_stream` elevation.
+    const a_is_up: bool = end_a.water_z_b >= end_b.water_z_b;
+    const up1: ChannelPoint = if (a_is_up) side_a1 else (side_b1 orelse return .{});
+    const up2: ?ChannelPoint = if (a_is_up) side_a2 else side_b2;
+    const top_pt: ChannelPoint = if (a_is_up) end_a else end_b;
+    const bot_pt: ChannelPoint = if (a_is_up) end_b else end_a;
+
+    // Require genuine along-stream water drop (>= 1.0 m over the traced channel span) so flat streams stay
+    // tranquil and steep backcountry cascades flow cleanly straight down their carved channel.
+    const drop_m: f32 = _f32(top_pt.water_z_b - bot_pt.water_z_b) * voxel.block_m;
+    const span_dx: f32 = bot_pt.xy[0] - top_pt.xy[0];
+    const span_dy: f32 = bot_pt.xy[1] - top_pt.xy[1];
+    const span_m: f32 = sqrt(span_dx * span_dx + span_dy * span_dy);
+    if (drop_m < 1.0 or span_m < 3.5) {
+        return .{};
+    }
+    const down_dir: Vec2 = .{ span_dx / span_m, span_dy / span_m };
+    const grade: f32 = clamp(drop_m / span_m, 0.08, 0.45);
+    const center_z_m: f32 = _f32(center.water_z_b + 1) * voxel.block_m;
+    const bot_z_m: f32 = _f32(bot_pt.water_z_b + 1) * voxel.block_m;
+
     var src: stream_chute.StreamSource = .{
         .active = true,
         .distance_m = sqrt(best_dist_sq),
-        .anchor_target_m = .{ best_xy[0], best_xy[1], best_z + 0.5 },
-        .lake_water_z_m = best_z - 4.0,
-        .plunge_pos_m = .{ best_xy[0], best_xy[1], best_z },
-        .downstream_dir = .{ best_dir[0], best_dir[1], -0.15 },
+        .anchor_target_m = .{ center.xy[0], center.xy[1], center_z_m + 0.5 },
+        .lake_water_z_m = bot_z_m - 1.5,
+        .plunge_pos_m = .{ center.xy[0], center.xy[1], center_z_m },
+        .downstream_dir = .{ down_dir[0], down_dir[1], -grade },
         .has_waterfall = false,
-        .emitter_count = 1,
+        .emitter_count = 0,
     };
-    src.emitters[0] = .{
-        .pos_m = .{ up_xy[0], up_xy[1], up_z },
-        .velocity = .{ best_dir[0] * 3.0, best_dir[1] * 3.0, -0.3 },
-        .half_width_m = 1.0,
+
+    // Place 1..2 centerline emitters strictly inside verified `is_stream` columns, each aimed straight toward
+    // the next downstream channel centerline point (never sideways out of a riverbank!).
+    const flow_spd: f32 = clamp(1.7 + grade * 2.8, 1.9, 2.8);
+    if (up2) |up2_pt| {
+        const up2_z: f32 = _f32(up2_pt.water_z_b + 1) * voxel.block_m + 0.12;
+        if (@abs(up2_pt.xy[0] - center.xy[0]) <= 10.5 and
+            @abs(up2_pt.xy[1] - center.xy[1]) <= 10.5 and
+            @abs(up2_z - (center_z_m + 0.5)) <= 6.2)
+        {
+            const t_dx: f32 = up1.xy[0] - up2_pt.xy[0];
+            const t_dy: f32 = up1.xy[1] - up2_pt.xy[1];
+            const t_len: f32 = @max(sqrt(t_dx * t_dx + t_dy * t_dy), 1.0e-3);
+            src.emitters[src.emitter_count] = .{
+                .pos_m = .{ up2_pt.xy[0], up2_pt.xy[1], up2_z },
+                .velocity = .{ (t_dx / t_len) * flow_spd, (t_dy / t_len) * flow_spd, -0.25 },
+                .half_width_m = up2_pt.half_width_m,
+                .active = true,
+            };
+            src.emitter_count += 1;
+        }
+    }
+    const u1_dx: f32 = center.xy[0] - up1.xy[0];
+    const u1_dy: f32 = center.xy[1] - up1.xy[1];
+    const u1_len: f32 = @max(sqrt(u1_dx * u1_dx + u1_dy * u1_dy), 1.0e-3);
+    const u1_z: f32 = _f32(up1.water_z_b + 1) * voxel.block_m + 0.12;
+    src.emitters[src.emitter_count] = .{
+        .pos_m = .{ up1.xy[0], up1.xy[1], u1_z },
+        .velocity = .{ (u1_dx / u1_len) * flow_spd, (u1_dy / u1_len) * flow_spd, -0.25 },
+        .half_width_m = up1.half_width_m,
         .active = true,
     };
+    src.emitter_count += 1;
     return src;
 }
 
@@ -471,6 +656,34 @@ pub const StreamFluidRenderer = if (has_client) struct {
     ribbon_pipe: z.wgpu.RenderPipelineHandle = .invalid,
     ribbon_vs_res: z.shader.Resources(ribbon_vs_io) = undefined,
     ribbon_ready: bool = false,
+    mist_vs_mod: z.wgpu.ShaderModuleHandle = .invalid,
+    mist_fs_mod: z.wgpu.ShaderModuleHandle = .invalid,
+    mist_pipe: z.wgpu.RenderPipelineHandle = .invalid,
+    mist_vs_res: z.shader.Resources(mist_vs_io) = undefined,
+    mist_ready: bool = false,
+
+    // Lazy Desktop Rich 2-pass narrow-range SSFR resources (zero allocation on phone or non-Rich tiers!).
+    ssfr_pipes_ready: bool = false,
+    ssfr_targets_ready: bool = false,
+    ssfr_width: u32 = 0,
+    ssfr_height: u32 = 0,
+    ssfr_depth_a_rt: z.RenderTexture = undefined,
+    ssfr_depth_b_rt: z.RenderTexture = undefined,
+    ssfr_thick_rt: z.RenderTexture = undefined,
+    ssfr_splat_vs_mod: z.wgpu.ShaderModuleHandle = .invalid,
+    ssfr_depth_fs_mod: z.wgpu.ShaderModuleHandle = .invalid,
+    ssfr_thick_fs_mod: z.wgpu.ShaderModuleHandle = .invalid,
+    ssfr_full_vs_mod: z.wgpu.ShaderModuleHandle = .invalid,
+    ssfr_blur_fs_mod: z.wgpu.ShaderModuleHandle = .invalid,
+    ssfr_comp_fs_mod: z.wgpu.ShaderModuleHandle = .invalid,
+    ssfr_depth_pipe: z.wgpu.RenderPipelineHandle = .invalid,
+    ssfr_thick_pipe: z.wgpu.RenderPipelineHandle = .invalid,
+    ssfr_blur_pipe: z.wgpu.RenderPipelineHandle = .invalid,
+    ssfr_comp_pipe: z.wgpu.RenderPipelineHandle = .invalid,
+    ssfr_splat_vs_res: z.shader.Resources(ssfr_splat_vs_io) = undefined,
+    ssfr_blur_h_fs_res: z.shader.Resources(ssfr_blur_fs_io) = undefined,
+    ssfr_blur_v_fs_res: z.shader.Resources(ssfr_blur_fs_io) = undefined,
+    ssfr_comp_fs_res: z.shader.Resources(ssfr_comp_fs_io) = undefined,
 
     state: BubbleState = .sleeping,
     governor: AutoGovernor = .{},
@@ -500,7 +713,70 @@ pub const StreamFluidRenderer = if (has_client) struct {
         return .{ .allocator = allocator };
     }
 
+    fn destroySsfrTargets(self: *StreamFluidRenderer) void {
+        if (!self.ssfr_targets_ready) {
+            return;
+        }
+        self.ssfr_comp_fs_res.deinit();
+        self.ssfr_blur_v_fs_res.deinit();
+        self.ssfr_blur_h_fs_res.deinit();
+        self.ssfr_thick_rt.deinit();
+        self.ssfr_depth_b_rt.deinit();
+        self.ssfr_depth_a_rt.deinit();
+        self.ssfr_targets_ready = false;
+        self.ssfr_width = 0;
+        self.ssfr_height = 0;
+    }
+
     pub fn deinit(self: *StreamFluidRenderer) void {
+        self.destroySsfrTargets();
+        if (self.ssfr_pipes_ready) {
+            if (self.ssfr_comp_pipe != .invalid) {
+                z.wgpu.destroyRenderPipeline(self.ssfr_comp_pipe);
+            }
+            if (self.ssfr_blur_pipe != .invalid) {
+                z.wgpu.destroyRenderPipeline(self.ssfr_blur_pipe);
+            }
+            if (self.ssfr_thick_pipe != .invalid) {
+                z.wgpu.destroyRenderPipeline(self.ssfr_thick_pipe);
+            }
+            if (self.ssfr_depth_pipe != .invalid) {
+                z.wgpu.destroyRenderPipeline(self.ssfr_depth_pipe);
+            }
+            if (self.ssfr_comp_fs_mod != .invalid) {
+                z.wgpu.destroyShaderModule(self.ssfr_comp_fs_mod);
+            }
+            if (self.ssfr_blur_fs_mod != .invalid) {
+                z.wgpu.destroyShaderModule(self.ssfr_blur_fs_mod);
+            }
+            if (self.ssfr_full_vs_mod != .invalid) {
+                z.wgpu.destroyShaderModule(self.ssfr_full_vs_mod);
+            }
+            if (self.ssfr_thick_fs_mod != .invalid) {
+                z.wgpu.destroyShaderModule(self.ssfr_thick_fs_mod);
+            }
+            if (self.ssfr_depth_fs_mod != .invalid) {
+                z.wgpu.destroyShaderModule(self.ssfr_depth_fs_mod);
+            }
+            if (self.ssfr_splat_vs_mod != .invalid) {
+                z.wgpu.destroyShaderModule(self.ssfr_splat_vs_mod);
+            }
+            self.ssfr_splat_vs_res.deinit();
+            self.ssfr_pipes_ready = false;
+        }
+        if (self.mist_ready) {
+            if (self.mist_pipe != .invalid) {
+                z.wgpu.destroyRenderPipeline(self.mist_pipe);
+            }
+            if (self.mist_fs_mod != .invalid) {
+                z.wgpu.destroyShaderModule(self.mist_fs_mod);
+            }
+            if (self.mist_vs_mod != .invalid) {
+                z.wgpu.destroyShaderModule(self.mist_vs_mod);
+            }
+            self.mist_vs_res.deinit();
+            self.mist_ready = false;
+        }
         if (self.gpu_ready) {
             if (self.drop_pipe != .invalid) {
                 z.wgpu.destroyRenderPipeline(self.drop_pipe);
@@ -598,7 +874,7 @@ pub const StreamFluidRenderer = if (has_client) struct {
         };
     }
 
-    /// Active waterfall/creek source shared with `water_surface` so plunge pools drive 2D lake cove surges & foam.
+    /// Active waterfall/creek source shared with `water_surface` and `land_shader` wet granite sheen.
     pub fn activeSource(self: *const StreamFluidRenderer) stream_chute.StreamSource {
         return if (self.state == .active) self.last_source else .{};
     }
@@ -608,11 +884,81 @@ pub const StreamFluidRenderer = if (has_client) struct {
         return self.current_notch;
     }
 
+    /// True strictly on Desktop Rich tier while active particles are visible (zero allocations on phone/lower tiers).
+    pub fn usesSmoothFluid(self: *const StreamFluidRenderer, is_phone: bool) bool {
+        return !is_phone and self.current_notch == .rich_8k_2sub and self.state == .active and
+            self.gpu_ready and self.kernels_ready and self.active_count > 0 and self.particle_alpha > 0.01;
+    }
+
+    fn buildSimplePipeline(
+        self: *StreamFluidRenderer,
+        gpu_frame: *z.GpuFrame,
+        layouts: []const z.wgpu.BindGroupLayoutHandle,
+        vs_mod: z.wgpu.ShaderModuleHandle,
+        fs_mod: z.wgpu.ShaderModuleHandle,
+        blend: z.wgpu.BlendMode,
+        depth_mode: z.wgpu.DepthMode,
+        depth_format: z.wgpu.TextureFormat,
+        label: []const u8,
+    ) !z.wgpu.RenderPipelineHandle {
+        var resolved: [4]z.wgpu.BindGroupLayoutHandle = @splat(.invalid);
+        var owned_empty: [4]bool = @splat(false);
+        const count: usize = @min(layouts.len, resolved.len);
+        const empty_blob: []const u8 = try z.gpu.encodeBindGroupLayoutEntries(self.allocator, &.{});
+        defer self.allocator.free(empty_blob);
+
+        var group_idx: usize = 0;
+        while (group_idx < count) : (group_idx += 1) {
+            if (layouts[group_idx] == .invalid) {
+                resolved[group_idx] = z.wgpu.createBindGroupLayout(
+                    gpu_frame.device,
+                    empty_blob,
+                    "cubyz_stream_empty_bgl",
+                );
+                owned_empty[group_idx] = true;
+            } else {
+                resolved[group_idx] = layouts[group_idx];
+            }
+        }
+        defer {
+            var idx: usize = 0;
+            while (idx < count) : (idx += 1) {
+                if (owned_empty[idx] and resolved[idx] != .invalid) {
+                    z.wgpu.destroyBindGroupLayout(resolved[idx]);
+                }
+            }
+        }
+
+        const pipe_layout: z.wgpu.PipelineLayoutHandle = z.wgpu.createPipelineLayout(
+            gpu_frame.device,
+            resolved[0..count],
+            label,
+        );
+        defer z.wgpu.destroyPipelineLayout(pipe_layout);
+        const state_combo: z.gpu.StateCombo = .fromParts(
+            .triangle_list,
+            blend,
+            depth_mode,
+            .none,
+            .rgba16_float,
+            depth_format,
+            1,
+        );
+        const desc: z.gpu.RenderPipelineDescriptor = .{
+            .vertex_buffer_layouts = &.{},
+            .vs_entry_point = "entry",
+            .fs_entry_point = "entry",
+            .state = state_combo,
+        };
+        const encoded: []const u8 = try z.gpu.encodeRenderPipelineDescriptor(self.allocator, desc);
+        defer self.allocator.free(encoded);
+        return z.wgpu.createRenderPipeline(gpu_frame.device, pipe_layout, vs_mod, fs_mod, encoded, label);
+    }
+
     fn ensureRibbonPipeline(self: *StreamFluidRenderer, gpu_frame: *z.GpuFrame) !void {
         if (self.ribbon_ready) {
             return;
         }
-        const label: []const u8 = "cubyz_stream_ribbon";
         const vs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(
             gpu_frame.device,
             ribbon_vs_wgsl,
@@ -629,39 +975,259 @@ pub const StreamFluidRenderer = if (has_client) struct {
         errdefer vs_res.deinit();
 
         const layouts: [1]z.wgpu.BindGroupLayoutHandle = .{vs_res.bg_layouts[0]};
-        const pipe_layout: z.wgpu.PipelineLayoutHandle = z.wgpu.createPipelineLayout(gpu_frame.device, &layouts, label);
-        defer z.wgpu.destroyPipelineLayout(pipe_layout);
-        const state_combo: z.gpu.StateCombo = .fromParts(
-            .triangle_list,
-            .premultiplied,
-            .less_no_write,
-            .none,
-            .rgba16_float,
-            .depth24_plus,
-            1,
-        );
-        const desc: z.gpu.RenderPipelineDescriptor = .{
-            .vertex_buffer_layouts = &.{},
-            .vs_entry_point = "entry",
-            .fs_entry_point = "entry",
-            .state = state_combo,
-        };
-        const encoded: []const u8 = try z.gpu.encodeRenderPipelineDescriptor(self.allocator, desc);
-        defer self.allocator.free(encoded);
-        const pipeline: z.wgpu.RenderPipelineHandle = z.wgpu.createRenderPipeline(
-            gpu_frame.device,
-            pipe_layout,
+        const pipeline: z.wgpu.RenderPipelineHandle = try self.buildSimplePipeline(
+            gpu_frame,
+            &layouts,
             vs_mod,
             fs_mod,
-            encoded,
-            label,
+            .premultiplied,
+            .less_no_write,
+            .depth24_plus,
+            "cubyz_stream_ribbon",
         );
-
         self.ribbon_vs_mod = vs_mod;
         self.ribbon_fs_mod = fs_mod;
         self.ribbon_vs_res = vs_res;
         self.ribbon_pipe = pipeline;
         self.ribbon_ready = true;
+    }
+
+    fn ensureMistPipeline(self: *StreamFluidRenderer, gpu_frame: *z.GpuFrame) !void {
+        if (self.mist_ready) {
+            return;
+        }
+        const vs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(
+            gpu_frame.device,
+            mist_vs_wgsl,
+            "cubyz_stream_mist_vs",
+        );
+        errdefer z.wgpu.destroyShaderModule(vs_mod);
+        const fs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(
+            gpu_frame.device,
+            mist_fs_wgsl,
+            "cubyz_stream_mist_fs",
+        );
+        errdefer z.wgpu.destroyShaderModule(fs_mod);
+        var vs_res: z.shader.Resources(mist_vs_io) = try .init(self.allocator, gpu_frame, .{ .initial_ubo = null });
+        errdefer vs_res.deinit();
+
+        const layouts: [1]z.wgpu.BindGroupLayoutHandle = .{vs_res.bg_layouts[0]};
+        const pipeline: z.wgpu.RenderPipelineHandle = try self.buildSimplePipeline(
+            gpu_frame,
+            &layouts,
+            vs_mod,
+            fs_mod,
+            .premultiplied,
+            .less_no_write,
+            .depth24_plus,
+            "cubyz_stream_mist",
+        );
+        self.mist_vs_mod = vs_mod;
+        self.mist_fs_mod = fs_mod;
+        self.mist_vs_res = vs_res;
+        self.mist_pipe = pipeline;
+        self.mist_ready = true;
+    }
+
+    fn ensureSsfrTargets(
+        self: *StreamFluidRenderer,
+        gpu_frame: *z.GpuFrame,
+        width: u32,
+        height: u32,
+    ) !void {
+        const w: u32 = @max(width, 1);
+        const h: u32 = @max(height, 1);
+        if (self.ssfr_targets_ready and self.ssfr_width == w and self.ssfr_height == h) {
+            return;
+        }
+        var depth_a_rt: z.RenderTexture = .create(gpu_frame.device, .{
+            .width = w,
+            .height = h,
+            .format = .rgba16_float,
+            .with_depth = false,
+            .nearest_filter = true,
+            .label = "cubyz_ssfr_depth_a",
+        });
+        errdefer depth_a_rt.deinit();
+        var depth_b_rt: z.RenderTexture = .create(gpu_frame.device, .{
+            .width = w,
+            .height = h,
+            .format = .rgba16_float,
+            .with_depth = false,
+            .nearest_filter = true,
+            .label = "cubyz_ssfr_depth_b",
+        });
+        errdefer depth_b_rt.deinit();
+        var thick_rt: z.RenderTexture = .create(gpu_frame.device, .{
+            .width = w,
+            .height = h,
+            .format = .rgba16_float,
+            .with_depth = false,
+            .label = "cubyz_ssfr_thick",
+        });
+        errdefer thick_rt.deinit();
+
+        var blur_h_res: z.shader.Resources(ssfr_blur_fs_io) = try .init(self.allocator, gpu_frame, .{
+            .initial_ubo = .{ .params = vec4(1.0 / _f32(w), 0.0, 0.95, 0.42) },
+            .src = depth_a_rt.asTexture(),
+        });
+        errdefer blur_h_res.deinit();
+        var blur_v_res: z.shader.Resources(ssfr_blur_fs_io) = try .init(self.allocator, gpu_frame, .{
+            .initial_ubo = .{ .params = vec4(0.0, 1.0 / _f32(h), 0.95, 0.42) },
+            .src = depth_b_rt.asTexture(),
+        });
+        errdefer blur_v_res.deinit();
+        var comp_res: z.shader.Resources(ssfr_comp_fs_io) = try .init(self.allocator, gpu_frame, .{
+            .initial_ubo = null,
+            .smooth_depth = depth_a_rt.asTexture(),
+            .fluid_thick = thick_rt.asTexture(),
+        });
+        errdefer comp_res.deinit();
+
+        self.destroySsfrTargets();
+        self.ssfr_depth_a_rt = depth_a_rt;
+        self.ssfr_depth_b_rt = depth_b_rt;
+        self.ssfr_thick_rt = thick_rt;
+        self.ssfr_blur_h_fs_res = blur_h_res;
+        self.ssfr_blur_v_fs_res = blur_v_res;
+        self.ssfr_comp_fs_res = comp_res;
+        self.ssfr_width = w;
+        self.ssfr_height = h;
+        self.ssfr_targets_ready = true;
+    }
+
+    fn ensureSsfrResources(
+        self: *StreamFluidRenderer,
+        gpu_frame: *z.GpuFrame,
+        width: u32,
+        height: u32,
+    ) !void {
+        try self.ensureSsfrTargets(gpu_frame, width, height);
+        if (self.ssfr_pipes_ready) {
+            return;
+        }
+        const splat_vs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(
+            gpu_frame.device,
+            ssfr_splat_vs_wgsl,
+            "cubyz_ssfr_splat_vs",
+        );
+        errdefer z.wgpu.destroyShaderModule(splat_vs_mod);
+        const depth_fs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(
+            gpu_frame.device,
+            ssfr_depth_fs_wgsl,
+            "cubyz_ssfr_depth_fs",
+        );
+        errdefer z.wgpu.destroyShaderModule(depth_fs_mod);
+        const thick_fs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(
+            gpu_frame.device,
+            ssfr_thick_fs_wgsl,
+            "cubyz_ssfr_thick_fs",
+        );
+        errdefer z.wgpu.destroyShaderModule(thick_fs_mod);
+        const full_vs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(
+            gpu_frame.device,
+            hdr_fullscreen_vs_wgsl,
+            "cubyz_ssfr_full_vs",
+        );
+        errdefer z.wgpu.destroyShaderModule(full_vs_mod);
+        const blur_fs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(
+            gpu_frame.device,
+            ssfr_blur_fs_wgsl,
+            "cubyz_ssfr_blur_fs",
+        );
+        errdefer z.wgpu.destroyShaderModule(blur_fs_mod);
+        const comp_fs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(
+            gpu_frame.device,
+            ssfr_comp_fs_wgsl,
+            "cubyz_ssfr_comp_fs",
+        );
+        errdefer z.wgpu.destroyShaderModule(comp_fs_mod);
+
+        const pos_f: z.DeviceField = self.pipe.deviceField(.position);
+        const vel_f: z.DeviceField = self.pipe.deviceField(.velocity);
+        const ahead_f: z.DeviceField = self.pipe.deviceField(.ahead);
+        const dens_f: z.DeviceField = self.pipe.deviceField(.density);
+        const places_f: z.DeviceField = self.pipe.deviceField(.places);
+        var splat_res: z.shader.Resources(ssfr_splat_vs_io) = try .init(self.allocator, gpu_frame, .{
+            .initial_ubo = null,
+            .bodies = .{ .handle = pos_f.buffer, .offset = 0, .size = pos_f.bytes },
+            .velocity = .{ .handle = vel_f.buffer, .offset = 0, .size = vel_f.bytes },
+            .ahead = .{ .handle = ahead_f.buffer, .offset = 0, .size = ahead_f.bytes },
+            .density = .{ .handle = dens_f.buffer, .offset = 0, .size = dens_f.bytes },
+            .places = .{ .handle = places_f.buffer, .offset = 0, .size = places_f.bytes },
+        });
+        errdefer splat_res.deinit();
+
+        const splat_layouts: [1]z.wgpu.BindGroupLayoutHandle = .{splat_res.bg_layouts[0]};
+        const depth_pipe: z.wgpu.RenderPipelineHandle = try self.buildSimplePipeline(
+            gpu_frame,
+            &splat_layouts,
+            splat_vs_mod,
+            depth_fs_mod,
+            .alpha,
+            .less_equal_no_write,
+            .depth24_plus,
+            "cubyz_ssfr_depth",
+        );
+        errdefer z.wgpu.destroyRenderPipeline(depth_pipe);
+        const thick_pipe: z.wgpu.RenderPipelineHandle = try self.buildSimplePipeline(
+            gpu_frame,
+            &splat_layouts,
+            splat_vs_mod,
+            thick_fs_mod,
+            .additive,
+            .less_equal_no_write,
+            .depth24_plus,
+            "cubyz_ssfr_thick",
+        );
+        errdefer z.wgpu.destroyRenderPipeline(thick_pipe);
+
+        const blur_layouts: [3]z.wgpu.BindGroupLayoutHandle = .{
+            .invalid,
+            self.ssfr_blur_h_fs_res.bg_layouts[1],
+            self.ssfr_blur_h_fs_res.bg_layouts[2],
+        };
+        const blur_pipe: z.wgpu.RenderPipelineHandle = try self.buildSimplePipeline(
+            gpu_frame,
+            &blur_layouts,
+            full_vs_mod,
+            blur_fs_mod,
+            .none,
+            .always,
+            .undefined_,
+            "cubyz_ssfr_blur",
+        );
+        errdefer z.wgpu.destroyRenderPipeline(blur_pipe);
+
+        const comp_layouts: [3]z.wgpu.BindGroupLayoutHandle = .{
+            .invalid,
+            self.ssfr_comp_fs_res.bg_layouts[1],
+            self.ssfr_comp_fs_res.bg_layouts[2],
+        };
+        const comp_pipe: z.wgpu.RenderPipelineHandle = try self.buildSimplePipeline(
+            gpu_frame,
+            &comp_layouts,
+            full_vs_mod,
+            comp_fs_mod,
+            .premultiplied,
+            .always,
+            .depth24_plus,
+            "cubyz_ssfr_comp",
+        );
+        errdefer z.wgpu.destroyRenderPipeline(comp_pipe);
+
+        self.ssfr_splat_vs_mod = splat_vs_mod;
+        self.ssfr_depth_fs_mod = depth_fs_mod;
+        self.ssfr_thick_fs_mod = thick_fs_mod;
+        self.ssfr_full_vs_mod = full_vs_mod;
+        self.ssfr_blur_fs_mod = blur_fs_mod;
+        self.ssfr_comp_fs_mod = comp_fs_mod;
+        self.ssfr_splat_vs_res = splat_res;
+        self.ssfr_depth_pipe = depth_pipe;
+        self.ssfr_thick_pipe = thick_pipe;
+        self.ssfr_blur_pipe = blur_pipe;
+        self.ssfr_comp_pipe = comp_pipe;
+        self.ssfr_pipes_ready = true;
     }
 
     const kernel_programs: [sfk.kernels.len]Pipe.KernelWgsl = blk: {
@@ -1012,6 +1578,8 @@ pub const StreamFluidRenderer = if (has_client) struct {
         else
             src.lake_water_z_m;
 
+        const rest_dens: f32 = notch.restDensity();
+        const stiff_scale: f32 = clamp(8.2 / @max(rest_dens, 3.6), 0.48, 1.35);
         var p: sfk.Params = .{
             .count = wanted_count,
             .columns = layout.columns,
@@ -1029,7 +1597,9 @@ pub const StreamFluidRenderer = if (has_client) struct {
             .flow_x = src.downstream_dir[0] * 0.00125 * step_scale * step_scale,
             .flow_y = src.downstream_dir[1] * 0.00125 * step_scale * step_scale,
             .lake_cutoff_z = sink_z_m - az,
-            .rest_density = notch.restDensity(),
+            .rest_density = rest_dens,
+            .far_stiffness = 0.00014 * stiff_scale,
+            .near_stiffness = 0.00038 * stiff_scale,
             .has_voxels = 1,
             .emitter_count = @max(src.emitter_count, 1),
             .look_x = args.cam_forward[0],
@@ -1183,14 +1753,97 @@ pub const StreamFluidRenderer = if (has_client) struct {
         fog_params: Vec,
         mist_info: Vec,
         day_brightness: f32,
+        sunset_amount: f32,
+        moon_active: bool,
+        weather: weather_fx.WeatherSnapshot,
         time_sec: f32,
         fire_pos_rad: Vec,
         fire_col_int: Vec,
         detail: StreamDetail,
+        is_phone: bool,
+        tan_half_fov: f32,
+        aspect: f32,
+        hdr_width: u32,
+        hdr_height: u32,
     };
 
-    /// Draw the distant waterfall/rapids ribbon (when far > 45 m) and/or active depth-sorted GPU fluid
-    /// droplets inside `hdr_pass` right after transparent voxel water (`5d`) and before haze (`5e`).
+    /// Draw 48 rising, expanding, sunlit plunge-pool mist quads drifting downwind (`less_no_write`, zero VBO).
+    fn drawMist(
+        self: *StreamFluidRenderer,
+        gpu_frame: *z.GpuFrame,
+        pass: *z.PassState,
+        args: DrawArgs,
+    ) void {
+        const src: *const stream_chute.StreamSource = &self.last_source;
+        if (!src.active or !src.has_waterfall or src.distance_m > 58.0) {
+            return;
+        }
+        const dist_fade: f32 = 1.0 - smoothStep(44.0, 58.0, src.distance_m);
+        const mist_fade: f32 = dist_fade * (0.72 + 0.28 * self.particle_alpha);
+        if (mist_fade <= 0.01) {
+            return;
+        }
+        // lint:off catch-suppression: optional plunge mist degrades gracefully if pipeline init fails
+        self.ensureMistPipeline(gpu_frame) catch {};
+        if (!self.mist_ready) {
+            return;
+        }
+        const ox: f32 = _f32(args.floating_origin[0]);
+        const oy: f32 = _f32(args.floating_origin[1]);
+        const oz: f32 = _f32(args.floating_origin[2]);
+        self.mist_vs_res.writeUbo(.{
+            .view_proj = args.view_proj,
+            .plunge_rad = vec4(
+                src.plunge_pos_m[0] - ox,
+                src.plunge_pos_m[1] - oy,
+                src.plunge_pos_m[2] - oz,
+                2.35,
+            ),
+            .eye_fade = vec4(args.eye_pos_local[0], args.eye_pos_local[1], args.eye_pos_local[2], mist_fade),
+            .cam_right_time = vec4(args.cam_right[0], args.cam_right[1], args.cam_right[2], args.time_sec),
+            .cam_up_rise = vec4(args.cam_up[0], args.cam_up[1], args.cam_up[2], 4.6),
+            .wind_info = vec4(
+                args.weather.wind_dir[0],
+                args.weather.wind_dir[1],
+                args.weather.wind_strength,
+                0.85,
+            ),
+            .flow_dir = vec4(src.downstream_dir[0], src.downstream_dir[1], 0.0, 0.0),
+            .sun_dir_day = vec4(
+                args.active_light_dir[0],
+                args.active_light_dir[1],
+                args.active_light_dir[2],
+                args.day_brightness,
+            ),
+            .sun_color_sunset = vec4(
+                args.active_light_color[0],
+                args.active_light_color[1],
+                args.active_light_color[2],
+                args.sunset_amount,
+            ),
+            .sky_overcast = vec4(
+                args.sky_ambient[0],
+                args.sky_ambient[1],
+                args.sky_ambient[2],
+                args.weather.overcast_amount,
+            ),
+            .fog_color_glow = args.fog_color_glow,
+            .fog_params = args.fog_params,
+            .mist_info = args.mist_info,
+            .fire_pos_rad = args.fire_pos_rad,
+            .fire_col_int = args.fire_col_int,
+        });
+        z.WgpuBackend.setPipelineHandle(pass, self.mist_pipe);
+        z.WgpuBackend.invalidateBindGroups(pass);
+        self.mist_vs_res.bind(pass);
+        z.wgpu.render_pass.draw(pass.pass, .{
+            .vertex_count = 6,
+            .instance_count = mist_quad_count,
+        });
+    }
+
+    /// Draw the distant waterfall/rapids ribbon (when far > 45 m), plus universal depth-sorted HDR droplets
+    /// and rising plunge mist when not running the Desktop Rich SSFR pass (`drawSmooth`).
     pub fn draw(
         self: *StreamFluidRenderer,
         gpu_frame: *z.GpuFrame,
@@ -1265,16 +1918,90 @@ pub const StreamFluidRenderer = if (has_client) struct {
             }
         }
 
-        // 2. Active GPU depth-sorted liquid droplets (1 instanced draw call reading compute storage buffers directly).
-        if (self.state != .active or !self.gpu_ready or !self.kernels_ready or
-            self.active_count == 0 or self.particle_alpha <= 0.01)
-        {
+        // Desktop Rich renders the smooth 2-pass SSFR curtain + plunge mist in `drawSmooth` right after `5g`.
+        if (self.usesSmoothFluid(args.is_phone)) {
             return;
         }
+
+        // 2. Active universal GPU depth-sorted liquid droplets (1 instanced draw call reading compute SSBOs).
+        if (self.state == .active and self.gpu_ready and self.kernels_ready and
+            self.active_count > 0 and self.particle_alpha > 0.01)
+        {
+            const off_x: f32 = _f32(self.anchor_m[0] - args.floating_origin[0]);
+            const off_y: f32 = _f32(self.anchor_m[1] - args.floating_origin[1]);
+            const off_z: f32 = _f32(self.anchor_m[2] - args.floating_origin[2]);
+            self.drop_vs_res.writeUbo(.{
+                .view_proj = args.view_proj,
+                .eye_radius = vec4(
+                    args.eye_pos_local[0],
+                    args.eye_pos_local[1],
+                    args.eye_pos_local[2],
+                    self.current_notch.dropletRadiusM(),
+                ),
+                .cam_right_rest = vec4(
+                    args.cam_right[0],
+                    args.cam_right[1],
+                    args.cam_right[2],
+                    self.current_notch.restDensity(),
+                ),
+                .cam_up_opacity = vec4(args.cam_up[0], args.cam_up[1], args.cam_up[2], 0.86 * self.particle_alpha),
+                .cam_fwd_pixel = vec4(args.cam_forward[0], args.cam_forward[1], args.cam_forward[2], args.pixel_scale),
+                .anchor_offset = vec4(off_x, off_y, off_z, 0.0),
+                .sun_dir_day = vec4(
+                    args.active_light_dir[0],
+                    args.active_light_dir[1],
+                    args.active_light_dir[2],
+                    args.day_brightness,
+                ),
+                .sun_color_spec = vec4(
+                    args.active_light_color[0],
+                    args.active_light_color[1],
+                    args.active_light_color[2],
+                    0.75 * args.day_brightness,
+                ),
+                .sky_color_time = vec4(args.sky_ambient[0], args.sky_ambient[1], args.sky_ambient[2], args.time_sec),
+                .fog_color_glow = args.fog_color_glow,
+                .fog_params = args.fog_params,
+                .mist_info = args.mist_info,
+                .fire_pos_rad = args.fire_pos_rad,
+                .fire_col_int = args.fire_col_int,
+                .first_drawn = sfk.first_drawn,
+            });
+            z.WgpuBackend.setPipelineHandle(hdr_pass, self.drop_pipe);
+            z.WgpuBackend.invalidateBindGroups(hdr_pass);
+            self.drop_vs_res.bind(hdr_pass);
+            z.wgpu.render_pass.draw(hdr_pass.pass, .{
+                .vertex_count = 6,
+                .instance_count = self.active_count,
+            });
+        }
+
+        // 3. 48-quad rising sunlit plunge mist (universal 60 fps).
+        self.drawMist(gpu_frame, hdr_pass, args);
+    }
+
+    /// Desktop Rich zero-copy 2-pass narrow-range SSFR (Truong & Yuksel) + plunge mist composite.
+    /// Runs strictly on Desktop Rich while active (zero allocation/work on phones or lower tiers),
+    /// reusing `hdr_scene_rt.depth_view` read-only with zero scene-depth copies and zero swapchain round-trips.
+    pub fn drawSmooth(
+        self: *StreamFluidRenderer,
+        frame: *z.Frame,
+        hdr_scene_rt: z.RenderTexture,
+        args: DrawArgs,
+    ) void {
+        if (args.detail == .off or !self.usesSmoothFluid(args.is_phone)) {
+            return;
+        }
+        // lint:off catch-suppression: optional Desktop Rich SSFR degrades gracefully on allocation failure
+        self.ensureSsfrResources(frame.gpu, args.hdr_width, args.hdr_height) catch return;
+        if (!self.ssfr_targets_ready or !self.ssfr_pipes_ready) {
+            return;
+        }
+
         const off_x: f32 = _f32(self.anchor_m[0] - args.floating_origin[0]);
         const off_y: f32 = _f32(self.anchor_m[1] - args.floating_origin[1]);
         const off_z: f32 = _f32(self.anchor_m[2] - args.floating_origin[2]);
-        self.drop_vs_res.writeUbo(.{
+        self.ssfr_splat_vs_res.writeUbo(.{
             .view_proj = args.view_proj,
             .eye_radius = vec4(
                 args.eye_pos_local[0],
@@ -1288,9 +2015,29 @@ pub const StreamFluidRenderer = if (has_client) struct {
                 args.cam_right[2],
                 self.current_notch.restDensity(),
             ),
-            .cam_up_opacity = vec4(args.cam_up[0], args.cam_up[1], args.cam_up[2], 0.86 * self.particle_alpha),
+            .cam_up_opacity = vec4(args.cam_up[0], args.cam_up[1], args.cam_up[2], self.particle_alpha),
             .cam_fwd_pixel = vec4(args.cam_forward[0], args.cam_forward[1], args.cam_forward[2], args.pixel_scale),
             .anchor_offset = vec4(off_x, off_y, off_z, 0.0),
+            .fire_pos_rad = args.fire_pos_rad,
+            .fire_col_int = args.fire_col_int,
+            .first_drawn = sfk.first_drawn,
+        });
+        self.ssfr_comp_fs_res.writeUbo(.{
+            .proj_texel = vec4(
+                1.0 / _f32(@max(self.ssfr_width, 1)),
+                1.0 / _f32(@max(self.ssfr_height, 1)),
+                args.tan_half_fov,
+                args.aspect,
+            ),
+            .eye_alpha = vec4(args.eye_pos_local[0], args.eye_pos_local[1], args.eye_pos_local[2], self.particle_alpha),
+            .cam_right_time = vec4(args.cam_right[0], args.cam_right[1], args.cam_right[2], args.time_sec),
+            .cam_up_sunset = vec4(args.cam_up[0], args.cam_up[1], args.cam_up[2], args.sunset_amount),
+            .cam_fwd_overcast = vec4(
+                args.cam_forward[0],
+                args.cam_forward[1],
+                args.cam_forward[2],
+                args.weather.overcast_amount,
+            ),
             .sun_dir_day = vec4(
                 args.active_light_dir[0],
                 args.active_light_dir[1],
@@ -1301,23 +2048,77 @@ pub const StreamFluidRenderer = if (has_client) struct {
                 args.active_light_color[0],
                 args.active_light_color[1],
                 args.active_light_color[2],
-                0.75 * args.day_brightness,
+                0.85 * args.day_brightness,
             ),
-            .sky_color_time = vec4(args.sky_ambient[0], args.sky_ambient[1], args.sky_ambient[2], args.time_sec),
+            .sky_moon = vec4(
+                args.sky_ambient[0],
+                args.sky_ambient[1],
+                args.sky_ambient[2],
+                if (args.moon_active) 1.0 else 0.0,
+            ),
             .fog_color_glow = args.fog_color_glow,
             .fog_params = args.fog_params,
             .mist_info = args.mist_info,
-            .fire_pos_rad = args.fire_pos_rad,
-            .fire_col_int = args.fire_col_int,
-            .first_drawn = sfk.first_drawn,
         });
-        z.WgpuBackend.setPipelineHandle(hdr_pass, self.drop_pipe);
-        z.WgpuBackend.invalidateBindGroups(hdr_pass);
-        self.drop_vs_res.bind(hdr_pass);
-        z.wgpu.render_pass.draw(hdr_pass.pass, .{
+
+        // Pass 1: frontmost eye-depth + foam + exposure splat (back-to-front `.alpha`, read-only terrain/tool depth).
+        z.nextTextureModeRawReadOnlyDepth(
+            frame.gl,
+            self.ssfr_depth_a_rt,
+            hdr_scene_rt.depth_view,
+            .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+        );
+        const depth_pass: *z.PassState = frame.gl.pass;
+        z.WgpuBackend.setPipelineHandle(depth_pass, self.ssfr_depth_pipe);
+        z.WgpuBackend.invalidateBindGroups(depth_pass);
+        self.ssfr_splat_vs_res.bind(depth_pass);
+        z.wgpu.render_pass.draw(depth_pass.pass, .{
             .vertex_count = 6,
             .instance_count = self.active_count,
         });
+
+        // Pass 2: additive optical thickness + foam weight + fire glow (read-only terrain/tool depth).
+        z.nextTextureModeRawReadOnlyDepth(
+            frame.gl,
+            self.ssfr_thick_rt,
+            hdr_scene_rt.depth_view,
+            .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+        );
+        const thick_pass: *z.PassState = frame.gl.pass;
+        z.WgpuBackend.setPipelineHandle(thick_pass, self.ssfr_thick_pipe);
+        z.WgpuBackend.invalidateBindGroups(thick_pass);
+        self.ssfr_splat_vs_res.bind(thick_pass);
+        z.wgpu.render_pass.draw(thick_pass.pass, .{
+            .vertex_count = 6,
+            .instance_count = self.active_count,
+        });
+
+        // Pass 3: horizontal 11-tap narrow-range bilateral depth blur (`depth_a -> depth_b`).
+        z.nextTextureModeRaw(frame.gl, self.ssfr_depth_b_rt, .{ .r = 0, .g = 0, .b = 0, .a = 0 });
+        const blur_h_pass: *z.PassState = frame.gl.pass;
+        z.WgpuBackend.setPipelineHandle(blur_h_pass, self.ssfr_blur_pipe);
+        z.WgpuBackend.invalidateBindGroups(blur_h_pass);
+        self.ssfr_blur_h_fs_res.bind(blur_h_pass);
+        z.wgpu.render_pass.draw(blur_h_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
+
+        // Pass 4: vertical 11-tap narrow-range bilateral depth blur (`depth_b -> depth_a`).
+        z.nextTextureModeRaw(frame.gl, self.ssfr_depth_a_rt, .{ .r = 0, .g = 0, .b = 0, .a = 0 });
+        const blur_v_pass: *z.PassState = frame.gl.pass;
+        z.WgpuBackend.setPipelineHandle(blur_v_pass, self.ssfr_blur_pipe);
+        z.WgpuBackend.invalidateBindGroups(blur_v_pass);
+        self.ssfr_blur_v_fs_res.bind(blur_v_pass);
+        z.wgpu.render_pass.draw(blur_v_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
+
+        // Pass 5: composite glossy smooth liquid sheet + 48-quad rising plunge mist back onto `hdr_scene_rt`
+        // (preserving existing HDR scene color and read-only scene depth for hardware mist occlusion!).
+        z.nextTextureModeRawReadOnlyDepth(frame.gl, hdr_scene_rt, hdr_scene_rt.depth_view, null);
+        const comp_pass: *z.PassState = frame.gl.pass;
+        z.WgpuBackend.setPipelineHandle(comp_pass, self.ssfr_comp_pipe);
+        z.WgpuBackend.invalidateBindGroups(comp_pass);
+        self.ssfr_comp_fs_res.bind(comp_pass);
+        z.wgpu.render_pass.draw(comp_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
+
+        self.drawMist(frame.gpu, comp_pass, args);
     }
 } else struct {
     pub fn init(_: Allocator) @This() {
@@ -1337,6 +2138,9 @@ pub const StreamFluidRenderer = if (has_client) struct {
     }
     pub fn currentNotch(_: *const @This()) QualityNotch {
         return .off;
+    }
+    pub fn usesSmoothFluid(_: *const @This(), _: bool) bool {
+        return false;
     }
 };
 
@@ -1551,4 +2355,64 @@ test "stream_fluid: Emerald Valley waterfall stays tightly inside carved chute o
     }
     try expect(far_lateral <= 25);
     try expect(above_crest <= 10);
+}
+
+test "stream_fluid: backcountry creek emitters stay strictly on-stream and aim downstream along the channel" {
+    const items = @import("items.zig");
+    var blocks: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(testing_allocator, &blocks);
+    defer items_reg.deinit();
+    var sw: world_sim.ServerWorld = .init(testing_allocator, 0x5A17_C0B12, &blocks, &items_reg);
+    defer sw.deinit();
+
+    var verified_sources: u32 = 0;
+    var wy_i: i32 = -420;
+    while (wy_i <= 420 and verified_sources < 12) : (wy_i += 28) {
+        var wx_i: i32 = -420;
+        while (wx_i <= 420 and verified_sources < 12) : (wx_i += 28) {
+            const src: stream_chute.StreamSource = findBackcountryCreekSource(
+                &sw.terrain_generator,
+                .{ _f32(wx_i), _f32(wy_i), 16.0 },
+            );
+            if (!src.active) {
+                continue;
+            }
+            try expect(src.emitter_count >= 1);
+            for (0..src.emitter_count) |ei| {
+                const em: stream_chute.StreamEmitter = src.emitters[ei];
+                const em_col: terrain.ColumnSample = sw.terrain_generator.sampleColumn(
+                    floori(i32, em.pos_m[0] * voxel.blocks_per_m),
+                    floori(i32, em.pos_m[1] * voxel.blocks_per_m),
+                );
+                // Every emitter must sit squarely on a verified stream column, never on a dry bank!
+                try expect(em_col.is_stream);
+
+                // Stepping 3 m along the emitter's horizontal velocity must remain on-stream and not climb uphill.
+                const spd_xy: f32 = sqrt(em.velocity[0] * em.velocity[0] + em.velocity[1] * em.velocity[1]);
+                try expect(spd_xy > 1.0);
+                const nx: f32 = em.velocity[0] / spd_xy;
+                const ny: f32 = em.velocity[1] / spd_xy;
+                const ahead_x: f32 = em.pos_m[0] + nx * 3.0;
+                const ahead_y: f32 = em.pos_m[1] + ny * 3.0;
+                var found_downstream_wet: bool = false;
+                for (0..3) |oy| {
+                    for (0..3) |ox| {
+                        const sx: f32 = ahead_x + (_f32(ox) - 1.0) * 0.75;
+                        const sy: f32 = ahead_y + (_f32(oy) - 1.0) * 0.75;
+                        const sc: terrain.ColumnSample = sw.terrain_generator.sampleColumn(
+                            floori(i32, sx * voxel.blocks_per_m),
+                            floori(i32, sy * voxel.blocks_per_m),
+                        );
+                        if (sc.is_stream and sc.water_level_z <= em_col.water_level_z + 1) {
+                            found_downstream_wet = true;
+                        }
+                    }
+                }
+                try expect(found_downstream_wet);
+            }
+            verified_sources += 1;
+        }
+    }
+    try expect(verified_sources >= 3);
 }

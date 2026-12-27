@@ -4751,47 +4751,8 @@ pub const WorldRenderer = struct {
             light_settings.light_shown[1] = if (has_thing_shadow) 1.0 else 0.0;
         }
 
-        self.chunk_vs_res.writeUbo(.{
-            .view_proj = view_proj,
-            .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
-            .view_axis = view_axis,
-            .wind_params = wind_params,
-            .wind_origin = wind_origin,
-        });
-        const tone_turn_m: i32 = @trunc(growth_tone.turn_m);
-        const land_settings: chunk_fs_io.Ubo = .{
-            .sun_dir = active_sun_dir,
-            .sun_color = world_sun_color,
-            .sky_ambient = world_sky_ambient,
-            .fog_color = active_fog_color,
-            .camera_pos = world_camera_pos,
-            .view_axis = view_axis,
-            .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
-            .fire_pos_rad = fire_pos_rad,
-            .fire_col_int = fire_col_int,
-            .shadow_meta = shadow_meta,
-            .sun_shadow_params = sun_shadow_params,
-            .sun_light_vp = self.shadow_light_vp,
-            .origin_in_turn = vec4(
-                _f32(@mod(floating_origin[0], tone_turn_m)),
-                _f32(@mod(floating_origin[1], tone_turn_m)),
-                weather_snap.wetness,
-                weather_snap.snow_frost,
-            ),
-        };
-        if (bounced_settings) |light_settings| {
-            self.bounced.?.land_res.writeUbo(BouncedPicture.settingsOf(
-                chunk_bounced_fs_io.Ubo,
-                chunk_fs_io.Ubo,
-                land_settings,
-                light_settings,
-            ));
-        } else {
-            self.chunk_fs_res.writeUbo(land_settings);
-        }
-
         // 4e. Local active 3D GPU waterfall/stream & 2D toroidal lake SWE ripples (outside HDR pass,
-        // right before transparent water UBOs so grid origin, wrap offsets, and surface SSBO match 1:1).
+        // before opaque & transparent UBOs so wet shoreline/waterfall granite sheen and water grid match 1:1).
         const player_world_f64: [3]f64 = phys_world.worldPositionF64();
         const player_world_f32: Vec3 = .{
             @floatCast(player_world_f64[0]),
@@ -4822,6 +4783,64 @@ pub const WorldRenderer = struct {
             .time_sec = frame.time.time,
             .dt = frame.time.delta_time,
         });
+
+        self.chunk_vs_res.writeUbo(.{
+            .view_proj = view_proj,
+            .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
+            .view_axis = view_axis,
+            .wind_params = wind_params,
+            .wind_origin = wind_origin,
+        });
+        const ws_status: water_surface.HudStatus = self.water_surface.hudStatus();
+        const water_wet_shore: Vec = if (ws_status.active)
+            vec4(ws_status.active_water_z_m - _f32(floating_origin[2]), 1.0, 0.0, 0.0)
+        else
+            vec4(0.0, 0.0, 0.0, 0.0);
+        const active_stream_src: stream_chute.StreamSource = self.stream_fluid.activeSource();
+        const waterfall_wet_spray: Vec = if (active_stream_src.active) blk: {
+            const z_lift: f32 = if (active_stream_src.has_waterfall) 2.5 else 0.0;
+            const spray_r: f32 = if (active_stream_src.has_waterfall) 10.5 else 4.5;
+            break :blk vec4(
+                active_stream_src.plunge_pos_m[0] - _f32(floating_origin[0]),
+                active_stream_src.plunge_pos_m[1] - _f32(floating_origin[1]),
+                active_stream_src.plunge_pos_m[2] + z_lift - _f32(floating_origin[2]),
+                spray_r,
+            );
+        } else vec4(0.0, 0.0, 0.0, 0.0);
+
+        const tone_turn_m: i32 = @trunc(growth_tone.turn_m);
+        const land_settings: chunk_fs_io.Ubo = .{
+            .sun_dir = active_sun_dir,
+            .sun_color = world_sun_color,
+            .sky_ambient = world_sky_ambient,
+            .fog_color = active_fog_color,
+            .camera_pos = world_camera_pos,
+            .view_axis = view_axis,
+            .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
+            .fire_pos_rad = fire_pos_rad,
+            .fire_col_int = fire_col_int,
+            .shadow_meta = shadow_meta,
+            .sun_shadow_params = sun_shadow_params,
+            .sun_light_vp = self.shadow_light_vp,
+            .origin_in_turn = vec4(
+                _f32(@mod(floating_origin[0], tone_turn_m)),
+                _f32(@mod(floating_origin[1], tone_turn_m)),
+                weather_snap.wetness,
+                weather_snap.snow_frost,
+            ),
+            .water_wet_shore = water_wet_shore,
+            .waterfall_wet_spray = waterfall_wet_spray,
+        };
+        if (bounced_settings) |light_settings| {
+            self.bounced.?.land_res.writeUbo(BouncedPicture.settingsOf(
+                chunk_bounced_fs_io.Ubo,
+                chunk_fs_io.Ubo,
+                land_settings,
+                light_settings,
+            ));
+        } else {
+            self.chunk_fs_res.writeUbo(land_settings);
+        }
 
         const use_dual_source: bool = self.caps.flags.dual_source_blend and
             self.chunk_trans_dual_pipe.handle != .invalid;
@@ -5101,16 +5120,16 @@ pub const WorldRenderer = struct {
             }
         }
 
-        // 5d2. Local active 3D GPU waterfall & rocky stream (distant ribbon > 45 m + depth-sorted HDR droplets).
+        // 5d2. Local active 3D GPU waterfall & rocky stream (distant ribbon > 45 m + universal HDR droplets & mist).
         const stream_light_dir: Vec = if (moon_active)
             vec4(-atmosphere.sun_dir[0], -atmosphere.sun_dir[1], -atmosphere.sun_dir[2], active_sun_dir[3])
         else
             active_sun_dir;
         const stream_light_color: Vec = if (moon_active)
-            vec4(0.62, 0.78, 1.08, 1.0)
+            vec4(0.32, 0.50, 0.98, 1.0)
         else
             active_sun_color;
-        self.stream_fluid.draw(frame.gpu, hdr_pass, .{
+        const stream_draw_args: stream_fluid.StreamFluidRenderer.DrawArgs = .{
             .view_proj = view_proj,
             .eye_pos_local = eye_pos3,
             .cam_right = cam_right,
@@ -5130,11 +5149,20 @@ pub const WorldRenderer = struct {
                 _f32(floating_origin[1]),
             ),
             .day_brightness = atmosphere.day_brightness,
+            .sunset_amount = atmosphere.sunset_amount,
+            .moon_active = moon_active,
+            .weather = weather_snap,
             .time_sec = frame.time.time,
             .fire_pos_rad = fire_pos_rad[0],
             .fire_col_int = fire_col_int[0],
             .detail = stream_opts.detail,
-        });
+            .is_phone = stream_opts.is_phone,
+            .tan_half_fov = tan_half_fov,
+            .aspect = aspect,
+            .hdr_width = self.hdr_width,
+            .hdr_height = self.hdr_height,
+        };
+        self.stream_fluid.draw(frame.gpu, hdr_pass, stream_draw_args);
 
         // 5e. Smoke, steam and breath over all that, back to front.
         if (world_box_count > solid_box_count) {
@@ -5208,6 +5236,8 @@ pub const WorldRenderer = struct {
             });
             z.wgpu.render_pass.setViewport(hdr_pass.pass, 0.0, 0.0, viewport_w, viewport_h, 0.0, 1.0);
         }
+        // 5g2. Desktop Rich zero-copy 2-pass narrow-range SSFR liquid curtain + plunge mist (no-op on lower tiers).
+        self.stream_fluid.drawSmooth(frame, self.hdr_scene_rt, stream_draw_args);
         // 5h. Two-channel local hiker silhouette mask sharing `hdr_scene_rt.depth_view` read-only.
         self.hiker_outline.renderMask(frame, self.hdr_scene_rt.depth_view);
         z.endTextureModeRaw(frame.gl);

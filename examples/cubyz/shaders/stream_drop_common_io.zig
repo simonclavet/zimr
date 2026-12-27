@@ -24,4 +24,6 @@ pub const Interp = struct {
     fire_stretch: Vec,
     /// Droplet diameter in pixels for smooth anti-aliased silhouettes.
     pixels: f32,
+    /// Flow-scrolled local droplet texture coordinates for procedural lacy cellular whitewater breakup.
+    flow_uv: Vec2,
 };

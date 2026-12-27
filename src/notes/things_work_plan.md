@@ -149,3 +149,11 @@ and "which things changed since".
 
 - **Dec 25, 13:00.** Written, after reading `strikeBlock`, `setBlockDown`, `applyEdit`, `physics.zig`,
   `backcountry.zig` and Alex2's `hands.zig` as it stands in its own copy. Neon1 is at the cave mouths.
+- **Dec 26, 18:34 (Neon1, Simon's decision — Option A & physical open-bag target).** Simon picked **Option A** for
+  unified controls across desktop and phone (`LMB` = Use / Swing / Weld, `RMB` = Grab loose object / Tap to Drop
+  gently / Hold-and-release to Throw + scroll-wheel reach while holding, `E` / `BAG` = Stow ground or held item into
+  pack). Simon clarified the physical bag target: we spend ~1 more day refining the 2D menu inventory as a fast UX
+  benchmark, then move to a physical version laid out on the ground (opened bag + belt) where removing an object is
+  literally picking it out of the bag and setting it beside it; walking away from an opened bag leaves it there, and
+  nothing prevents other players from taking things from your opened bag or belt.
+

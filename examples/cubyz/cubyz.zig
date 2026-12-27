@@ -1581,6 +1581,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         targeted_trace: ?rabbits.TraceKind = null,
         can_strip_bark_trunk: bool = false,
         hold: building.Hold = .{},
+        throw_gesture: building.ThrowGesture = .{},
+        throw_from_q: bool = false,
+        skip_rmb_release_once: bool = false,
         cube_placement: ?building.PlacementTarget = null,
         /// What the player's hands are at, and what a blade in them was put to with the press of the button.
         hands: hands.Hands = .{},
@@ -5454,28 +5457,26 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return thing.kind.isFirewood() and thing.distance <= physics.hands_reach;
     }
 
-    /// What USE does with the thing in hand and what is before the eyes now. Null where that is nothing.
+    /// What USE (`RMB`) does with the hotbar item in hand when NOT grabbing a loose object or
+    /// charging a drop/throw. Tools, firewood, river stones, bark cord, and raw meat use the
+    /// tap-drop / hold-throw gesture instead of returning an act here.
     fn actOfUse(
         app_state: *const AppState,
         active: *const ServerSession,
         held: items.ItemStack,
     ) ?hands.Act {
-        const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
+        const items_reg: *const items.ItemRegistry = &active.assets.items_reg;
+        const bi: items.BuiltInItems = items_reg.built_ins;
         const target: ?physics.BlockRayTarget = app_state.target_block;
         const id: items.ItemId = switch (held.payload) {
             .base_item => |id| id,
-            else => return if (target != null) .set_cube else null,
+            else => return null,
         };
         if (id == bi.matches) {
             return if (isWoodInReach(app_state)) .strike_match else null;
         }
-        const things_laid_down = [_]items.ItemId{
-            bi.firewood_twig, bi.firewood_branch, bi.firewood_log, bi.raw_rabbit, bi.raw_trout, bi.river_stone,
-        };
-        for (things_laid_down) |thing| {
-            if (id == thing) {
-                return .lay_down;
-            }
+        if (building.isDroppableHotbarItem(items_reg, held)) {
+            return null;
         }
         if (id == bi.wild_berries) {
             return .eat_berries;
@@ -5487,7 +5488,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             return .twist_cord;
         }
         const aim: physics.BlockRayTarget = target orelse return null;
-        if (id == bi.brass_compass or id == bi.bow_drill or id == bi.rabbit_snare) {
+        if (id == bi.rabbit_snare) {
             return null;
         }
         if (id == bi.trail_flag) {
@@ -5501,7 +5502,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             const place: ?[3]i32 = app_state.bc.fishTrapPlace(&active.world, aim.hit_block, aim.place_block);
             return if (aim.distance <= 5.0 and place != null) .set_trap else null;
         }
-        return .set_cube;
+        return if (items_reg.blockOf(held) != null) .set_cube else null;
     }
 
     /// True when the hiker is aiming at a natural tree trunk's bark side within hand reach and
@@ -5555,15 +5556,50 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return if (thing.where == .loose) tid else null;
     }
 
+    /// A non-`ThingStore` dynamic body within hand reach that can be physically grabbed with `RMB`
+    /// or stowed with `E` (unlit firewood, cooking food, river stone, or player-dropped tool/item).
+    fn targetedGrabbableBody(app_state: *const AppState) ?physics.EntityRayHit {
+        const phys_world: *const physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return null);
+        const hit: physics.EntityRayHit = app_state.target_entity orelse return null;
+        if (hit.distance > physics.hands_reach) {
+            return null;
+        }
+        if (app_state.target_block) |target| {
+            if (hit.distance > target.distance + 0.05) {
+                return null;
+            }
+        }
+        if (hit.kind.isFirewood()) {
+            if (app_state.bc.findWoodIndexByPhysId(hit.entity_id)) |w_idx| {
+                const wood: backcountry.FirewoodRecord = app_state.bc.firewoods.items[w_idx];
+                if (app_state.bc.isWoodTooHotToPickup(wood.wood_id)) {
+                    return null;
+                }
+                return hit;
+            }
+            return null;
+        }
+        if (hit.kind == .cooking_food or hit.kind == .hearth_stone) {
+            return hit;
+        }
+        if (hit.kind == .item_drop) {
+            if (phys_world.findDynamicBodyEntry(hit.entity_id)) |entry| {
+                if (entry.dropped_by_player) {
+                    return hit;
+                }
+            }
+        }
+        return null;
+    }
+
     /// World point in front of the hiker's chest where `building.Hold` smoothly pulls a carried thing.
-    /// Clamps downward pitch so looking at the ground to aim the weld glow keeps the carried cube
-    /// cleanly in front of the hiker's arms instead of dragging it into the grass.
+    /// Uses scroll-adjusted `hold.distance_m` and draws subtly back and up while winding up a throw.
     fn holdTargetWorld(
         app_state: *const AppState,
         phys_world: *const physics.VoxelPhysicsWorld,
         height: buttons.Wish.Height,
     ) [3]f64 {
-        const carry_pitch: f32 = clamp(phys_world.pitch_rad, -0.40, 0.35);
+        const carry_pitch: f32 = clamp(phys_world.pitch_rad, -0.40, 0.45);
         const carry_basis: camera.CameraBasis = camera.basisFromAngles(phys_world.yaw_rad, carry_pitch);
         const look: Vec3 = carry_basis.forward;
         const anchor: [3]f64 = if (app_state.use_third_person and !phys_world.flying) blk: {
@@ -5574,11 +5610,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             const eye: [3]f64 = phys_world.eyePositionWorldF64();
             break :blk .{ eye[0], eye[1], eye[2] - 0.32 };
         };
-        const dist: f64 = _f64(building.hold_distance_m);
+        const charge: f32 = app_state.hold.throw_charge;
+        const dist: f64 = _f64(@max(app_state.hold.distance_m - 0.26 * charge, 0.45));
+        const lift_z: f64 = _f64(0.12 * charge);
         return .{
             anchor[0] + _f64(look[0]) * dist,
             anchor[1] + _f64(look[1]) * dist,
-            anchor[2] + _f64(look[2]) * dist,
+            anchor[2] + _f64(look[2]) * dist + lift_z,
         };
     }
 
@@ -5618,28 +5656,40 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return asks;
     }
 
-    /// What HIT, USE and TAKE would have the hands do now, with the thing in hand and what is before the eyes.
+    /// What HIT (`LMB`), USE (`RMB`), and TAKE (`E`) ask of the hands under Option A:
+    ///   - `LMB`: primary use / swing / weld held cube / use physically held tool.
+    ///   - `RMB`: grab loose objects, tap-drop / hold-throw, or contextual world use.
+    ///   - `E`: stow held or targeted objects straight into the backpack.
     fn asksOfHands(
         app_state: *const AppState,
         active: *const ServerSession,
-        player_inventory: ?*const items.Inventory,
         held: items.ItemStack,
     ) hands.Asks {
         const caps: quests.Capabilities = currentCapabilities(app_state);
-        const is_holding: bool = app_state.hold.isHolding();
-        if (is_holding) {
-            const use_act: ?hands.Act = if (app_state.cube_placement != null) .set_cube else null;
+        if (app_state.hold.isHolding()) {
+            var hit_ask: hands.Ask = .{};
+            if (app_state.cube_placement != null) {
+                hit_ask = .{ .act = .set_cube, .goes_on = false };
+            } else if (app_state.phys_world) |*phys_world| {
+                if (building.heldStriker(&app_state.hold, &app_state.things_store, phys_world)) |striker| {
+                    hit_ask.act = .blow(striker.paceS());
+                    hit_ask.goes_on = if (stuffBeforeBlow(app_state, active)) |stuff|
+                        strikesOn(app_state, striker, stuff)
+                    else
+                        false;
+                }
+            }
             return filterAsksByCaps(hands.Asks.init(.{
-                .hit = .{ .act = .lay_down, .goes_on = false },
-                .use = .{ .act = use_act, .goes_on = false },
-                .take = .{ .act = .lay_down, .goes_on = false },
+                .hit = hit_ask,
+                .use = .{ .act = null, .goes_on = false },
+                .take = .{ .act = .take, .goes_on = false },
             }), caps, true);
         }
         if (app_state.targeted_snare_id) |snare_tid| {
             if (app_state.rabbit_world.findSnareByThingId(snare_tid)) |snare| {
                 if (snare.state == .caught) {
                     return filterAsksByCaps(hands.Asks.init(.{
-                        .hit = .{ .act = .take, .goes_on = false },
+                        .hit = .{ .act = null, .goes_on = false },
                         .use = .{ .act = null, .goes_on = false },
                         .take = .{ .act = .take, .goes_on = false },
                     }), caps, false);
@@ -5651,15 +5701,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 }), caps, false);
             }
         }
-        if (app_state.targeted_snare_pile != null or targetedLooseThing(app_state) != null) {
-            const has_direct_loose: bool = targetedLooseThing(app_state) != null;
-            const use_act: ?hands.Act = if (app_state.targeted_snare_pile != null)
-                .make_snare
-            else
-                actOfUse(app_state, active, held);
+        if (app_state.targeted_snare_pile != null) {
             return filterAsksByCaps(hands.Asks.init(.{
-                .hit = .{ .act = if (has_direct_loose) .take else null, .goes_on = false },
-                .use = .{ .act = use_act, .goes_on = false },
+                .hit = .{ .act = null, .goes_on = false },
+                .use = .{ .act = .make_snare, .goes_on = false },
                 .take = .{ .act = .take, .goes_on = false },
             }), caps, false);
         }
@@ -5680,19 +5725,25 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             else
                 false;
         }
-        const slot: usize = @min(app_state.ui_state.selected_hotbar_slot, 8);
-        const has_cube: bool = if (player_inventory) |inventory|
-            inventory.slotToBuildFrom(items_reg, slot, app_state.dug_last) != null
+        const raw_use_act: ?hands.Act = if (targetedLooseThing(app_state) != null or
+            (targetedGrabbableBody(app_state) != null and
+                !(held_item_id == items_reg.built_ins.matches and isWoodInReach(app_state))))
+            null
         else
-            false;
-        const raw_use_act: ?hands.Act = actOfUse(app_state, active, held);
-        const use_act: ?hands.Act = if (app_state.can_strip_bark_trunk)
+            actOfUse(app_state, active, held);
+        const use_act: ?hands.Act = if (app_state.can_strip_bark_trunk and
+            targetedLooseThing(app_state) == null and
+            targetedGrabbableBody(app_state) == null)
             .strip_bark
         else
             raw_use_act;
+        const has_placeable_block: bool = items_reg.blockOf(held) != null;
         return filterAsksByCaps(hands.Asks.init(.{
             .hit = hit,
-            .use = .{ .act = use_act, .goes_on = has_cube and use_act != null and use_act.?.kind == .set_cube },
+            .use = .{
+                .act = use_act,
+                .goes_on = has_placeable_block and use_act != null and use_act.?.kind == .set_cube,
+            },
             .take = .{ .act = .take },
         }), caps, false);
     }
@@ -6007,100 +6058,288 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.ui_state.pushToast(toast_msg, .{ .r = 236, .g = 112, .b = 80, .a = 255 });
     }
 
-    /// Drop the entire stack in `slot_index` physically into the world ahead of the hiker when
-    /// dragged outside the Backpack dialog. Firewood, river stones, and raw meat spawn their real
-    /// backcountry rigid bodies; blocks, food, gear, and forged tools toss forward with a pickup delay.
-    fn dropInventorySlot(app_state: *AppState, slot_index: usize) void {
-        const active: *ServerSession = &(app_state.session orelse return);
-        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
-        if (active.world.players.items.len == 0) {
-            return;
+    /// Find a nearby loose `bark_cord` or `twig` snare pile within `1.55 m` of `drop_pos`, if any.
+    fn findNearbySnarePilePos(app_state: *const AppState, drop_pos: [3]f64) ?[3]f64 {
+        if (targetedLooseThing(app_state)) |tid| {
+            if (app_state.things_store.get(tid)) |loose_thing| {
+                if (loose_thing.kind == .bark_cord or loose_thing.kind == .twig) {
+                    return .{ loose_thing.place[0], loose_thing.place[1], loose_thing.place[2] + 0.14 };
+                }
+            }
+        }
+        var best_d2: f64 = 1.55 * 1.55;
+        var near_pos: ?[3]f64 = null;
+        for (app_state.things_store.items.items) |*item| {
+            if (item.where != .loose) {
+                continue;
+            }
+            if (item.kind != .bark_cord and item.kind != .twig) {
+                continue;
+            }
+            if (@abs(item.place[2] - drop_pos[2]) > 1.85) {
+                continue;
+            }
+            const dx: f64 = item.place[0] - drop_pos[0];
+            const dy: f64 = item.place[1] - drop_pos[1];
+            const d2: f64 = dx * dx + dy * dy;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                near_pos = .{ item.place[0], item.place[1], item.place[2] + 0.14 };
+            }
+        }
+        return near_pos;
+    }
+
+    /// Spawn a loose physical `Thing` with an immediate live rigid body and optional launch velocity
+    /// + spin (used for dropping or throwing tools, bark cord, traps, flags, and cooked food).
+    fn spawnPhysicalThingWithVel(
+        app_state: *AppState,
+        kind: thing_kinds.ThingKind,
+        pos: [3]f64,
+        rot: Quat,
+        vel: [3]f32,
+        ang_vel: [3]f32,
+    ) bool {
+        const active: *ServerSession = &(app_state.session orelse return false);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return false);
+        const world_pos: [3]f64 = phys_world.worldPositionF64();
+        const tid: things.ThingId = app_state.things_store.spawn(
+            phys_world,
+            kind,
+            .loose,
+            pos,
+            rot,
+            .{},
+            active.world.world_time_ticks,
+            &.{world_pos},
+        ) catch |err| {
+            std.log.warn("cubyz spawnPhysicalThingWithVel failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        if (app_state.things_store.getMut(tid)) |thing| {
+            if (thing.body_entity_id == null and app_state.things_store.live_body_count < things.max_live_bodies) {
+                const spec: thing_kinds.KindSpec = thing_kinds.specOf(kind);
+                if (phys_world.spawnThingBody(
+                    pos,
+                    rot,
+                    vel,
+                    spec.collider_half_extent,
+                    spec.weight_kg,
+                    0,
+                    @backingInt(kind),
+                )) |eid| {
+                    thing.body_entity_id = eid;
+                    thing.was_moving = true;
+                    app_state.things_store.live_body_count += 1;
+                    _ = phys_world.launchDynamicBody(eid, vel, ang_vel) catch |err| {
+                        std.log.warn("cubyz launch spawned thing failed: {s}", .{@errorName(err)});
+                    };
+                } else |err| {
+                    std.log.warn("cubyz hydrate dropped thing failed: {s}", .{@errorName(err)});
+                }
+            } else if (thing.body_entity_id) |eid| {
+                thing.was_moving = true;
+                _ = phys_world.launchDynamicBody(eid, vel, ang_vel) catch |err| {
+                    std.log.warn("cubyz launch thing failed: {s}", .{@errorName(err)});
+                };
+            }
+        }
+        return true;
+    }
+
+    /// Drop or charge-throw up to `max_count` items from `slot_index` physically into the world.
+    /// `throw_charge == null` sets down gently (`max_count == 1` uses aimed freeform placement);
+    /// `throw_charge != null` launches along the aim ray with mass-scaled speed and tumbling spin.
+    fn dropOrThrowSlotItems(
+        app_state: *AppState,
+        slot_index: usize,
+        max_count: u16,
+        throw_charge: ?f32,
+    ) bool {
+        const active: *ServerSession = &(app_state.session orelse return false);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return false);
+        if (active.world.players.items.len == 0 or max_count == 0) {
+            return false;
         }
         const inv_id: items.InventoryId = active.world.players.items[0].inventory_id;
-        const inventory: *items.Inventory = active.world.inventories.get(inv_id) orelse return;
+        const inventory: *items.Inventory = active.world.inventories.get(inv_id) orelse return false;
         if (slot_index >= inventory.slots.len or inventory.slots[slot_index].isEmpty()) {
-            return;
+            return false;
         }
-        const stack: items.ItemStack = inventory.slots[slot_index];
-        const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
+        const full_stack: items.ItemStack = inventory.slots[slot_index];
+        const count_to_drop: u16 = @min(full_stack.count, max_count);
+        const drop_stack: items.ItemStack = switch (full_stack.payload) {
+            .empty => return false,
+            .base_item => |id| items.ItemStack.fromBaseItem(id, count_to_drop),
+            .procedural_tool => |tool| items.ItemStack.fromTool(tool),
+        };
+        const items_reg: *const items.ItemRegistry = &active.assets.items_reg;
+        const bi: items.BuiltInItems = items_reg.built_ins;
         const eye_world: [3]f64 = phys_world.eyePositionWorldF64();
+        const aim_dir: Vec3 = if (app_state.camera_frame) |cam_frame|
+            cam_frame.aim_ray.direction
+        else
+            phys_world.lookForward();
         const forward: Vec3 = phys_world.horizontalForward();
         const right: Vec3 = phys_world.horizontalRight();
-        const base_pos: [3]f64 = .{
-            eye_world[0] + _f64(forward[0]) * 1.05,
-            eye_world[1] + _f64(forward[1]) * 1.05,
-            eye_world[2] - 0.25,
-        };
-        const toss_vel: [3]f32 = .{ forward[0] * 2.5, forward[1] * 2.5, 1.05 };
+
+        const is_throw: bool = throw_charge != null;
+        const weight_kg: f32 = building.hotbarItemWeightKg(items_reg, drop_stack);
+        const aim_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
+            phys_world,
+            app_state.target_block,
+            app_state.target_entity,
+        );
+        const base_pos: [3]f64 = if (is_throw) .{
+            eye_world[0] + _f64(aim_dir[0]) * 0.95,
+            eye_world[1] + _f64(aim_dir[1]) * 0.95,
+            eye_world[2] + _f64(aim_dir[2]) * 0.95 - 0.14,
+        } else if (count_to_drop == 1)
+            aim_pose.world_pos
+        else
+            .{
+                eye_world[0] + _f64(forward[0]) * 1.05,
+                eye_world[1] + _f64(forward[1]) * 1.05,
+                eye_world[2] - 0.25,
+            };
+        const launch_vel: [3]f32 = if (throw_charge) |charge|
+            building.throwVelocity(.{ aim_dir[0], aim_dir[1], aim_dir[2] }, weight_kg, charge)
+        else if (count_to_drop == 1)
+            aim_pose.vel
+        else
+            .{ forward[0] * 2.5, forward[1] * 2.5, 1.05 };
+        const spin_scale: f32 = if (throw_charge) |charge| 3.0 + 5.2 * clamp(charge, 0.0, 1.0) else 1.4;
+        const launch_spin: [3]f32 = .{ -aim_dir[1] * spin_scale, aim_dir[0] * spin_scale, 1.2 };
         var dropped_count: u16 = 0;
 
-        switch (stack.payload) {
-            .empty => return,
+        switch (drop_stack.payload) {
+            .empty => return false,
             .base_item => |id| {
                 if (id == bi.firewood_twig or id == bi.firewood_branch or id == bi.firewood_log) {
-                    const size: backcountry.FirewoodSize = if (id == bi.firewood_twig)
-                        .twig
-                    else if (id == bi.firewood_branch)
-                        .branch
+                    const aimed_pile_pos: ?[3]f64 = if (id == bi.firewood_twig and !is_throw and count_to_drop == 1)
+                        findNearbySnarePilePos(app_state, base_pos)
                     else
-                        .log;
-                    var piece: u16 = 0;
-                    while (piece < stack.count) : (piece += 1) {
-                        const lateral: f64 = if (stack.count > 1) (_f64(piece % 5) - 2.0) * 0.14 else 0.0;
-                        const lift: f64 = _f64(piece / 5) * 0.14;
-                        const piece_pos: [3]f64 = .{
-                            base_pos[0] + _f64(right[0]) * lateral,
-                            base_pos[1] + _f64(right[1]) * lateral,
-                            base_pos[2] + lift,
-                        };
-                        const rot: Quat = zm.quatFromAxisAngle(
-                            vec(0.0, 0.0, 1.0),
-                            phys_world.yaw_rad + _f32(piece) * 0.42,
-                        );
-                        if (dropWood(app_state, size, piece_pos, rot, toss_vel, dry_moisture)) {
-                            dropped_count += 1;
+                        null;
+                    if (id == bi.firewood_twig and !is_throw and count_to_drop == 1 and
+                        (aimed_pile_pos != null or app_state.targeted_trace != null))
+                    {
+                        const twig_pos: [3]f64 = aimed_pile_pos orelse base_pos;
+                        if (spawnPhysicalThingWithVel(
+                            app_state,
+                            .twig,
+                            twig_pos,
+                            aim_pose.rot,
+                            .{ 0.0, 0.0, 0.0 },
+                            .{ 0.0, 0.0, 0.0 },
+                        )) {
+                            dropped_count = 1;
+                            app_state.voxel_audio.playWildernessSfx(.branch_clatter, app_state.ui_state.settings, 1.18);
+                        }
+                    } else {
+                        const size: backcountry.FirewoodSize = if (id == bi.firewood_twig)
+                            .twig
+                        else if (id == bi.firewood_branch)
+                            .branch
+                        else
+                            .log;
+                        var piece: u16 = 0;
+                        while (piece < count_to_drop) : (piece += 1) {
+                            const lateral: f64 = if (count_to_drop > 1) (_f64(piece % 5) - 2.0) * 0.14 else 0.0;
+                            const lift: f64 = _f64(piece / 5) * 0.14;
+                            const piece_pos: [3]f64 = .{
+                                base_pos[0] + _f64(right[0]) * lateral,
+                                base_pos[1] + _f64(right[1]) * lateral,
+                                base_pos[2] + lift,
+                            };
+                            const rot: Quat = if (count_to_drop == 1 and !is_throw)
+                                aim_pose.rot
+                            else
+                                zm.quatFromAxisAngle(vec(0.0, 0.0, 1.0), phys_world.yaw_rad + _f32(piece) * 0.42);
+                            if (dropWood(app_state, size, piece_pos, rot, launch_vel, dry_moisture)) {
+                                dropped_count += 1;
+                            }
+                        }
+                        if (dropped_count > 0) {
+                            noteQuestFact(app_state, .dropped_firewood);
+                            const pitch: f32 = if (is_throw) 1.12 else if (size == .twig) 1.18 else 0.96;
+                            app_state.voxel_audio.playWildernessSfx(
+                                .branch_clatter,
+                                app_state.ui_state.settings,
+                                pitch,
+                            );
                         }
                     }
-                    if (dropped_count > 0) {
-                        app_state.voxel_audio.playWildernessSfx(.branch_clatter, app_state.ui_state.settings, 1.0);
-                    }
                 } else if (id == bi.river_stone) {
-                    var piece: u16 = 0;
-                    while (piece < stack.count) : (piece += 1) {
-                        const lateral: f64 = if (stack.count > 1) (_f64(piece % 5) - 2.0) * 0.12 else 0.0;
-                        const lift: f64 = _f64(piece / 5) * 0.12;
-                        const piece_pos: [3]f64 = .{
-                            base_pos[0] + _f64(right[0]) * lateral,
-                            base_pos[1] + _f64(right[1]) * lateral,
-                            base_pos[2] + lift,
-                        };
-                        if (phys_world.spawnHearthStoneBody(
-                            piece_pos,
-                            physics.quat_identity,
-                            toss_vel,
-                            id,
-                        )) |body_id| {
-                            const net_id: u32 = app_state.p2p.allocDropNetId();
-                            phys_world.setBodyNetId(body_id, net_id);
-                            sendP2pDropBody(app_state, .{
-                                .net_id = net_id,
-                                .is_stone = true,
-                                .stack = items.ItemStack.fromBaseItem(id, 1),
-                                .pos_f64 = piece_pos,
-                                .vel_f32 = toss_vel,
-                                .rot_f32 = physics.quat_identity,
-                            });
-                            dropped_count += 1;
-                        } else |_| {}
+                    var stacked_cairn: bool = false;
+                    if (!is_throw and count_to_drop == 1) {
+                        if (app_state.target_block) |target| {
+                            if (target.distance <= 4.0 and target.normal[2] > 0) {
+                                stacked_cairn = app_state.bc.placeOrStackCairn(&active.world, target.hit_block);
+                                if (stacked_cairn) {
+                                    noteQuestFact(app_state, .stacked_cairn);
+                                    dropped_count = 1;
+                                    app_state.voxel_audio.playWildernessSfx(
+                                        .cairn_clink,
+                                        app_state.ui_state.settings,
+                                        1.06,
+                                    );
+                                    sendP2pBackcountryAction(app_state, .{
+                                        .kind = .stack_cairn,
+                                        .block_a = target.hit_block,
+                                    });
+                                }
+                            }
+                        }
                     }
-                    if (dropped_count > 0) {
-                        app_state.voxel_audio.playWildernessSfx(.cairn_clink, app_state.ui_state.settings, 0.90);
+                    if (!stacked_cairn) {
+                        var piece: u16 = 0;
+                        while (piece < count_to_drop) : (piece += 1) {
+                            const lateral: f64 = if (count_to_drop > 1) (_f64(piece % 5) - 2.0) * 0.12 else 0.0;
+                            const lift: f64 = _f64(piece / 5) * 0.12;
+                            const piece_pos: [3]f64 = .{
+                                base_pos[0] + _f64(right[0]) * lateral,
+                                base_pos[1] + _f64(right[1]) * lateral,
+                                base_pos[2] + lift,
+                            };
+                            if (phys_world.spawnHearthStoneBody(
+                                piece_pos,
+                                physics.quat_identity,
+                                launch_vel,
+                                id,
+                            )) |body_id| {
+                                if (is_throw) {
+                                    _ = phys_world.launchDynamicBody(body_id, launch_vel, launch_spin) catch |err| {
+                                        std.log.warn("cubyz launch stone failed: {s}", .{@errorName(err)});
+                                    };
+                                }
+                                const net_id: u32 = app_state.p2p.allocDropNetId();
+                                phys_world.setBodyNetId(body_id, net_id);
+                                sendP2pDropBody(app_state, .{
+                                    .net_id = net_id,
+                                    .is_stone = true,
+                                    .stack = items.ItemStack.fromBaseItem(id, 1),
+                                    .pos_f64 = piece_pos,
+                                    .vel_f32 = launch_vel,
+                                    .rot_f32 = physics.quat_identity,
+                                });
+                                dropped_count += 1;
+                            } else |err| {
+                                std.log.warn("cubyz drop hearth stone failed: {s}", .{@errorName(err)});
+                            }
+                        }
+                        if (dropped_count > 0) {
+                            app_state.voxel_audio.playWildernessSfx(
+                                .cairn_clink,
+                                app_state.ui_state.settings,
+                                if (is_throw) 1.05 else 0.90,
+                            );
+                        }
                     }
                 } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
                     const kind: backcountry.CookingFoodKind = if (id == bi.raw_rabbit) .rabbit else .trout;
                     var piece: u16 = 0;
-                    while (piece < stack.count) : (piece += 1) {
-                        const lateral: f64 = if (stack.count > 1) (_f64(piece % 4) - 1.5) * 0.14 else 0.0;
+                    while (piece < count_to_drop) : (piece += 1) {
+                        const lateral: f64 = if (count_to_drop > 1) (_f64(piece % 4) - 1.5) * 0.14 else 0.0;
                         const lift: f64 = _f64(piece / 4) * 0.12;
                         const piece_pos: [3]f64 = .{
                             base_pos[0] + _f64(right[0]) * lateral,
@@ -6109,13 +6348,16 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         };
                         const cook_id: u32 = app_state.bc.spawnCookingFood(
                             phys_world,
-                            &active.assets.items_reg,
+                            items_reg,
                             kind,
                             piece_pos,
                             physics.quat_identity,
-                            toss_vel,
+                            launch_vel,
                             0.0,
-                        ) catch 0;
+                        ) catch |err| blk: {
+                            std.log.warn("cubyz drop raw food failed: {s}", .{@errorName(err)});
+                            break :blk 0;
+                        };
                         if (cook_id != 0) {
                             if (app_state.p2p.role == .guest) {
                                 for (app_state.bc.cooking_bodies.items) |*food| {
@@ -6130,7 +6372,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 .thing_id = cook_id,
                                 .arg_u8 = @backingInt(kind),
                                 .pos_f64 = piece_pos,
-                                .vec_f32 = toss_vel,
+                                .vec_f32 = launch_vel,
                                 .turn_f32 = physics.quat_identity,
                             });
                             dropped_count += 1;
@@ -6143,68 +6385,506 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             0.88,
                         );
                     }
+                } else if (building.thingKindForDroppedItem(id, bi)) |thing_kind| {
+                    var piece: u16 = 0;
+                    while (piece < count_to_drop) : (piece += 1) {
+                        const lateral: f64 = if (count_to_drop > 1) (_f64(piece % 4) - 1.5) * 0.14 else 0.0;
+                        const lift: f64 = _f64(piece / 4) * 0.12;
+                        const piece_pos: [3]f64 = .{
+                            base_pos[0] + _f64(right[0]) * lateral,
+                            base_pos[1] + _f64(right[1]) * lateral,
+                            base_pos[2] + lift,
+                        };
+                        const rot: Quat = zm.quatFromAxisAngle(
+                            vec(0.0, 0.0, 1.0),
+                            phys_world.yaw_rad + _f32(piece) * 0.35,
+                        );
+                        if (spawnPhysicalThingWithVel(
+                            app_state,
+                            thing_kind,
+                            piece_pos,
+                            rot,
+                            launch_vel,
+                            launch_spin,
+                        )) {
+                            dropped_count += 1;
+                        }
+                    }
+                    if (dropped_count > 0) {
+                        app_state.voxel_audio.playSfx(
+                            app_state.voxel_audio.place_sfx,
+                            app_state.ui_state.settings,
+                            if (is_throw) 1.05 else 0.90,
+                        );
+                    }
                 } else {
-                    const block_type: u16 = active.assets.items_reg.specOf(id).placed_block_type orelse 0;
-                    const visual: game_ui.ItemVisual = game_ui.visualForItemStack(stack, &active.assets.items_reg);
+                    const block_type: u16 = items_reg.specOf(id).placed_block_type orelse 0;
+                    const visual: game_ui.ItemVisual = game_ui.visualForItemStack(drop_stack, items_reg);
                     const drop_tint: ?[3]f32 = if (block_type != 0)
                         null
                     else
                         .{ _f32(visual.color.r) / 255.0, _f32(visual.color.g) / 255.0, _f32(visual.color.b) / 255.0 };
-                    if (phys_world.spawnDroppedStack(base_pos, toss_vel, block_type, stack, drop_tint)) |body_id| {
+                    if (phys_world.spawnDroppedStack(
+                        base_pos,
+                        launch_vel,
+                        block_type,
+                        drop_stack,
+                        drop_tint,
+                    )) |body_id| {
+                        if (is_throw) {
+                            _ = phys_world.launchDynamicBody(body_id, launch_vel, launch_spin) catch |err| {
+                                std.log.warn("cubyz launch dropped stack failed: {s}", .{@errorName(err)});
+                            };
+                        }
                         const net_id: u32 = app_state.p2p.allocDropNetId();
                         phys_world.setBodyNetId(body_id, net_id);
                         sendP2pDropBody(app_state, .{
                             .net_id = net_id,
                             .is_stone = false,
                             .block_type = block_type,
-                            .stack = stack,
+                            .stack = drop_stack,
                             .drop_tint = drop_tint,
                             .pos_f64 = base_pos,
-                            .vel_f32 = toss_vel,
+                            .vel_f32 = launch_vel,
                             .rot_f32 = physics.quat_identity,
                         });
-                        dropped_count = stack.count;
+                        dropped_count = count_to_drop;
                         app_state.voxel_audio.playSfx(
                             app_state.voxel_audio.place_sfx,
                             app_state.ui_state.settings,
-                            0.90,
+                            if (is_throw) 1.04 else 0.90,
                         );
-                    } else |_| {}
+                    } else |err| {
+                        std.log.warn("cubyz drop item stack failed: {s}", .{@errorName(err)});
+                    }
                 }
             },
             .procedural_tool => {
-                const visual: game_ui.ItemVisual = game_ui.visualForItemStack(stack, &active.assets.items_reg);
+                const visual: game_ui.ItemVisual = game_ui.visualForItemStack(drop_stack, items_reg);
                 const drop_tint: [3]f32 = .{
                     _f32(visual.color.r) / 255.0,
                     _f32(visual.color.g) / 255.0,
                     _f32(visual.color.b) / 255.0,
                 };
-                if (phys_world.spawnDroppedStack(base_pos, toss_vel, 0, stack, drop_tint)) |body_id| {
+                if (phys_world.spawnDroppedStack(base_pos, launch_vel, 0, drop_stack, drop_tint)) |body_id| {
+                    if (is_throw) {
+                        _ = phys_world.launchDynamicBody(body_id, launch_vel, launch_spin) catch |err| {
+                            std.log.warn("cubyz launch forged pickaxe failed: {s}", .{@errorName(err)});
+                        };
+                    }
                     const net_id: u32 = app_state.p2p.allocDropNetId();
                     phys_world.setBodyNetId(body_id, net_id);
                     sendP2pDropBody(app_state, .{
                         .net_id = net_id,
                         .is_stone = false,
                         .block_type = 0,
-                        .stack = stack,
+                        .stack = drop_stack,
                         .drop_tint = drop_tint,
                         .pos_f64 = base_pos,
-                        .vel_f32 = toss_vel,
+                        .vel_f32 = launch_vel,
                         .rot_f32 = physics.quat_identity,
                     });
-                    dropped_count = stack.count;
-                    app_state.voxel_audio.playSfx(app_state.voxel_audio.place_sfx, app_state.ui_state.settings, 0.86);
-                } else |_| {}
+                    dropped_count = 1;
+                    app_state.voxel_audio.playSfx(
+                        app_state.voxel_audio.place_sfx,
+                        app_state.ui_state.settings,
+                        if (is_throw) 1.08 else 0.86,
+                    );
+                } else |err| {
+                    std.log.warn("cubyz drop forged pickaxe failed: {s}", .{@errorName(err)});
+                }
             },
         }
 
         if (dropped_count > 0) {
+            app_state.fx.triggerSwing();
             if (dropped_count >= inventory.slots[slot_index].count) {
                 inventory.slots[slot_index] = items.ItemStack.empty;
             } else {
                 inventory.slots[slot_index].count -= dropped_count;
             }
             app_state.is_kept = false;
+            return true;
+        }
+        return false;
+    }
+
+    /// Drop the entire stack in `slot_index` physically into the world ahead of the hiker when
+    /// dragged outside the Backpack dialog.
+    fn dropInventorySlot(app_state: *AppState, slot_index: usize) void {
+        _ = dropOrThrowSlotItems(app_state, slot_index, 64, null);
+    }
+
+    /// Replicate pose/velocity and handle snare-pile conversion after a grabbed non-`ThingStore`
+    /// dynamic body is gently laid down or charge-thrown from `Hold`.
+    fn afterReleaseHeldBody(
+        app_state: *AppState,
+        entity_id: u32,
+        body_kind: physics.DynamicBodyKind,
+        launch_vel_opt: ?[3]f32,
+    ) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const phys_world: *physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        app_state.is_kept = false;
+        if (body_kind.isFirewood()) {
+            if (app_state.bc.findWoodIndexByPhysId(entity_id)) |w_idx| {
+                const wood: backcountry.FirewoodRecord = app_state.bc.firewoods.items[w_idx];
+                // Dragging a cold forest twig right onto a loose bark cord converts it into a
+                // `ThingKind.twig` so in-place snare crafting works seamlessly with any twig.
+                if (launch_vel_opt == null and wood.size == .twig and
+                    !app_state.bc.isWoodTooHotToPickup(wood.wood_id))
+                {
+                    if (phys_world.findDynamicBodyPose(entity_id)) |pose| {
+                        var near_cord: bool = false;
+                        for (app_state.things_store.items.items) |*item| {
+                            if (item.where != .loose or item.kind != .bark_cord) {
+                                continue;
+                            }
+                            const dx: f64 = item.place[0] - pose.world_pos[0];
+                            const dy: f64 = item.place[1] - pose.world_pos[1];
+                            if (dx * dx + dy * dy <= 1.55 * 1.55 and @abs(item.place[2] - pose.world_pos[2]) <= 1.5) {
+                                near_cord = true;
+                                break;
+                            }
+                        }
+                        if (near_cord) {
+                            const world_sec: f64 = backcountry.worldTimeSec(active.world.world_time_ticks);
+                            const taken: backcountry.Taken = .{ .wood = wood };
+                            tellOfTaken(app_state, taken);
+                            app_state.bc.takeOut(phys_world, taken, world_sec);
+                            _ = spawnPhysicalThingWithVel(
+                                app_state,
+                                .twig,
+                                pose.world_pos,
+                                pose.rot,
+                                .{ 0.0, 0.0, 0.0 },
+                                .{ 0.0, 0.0, 0.0 },
+                            );
+                            return;
+                        }
+                    }
+                }
+                if (app_state.p2p.role == .guest) {
+                    app_state.bc.firewoods.items[w_idx].needs_settle_report = true;
+                } else if (app_state.p2p.role == .host) {
+                    app_state.p2p.camp_dirty = true;
+                }
+            }
+        } else if (body_kind == .cooking_food) {
+            if (app_state.bc.findCookingIndexByPhysId(entity_id)) |c_idx| {
+                if (app_state.p2p.role == .guest) {
+                    app_state.bc.cooking_bodies.items[c_idx].needs_settle_report = true;
+                } else if (app_state.p2p.role == .host) {
+                    app_state.p2p.camp_dirty = true;
+                }
+            }
+        } else if (body_kind == .hearth_stone or body_kind == .item_drop) {
+            if (app_state.p2p.role != .none) {
+                if (phys_world.findDynamicBodyEntryMut(entity_id)) |entry| {
+                    if (phys_world.findDynamicBodyPose(entity_id)) |pose| {
+                        const old_net_id: u32 = entry.net_id;
+                        if (old_net_id != 0) {
+                            sendP2pTakeDrop(app_state, old_net_id);
+                        }
+                        const new_net_id: u32 = app_state.p2p.allocDropNetId();
+                        entry.net_id = new_net_id;
+                        const stack: items.ItemStack = if (entry.dropped_tool) |tool|
+                            items.ItemStack.fromTool(tool)
+                        else
+                            items.ItemStack.fromBaseItem(entry.item_id, @max(entry.stack_count, 1));
+                        sendP2pDropBody(app_state, .{
+                            .net_id = new_net_id,
+                            .is_stone = body_kind == .hearth_stone,
+                            .block_type = entry.block_type,
+                            .stack = stack,
+                            .drop_tint = entry.drop_tint,
+                            .pos_f64 = pose.world_pos,
+                            .vel_f32 = launch_vel_opt orelse .{ 0.0, 0.0, 0.0 },
+                            .rot_f32 = unitQuatOrIdentity(pose.rot),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Grab the targeted caught snare catch, loose physical `Thing`, or grabbable dynamic body
+    /// into `app_state.hold` (`RMB` in Option A). Returns true if something was grabbed.
+    fn grabTargetedObject(
+        app_state: *AppState,
+        active: *ServerSession,
+        phys_world: *physics.VoxelPhysicsWorld,
+        world_pos: [3]f64,
+    ) bool {
+        if (app_state.hold.isHolding()) {
+            return false;
+        }
+        if (app_state.targeted_snare_id) |snare_tid| {
+            if (app_state.rabbit_world.findSnareByThingId(snare_tid)) |snare| {
+                if (snare.state == .caught) {
+                    const meat_id_opt: ?things.ThingId = app_state.rabbit_world.harvestCaughtSnare(
+                        &app_state.things_store,
+                        phys_world,
+                        snare_tid,
+                        active.world.world_time_ticks,
+                        &.{world_pos},
+                    ) catch |err| blk: {
+                        std.log.warn("cubyz harvest caught snare failed: {s}", .{@errorName(err)});
+                        break :blk null;
+                    };
+                    if (meat_id_opt) |meat_id| {
+                        _ = app_state.hold.take(
+                            &app_state.things_store,
+                            phys_world,
+                            meat_id,
+                            app_state.p2p.my_hiker_index,
+                            active.world.world_time_ticks,
+                        ) catch |err| blk: {
+                            std.log.warn("cubyz hold harvested rabbit failed: {s}", .{@errorName(err)});
+                            break :blk false;
+                        };
+                        sendP2pRabbitAction(app_state, .{
+                            .kind = .harvest_snare,
+                            .snare_thing_id = snare_tid,
+                            .spawned_id_0 = meat_id,
+                        });
+                        app_state.is_kept = false;
+                        app_state.targeted_snare_id = null;
+                        app_state.voxel_audio.playWildernessSfx(.snare_snap, app_state.ui_state.settings, 1.05);
+                        app_state.ui_state.pushToast(
+                            "Took #78e09aRaw Rabbit## from snare.",
+                            .{ .r = 104, .g = 216, .b = 148, .a = 255 },
+                        );
+                        return true;
+                    }
+                }
+            }
+        }
+        if (targetedLooseThing(app_state)) |tid| {
+            const taken_ok: bool = app_state.hold.take(
+                &app_state.things_store,
+                phys_world,
+                tid,
+                app_state.p2p.my_hiker_index,
+                active.world.world_time_ticks,
+            ) catch |err| blk: {
+                std.log.warn("cubyz hold loose thing failed: {s}", .{@errorName(err)});
+                break :blk false;
+            };
+            if (taken_ok) {
+                app_state.voxel_audio.playSfx(app_state.voxel_audio.pickup_sfx, app_state.ui_state.settings, 0.92);
+                return true;
+            }
+        }
+        if (targetedGrabbableBody(app_state)) |hit| {
+            const is_forged: bool = if (hit.kind == .item_drop)
+                if (phys_world.findDynamicBodyEntry(hit.entity_id)) |entry| entry.dropped_tool != null else false
+            else
+                false;
+            const weight_kg: f32 = building.weightForDynamicBodyKind(hit.kind, is_forged);
+            if (app_state.hold.takeBody(phys_world, hit.entity_id, hit.kind, weight_kg)) {
+                app_state.voxel_audio.playSfx(app_state.voxel_audio.pickup_sfx, app_state.ui_state.settings, 0.92);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Stow whatever `app_state.hold` currently carries into `player_inventory` (`E` / `BAG`).
+    fn stowHeldObject(
+        app_state: *AppState,
+        active: *ServerSession,
+        phys_world: *physics.VoxelPhysicsWorld,
+        player_inventory: ?*items.Inventory,
+    ) bool {
+        if (!app_state.hold.isHolding()) {
+            return false;
+        }
+        const inv: *items.Inventory = player_inventory orelse return false;
+        if (app_state.hold.isHoldingThing()) {
+            const tid: things.ThingId = app_state.hold.thing_id;
+            const outcome: building.StowOutcome = building.stowThingIntoInventory(
+                &app_state.things_store,
+                phys_world,
+                &active.assets.blocks,
+                &active.assets.items_reg,
+                inv,
+                tid,
+            );
+            switch (outcome) {
+                .missing => {
+                    app_state.hold.clearLocalHold();
+                    return false;
+                },
+                .not_stowable => {
+                    app_state.e_interact_consumed = true;
+                    app_state.ui_state.pushToast(
+                        "#b8cbe0Too large for pack — [RMB] Drop / Hold Throw##",
+                        .{ .r = 164, .g = 186, .b = 208, .a = 255 },
+                    );
+                    return true;
+                },
+                .inventory_full => {
+                    app_state.e_interact_consumed = true;
+                    app_state.ui_state.pushToast("#ff8474Backpack is full.##", .{
+                        .r = 228,
+                        .g = 86,
+                        .b = 76,
+                        .a = 255,
+                    });
+                    return true;
+                },
+                .stowed => |info| {
+                    app_state.hold.clearLocalHold();
+                    app_state.throw_gesture.cancel();
+                    app_state.is_kept = false;
+                    app_state.e_interact_consumed = true;
+                    app_state.voxel_audio.playSfx(app_state.voxel_audio.pickup_sfx, app_state.ui_state.settings, 1.12);
+                    var sbuf: [96]u8 = undefined;
+                    const msg: []const u8 = bufPrint(&sbuf, "Stowed #78e09a{s}##", .{info.label}) catch "Stowed item";
+                    app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 208, .b = 136, .a = 255 });
+                    return true;
+                },
+            }
+        }
+        if (app_state.hold.isHoldingBody()) {
+            const eid: u32 = app_state.hold.body_entity_id;
+            const bkind: physics.DynamicBodyKind = app_state.hold.body_kind;
+            if (bkind == .item_drop) {
+                const label: []const u8 = building.displayNameForHeld(
+                    &app_state.hold,
+                    &app_state.things_store,
+                    phys_world,
+                    &app_state.bc,
+                    &active.assets.blocks,
+                    &active.assets.items_reg,
+                );
+                var net_id: u32 = 0;
+                const res: physics.VoxelPhysicsWorld.CollectDropOutcome = phys_world.collectDynamicDropByEntityId(
+                    eid,
+                    &active.assets.items_reg,
+                    inv,
+                    &net_id,
+                );
+                switch (res) {
+                    .missing => {
+                        app_state.hold.clearLocalHold();
+                        return false;
+                    },
+                    .inventory_full => {
+                        app_state.e_interact_consumed = true;
+                        app_state.ui_state.pushToast("#ff8474Backpack is full.##", .{
+                            .r = 228,
+                            .g = 86,
+                            .b = 76,
+                            .a = 255,
+                        });
+                        return true;
+                    },
+                    .collected => {
+                        if (net_id != 0) {
+                            sendP2pTakeDrop(app_state, net_id);
+                        }
+                        app_state.hold.clearLocalHold();
+                        app_state.throw_gesture.cancel();
+                        app_state.is_kept = false;
+                        app_state.e_interact_consumed = true;
+                        app_state.voxel_audio.playSfx(
+                            app_state.voxel_audio.pickup_sfx,
+                            app_state.ui_state.settings,
+                            1.12,
+                        );
+                        var sbuf: [96]u8 = undefined;
+                        const msg: []const u8 = bufPrint(&sbuf, "Stowed #78e09a{s}##", .{label}) catch "Stowed item";
+                        app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 208, .b = 136, .a = 255 });
+                        return true;
+                    },
+                }
+            }
+            const synthetic_hit: physics.EntityRayHit = .{
+                .entity_id = eid,
+                .body_index = 0,
+                .kind = bkind,
+                .point_local = vec(0.0, 0.0, 0.0),
+                .normal = vec(0.0, 0.0, 1.0),
+                .distance = 0.5,
+            };
+            var stripped_bush: ?world_sim.Edit = null;
+            var taken: ?backcountry.Taken = null;
+            const outcome: backcountry.InteractOutcome = app_state.bc.interactWithTarget(
+                &active.world,
+                phys_world,
+                &active.assets.items_reg,
+                inv,
+                null,
+                synthetic_hit,
+                &stripped_bush,
+                &taken,
+            );
+            if (taken) |what| {
+                tellOfTaken(app_state, what);
+            }
+            switch (outcome) {
+                .picked_up_item => |picked| {
+                    app_state.hold.clearLocalHold();
+                    app_state.throw_gesture.cancel();
+                    app_state.is_kept = false;
+                    app_state.e_interact_consumed = true;
+                    app_state.voxel_audio.playSfx(app_state.voxel_audio.pickup_sfx, app_state.ui_state.settings, 1.12);
+                    var sbuf: [96]u8 = undefined;
+                    const msg: []const u8 = bufPrint(&sbuf, "Stowed #78e09a{s}##", .{picked.label}) catch "Stowed item";
+                    app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 208, .b = 136, .a = 255 });
+                    return true;
+                },
+                .inventory_full => {
+                    app_state.e_interact_consumed = true;
+                    app_state.ui_state.pushToast("#ff8474Backpack is full.##", .{
+                        .r = 228,
+                        .g = 86,
+                        .b = 76,
+                        .a = 255,
+                    });
+                    return true;
+                },
+                .too_hot_to_pickup => {
+                    app_state.e_interact_consumed = true;
+                    app_state.ui_state.pushToast("#ff9c54Too hot to stow.##", .{
+                        .r = 240,
+                        .g = 128,
+                        .b = 64,
+                        .a = 255,
+                    });
+                    return true;
+                },
+                else => return false,
+            }
+        }
+        return false;
+    }
+
+    /// Consume 1 durability on a physically held Forged Pickaxe after striking a block.
+    fn consumeHeldBodyToolDurability(app_state: *AppState, phys_world: *physics.VoxelPhysicsWorld) void {
+        if (!app_state.hold.isHoldingBody() or app_state.hold.body_kind != .item_drop) {
+            return;
+        }
+        const eid: u32 = app_state.hold.body_entity_id;
+        if (phys_world.findDynamicBodyEntryMut(eid)) |entry| {
+            if (entry.dropped_tool) |*tool| {
+                if (tool.consumeDurability(1)) {
+                    const net_id: u32 = phys_world.removeDynamicBodyByIdWithNetId(eid);
+                    if (net_id != 0) {
+                        sendP2pTakeDrop(app_state, net_id);
+                    }
+                    app_state.hold.clearLocalHold();
+                    app_state.throw_gesture.cancel();
+                    app_state.ui_state.pushToast("#ff9c54Pickaxe broke.##", .{
+                        .r = 240,
+                        .g = 128,
+                        .b = 64,
+                        .a = 255,
+                    });
+                }
+            }
         }
     }
 
@@ -6730,23 +7410,165 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             app_state.can_strip_bark_trunk = isBarkStripTrunk(app_state, active, held_stack);
         }
 
+        // Scroll wheel adjusts physical carry distance while holding an object.
+        if (playing and app_state.hold.isHolding()) {
+            const wheel: Vec2 = frame.input.mouse.current_wheel;
+            const wheel_delta: f32 = wheel[1] - wheel[0];
+            if (@abs(wheel_delta) > 0.05) {
+                app_state.hold.adjustDistance(wheel_delta * 0.16);
+            }
+        }
+        if (!keeps_using) {
+            app_state.skip_rmb_release_once = false;
+        }
+        if (!playing) {
+            app_state.throw_gesture.cancel();
+            app_state.hold.throw_charge = 0.0;
+        }
+
+        const e_pressed: bool = z.isKeyPressed(frame.input, .e) or thumbs.pressed.contains(.take);
+        const e_down: bool = z.isKeyDown(frame.input, .e) or thumbs.held.contains(.take);
+        const q_pressed: bool = !app_state.touch.is_in_use and pointer_locked and z.isKeyPressed(frame.input, .q);
+        const q_down: bool = !app_state.touch.is_in_use and pointer_locked and z.isKeyDown(frame.input, .q);
+        const aim_dir_now: Vec3 = if (app_state.camera_frame) |cam_frame|
+            cam_frame.aim_ray.direction
+        else
+            phys_world.lookForward();
+
+        // Option A: `RMB` grabs loose ground objects into `Hold`, or starts tap-drop / hold-throw
+        // when holding an object or wielding a droppable/throwable hotbar item (`Q` works on any slot).
+        var grabbed_this_frame: bool = false;
+        if (playing and currentCapabilities(app_state).can_pick_up and !app_state.hold.isHolding() and
+            !app_state.throw_gesture.isActive() and uses_item)
+        {
+            const matches_on_wood: bool = held_item_id == bi.matches and isWoodInReach(app_state);
+            const has_caught_snare: bool = if (app_state.targeted_snare_id) |snare_tid|
+                if (app_state.rabbit_world.findSnareByThingId(snare_tid)) |s| s.state == .caught else false
+            else
+                false;
+            const can_grab_now: bool = has_caught_snare or
+                (app_state.targeted_snare_pile == null and
+                    !matches_on_wood and
+                    (targetedLooseThing(app_state) != null or targetedGrabbableBody(app_state) != null));
+            if (can_grab_now and grabTargetedObject(app_state, active, phys_world, world_pos)) {
+                app_state.skip_rmb_release_once = true;
+                grabbed_this_frame = true;
+            }
+        }
+
         // One pair of hands: they hear what each button asks for, and tell what begins now and what is done.
         var news: hands.News = .{};
+        var use_act_now: ?hands.Act = null;
         if (playing) {
-            var asks: hands.Asks = asksOfHands(app_state, active, player_inventory, held_stack);
+            var asks: hands.Asks = asksOfHands(app_state, active, held_stack);
+            use_act_now = asks.get(.use).act;
             const hit: *hands.Ask = asks.getPtr(.hit);
             hit.is_pressed = hits;
             hit.is_down = keeps_hitting;
             const use: *hands.Ask = asks.getPtr(.use);
-            use.is_pressed = uses_item;
-            use.is_down = keeps_using;
+            use.is_pressed = uses_item and !grabbed_this_frame;
+            use.is_down = keeps_using and !app_state.skip_rmb_release_once;
             const take: *hands.Ask = asks.getPtr(.take);
-            take.is_pressed = z.isKeyPressed(frame.input, .e) or thumbs.pressed.contains(.take);
-            take.is_down = z.isKeyDown(frame.input, .e) or thumbs.held.contains(.take);
-            if (uses_item and use.act == null and !app_state.hold.isHolding()) {
+            take.is_pressed = e_pressed;
+            take.is_down = e_down;
+            if (uses_item and !grabbed_this_frame and use.act == null and !app_state.hold.isHolding()) {
                 tellWhyNoTrap(app_state, held_item_id);
             }
             news = app_state.hands.step(asks, delta_seconds);
+        }
+
+        // Start & step `ThrowGesture`: tap `RMB` (<0.24 s) drops gently; hold `RMB` charges and throws.
+        if (playing) {
+            if (!grabbed_this_frame and !app_state.throw_gesture.isActive()) {
+                if (app_state.hold.isHolding() and uses_item and !app_state.skip_rmb_release_once) {
+                    app_state.throw_gesture.start(.held_object);
+                    app_state.throw_from_q = false;
+                } else if (!app_state.hold.isHolding()) {
+                    if (q_pressed and !held_stack.isEmpty()) {
+                        app_state.throw_gesture.start(.hotbar_item);
+                        app_state.throw_from_q = true;
+                    } else if (uses_item and
+                        !app_state.skip_rmb_release_once and
+                        use_act_now == null and
+                        app_state.targeted_snare_id == null and
+                        app_state.targeted_snare_pile == null and
+                        building.isDroppableHotbarItem(&active.assets.items_reg, held_stack))
+                    {
+                        app_state.throw_gesture.start(.hotbar_item);
+                        app_state.throw_from_q = false;
+                    }
+                }
+            }
+            if (app_state.throw_gesture.isActive()) {
+                const invalid_mode: bool =
+                    (app_state.throw_gesture.mode == .held_object and !app_state.hold.isHolding()) or
+                    (app_state.throw_gesture.mode == .hotbar_item and held_stack.isEmpty());
+                if (hits or e_pressed or invalid_mode) {
+                    app_state.throw_gesture.cancel();
+                    app_state.hold.throw_charge = 0.0;
+                } else {
+                    const gesture_down: bool = if (app_state.throw_from_q) q_down else keeps_using;
+                    const charge_before: f32 = app_state.throw_gesture.chargeFraction();
+                    const active_mode: building.ThrowGesture.Mode = app_state.throw_gesture.mode;
+                    const release: building.ThrowGesture.Release = app_state.throw_gesture.step(
+                        gesture_down,
+                        delta_seconds,
+                    );
+                    app_state.hold.throw_charge = if (app_state.throw_gesture.mode == .held_object)
+                        app_state.throw_gesture.chargeFraction()
+                    else
+                        0.0;
+                    if (release == .tap_drop) {
+                        if (active_mode == .held_object) {
+                            const was_body_eid: u32 = app_state.hold.body_entity_id;
+                            const was_body_kind: physics.DynamicBodyKind = app_state.hold.body_kind;
+                            _ = app_state.hold.layDown(
+                                &app_state.things_store,
+                                phys_world,
+                                active.world.world_time_ticks,
+                            );
+                            if (was_body_eid != 0) {
+                                afterReleaseHeldBody(app_state, was_body_eid, was_body_kind, null);
+                            }
+                            app_state.voxel_audio.playWildernessSfx(.step_wood, app_state.ui_state.settings, 0.90);
+                        } else {
+                            _ = dropOrThrowSlotItems(app_state, selected_slot, 1, null);
+                        }
+                    } else if (release == .charged_throw) {
+                        if (active_mode == .held_object) {
+                            if (app_state.hold.throwHeld(
+                                &app_state.things_store,
+                                phys_world,
+                                .{ aim_dir_now[0], aim_dir_now[1], aim_dir_now[2] },
+                                charge_before,
+                                active.world.world_time_ticks,
+                            ) catch |err| blk: {
+                                std.log.warn("cubyz throwHeld failed: {s}", .{@errorName(err)});
+                                break :blk null;
+                            }) |outcome| {
+                                if (outcome.thing_id == things.invalid_id and outcome.body_entity_id != 0) {
+                                    afterReleaseHeldBody(
+                                        app_state,
+                                        outcome.body_entity_id,
+                                        outcome.body_kind,
+                                        outcome.launch_vel,
+                                    );
+                                }
+                                app_state.fx.triggerSwing();
+                                app_state.voxel_audio.playWildernessSfx(
+                                    .step_wood,
+                                    app_state.ui_state.settings,
+                                    1.12,
+                                );
+                            }
+                        } else {
+                            _ = dropOrThrowSlotItems(app_state, selected_slot, 1, charge_before);
+                        }
+                    }
+                }
+            } else {
+                app_state.hold.throw_charge = 0.0;
+            }
         }
         if (news.begun) |act| {
             // What has its effect at once swings the arm itself, where it succeeds.
@@ -6769,7 +7591,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
         const landed: ?hands.Act.Kind = if (news.landed) |act| act.kind else null;
-        var laid_down_held: bool = false;
 
         if (playing) {
             // `R` toggles trail-flag color (Orange/Yellow/Blue/Red) or firewood drop alignment.
@@ -6794,24 +7615,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 }
             }
 
-            if (landed == .lay_down and app_state.hold.isHolding()) {
-                const dropped: ?things.ThingId = app_state.hold.layDown(
-                    &app_state.things_store,
-                    phys_world,
-                    active.world.world_time_ticks,
-                );
-                if (dropped != null) {
-                    laid_down_held = true;
-                    app_state.e_interact_consumed = true;
-                    app_state.voxel_audio.playWildernessSfx(.step_wood, app_state.ui_state.settings, 0.90);
-                }
-            }
-
-            // `LMB` or `E` harvests a caught rabbit snare or picks up a targeted loose physical `Thing` first;
-            // `E` otherwise interacts with backcountry firewood, cooking food, stones, flags, fish traps, or berries.
+            // `E` / `BAG`: stows what is held in `Hold`, harvests & stows caught snares, stows
+            // targeted loose `Thing`s (twigs, bark cord, tools, rabbit) or dropped pickaxes, and
+            // falls through to backcountry firewood, food, stones, flags, fish traps, and berries.
             if (landed == .take) {
                 var took_thing: bool = false;
-                if (!app_state.hold.isHolding()) {
+                if (app_state.hold.isHolding()) {
+                    took_thing = stowHeldObject(app_state, active, phys_world, player_inventory);
+                } else {
                     if (app_state.targeted_snare_id) |snare_tid| {
                         if (app_state.rabbit_world.findSnareByThingId(snare_tid)) |snare| {
                             if (snare.state == .caught) {
@@ -6821,20 +7632,39 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     snare_tid,
                                     active.world.world_time_ticks,
                                     &.{world_pos},
-                                ) catch null;
+                                ) catch |err| blk: {
+                                    std.log.warn("cubyz harvest snare stow failed: {s}", .{@errorName(err)});
+                                    break :blk null;
+                                };
                                 if (meat_id_opt) |meat_id| {
-                                    _ = app_state.hold.take(
-                                        &app_state.things_store,
-                                        phys_world,
-                                        meat_id,
-                                        app_state.p2p.my_hiker_index,
-                                        active.world.world_time_ticks,
-                                    ) catch false;
                                     sendP2pRabbitAction(app_state, .{
                                         .kind = .harvest_snare,
                                         .snare_thing_id = snare_tid,
                                         .spawned_id_0 = meat_id,
                                     });
+                                    const stowed: bool = if (player_inventory) |inv|
+                                        building.stowThingIntoInventory(
+                                            &app_state.things_store,
+                                            phys_world,
+                                            &active.assets.blocks,
+                                            &active.assets.items_reg,
+                                            inv,
+                                            meat_id,
+                                        ) == .stowed
+                                    else
+                                        false;
+                                    if (!stowed) {
+                                        _ = app_state.hold.take(
+                                            &app_state.things_store,
+                                            phys_world,
+                                            meat_id,
+                                            app_state.p2p.my_hiker_index,
+                                            active.world.world_time_ticks,
+                                        ) catch |err| blk: {
+                                            std.log.warn("cubyz hold fallback rabbit failed: {s}", .{@errorName(err)});
+                                            break :blk false;
+                                        };
+                                    }
                                     took_thing = true;
                                     app_state.is_kept = false;
                                     app_state.e_interact_consumed = true;
@@ -6845,7 +7675,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                         1.05,
                                     );
                                     app_state.ui_state.pushToast(
-                                        "Took #78e09aRaw Rabbit## from snare.",
+                                        if (stowed)
+                                            "Stowed #78e09aRaw Rabbit## from snare."
+                                        else
+                                            "Took #78e09aRaw Rabbit## from snare.",
                                         .{ .r = 104, .g = 216, .b = 148, .a = 255 },
                                     );
                                 }
@@ -6854,21 +7687,113 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     }
                     if (!took_thing) {
                         if (targetedLooseThing(app_state)) |tid| {
-                            const taken_ok: bool = app_state.hold.take(
-                                &app_state.things_store,
-                                phys_world,
-                                tid,
-                                app_state.p2p.my_hiker_index,
-                                active.world.world_time_ticks,
-                            ) catch false;
-                            if (taken_ok) {
-                                took_thing = true;
-                                app_state.e_interact_consumed = true;
-                                app_state.voxel_audio.playSfx(
-                                    app_state.voxel_audio.pickup_sfx,
-                                    app_state.ui_state.settings,
-                                    0.92,
+                            if (player_inventory) |inv| {
+                                const stow_res: building.StowOutcome = building.stowThingIntoInventory(
+                                    &app_state.things_store,
+                                    phys_world,
+                                    &active.assets.blocks,
+                                    &active.assets.items_reg,
+                                    inv,
+                                    tid,
                                 );
+                                switch (stow_res) {
+                                    .stowed => |info| {
+                                        noteQuestFact(app_state, .picked_up_item);
+                                        took_thing = true;
+                                        app_state.is_kept = false;
+                                        app_state.e_interact_consumed = true;
+                                        app_state.voxel_audio.playSfx(
+                                            app_state.voxel_audio.pickup_sfx,
+                                            app_state.ui_state.settings,
+                                            1.12,
+                                        );
+                                        var sbuf: [96]u8 = undefined;
+                                        const msg: []const u8 = bufPrint(
+                                            &sbuf,
+                                            "Picked up #78e09a{s}##",
+                                            .{info.label},
+                                        ) catch "Picked up item";
+                                        app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 208, .b = 136, .a = 255 });
+                                    },
+                                    .not_stowable => {
+                                        took_thing = true;
+                                        app_state.e_interact_consumed = true;
+                                        app_state.ui_state.pushToast(
+                                            "#b8cbe0Too large for pack — [RMB] Grab##",
+                                            .{ .r = 164, .g = 186, .b = 208, .a = 255 },
+                                        );
+                                    },
+                                    .inventory_full => {
+                                        took_thing = true;
+                                        app_state.e_interact_consumed = true;
+                                        app_state.ui_state.pushToast("#ff8474Backpack is full.##", .{
+                                            .r = 228,
+                                            .g = 86,
+                                            .b = 76,
+                                            .a = 255,
+                                        });
+                                    },
+                                    .missing => {},
+                                }
+                            }
+                        }
+                    }
+                    if (!took_thing) {
+                        if (targetedGrabbableBody(app_state)) |hit| {
+                            if (hit.kind == .item_drop) {
+                                if (player_inventory) |inv| {
+                                    const label: []const u8 = if (phys_world.findDynamicBodyEntry(hit.entity_id)) |e|
+                                        if (e.dropped_tool != null)
+                                            "Forged Pickaxe"
+                                        else
+                                            active.assets.items_reg.specOf(e.item_id).display_name
+                                    else
+                                        "Item";
+                                    var net_id: u32 = 0;
+                                    const res: physics.VoxelPhysicsWorld.CollectDropOutcome =
+                                        phys_world.collectDynamicDropByEntityId(
+                                            hit.entity_id,
+                                            &active.assets.items_reg,
+                                            inv,
+                                            &net_id,
+                                        );
+                                    switch (res) {
+                                        .collected => {
+                                            if (net_id != 0) {
+                                                sendP2pTakeDrop(app_state, net_id);
+                                            }
+                                            took_thing = true;
+                                            app_state.is_kept = false;
+                                            app_state.e_interact_consumed = true;
+                                            app_state.voxel_audio.playSfx(
+                                                app_state.voxel_audio.pickup_sfx,
+                                                app_state.ui_state.settings,
+                                                1.12,
+                                            );
+                                            var sbuf: [96]u8 = undefined;
+                                            const msg: []const u8 = bufPrint(
+                                                &sbuf,
+                                                "Picked up #78e09a{s}##",
+                                                .{label},
+                                            ) catch "Picked up item";
+                                            app_state.ui_state.pushToast(
+                                                msg,
+                                                .{ .r = 104, .g = 208, .b = 136, .a = 255 },
+                                            );
+                                        },
+                                        .inventory_full => {
+                                            took_thing = true;
+                                            app_state.e_interact_consumed = true;
+                                            app_state.ui_state.pushToast("#ff8474Backpack is full.##", .{
+                                                .r = 228,
+                                                .g = 86,
+                                                .b = 76,
+                                                .a = 255,
+                                            });
+                                        },
+                                        .missing => {},
+                                    }
+                                }
                             }
                         }
                     }
@@ -6989,15 +7914,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
 
             if (landed == .blow) {
-                const striker: hands.Striker = strikerOf(&active.assets.items_reg, held_stack);
-                if (held_item_id == bi.machete) {
+                const is_phys_tool: bool = app_state.hold.isHolding();
+                const striker: hands.Striker = if (is_phys_tool)
+                    building.heldStriker(&app_state.hold, &app_state.things_store, phys_world) orelse .hand
+                else
+                    strikerOf(&active.assets.items_reg, held_stack);
+                if (held_item_id == bi.machete or striker == .machete) {
                     noteQuestFact(app_state, .swung_machete);
                 }
                 const stuff: ?hands.Stuff = stuffBeforeBlow(app_state, active);
                 if (news.is_first) {
                     app_state.blade_put_to = stuff orelse .growth;
                 }
-                if (thingBeforeBlow(app_state)) |thing| {
+                if (!is_phys_tool and thingBeforeBlow(app_state) != null) {
+                    const thing: physics.EntityRayHit = thingBeforeBlow(app_state).?;
                     // Only the blow of a press pushes it, or a hand that goes on digging would strew the firewood.
                     if (news.is_first) {
                         phys_world.pushTargetedEntity(thing, if (thing.kind.isFirewood()) 18.0 else 180.0);
@@ -7016,14 +7946,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     // The eyes may have moved on since the arm went out.
                     if (stuff != null and strikesOn(app_state, striker, stuff.?)) {
                         strikeBlock(app_state, player_inventory, striker, is_creative, target);
+                        if (is_phys_tool and !is_creative) {
+                            consumeHeldBodyToolDurability(app_state, phys_world);
+                        }
                     }
                 }
-            } else if (landed != null and landed != .take and !laid_down_held) {
+            } else if (landed != null and landed != .take) {
                 var consumed_item: bool = false;
 
                 if (landed == .set_cube) {
                     if (app_state.hold.isHolding()) {
                         if (app_state.cube_placement) |place| {
+                            app_state.throw_gesture.cancel();
                             if (weldHeldCubeAt(app_state, place)) {
                                 noteQuestFact(app_state, .welded_cube);
                             }
@@ -7190,137 +8124,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                     }
                 } else if (held_item_id) |id| {
-                    if (id == bi.firewood_twig or id == bi.firewood_branch or id == bi.firewood_log) {
-                        app_state.fx.triggerSwing();
-                        const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
-                            phys_world,
-                            app_state.target_block,
-                            app_state.target_entity,
-                        );
-                        const aimed_pile_pos: ?[3]f64 = if (id == bi.firewood_twig) blk: {
-                            if (targetedLooseThing(app_state)) |tid| {
-                                if (app_state.things_store.get(tid)) |loose_thing| {
-                                    if (loose_thing.kind == .bark_cord or loose_thing.kind == .twig) {
-                                        break :blk .{
-                                            loose_thing.place[0],
-                                            loose_thing.place[1],
-                                            loose_thing.place[2] + 0.14,
-                                        };
-                                    }
-                                }
-                            }
-                            var best_d2: f64 = 1.55 * 1.55;
-                            var near_pos: ?[3]f64 = null;
-                            for (app_state.things_store.items.items) |*item| {
-                                if (item.where != .loose) {
-                                    continue;
-                                }
-                                if (item.kind != .bark_cord and item.kind != .twig) {
-                                    continue;
-                                }
-                                if (@abs(item.place[2] - drop_pose.world_pos[2]) > 1.85) {
-                                    continue;
-                                }
-                                const dx: f64 = item.place[0] - drop_pose.world_pos[0];
-                                const dy: f64 = item.place[1] - drop_pose.world_pos[1];
-                                const d2: f64 = dx * dx + dy * dy;
-                                if (d2 < best_d2) {
-                                    best_d2 = d2;
-                                    near_pos = .{ item.place[0], item.place[1], item.place[2] + 0.14 };
-                                }
-                            }
-                            break :blk near_pos;
-                        } else null;
-                        if (id == bi.firewood_twig and
-                            (aimed_pile_pos != null or app_state.targeted_trace != null))
-                        {
-                            const twig_pos: [3]f64 = aimed_pile_pos orelse drop_pose.world_pos;
-                            const twig_id_opt: ?things.ThingId = app_state.things_store.spawn(
-                                phys_world,
-                                .twig,
-                                .loose,
-                                twig_pos,
-                                drop_pose.rot,
-                                .{},
-                                active.world.world_time_ticks,
-                                &.{world_pos},
-                            ) catch null;
-                            if (twig_id_opt != null) {
-                                consumed_item = true;
-                                app_state.is_kept = false;
-                                app_state.voxel_audio.playWildernessSfx(
-                                    .branch_clatter,
-                                    app_state.ui_state.settings,
-                                    1.18,
-                                );
-                            }
-                        } else {
-                            const size: backcountry.FirewoodSize = if (id == bi.firewood_twig)
-                                .twig
-                            else if (id == bi.firewood_branch)
-                                .branch
-                            else
-                                .log;
-                            const is_down: bool = dropWood(
-                                app_state,
-                                size,
-                                drop_pose.world_pos,
-                                drop_pose.rot,
-                                drop_pose.vel,
-                                dry_moisture,
-                            );
-                            if (is_down) {
-                                noteQuestFact(app_state, .dropped_firewood);
-                                consumed_item = true;
-                                app_state.voxel_audio.playWildernessSfx(
-                                    .branch_clatter,
-                                    app_state.ui_state.settings,
-                                    if (size == .twig) 1.18 else if (size == .branch) 1.0 else 0.82,
-                                );
-                            }
-                        }
-                    } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
-                        app_state.fx.triggerSwing();
-                        const kind: backcountry.CookingFoodKind = if (id == bi.raw_rabbit) .rabbit else .trout;
-                        const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
-                            phys_world,
-                            app_state.target_block,
-                            app_state.target_entity,
-                        );
-                        const cook_id: u32 = app_state.bc.spawnCookingFood(
-                            phys_world,
-                            &active.assets.items_reg,
-                            kind,
-                            drop_pose.world_pos,
-                            drop_pose.rot,
-                            drop_pose.vel,
-                            0.0,
-                        ) catch 0;
-                        if (cook_id != 0) {
-                            if (app_state.p2p.role == .guest) {
-                                for (app_state.bc.cooking_bodies.items) |*food| {
-                                    if (food.cook_id == cook_id) {
-                                        food.needs_settle_report = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            sendP2pBackcountryAction(app_state, .{
-                                .kind = .drop_food,
-                                .thing_id = cook_id,
-                                .arg_u8 = @backingInt(kind),
-                                .pos_f64 = drop_pose.world_pos,
-                                .vec_f32 = drop_pose.vel,
-                                .turn_f32 = drop_pose.rot,
-                            });
-                            consumed_item = true;
-                            app_state.voxel_audio.playWildernessSfx(
-                                .food_sizzle,
-                                app_state.ui_state.settings,
-                                1.0,
-                            );
-                        }
-                    } else if (id == bi.cooked_rabbit or
+                    if (id == bi.cooked_rabbit or
                         id == bi.cooked_trout or
                         id == bi.charred_meat or
                         id == bi.wild_berries)
@@ -7369,58 +8173,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     });
                                 }
                             }
-                        }
-                    } else if (id == bi.river_stone) {
-                        app_state.fx.triggerSwing();
-                        var stacked_cairn: bool = false;
-                        if (app_state.target_block) |target| {
-                            if (target.distance <= 4.0 and target.normal[2] > 0) {
-                                stacked_cairn = app_state.bc.placeOrStackCairn(&active.world, target.hit_block);
-                            }
-                        }
-                        if (stacked_cairn) {
-                            noteQuestFact(app_state, .stacked_cairn);
-                            consumed_item = true;
-                            app_state.voxel_audio.playWildernessSfx(
-                                .cairn_clink,
-                                app_state.ui_state.settings,
-                                1.06,
-                            );
-                            if (app_state.target_block) |target| {
-                                sendP2pBackcountryAction(app_state, .{
-                                    .kind = .stack_cairn,
-                                    .block_a = target.hit_block,
-                                });
-                            }
-                        } else {
-                            const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
-                                phys_world,
-                                app_state.target_block,
-                                app_state.target_entity,
-                            );
-                            if (phys_world.spawnHearthStoneBody(
-                                drop_pose.world_pos,
-                                drop_pose.rot,
-                                drop_pose.vel,
-                                bi.river_stone,
-                            )) |body_id| {
-                                const net_id: u32 = app_state.p2p.allocDropNetId();
-                                phys_world.setBodyNetId(body_id, net_id);
-                                sendP2pDropBody(app_state, .{
-                                    .net_id = net_id,
-                                    .is_stone = true,
-                                    .stack = items.ItemStack.fromBaseItem(bi.river_stone, 1),
-                                    .pos_f64 = drop_pose.world_pos,
-                                    .vel_f32 = drop_pose.vel,
-                                    .rot_f32 = drop_pose.rot,
-                                });
-                                consumed_item = true;
-                                app_state.voxel_audio.playWildernessSfx(
-                                    .cairn_clink,
-                                    app_state.ui_state.settings,
-                                    0.86,
-                                );
-                            } else |_| {}
                         }
                     } else if (id == bi.fish_trap) {
                         if (app_state.target_block) |target| {
@@ -7705,6 +8457,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
         if (!is_steering) {
             app_state.hands.letGo();
+            app_state.throw_gesture.cancel();
+            app_state.hold.throw_charge = 0.0;
         }
 
         // Advance active title splash / in-engine cutscene / MPEG-1 video clip & 1.2 s hold-to-skip (D4=A).
@@ -7843,19 +8597,29 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .hiker_segments = app_state.local_hiker.emitOutlineSegments(&local_outline_buf),
             } else null;
             const render_fov: f32 = if (cutscene_view) |cv| cv.fov_degrees else app_state.ui_state.settings.fov_degrees;
+            const held_can_strike: bool = app_state.hold.isHolding() and
+                building.heldStriker(&app_state.hold, &app_state.things_store, phys_world) != null;
             const target_box: ?renderer.WorldRenderer.TargetBox = if (app_state.director.isBlocking())
                 null
             else if (app_state.hold.isHolding())
                 if (app_state.cube_placement) |place|
                     .{ .box = voxel.BlockBox.around(place.block_pos, 0), .is_placement = true }
+                else if (held_can_strike and stroke != null)
+                    .{ .box = stroke.?.box, .is_placement = false }
                 else
                     null
-            else if (app_state.targeted_snare_id != null or targetedLooseThing(app_state) != null)
+            else if (app_state.targeted_snare_id != null or
+                targetedLooseThing(app_state) != null or
+                targetedGrabbableBody(app_state) != null)
                 null
             else if (stroke) |edit|
                 .{ .box = edit.box, .is_placement = false }
             else
                 null;
+            const viewmodel_stack: items.ItemStack = if (app_state.hold.isHolding())
+                items.ItemStack.empty
+            else
+                held_stack;
             var stream_obs_buf: [stream_chute.max_water_obstacles]stream_chute.WaterObstacle = undefined;
             const stream_obs_count: usize = phys_world.collectStreamObstacles(&stream_obs_buf);
             var splash_buf: [water_surface.max_splash_bodies]water_surface.DynamicSplashBody = undefined;
@@ -7884,7 +8648,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 &app_state.things_store,
                 &app_state.rabbit_world,
                 app_state.targeted_snare_pile,
-                held_stack,
+                viewmodel_stack,
                 target_box,
                 app_state.ui_state.day_phase,
                 render_fov,
@@ -7996,6 +8760,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .says_cold = app_state.bc.vitals.needs.cold.isShown(),
             .active_fire_elements = app_state.bc.activeFireElementCount(),
             .live_firewood_count = app_state.bc.liveFirewoodCount(),
+            .is_holding_physical = app_state.hold.isHolding(),
+            .throw_charge_frac = app_state.throw_gesture.chargeFraction(),
+            .thumb_hit_label = "HIT",
+            .thumb_use_label = "USE",
+            .thumb_take_label = "BAG",
         };
         var prev_world_time_ticks: u64 = 0;
         var prev_player_pos: [3]f64 = .{ 0.0, 0.0, 0.0 };
@@ -8029,7 +8798,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     .twist_cord => "Twisting Bark Cord",
                     else => null,
                 } else null;
-                if (hold_prompt_label != null and hold_pct_opt != null) {
+                if (app_state.throw_gesture.isCharging()) {
+                    const pct: u32 = @round(app_state.throw_gesture.chargeFraction() * 100.0);
+                    view.interact_prompt = bufPrint(&prompt_buf, "Throw... {d}%", .{pct}) catch "Throw...";
+                    view.has_e_interact = app_state.hold.isHolding();
+                    app_state.has_take_prompt = false;
+                    view.thumb_use_label = "THROW";
+                } else if (hold_prompt_label != null and hold_pct_opt != null) {
                     view.interact_prompt = bufPrint(
                         &prompt_buf,
                         "{s}... {d}%",
@@ -8038,23 +8813,49 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     view.has_e_interact = false;
                     app_state.has_take_prompt = false;
                 } else if (app_state.hold.isHolding()) {
-                    if (app_state.things_store.get(app_state.hold.thing_id)) |held_thing| {
-                        const name: []const u8 = building.displayNameForThing(held_thing, &active.assets.blocks);
-                        view.interact_prompt = if (app_state.cube_placement != null)
-                            bufPrint(&prompt_buf, "{s}  [RMB] Weld  [LMB] Drop", .{name}) catch name
+                    const name: []const u8 = building.displayNameForHeld(
+                        &app_state.hold,
+                        &app_state.things_store,
+                        phys_world,
+                        &app_state.bc,
+                        &active.assets.blocks,
+                        &active.assets.items_reg,
+                    );
+                    const can_stow: bool = if (app_state.hold.isHoldingThing())
+                        if (app_state.things_store.get(app_state.hold.thing_id)) |ht|
+                            building.isThingStowable(ht, &active.assets.items_reg)
                         else
-                            bufPrint(&prompt_buf, "{s}  [LMB] Drop", .{name}) catch name;
-                        view.has_e_interact = true;
-                        app_state.has_take_prompt = true;
-                    }
+                            false
+                    else
+                        true;
+                    const can_weld: bool = app_state.cube_placement != null;
+                    const can_swing: bool = building.heldStriker(
+                        &app_state.hold,
+                        &app_state.things_store,
+                        phys_world,
+                    ) != null;
+                    view.interact_prompt = if (can_weld)
+                        bufPrint(&prompt_buf, "{s}  [LMB] Weld  [RMB] Drop/Throw", .{name}) catch name
+                    else if (can_swing and can_stow)
+                        bufPrint(&prompt_buf, "{s}  [LMB] Use  [RMB] Drop/Throw  [E] Bag", .{name}) catch name
+                    else if (can_stow)
+                        bufPrint(&prompt_buf, "{s}  [RMB] Drop/Throw  [E] Bag", .{name}) catch name
+                    else
+                        bufPrint(&prompt_buf, "{s}  [RMB] Drop/Throw", .{name}) catch name;
+                    view.has_e_interact = true;
+                    app_state.has_take_prompt = can_stow;
+                    view.thumb_hit_label = if (can_weld) "WELD" else if (can_swing) "SWING" else "HIT";
+                    view.thumb_use_label = "DROP";
+                    view.thumb_take_label = "BAG";
                 } else if (app_state.targeted_snare_id) |snare_tid| {
                     if (app_state.rabbit_world.findSnareByThingId(snare_tid)) |snare| {
                         if (snare.state == .caught) {
-                            view.interact_prompt = "[LMB] Take Raw Rabbit";
+                            view.interact_prompt = "[RMB] Grab Raw Rabbit  [E] Bag";
                             view.has_e_interact = true;
                             app_state.has_take_prompt = true;
+                            view.thumb_use_label = "GRAB";
                         } else {
-                            view.interact_prompt = "[RMB] Dismantle Snare";
+                            view.interact_prompt = "[Hold RMB] Dismantle Snare";
                             view.has_e_interact = false;
                             app_state.has_take_prompt = false;
                         }
@@ -8065,26 +8866,74 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             const name: []const u8 = building.displayNameForThing(loose_thing, &active.assets.blocks);
                             view.interact_prompt = bufPrint(
                                 &prompt_buf,
-                                "[RMB] Make Snare  [LMB] {s}",
+                                "[Hold RMB] Make Snare  [E] Bag {s}",
                                 .{name},
-                            ) catch "[RMB] Make Snare";
+                            ) catch "[Hold RMB] Make Snare";
                             view.has_e_interact = true;
                             app_state.has_take_prompt = true;
                         }
                     } else {
-                        view.interact_prompt = "[RMB] Make Snare";
+                        view.interact_prompt = "[Hold RMB] Make Snare";
                         view.has_e_interact = false;
                         app_state.has_take_prompt = false;
                     }
                 } else if (targetedLooseThing(app_state)) |tid| {
                     if (app_state.things_store.get(tid)) |loose_thing| {
                         const name: []const u8 = building.displayNameForThing(loose_thing, &active.assets.blocks);
-                        view.interact_prompt = bufPrint(&prompt_buf, "[LMB] {s}", .{name}) catch name;
+                        const stowable: bool = building.isThingStowable(loose_thing, &active.assets.items_reg);
+                        view.interact_prompt = if (stowable)
+                            bufPrint(&prompt_buf, "[RMB] Grab {s}  [E] Bag", .{name}) catch name
+                        else
+                            bufPrint(&prompt_buf, "[RMB] Grab {s}", .{name}) catch name;
+                        view.has_e_interact = stowable;
+                        app_state.has_take_prompt = stowable;
+                        view.thumb_use_label = "GRAB";
+                    }
+                } else if (targetedGrabbableBody(app_state)) |hit| {
+                    const held_stack: items.ItemStack = selectedHotbarStack(app_state, active);
+                    const held_id: ?items.ItemId = switch (held_stack.payload) {
+                        .base_item => |id| id,
+                        else => null,
+                    };
+                    if (held_id == active.assets.items_reg.built_ins.matches and hit.kind.isFirewood()) {
+                        const prompt: backcountry.InteractPrompt = app_state.bc.buildInteractPrompt(
+                            &active.world,
+                            phys_world,
+                            &active.assets.items_reg,
+                            held_stack,
+                            app_state.target_block,
+                            app_state.target_entity,
+                            &prompt_buf,
+                        );
+                        view.interact_prompt = prompt.text;
                         view.has_e_interact = true;
                         app_state.has_take_prompt = true;
+                    } else {
+                        const name: []const u8 = switch (hit.kind) {
+                            .firewood_twig => "Dry Twig",
+                            .firewood_branch => "Medium Branch",
+                            .firewood_log => "Thick Log",
+                            .hearth_stone => "River Stone",
+                            .cooking_food => if (app_state.bc.findCookingIndexByPhysId(hit.entity_id)) |c_idx|
+                                app_state.bc.cooking_bodies.items[c_idx].displayName()
+                            else
+                                "Food",
+                            .item_drop => if (phys_world.findDynamicBodyEntry(hit.entity_id)) |entry|
+                                if (entry.dropped_tool != null)
+                                    "Forged Pickaxe"
+                                else
+                                    active.assets.items_reg.specOf(entry.item_id).display_name
+                            else
+                                "Item",
+                            else => "Object",
+                        };
+                        view.interact_prompt = bufPrint(&prompt_buf, "[RMB] Grab {s}  [E] Bag", .{name}) catch name;
+                        view.has_e_interact = true;
+                        app_state.has_take_prompt = true;
+                        view.thumb_use_label = "GRAB";
                     }
                 } else if (app_state.can_strip_bark_trunk) {
-                    view.interact_prompt = "[RMB] Strip Bark Cord";
+                    view.interact_prompt = "[Hold RMB] Strip Bark Cord";
                     view.has_e_interact = false;
                     app_state.has_take_prompt = false;
                 } else {
@@ -8106,7 +8955,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         .base_item => |id| id == active.assets.items_reg.built_ins.plant_fiber,
                         else => false,
                     }) {
-                        view.interact_prompt = "[RMB] Twist Bark Cord";
+                        view.interact_prompt = "[Hold RMB] Twist Bark Cord";
                         view.has_e_interact = false;
                         app_state.has_take_prompt = false;
                     } else if (app_state.targeted_trace) |trace| {
@@ -8117,6 +8966,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         view.interact_prompt = "";
                         view.has_e_interact = app_state.e_interact_consumed;
                         app_state.has_take_prompt = false;
+                    }
+                    if (building.isDroppableHotbarItem(&active.assets.items_reg, held_stack) and
+                        view.interact_prompt.len == 0)
+                    {
+                        view.thumb_use_label = "DROP";
                     }
                 }
             }

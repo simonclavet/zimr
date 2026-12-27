@@ -245,6 +245,11 @@ pub const LiveWorldView = struct {
     can_open_pack: bool = true,
     allowed_recipe_tier: u8 = 3,
     cutscene: cutscenes.CutsceneOverlay = .{},
+    is_holding_physical: bool = false,
+    throw_charge_frac: f32 = 0.0,
+    thumb_hit_label: []const u8 = "HIT",
+    thumb_use_label: []const u8 = "USE",
+    thumb_take_label: []const u8 = "BAG",
 };
 
 /// Procedural 256x64 pixel-art 9-slice UI atlas uploaded once at startup (`ClientApp.initState`).
@@ -852,6 +857,9 @@ pub fn visualForItemStack(
             if (item_id == built_ins.plant_fiber) {
                 break :blk .{ .color = .{ .r = 196, .g = 172, .b = 110, .a = 255 }, .code = "FB" };
             }
+            if (item_id == built_ins.bark_cord) {
+                break :blk .{ .color = .{ .r = 188, .g = 152, .b = 92, .a = 255 }, .code = "BC" };
+            }
             if (item_id == built_ins.raw_rabbit or item_id == built_ins.raw_trout) {
                 break :blk .{ .color = .{ .r = 208, .g = 112, .b = 110, .a = 255 }, .code = "RW" };
             }
@@ -1156,12 +1164,15 @@ pub fn handleShortcuts(
                 }
             }
             // While Shift is held, and whoever runs holds it, a browser turns the wheel sideways: down becomes right.
-            const wheel: Vec2 = frame.input.mouse.current_wheel;
-            const wheel_delta: f32 = wheel[1] - wheel[0];
-            if (wheel_delta > 0.1) {
-                state.selected_hotbar_slot = (state.selected_hotbar_slot + 8) % 9;
-            } else if (wheel_delta < -0.1) {
-                state.selected_hotbar_slot = (state.selected_hotbar_slot + 1) % 9;
+            // While physically carrying an object in `Hold`, the wheel adjusts reach distance instead of hotbar slots.
+            if (!view.is_holding_physical) {
+                const wheel: Vec2 = frame.input.mouse.current_wheel;
+                const wheel_delta: f32 = wheel[1] - wheel[0];
+                if (wheel_delta > 0.1) {
+                    state.selected_hotbar_slot = (state.selected_hotbar_slot + 8) % 9;
+                } else if (wheel_delta < -0.1) {
+                    state.selected_hotbar_slot = (state.selected_hotbar_slot + 1) % 9;
+                }
             }
         }
     } else if (state.screen == .inventory) {
@@ -1924,13 +1935,17 @@ fn touchToastY(state: *const UiState, view: LiveWorldView, canvas_w: f32) f32 {
     return panel_margin + 28.0;
 }
 
-fn thumbButtonLabel(role: touch_controls.Role, goes_up: bool) []const u8 {
+fn thumbButtonLabel(
+    role: touch_controls.Role,
+    view: LiveWorldView,
+    goes_up: bool,
+) []const u8 {
     return switch (role) {
         .jump => if (goes_up) "UP" else "JUMP",
         .sink => "DOWN",
-        .hit => "HIT",
-        .use => "USE",
-        .take => "TAKE",
+        .hit => view.thumb_hit_label,
+        .use => view.thumb_use_label,
+        .take => view.thumb_take_label,
         .fly => "FLY",
         .pack => "PACK",
         .menu => "MENU",
@@ -1973,14 +1988,23 @@ fn drawThumbControls(
     for (std.enums.values(touch_controls.Role)) |role| {
         const button: touch_controls.Circle = layout.buttons.get(role) orelse continue;
         const is_utility: bool = role == .menu or role == .pack or role == .fly;
-        const is_lit: bool = role == .take or (role == .fly and view.player_flying);
+        const is_charging_use: bool = role == .use and view.throw_charge_frac > 0.0;
+        const is_lit: bool = role == .take or (role == .fly and view.player_flying) or is_charging_use;
         const is_held: bool = thumbs.isHeld(role);
         const fill_col: Color = if (is_held) pressed_face else if (is_utility) soft_face else face;
         const rim_col: Color = if (is_lit) lit_rim else if (is_utility and !is_held) soft_rim else rim;
         const text_col: Color = if (is_utility and !is_held and !is_lit) soft_label else label_color;
         list.addCircleFilled(button.center, button.radius, fill_col);
-        list.addCircle(button.center, button.radius, rim_col, 2.0);
-        const label: []const u8 = thumbButtonLabel(role, goes_up);
+        list.addCircle(button.center, button.radius, rim_col, if (is_charging_use) 3.5 else 2.0);
+        if (is_charging_use) {
+            list.addCircle(
+                button.center,
+                button.radius * (0.55 + 0.45 * view.throw_charge_frac),
+                lit_rim,
+                2.5,
+            );
+        }
+        const label: []const u8 = thumbButtonLabel(role, view, goes_up);
         const label_size: f32 = clamp(0.4 * button.radius, 11.0, 18.0);
         const measured: Vec2 = drawnTextSize(ui, label, label_size);
         list.addText(label, button.center - measured * Vec2{ 0.5, 0.5 }, label_size, text_col);
@@ -2241,6 +2265,11 @@ fn drawInGameHud(
     // 1. Center reticle + quiet borderless contextual prompt directly beneath it.
     if (state.screen == .in_game and !state.chat_open) {
         ui.drawCrosshair(state.settings.crosshair_style, 16.0, 2.0, .{ .r = 248, .g = 248, .b = 242, .a = 235 });
+        if (view.throw_charge_frac > 0.0) {
+            const center: Vec2 = .{ canvas_w * 0.5, canvas_h * 0.5 };
+            const charge_r: f32 = 12.0 + 10.0 * view.throw_charge_frac;
+            bg_list.addCircle(center, charge_r, .{ .r = 251, .g = 191, .b = 36, .a = 235 }, 2.2);
+        }
         if (view.thumbs) |thumbs| {
             drawThumbControls(ui, view, thumbs);
         } else if (view.interact_prompt.len > 0) {

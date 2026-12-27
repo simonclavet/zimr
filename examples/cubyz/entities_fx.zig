@@ -2179,6 +2179,29 @@ pub const WorldFxState = struct {
                         .{ 0.76, 0.66, 0.42 },
                         -1.0,
                     ));
+                } else if (item_id == bi.bark_cord) {
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z + 0.01 },
+                        base_yaw,
+                        base_pitch + 0.14,
+                        .{ 0.0, 0.0, 0.0 },
+                        .{ 0.095, 0.048, 0.032 },
+                        .{ 0.74, 0.60, 0.36 },
+                        -1.0,
+                    );
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z + 0.01 },
+                        base_yaw,
+                        base_pitch + 0.14,
+                        .{ 0.0, 0.0, 0.014 },
+                        .{ 0.048, 0.095, 0.028 },
+                        .{ 0.62, 0.49, 0.28 },
+                        -1.0,
+                    );
                 } else if (item_id == bi.raw_rabbit or item_id == bi.cooked_rabbit or item_id == bi.charred_meat) {
                     const meat_col: [3]f32 = if (item_id == bi.raw_rabbit)
                         .{ 0.84, 0.44, 0.42 }
