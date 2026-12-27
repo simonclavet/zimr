@@ -19,6 +19,7 @@ const console = @import("console.zig");
 const native_os = @import("../native_os.zig");
 const Size = contract.Size;
 const Cursor = contract.Cursor;
+const FullscreenWay = contract.FullscreenWay;
 const TextInputOptions = contract.TextInputOptions;
 const TextInputArea = contract.TextInputArea;
 const AudioFormat = contract.AudioFormat;
@@ -72,6 +73,11 @@ pub fn setTitle(title: []const u8) void {
 pub fn requestFullscreen(on: bool) void {
     _ = on;
     refuse("requestFullscreen");
+}
+
+pub fn fullscreenWay() FullscreenWay {
+    refuse("fullscreenWay");
+    return .none;
 }
 
 pub fn setCursor(cursor: Cursor) void {

@@ -39,11 +39,16 @@ const std = @import("std");
 const bufPrint = std.fmt.bufPrint;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const testing_allocator = std.testing.allocator;
+const GlyphInfo = @import("types.zig").GlyphInfo;
 const ui = @import("ui.zig");
 const zm = @import("zm");
 const _f64 = zm._f64;
 const _f32 = zm._f32;
+const _i32 = zm._i32;
 const assertUnreachable = zm.assertUnreachable;
 const clamp = zm.clamp;
 const inf = zm.inf;
@@ -129,6 +134,20 @@ fn lettersThatFit(u: Ui, text: []const u8, room: f32) usize {
         count -= 1;
     }
     return count;
+}
+
+/// Writes `text` in the window's own font, its letters as far apart as `calcTextSize` measured them. (`addText` takes
+/// the default font and a pixel more between two letters: a name that was to fit its bar would run into the next one.)
+fn write(
+    u: Ui,
+    into: DrawListHandle,
+    text: []const u8,
+    at: Vec2,
+    size: f32,
+    color: Color,
+) void {
+    const style: *const ui.Style = u.style();
+    into.text(at, text, .{ .size = size, .color = color, .font = style.font, .spacing = style.font_spacing });
 }
 
 /// The part of a frame that the flamegraph shows. `whole_ms` is always the length of all there is to show of it.
@@ -237,7 +256,7 @@ const Picture = struct {
         const has_room_for_all: bool = lettersThatFit(self.u, whole, room) == whole.len;
         const text: []const u8 = if (has_room_for_all) whole else name[0..lettersThatFit(self.u, name, room)];
         const faded: Color = .{ .r = 255, .g = 255, .b = 255, .a = @min(label_color.a, shown.color.a) };
-        self.writing.addText(text, at, font_size, faded);
+        write(self.u, self.writing, text, at, font_size, faded);
     }
 };
 
@@ -494,7 +513,7 @@ pub const ProfilerView = struct {
                 draws.addLine(.{ corner[0], y }, .{ corner[0] + size[0], y }, guide_color, 1);
                 var buffer: [32]u8 = undefined;
                 const text: []const u8 = bufPrint(&buffer, "{d:.0}/s", .{rate}) catch "";
-                draws.addText(text, .{ corner[0] + 3, y - font_size * 0.4 }, font_size * 0.8, quiet_color);
+                write(u, draws, text, .{ corner[0] + 3, y - font_size * 0.4 }, font_size * 0.8, quiet_color);
             }
         }
     }
@@ -638,7 +657,7 @@ pub const ProfilerView = struct {
             const text: []const u8 = bufPrint(&buffer, "{d:.[1]} ms", .{ moment, decimals }) catch "";
             const has_room: bool = x + u.calcTextSize(text)[0] < corner[0] + size[0];
             if (has_room) {
-                writing.addText(text, .{ x + 3, corner[1] + 1 }, font_size, quiet_color);
+                write(u, writing, text, .{ x + 3, corner[1] + 1 }, font_size, quiet_color);
             }
         }
 
@@ -650,7 +669,7 @@ pub const ProfilerView = struct {
             bufPrint(&caption, "main thread {d:.2} ms, and waited {d:.2}", .{ frame.work_ms, frame.wait_ms }) catch ""
         else
             bufPrint(&caption, "main thread {d:.2} ms", .{frame.work_ms}) catch "";
-        writing.addText(main_caption, .{ corner[0] + 2, main_top - font_size - 1 }, font_size, main_color);
+        write(u, writing, main_caption, .{ corner[0] + 2, main_top - font_size - 1 }, font_size, main_color);
         var painted_to: [most_rows]f32 = @splat(corner[0]);
         zones = profiler.frameZones(frame);
         while (zones.next()) |event| {
@@ -678,10 +697,10 @@ pub const ProfilerView = struct {
                 pass_count,
                 if (pass_count == 1) "pass" else "passes",
             }) catch "";
-            writing.addText(text, .{ corner[0] + 2, gpu_top - font_size - 1 }, font_size, gpu_color);
+            write(u, writing, text, .{ corner[0] + 2, gpu_top - font_size - 1 }, font_size, gpu_color);
         }
         if (worker_rows > 0) {
-            writing.addText("workers", .{ corner[0] + 2, workers_top - font_size - 1 }, font_size, quiet_color);
+            write(u, writing, "workers", .{ corner[0] + 2, workers_top - font_size - 1 }, font_size, quiet_color);
         }
         painted_to = @splat(corner[0]);
         var worker_painted_to: [most_rows]f32 = @splat(corner[0]);
@@ -719,7 +738,7 @@ pub const ProfilerView = struct {
             const width: f32 = u.calcTextSize(text)[0];
             const is_left_of_it: bool = x + width + 4 > corner[0] + size[0];
             const text_x: f32 = if (is_left_of_it) x - width - 4 else x + 4;
-            writing.addText(text, .{ text_x, main_top - font_size - 1 }, font_size, chosen_color);
+            write(u, writing, text, .{ text_x, main_top - font_size - 1 }, font_size, chosen_color);
         }
         draws.list.cmds.appendSlice(draws.gpa, written.cmds.items) catch assertUnreachable(@src(), "OOM", .{});
 
@@ -941,6 +960,50 @@ pub const ProfilerView = struct {
         }
     }
 };
+
+test "a name is as wide on its bar as it was measured, so it never runs into the next one" {
+    // At its own size, 10, this font's letters are 6 wide. They stand 3 apart, so `n` of them take 9 n - 3.
+    var glyphs: [95]GlyphInfo = undefined;
+    var places: [glyphs.len]Rectangle = @splat(.{ .x = 0, .y = 0, .width = 6, .height = 10 });
+    for (&glyphs, 0..) |*glyph, index| {
+        glyph.* = .{ .value = 32 + _i32(index), .offsetX = 0, .offsetY = 0, .advanceX = 6, .image = .{} };
+    }
+    const font: ui.Font = .{
+        .baseSize = 10,
+        .glyphCount = glyphs.len,
+        .texture = .{ .id = 1 },
+        .recs = &places,
+        .glyphs = &glyphs,
+    };
+    var ctx: ui.UiContext = .init(testing_allocator);
+    defer ctx.deinit();
+    ctx.style.font = &font;
+    ctx.style.font_size = 10;
+    ctx.style.font_spacing = 3;
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    var drawn: DrawList = .{};
+    const into: DrawListHandle = .{ .list = &drawn, .gpa = arena.allocator() };
+    const picture: Picture = .{
+        .u = .{ .ctx = &ctx },
+        .draws = into,
+        .writing = into,
+        .left = 0,
+        .width = 100,
+        .from = 0,
+        .to = 100,
+        .row_height = 14,
+        .mouse = null,
+    };
+    // A quarter of a letter's height stays free at either end: 45 of 50. Five letters take 42, six would take 51.
+    const place: Rectangle = .{ .x = 10, .y = 0, .width = 50, .height = 13 };
+    picture.label(place, .{ .t0 = 0, .t1 = 50, .name = "shadow of the sun", .color = main_color });
+    try expectEqual(@as(usize, 1), drawn.cmds.items.len);
+    try expectEqualStrings("shado", drawn.cmds.items[0].text.s);
+    try expectEqual(@as(?*const ui.Font, &font), drawn.cmds.items[0].text.font);
+    try expectEqual(@as(f32, 3), drawn.cmds.items[0].text.spacing);
+    try expectEqual(@as(f32, 10), drawn.cmds.items[0].text.size);
+}
 
 test "a closer look keeps the moment under the mouse, and never leaves the frame" {
     const whole_ms: f64 = 100;

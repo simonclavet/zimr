@@ -115,6 +115,9 @@ const no_timeout: u64 = zm.maxInt(u64);
 /// A handle as the engine holds it: which slot of its pool, and which generation of that slot. The slot is stored
 /// plus one, so the all-zero handle names no object - zimr's and WebGPU's "none". Being a bitpack struct, its fields
 /// ARE the bits: the slot in the low 24, the generation in the high 8.
+///
+/// After 256 uses of its slot a handle comes back. So it tells one live object from another, and not today's object
+/// from one that is gone: two frames may have encoders of the same handle (`gpu.PerFrameCount`).
 const Handle = bitpack struct(u32) {
     slot_plus_one: u24,
     generation: u8,
