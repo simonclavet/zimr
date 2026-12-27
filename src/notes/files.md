@@ -2,7 +2,7 @@
 
 *Generated 2026-12-27 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1242 .zig files, 1,153,864 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1243 .zig files, 1,154,252 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -2631,7 +2631,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*38,033 lines*  
+*38,044 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2639,7 +2639,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*60,661 lines*  
+*60,680 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -6355,8 +6355,8 @@ cubicmap - raylib's `models_cubicmap_rendering`, the zimr way.
 
 Outfirst Trails Backcountry Simulation (`examples/cubyz/backcountry.zig`)
 
-*6,663 lines · 127 fns · 34 tests*  
-**Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/needs.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
+*6,772 lines · 130 fns · 35 tests*  
+**Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/needs.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/shaders/trunk_shape.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/renderer.zig`
 
 ### `examples/cubyz/bag.zig`
@@ -6507,8 +6507,8 @@ What grows on the ground, as shapes in meters (`examples/cubyz/flora.zig`).
 
 examples/cubyz/flora_overlay.zig - Wave 3 visual-only organic canopy fronds, meadow grass & smooth trunks.
 
-*1,157 lines · 20 fns · 2 tests*  
-**Deps:** `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`, `cubyz_flora_frond_fs_io` (module), `cubyz_flora_frond_vs_io` (module), `cubyz_opts` (module), `cubyz_trunk_cyl_fs_io` (module), `cubyz_trunk_cyl_vs_io` (module), `zimr` (module), `zm` (module)  
+*1,244 lines · 24 fns · 4 tests*  
+**Deps:** `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/shaders/trunk_shape.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`, `cubyz_flora_frond_fs_io` (module), `cubyz_flora_frond_vs_io` (module), `cubyz_opts` (module), `cubyz_trunk_cyl_fs_io` (module), `cubyz_trunk_cyl_vs_io` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`
 
 ### `examples/cubyz/frame_costs.zig`
@@ -6675,7 +6675,7 @@ rabbits.zig - Procedural rabbits, fuzzy looping runs, in-place ground-pile snare
 
 Cubyz 3D Voxel World Renderer (examples/cubyz/renderer.zig)
 
-*5,478 lines · 89 fns*  
+*5,486 lines · 89 fns*  
 **Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/cutscenes.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/hiker_outline.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/quality_scaler.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/shaders/film_look.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/things.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/water_surface.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`, `cubyz_block_selection_fs_io` (module), `cubyz_block_selection_vs_io` (module), `cubyz_chunk_bounced_fs_io` (module), `cubyz_chunk_opaque_fs_io` (module), `cubyz_chunk_opaque_vs_io` (module), `cubyz_chunk_trans_alpha_fs_io` (module), `cubyz_chunk_trans_dual_fs_io` (module), `cubyz_entity_bounced_fs_io` (module), `cubyz_entity_box_fs_io` (module), `cubyz_entity_box_vs_io` (module), `cubyz_god_rays_fs_io` (module), `cubyz_hdr_bloom_blur_fs_io` (module), `cubyz_hdr_bloom_bright_fs_io` (module), `cubyz_hdr_composite_fs_io` (module), `cubyz_sky_dome_fs_io` (module), `cubyz_sky_dome_vs_io` (module), `cubyz_sun_shadow_vs_io` (module), `cubyz_thing_shadow_fs_io` (module), `cubyz_video_yuv_fs_io` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
 
@@ -6917,7 +6917,7 @@ examples/cubyz/shaders/film_look.zig - scene-referred linear-light color science
 
 *510 lines · 13 fns · 1 tests*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/shaders/entity_box_vs.zig`, `examples/cubyz/shaders/flora_frond_vs.zig`, `examples/cubyz/shaders/hdr_composite_fs.zig`, `examples/cubyz/shaders/weather_particle_vs.zig`, `examples/cubyz/texture_levels.zig`
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/shaders/entity_box_vs.zig`, `examples/cubyz/shaders/flora_frond_vs.zig`, `examples/cubyz/shaders/hdr_composite_fs.zig`, `examples/cubyz/shaders/trunk_cyl_vs.zig`, `examples/cubyz/shaders/weather_particle_vs.zig`, `examples/cubyz/texture_levels.zig`
 
 ### `examples/cubyz/shaders/fire_shadow.zig`
 
@@ -7427,7 +7427,7 @@ examples/cubyz/shaders/thing_shadow_fs_io.zig - the schema of `thing_shadow_fs.z
 
 examples/cubyz/shaders/trunk_cyl_fs.zig - smooth-shaded cylindrical bark fragment shader.
 
-*227 lines · 2 fns*  
+*235 lines · 2 fns*  
 **Deps:** `examples/cubyz/shaders/daylight.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/trunk_cyl_fs_io.zig`, `trunk_cyl_fs_externs` (module), `zm` (module)  
 **Dependents:** —
 
@@ -7443,17 +7443,25 @@ examples/cubyz/shaders/trunk_cyl_fs_io.zig - smooth cylindrical bark fragment sh
 
 examples/cubyz/shaders/trunk_cyl_vs.zig - smooth 12-sided root-flared cylindrical trunk generator.
 
-*163 lines · 3 fns*  
-**Deps:** `examples/cubyz/shaders/trunk_cyl_vs_io.zig`, `trunk_cyl_vs_externs` (module), `zm` (module)  
+*178 lines · 3 fns*  
+**Deps:** `examples/cubyz/shaders/film_look.zig`, `examples/cubyz/shaders/trunk_cyl_vs_io.zig`, `examples/cubyz/shaders/trunk_shape.zig`, `trunk_cyl_vs_externs` (module), `zm` (module)  
 **Dependents:** —
 
 ### `examples/cubyz/shaders/trunk_cyl_vs_io.zig`
 
 examples/cubyz/shaders/trunk_cyl_vs_io.zig - smooth 12-sided cylindrical tree trunk VS schema.
 
-*[shader-safe] · 45 lines · 0 fns*  
+*[shader-safe] · 47 lines · 0 fns*  
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/trunk_cyl_vs.zig`
+
+### `examples/cubyz/shaders/trunk_shape.zig`
+
+examples/cubyz/shaders/trunk_shape.zig - where the bark of a round tree trunk is.
+
+*159 lines · 12 fns*  
+**Deps:** `zm` (module)  
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/shaders/trunk_cyl_vs.zig`
 
 ### `examples/cubyz/shaders/video_yuv_fs.zig`
 

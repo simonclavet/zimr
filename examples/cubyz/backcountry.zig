@@ -37,6 +37,7 @@ const needs = @import("needs.zig");
 const physics = @import("physics.zig");
 const entities_fx = @import("entities_fx.zig");
 const wilderness_audio = @import("wilderness_audio.zig");
+const trunk_shape = @import("shaders/trunk_shape.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -50,6 +51,7 @@ const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
 const _u32 = zm._u32;
+const atan2Rad = zm.atan2Rad;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const cosRad = zm.cosRad;
@@ -349,6 +351,38 @@ pub const TrailFlag = struct {
         return .{
             0.5 * voxel.block_m * _f32(self.trunk.high[0] - self.trunk.low[0] + 1),
             0.5 * voxel.block_m * _f32(self.trunk.high[1] - self.trunk.low[1] + 1),
+        };
+    }
+};
+
+/// The least a flag's tail stands off the trunk, and how much more the wind swings it, in radians.
+const tail_least_lift: f32 = 0.12;
+const tail_most_swing: f32 = 0.42;
+
+/// One of the two tails of a trail flag's knot.
+const FlagTail = enum {
+    long,
+    short,
+
+    const Shape = struct {
+        half_length_m: f32,
+        half_width_m: f32,
+        /// How far it hangs to one side of the knot.
+        aside_m: f32,
+    };
+
+    fn shape(tail: FlagTail) Shape {
+        return switch (tail) {
+            .long => .{ .half_length_m = 0.19, .half_width_m = 0.034, .aside_m = -0.042 },
+            .short => .{ .half_length_m = 0.14, .half_width_m = 0.028, .aside_m = 0.040 },
+        };
+    }
+
+    /// Where the wind has it now, from -1 to 1.
+    fn flutterAt(tail: FlagTail, seconds: f32, wind_speed: f32, phase: f32) f32 {
+        return switch (tail) {
+            .long => sinRad(seconds * (2.5 + 4.0 * wind_speed) + phase),
+            .short => sinRad(seconds * (3.1 + 4.5 * wind_speed) + phase + 1.2),
         };
     }
 };
@@ -3504,8 +3538,89 @@ pub const BackcountryState = struct {
         return out_count;
     }
 
+    /// Tier 1 (Guaranteed) too: THE TRAIL FLAGS within 96 m, each a band around its trunk and two tails of cloth in
+    /// the wind, seen by moonlight. Where the trunk is drawn round (`round_trunks`), the band is a ring on its bark,
+    /// written to `out_bands` (`trunk_shape.packBand`); on square wood it is a box. Returns how many rings it wrote.
+    pub fn emitTrailFlags(
+        self: *const BackcountryState,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        round_trunks: trunk_shape.RoundTrunks,
+        out_bands: []Vec,
+        out_boxes: []entities_fx.OrientedBoxInstance,
+        io_count: *usize,
+    ) usize {
+        const player_w: [3]f64 = phys_world.worldPositionF64();
+        var band_count: usize = 0;
+        for (self.trail_flags.items) |flag| {
+            if (io_count.* + 3 > out_boxes.len) {
+                break;
+            }
+            const trunk_m: [3]f64 = flag.trunk.middle();
+            const reach_m: [2]f32 = flag.trunkReach();
+            const dx: f64 = trunk_m[0] - player_w[0];
+            const dy: f64 = trunk_m[1] - player_w[1];
+            if (dx * dx + dy * dy > 96.0 * 96.0) {
+                continue;
+            }
+            const local: Vec = phys_world.worldToLocal(trunk_m);
+            const rgb: [3]f32 = flag.color.rgb();
+            const delta: [3]i32 = flag.face.delta();
+            const out_x: f32 = _f32(delta[0]);
+            const out_y: f32 = _f32(delta[1]);
+            var surface_m: f32 = if (delta[0] != 0) reach_m[0] else reach_m[1];
+
+            const has_room: bool = (band_count + 1) * 2 <= out_bands.len;
+            const is_square: bool = reach_m[0] == reach_m[1];
+            const bark: ?trunk_shape.Trunk =
+                if (has_room and is_square) round_trunks.at(local[0], local[1], local[2], reach_m[0]) else null;
+            if (bark) |trunk| {
+                const height: f32 = local[2] - trunk.bottom_z;
+                out_bands[band_count * 2 ..][0..2].* = trunk_shape.packBand(trunk, height, rgb);
+                band_count += 1;
+                surface_m = trunk.flatRadius(atan2Rad(out_y, out_x), height);
+            } else {
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
+                    .{ local[0], local[1], local[2] },
+                    .{ reach_m[0] + 0.025, reach_m[1] + 0.025, trunk_shape.band_half_height_m },
+                    0.0,
+                    0.0,
+                    rgb,
+                    -1.0,
+                    0.22,
+                );
+                io_count.* += 1;
+            }
+
+            // The two tails hang side by side from the band, on the side of the knot.
+            const phase: f32 = _f32(flag.id % 64) * 0.41;
+            for ([_]FlagTail{ .long, .short }) |tail| {
+                const flutter: f32 = tail.flutterAt(self.sim_time_sec, self.wind_speed, phase);
+                const shape: FlagTail.Shape = tail.shape();
+                // Its top is held at the band; it swings on that, always away from the bark.
+                const lift: f32 = tail_least_lift + 0.5 * (1.0 + flutter) * tail_most_swing;
+                const from_bark_m: f32 = trunk_shape.band_bulge_m + 0.012 + shape.half_length_m * sinRad(lift);
+                const from_middle_m: f32 = surface_m + from_bark_m;
+                out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
+                    .{
+                        local[0] + out_x * from_middle_m - out_y * shape.aside_m,
+                        local[1] + out_y * from_middle_m + out_x * shape.aside_m,
+                        local[2] - shape.half_length_m * cosRad(lift),
+                    },
+                    .{ shape.half_width_m, 0.005, shape.half_length_m },
+                    atan2Rad(-out_x, out_y) + flutter * 0.16,
+                    lift,
+                    rgb,
+                    -1.0,
+                    0.22,
+                );
+                io_count.* += 1;
+            }
+        }
+        return band_count;
+    }
+
     /// Tier 1 (Guaranteed): physical firewood (with live char darkening & glowing ember crusts),
-    /// cooking food (raw -> golden -> charred), fluttering tree trail flags, and alpine stone cairns.
+    /// cooking food (raw -> golden -> charred), and alpine stone cairns.
     pub fn emitTier1Boxes(
         self: *const BackcountryState,
         phys_world: *const physics.VoxelPhysicsWorld,
@@ -3589,72 +3704,7 @@ pub const BackcountryState = struct {
             io_count.* += 1;
         }
 
-        // 3. 4-color wind-fluttering Tree Trail Flags within 96 m (moonlit high-visibility markers!).
-        const t: f32 = self.sim_time_sec;
-        for (self.trail_flags.items) |flag| {
-            if (io_count.* + 3 > out_boxes.len) {
-                break;
-            }
-            const trunk_m: [3]f64 = flag.trunk.middle();
-            const reach_m: [2]f32 = flag.trunkReach();
-            const dx: f64 = trunk_m[0] - player_w[0];
-            const dy: f64 = trunk_m[1] - player_w[1];
-            if (dx * dx + dy * dy > 96.0 * 96.0) {
-                continue;
-            }
-            const local: Vec = phys_world.worldToLocal(trunk_m);
-            const lx: f32 = local[0];
-            const ly: f32 = local[1];
-            const lz: f32 = local[2];
-            const rgb: [3]f32 = flag.color.rgb();
-
-            // Tight bark wrap band around the tree trunk.
-            out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
-                .{ lx, ly, lz },
-                .{ reach_m[0] + 0.025, reach_m[1] + 0.025, 0.055 },
-                0.0,
-                0.0,
-                rgb,
-                -1.0,
-                0.18,
-            );
-            io_count.* += 1;
-
-            // Two fluttering ribbon tails hanging off the tied face normal.
-            const delta: [3]i32 = flag.face.delta();
-            const nx: f32 = _f32(delta[0]);
-            const ny: f32 = _f32(delta[1]);
-            const side_x: f32 = lx + nx * reach_m[0];
-            const side_y: f32 = ly + ny * reach_m[1];
-            const phase: f32 = _f32(flag.id % 64) * 0.41;
-            const flutter_a: f32 = sinRad(t * (2.5 + 4.0 * self.wind_speed) + phase) * 0.34;
-            const flutter_b: f32 = sinRad(t * (3.1 + 4.5 * self.wind_speed) + phase + 1.2) * 0.42;
-            const face_yaw: f32 = if (delta[0] != 0) pi * 0.5 else 0.0;
-
-            out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
-                .{ side_x + nx * 0.05 + ny * 0.04, side_y + ny * 0.05 - nx * 0.04, lz - 0.19 },
-                .{ 0.036, 0.010, 0.19 },
-                face_yaw + flutter_a,
-                flutter_a * 0.55,
-                rgb,
-                -1.0,
-                0.22,
-            );
-            io_count.* += 1;
-
-            out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
-                .{ side_x + nx * 0.06 - ny * 0.05, side_y + ny * 0.06 + nx * 0.05, lz - 0.14 },
-                .{ 0.028, 0.009, 0.14 },
-                face_yaw + flutter_b,
-                flutter_b * 0.65,
-                rgb,
-                -1.0,
-                0.22,
-            );
-            io_count.* += 1;
-        }
-
-        // 4. Stacked Alpine Stone Cairns (1..5 tapered stones silhouetted along ridges).
+        // 3. Stacked Alpine Stone Cairns (1..5 tapered stones silhouetted along ridges).
         for (self.stone_cairns.items) |cairn| {
             if (io_count.* + cairn.stone_count > out_boxes.len) {
                 break;
@@ -3738,7 +3788,7 @@ pub const BackcountryState = struct {
 
                 if (trap.state == .caught) {
                     // Caught alpine snowshoe/cottontail rabbit body + head + white puff tail.
-                    const bob: f32 = sinRad(t * 2.4 + _f32(trap.id)) * 0.015;
+                    const bob: f32 = sinRad(self.sim_time_sec * 2.4 + _f32(trap.id)) * 0.015;
                     out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitch(
                         basis.place(block_bottom, .{ 0.14, 0.0, 0.24 + bob }),
                         .{ 0.14, 0.095, 0.095 },
@@ -3799,7 +3849,7 @@ pub const BackcountryState = struct {
 
                 if (trap.state == .caught) {
                     // Shimmering silver-speckled Brook Trout swimming inside the wicker basket!
-                    const wiggle: f32 = sinRad(t * 7.5 + _f32(trap.id)) * 0.22;
+                    const wiggle: f32 = sinRad(self.sim_time_sec * 7.5 + _f32(trap.id)) * 0.22;
                     out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromYawPitchEmissive(
                         basis.place(block_bottom, .{ 0.0, 0.0, 0.22 }),
                         .{ 0.19, 0.048, 0.068 },
@@ -6659,4 +6709,63 @@ test "remote guest settle_wood preserves shelter on unloaded host chunks and alt
     try games.tell();
     try expectEqual(@as(f32, 0.0), games.guest.rain_intensity);
     try expect(@abs(games.guest.weather.snow_intensity - WeatherKind.mountain_rain.precipTarget()) < 0.001);
+}
+
+test "backcountry: on a round trunk a flag's band is a ring, its tails outside the bark; far off it is square" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+    const bc: *BackcountryState = &games.host;
+    const player: *const physics.VoxelPhysicsWorld = &games.host_phys;
+    const feet: [3]f64 = player.worldPositionF64();
+    const feet_block: [3]i32 = .{
+        @floor(feet[0] * _f64(voxel.blocks_per_m)),
+        @floor(feet[1] * _f64(voxel.blocks_per_m)),
+        @floor(feet[2] * _f64(voxel.blocks_per_m)),
+    };
+    const near: [3]i32 = .{ feet_block[0] + 6, feet_block[1], feet_block[2] + 3 };
+    for ([_]i32{ 1, 2 }) |wide| {
+        for ([_]voxel.Neighbor{ .pos_x, .neg_x, .pos_y, .neg_y }) |face| {
+            bc.trail_flags.clearRetainingCapacity();
+            const high: [3]i32 = .{ near[0] + wide - 1, near[1] + wide - 1, near[2] };
+            const flag: TrailFlag = .{ .id = 7, .trunk = .{ .low = near, .high = high }, .face = face, .color = .red };
+            try bc.trail_flags.append(bc.allocator, flag);
+            const middle: Vec = player.worldToLocal(flag.trunk.middle());
+            const shaft_m: f32 = if (wide == 1) 0.246 else 0.492;
+            const packed_trunk = [_]Vec{
+                .{ middle[0], middle[1], middle[2] - 1.2, shaft_m },
+                .{ 0.068, 6.0, 0.0, 0.92 },
+            };
+            const trunk: trunk_shape.Trunk = .fromPacked(packed_trunk[0], packed_trunk[1]);
+            const eye: [2]f32 = .{ middle[0] - 2.0, middle[1] };
+            var bands: [4]Vec = undefined;
+            var boxes: [4]entities_fx.OrientedBoxInstance = undefined;
+            for (0..40) |moment| {
+                bc.sim_time_sec = 0.23 * _f32(moment);
+                var box_count: usize = 0;
+                const near_by: trunk_shape.RoundTrunks = .{ .trunks = &packed_trunk, .eye = eye, .whole_within_m = 44 };
+                const band_count: usize = bc.emitTrailFlags(player, near_by, &bands, &boxes, &box_count);
+                try expectEqual(@as(usize, 1), band_count);
+                try expectEqual(@as(usize, 2), box_count);
+                for (boxes[0..box_count]) |box| {
+                    for (0..4) |corner| {
+                        const across: f32 = if (corner % 2 == 0) box.half_pad[0] else -box.half_pad[0];
+                        const along: f32 = if (corner / 2 == 0) box.half_pad[2] else -box.half_pad[2];
+                        const inner: Vec = rotate(box.quat, .{ across, -box.half_pad[1], along, 0 });
+                        const x: f32 = box.center_pad[0] + inner[0] - middle[0];
+                        const y: f32 = box.center_pad[1] + inner[1] - middle[1];
+                        const height: f32 = box.center_pad[2] + inner[2] - trunk.bottom_z;
+                        const bark_m: f32 = trunk.edgeRadius(atan2Rad(y, x), height, 0.0);
+                        // `edgeRadius` is the most the bark reaches out between two edges.
+                        try expect(sqrt(x * x + y * y) > bark_m);
+                    }
+                }
+            }
+            // The bark has begun to shrink into the cubes: a box again, and no ring.
+            var far_count: usize = 0;
+            const far: trunk_shape.RoundTrunks = .{ .trunks = &packed_trunk, .eye = eye, .whole_within_m = 1.5 };
+            try expectEqual(@as(usize, 0), bc.emitTrailFlags(player, far, &bands, &boxes, &far_count));
+            try expectEqual(@as(usize, 3), far_count);
+        }
+    }
 }

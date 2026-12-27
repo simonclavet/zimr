@@ -27,6 +27,9 @@ const shader_externs = @import("trunk_cyl_fs_externs");
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
 
+/// What a flag's band gives of its own light, to be seen by moonlight: as much as its tails (`entity_shader.zig`).
+const band_glow: f32 = 0.22 * 2.20;
+
 fn lightOfFire(
     pos_rad: Vec,
     col_int: Vec,
@@ -68,7 +71,7 @@ pub fn shaderMain(io_in: Io) Out {
     const root_ao: f32 = clamp01(uv_l_ao[3]);
 
     // Unconditional texture samples at top of shaderMain before any branch (WebGPU uniform).
-    const tex_col: Vec = io_in.block_atlas(vec2(uv_l_ao[0], uv_l_ao[1]), uv_l_ao[2]);
+    const bark_col: Vec = io_in.block_atlas(vec2(uv_l_ao[0], uv_l_ao[1]), @max(uv_l_ao[2], 0.0));
 
     // Push shadow sample 0.15 m outward along smooth cylinder normal so enclosed voxel trunk never self-shadows.
     const sun_sample_pos: Vec3 = vec3(
@@ -150,6 +153,11 @@ pub fn shaderMain(io_in: Io) Out {
     const snow_frost: f32 = io_in.u.origin_weather[3];
     const outdoor_mask: f32 = clamp01((sky_light - 0.25) * 2.2);
 
+    // A trail flag's band brings its own color where a trunk has its bark, and glows as its tails do.
+    // Chosen only here, after every texture is read: WebGPU reads none behind a choice.
+    const is_band: bool = uv_l_ao[2] < -0.5;
+    const tex_col: Vec = if (is_band) vec4(uv_l_ao[0], uv_l_ao[1], -1.0 - uv_l_ao[2], 1.0) else bark_col;
+    const own_glow: f32 = if (is_band) band_glow else 0.0;
     var surf_r: f32 = tex_col[0];
     var surf_g: f32 = tex_col[1];
     var surf_b: f32 = tex_col[2];
@@ -183,9 +191,9 @@ pub fn shaderMain(io_in: Io) Out {
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
     const from_eye: Vec3 = vec3(eye_ray[0] * inv_dist, eye_ray[1] * inv_dist, eye_ray[2] * inv_dist);
 
-    var color_r: f32 = surf_r * lit_r;
-    var color_g: f32 = surf_g * lit_g;
-    var color_b: f32 = surf_b * lit_b;
+    var color_r: f32 = surf_r * (lit_r + own_glow);
+    var color_g: f32 = surf_g * (lit_g + own_glow);
+    var color_b: f32 = surf_b * (lit_b + own_glow);
 
     // Subtle grazing wet-bark Fresnel sheen during alpine rainstorms.
     if (wet_mask > 0.005) {

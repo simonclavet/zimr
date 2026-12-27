@@ -4367,6 +4367,14 @@ pub const WorldRenderer = struct {
         var world_box_count_usize: usize = 0;
         fx.emitTier1RemoteHikers(floating_origin, self.staging_world_boxes, &world_box_count_usize);
         bc.emitTier1Boxes(phys_world, self.staging_world_boxes, &world_box_count_usize);
+        const band_count: usize = bc.emitTrailFlags(
+            phys_world,
+            self.flora.roundTrunks(eye_pos3, effective_scale, quality_budgets.flora_density),
+            self.flora.bandsToFill(),
+            self.staging_world_boxes,
+            &world_box_count_usize,
+        );
+        self.flora.setBands(frame.gpu, band_count);
         things_store.emitWorldBoxes(
             world.block_registry,
             phys_world,

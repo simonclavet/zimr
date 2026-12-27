@@ -34,12 +34,14 @@ const atan2Rad = zm.atan2Rad;
 const clamp = zm.clamp;
 const vec4 = zm.vec4;
 const _i32 = zm._i32;
+const sqrt = zm.sqrt;
 
 const cubyz_opts = @import("cubyz_opts");
 const meshing = @import("meshing.zig");
 const voxel = @import("voxel.zig");
 const world_sim = @import("world_sim.zig");
 const weather_fx = @import("weather_fx.zig");
+const trunk_shape = @import("shaders/trunk_shape.zig");
 
 const has_client: bool = cubyz_opts.enable_client;
 const z = if (has_client) @import("zimr") else void;
@@ -61,6 +63,8 @@ pub const flora_vertex_count: u32 = 36;
 /// Adaptive-60fps GPU instance budgets (desktop vs. mobile/low-res scaling).
 pub const max_trunks_desktop: usize = 384;
 pub const max_trunks_mobile: usize = 220;
+/// The most trail flags whose bands are drawn round in one frame; the others are drawn square.
+pub const max_bands: usize = 64;
 pub const max_flora_desktop: usize = 7600;
 pub const max_flora_mobile: usize = 3200;
 
@@ -607,7 +611,10 @@ pub const FloraOverlayRenderer = if (has_client) struct {
     flora_fs_res: z.shader.Resources(flora_fs_io),
     flora_buf: z.wgpu.BufferHandle = .invalid,
 
+    /// The trunks, and from `max_trunks_desktop` on the bands of the trail flags tied to them.
     staging_trunks: []Vec,
+    /// How many bands lie behind the trunks in `trunk_buf` in this frame (`setBands`).
+    band_count: u32 = 0,
     staging_flora: []Vec,
     trunk_count: u32 = 0,
     flora_count: u32 = 0,
@@ -669,7 +676,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         block_atlas_tex: z.WgpuTexture,
         sun_shadow_tex: z.WgpuTexture,
     ) Allocator.Error!FloraOverlayRenderer {
-        const staging_trunks: []Vec = try allocator.alloc(Vec, max_trunks_desktop * 2);
+        const staging_trunks: []Vec = try allocator.alloc(Vec, (max_trunks_desktop + max_bands) * 2);
         errdefer allocator.free(staging_trunks);
         @memset(staging_trunks, vec4(0.0, 0.0, 0.0, 0.0));
 
@@ -677,7 +684,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         errdefer allocator.free(staging_flora);
         @memset(staging_flora, vec4(0.0, 0.0, 0.0, 0.0));
 
-        const trunk_bytes: u64 = @as(u64, max_trunks_desktop * 2) * @sizeOf(Vec);
+        const trunk_bytes: u64 = @as(u64, (max_trunks_desktop + max_bands) * 2) * @sizeOf(Vec);
         const trunk_buf: z.wgpu.BufferHandle = z.wgpu.createBuffer(gpu_frame.device, .{
             .size = trunk_bytes,
             .usage = .{ .storage = true, .copy_dst = true },
@@ -907,6 +914,47 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         }
     }
 
+    /// Where a trunk's round bark begins to shrink into its cubes, and where it is gone, in meters from the eye.
+    fn trunkFade(resolution_scale: f32, flora_density: f32) [2]f32 {
+        const is_mobile: bool = resolution_scale < 0.70;
+        const horizon_scale: f32 = 0.65 + 0.35 * clamp(flora_density, 0.25, 1.0);
+        const start: f32 = if (is_mobile) 34.0 else 44.0;
+        return .{ start * horizon_scale, (start + 10.0) * horizon_scale };
+    }
+
+    /// The trunks drawn round in this frame, as `syncIfDirty` last found them, for what is tied to them.
+    pub fn roundTrunks(
+        self: *const FloraOverlayRenderer,
+        eye_pos_local: Vec3,
+        resolution_scale: f32,
+        flora_density: f32,
+    ) trunk_shape.RoundTrunks {
+        return .{
+            .trunks = self.staging_trunks[0 .. @as(usize, self.trunk_count) * 2],
+            .eye = .{ eye_pos_local[0], eye_pos_local[1] },
+            .whole_within_m = trunkFade(resolution_scale, flora_density)[0],
+        };
+    }
+
+    /// Where the bands of this frame are written, two `Vec`s each (`trunk_shape.packBand`), before `setBands`.
+    pub fn bandsToFill(self: *FloraOverlayRenderer) []Vec {
+        return self.staging_trunks[max_trunks_desktop * 2 ..];
+    }
+
+    /// Draws the first `count` bands of `bandsToFill` with the trunks, behind them in the same buffer.
+    pub fn setBands(
+        self: *FloraOverlayRenderer,
+        gpu_frame: *z.GpuFrame,
+        count: usize,
+    ) void {
+        self.band_count = @intCast(count);
+        if (count > 0) {
+            const first_byte: u64 = @as(u64, self.trunk_count) * 2 * @sizeOf(Vec);
+            const bands: []const Vec = self.bandsToFill()[0 .. count * 2];
+            z.wgpu.queueWriteBuffer(gpu_frame.queue, self.trunk_buf, first_byte, sliceAsBytes(bands));
+        }
+    }
+
     pub const DrawArgs = struct {
         view_proj: Mat,
         eye_pos_local: Vec3,
@@ -940,8 +988,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
         const horizon_scale: f32 = 0.65 + 0.35 * clamp(args.flora_density, 0.25, 1.0);
 
         if (self.trunk_count > 0) {
-            const t_fade_start: f32 = (if (is_mobile) @as(f32, 34.0) else @as(f32, 44.0)) * horizon_scale;
-            const t_fade_end: f32 = (if (is_mobile) @as(f32, 44.0) else @as(f32, 54.0)) * horizon_scale;
+            const fade: [2]f32 = trunkFade(args.resolution_scale, args.flora_density);
             self.trunk_vs_res.writeUbo(.{
                 .view_proj = args.view_proj,
                 .camera_pos_time = vec4(
@@ -950,7 +997,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
                     args.eye_pos_local[2],
                     args.time_sec,
                 ),
-                .fade_params = vec4(t_fade_start, t_fade_end, _f32(voxel.blocks_per_m), 0.0),
+                .fade_params = vec4(fade[0], fade[1], _f32(voxel.blocks_per_m), 0.0),
                 .origin_mod = weather_fx.packWindOrigin(args.floating_origin),
             });
             self.trunk_fs_res.writeUbo(.{
@@ -972,7 +1019,7 @@ pub const FloraOverlayRenderer = if (has_client) struct {
             self.trunk_fs_res.bind(hdr_pass);
             z.wgpu.render_pass.draw(hdr_pass.pass, .{
                 .vertex_count = trunk_vertex_count,
-                .instance_count = self.trunk_count,
+                .instance_count = self.trunk_count + self.band_count,
             });
         }
 
@@ -1153,4 +1200,44 @@ test "flora_overlay: spawns meadow grass, wildflowers & exposed canopy fronds wh
     try expect(saw_grass);
     try expect(saw_flower);
     try expect(saw_pine_bough);
+}
+
+test "flora_overlay: the round bark hides the corners of the cubes inside it, all the way up" {
+    const thin_and_thick = [_][3]f32{
+        .{ 1.0, radius_1x1_m, flare_1x1_m },
+        .{ 2.0, radius_2x2_m, flare_2x2_m },
+    };
+    for (thin_and_thick) |of_width| {
+        const corner_m: f32 = 0.5 * voxel.block_m * of_width[0] * sqrt(@as(f32, 2.0));
+        for ([_]f32{ 0.0, of_width[2] }) |flare| {
+            for ([_]f32{ 0.7, 1.0, 3.0, 9.0 }) |height| {
+                const trunk: trunk_shape.Trunk = .fromPacked(
+                    vec4(3.0, 5.0, 0.0, of_width[1]),
+                    vec4(flare, height, 0.0, 1.0),
+                );
+                const turn: f32 = trunk_shape.rootTurn(3.0, 5.0);
+                for (0..101) |step| {
+                    const over_foot: f32 = height * _f32(step) / 100.0;
+                    // The corners of the cubes are at 45 degrees and every quarter turn from there: over an edge.
+                    for (0..4) |quarter| {
+                        const edge: f32 = _f32(1 + 3 * quarter);
+                        const angle: f32 = trunk_shape.first_edge_angle + edge * trunk_shape.side_angle;
+                        const bark_m: f32 = trunk.edgeRadius(angle, over_foot, turn) - trunk.bendAt(over_foot);
+                        try expect(bark_m > corner_m);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "flora_overlay: a flag's color goes through one number and back" {
+    for ([_][3]f32{ .{ 0.0, 0.0, 0.0 }, .{ 1.0, 1.0, 1.0 }, .{ 0.98, 0.46, 0.08 } }) |rgb| {
+        const trunk: trunk_shape.Trunk = .fromPacked(vec4(0.0, 0.0, 0.0, 0.2), vec4(0.0, 3.0, 0.0, 1.0));
+        const band: [2]Vec = trunk_shape.packBand(trunk, 1.2, rgb);
+        try expect(band[1][2] <= -1.0);
+        for (rgb, trunk_shape.unpackColor(band[1][2])) |expected, actual| {
+            try expectApproxEqAbs(expected, actual, 0.5 / 255.0 + 1e-6);
+        }
+    }
 }

@@ -514,6 +514,7 @@ shader examples/cubyz/shaders/trunk_cyl_fs
   interface @group(1) @binding(2) var sun_shadow: texture_2d<f32>
   interface @group(1) @binding(3) var sun_shadow_sampler: sampler
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>, vec4<f32>, array<vec4<f32>, 4>, vec4<f32>}
+  output 8c201b7220b6994e09da8087ecbe2dd3 2ed4af98782325459136bf7cc932f4c2
   output 6992177a37b019c7b3a1b2a5664ad80c 0097bac7bbe72414a2a7546161c8f9ed
   output a9128fce6afdaecd1401e429472e9ae1 d0da59e53743c53105127bc062ffdce9
 
@@ -527,6 +528,7 @@ shader examples/cubyz/shaders/trunk_cyl_vs
   interface entry out @location(2) normal_height: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>}
   interface @group(0) @binding(1) var<storage, read> trunks: {array<vec4<f32>>}
+  output b86c45e353b349dac05c2a945db2275c b30b4a24ddf5a64aca49cb7b08fe3824
   output c41867cbce14fba90aa94d2b420d0666 58c08a8427ac814e1be89253e4034cf7
 
 shader examples/cubyz/shaders/video_yuv_fs

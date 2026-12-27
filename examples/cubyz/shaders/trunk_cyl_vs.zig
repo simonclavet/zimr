@@ -5,9 +5,14 @@
 //!   - Band 0: flared root collar widening smoothly into soil/grass over the bottom `0.95 m`.
 //!   - Band 1: gently tapered smooth cylindrical bark shaft with subtle organic curvature.
 //!   - Smooth distance fade shrinks the cylinder neatly inside its underlying voxel trunk before culling.
+//!
+//! The band of a trail flag is one more instance, with its color where a trunk has its bark
+//! (`trunk_shape.packBand`): the same sides, a little wider, three rings high, so it lies on the bark all around.
+//! The shape is `trunk_shape.zig`'s.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
+const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const clamp01 = zm.clamp01;
 const cosRad = zm.cosRad;
@@ -17,15 +22,16 @@ const sinRad = zm.sinRad;
 const sqrt = zm.sqrt;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
+const film_look = @import("film_look.zig");
+const trunk_shape = @import("trunk_shape.zig");
 const shader_io = @import("trunk_cyl_vs_io.zig");
 const shader_externs = @import("trunk_cyl_vs_externs");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
 
-const radial_sides: u32 = 12;
-const radial_sides_f: f32 = 12.0;
-const two_pi: f32 = 6.283185307179586;
+const radial_sides: u32 = trunk_shape.radial_sides;
+const radial_sides_f: f32 = _f32(radial_sides);
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) f32 {
     const span: f32 = edge1 - edge0;
@@ -95,44 +101,46 @@ pub fn shaderMain(io_in: Io) Out {
     const side_idx: u32 = side + s_off;
     const ring_idx: u32 = band + b_off; // 0 = base, 1 = flare collar top, 2 = trunk top
 
-    const angle: f32 = (_f32(side_idx) / radial_sides_f) * two_pi;
+    const angle: f32 = trunk_shape.first_edge_angle + _f32(side_idx) * trunk_shape.side_angle;
     const ca: f32 = cosRad(angle);
     const sa: f32 = sinRad(angle);
-
-    // Subtle organic bark ridges around the root collar (4-lobe root buttress on grounded trunks).
-    const buttress: f32 = 1.0 + 0.14 * cosRad(angle * 4.0 + (cx + cy) * 0.7);
-    const collar_h: f32 = @min(0.95, height_m * 0.42);
-    const shrink: f32 = lerp(@as(f32, 0.62), @as(f32, 1.0), keep);
+    const trunk: trunk_shape.Trunk = .fromPacked(pos_rad, shape_meta);
+    const is_rooted: bool = flare_extra > 0.01;
+    const is_band: bool = bark_layer < 0.0;
 
     var z_rel: f32 = 0.0;
-    var r_now: f32 = (shaft_r + flare_extra * buttress) * shrink;
+    var stands_out: f32 = 0.0;
     var nz_slope: f32 = 0.0;
     var root_ao: f32 = 1.0;
 
-    if (ring_idx == 0) {
-        z_rel = if (flare_extra > 0.01) -0.045 else -0.015;
-        r_now = (shaft_r + flare_extra * buttress) * shrink;
-        nz_slope = if (flare_extra > 0.01) 0.28 else 0.0;
-        root_ao = if (flare_extra > 0.01) 0.66 else 0.90;
+    if (is_band) {
+        // Three rings of cloth: its two hems lie on the bark, its middle stands out of it.
+        const from_middle: f32 = _f32(ring_idx) - 1.0;
+        z_rel = shape_meta[3] + from_middle * trunk_shape.band_half_height_m;
+        stands_out = if (ring_idx == 1) trunk_shape.band_bulge_m else 0.0;
+        nz_slope = from_middle * 0.6;
+    } else if (ring_idx == 0) {
+        z_rel = trunk.footHeight();
+        nz_slope = if (is_rooted) 0.28 else 0.0;
+        root_ao = if (is_rooted) 0.66 else 0.90;
     } else if (ring_idx == 1) {
-        z_rel = collar_h;
-        r_now = shaft_r * shrink;
-        nz_slope = if (flare_extra > 0.01) 0.08 else 0.0;
+        z_rel = trunk.collarHeight();
+        nz_slope = if (is_rooted) 0.08 else 0.0;
         root_ao = 0.96;
     } else {
-        z_rel = height_m + 0.035;
-        r_now = shaft_r * 0.96 * shrink;
+        z_rel = trunk.topHeight();
         nz_slope = 0.02;
-        root_ao = 1.00;
     }
 
-    // Gentle deterministic organic trunk curvature (~1.8 cm bow along tall trunks, origin-rebase invariant).
+    // Subtle organic root lobes and a bend of a centimeter, the same wherever the floating origin is.
     const abs_x: f32 = cx + io_in.u.origin_mod[0];
     const abs_y: f32 = cy + io_in.u.origin_mod[1];
-    const h_frac: f32 = z_rel / @max(height_m, 0.2);
-    const arch: f32 = sinRad(h_frac * 3.14159265) * @min(height_m * 0.008, 0.032) * keep;
-    const bow_x: f32 = sinRad(abs_x * 0.73 + abs_y * 0.41) * arch;
-    const bow_y: f32 = cosRad(abs_x * 0.51 - abs_y * 0.67) * arch;
+    const shrink: f32 = lerp(@as(f32, 0.62), @as(f32, 1.0), keep);
+    const edge_r: f32 = trunk.edgeRadius(angle, z_rel, trunk_shape.rootTurn(cx, cy));
+    const r_now: f32 = edge_r * shrink + stands_out;
+    const bend: f32 = trunk.bendAt(z_rel) * keep;
+    const bow_x: f32 = sinRad(abs_x * 0.73 + abs_y * 0.41) * bend;
+    const bow_y: f32 = cosRad(abs_x * 0.51 - abs_y * 0.67) * bend;
 
     const wx: f32 = cx + bow_x + ca * r_now;
     const wy: f32 = cy + bow_y + sa * r_now;
@@ -148,11 +156,18 @@ pub fn shaderMain(io_in: Io) Out {
     const u_wraps: f32 = if (shaft_r > 0.36) 8.0 else 4.0;
     const tex_u: f32 = (_f32(side_idx) / radial_sides_f) * u_wraps;
     const tex_v: f32 = -(z_bot + z_rel) * io_in.u.fade_params[2];
+    var look: Vec = vec4(tex_u, tex_v, bark_layer, root_ao);
+    if (is_band) {
+        const rgb: [3]f32 = trunk_shape.unpackColor(bark_layer);
+        const cloth: Vec3 = film_look.srgbToLinear3(vec3(rgb[0], rgb[1], rgb[2]));
+        look = vec4(cloth[0], cloth[1], -1.0 - cloth[2], 1.0);
+    }
+    const sky: f32 = if (is_band) 0.92 else sky_light;
 
     return .{
         .position = mulMatPoint(io_in.u.view_proj, vec3(wx, wy, wz)),
-        .uv_layer_ao = vec4(tex_u, tex_v, bark_layer, root_ao),
-        .world_pos_sky = vec4(wx, wy, wz, sky_light),
+        .uv_layer_ao = look,
+        .world_pos_sky = vec4(wx, wy, wz, sky),
         .normal_height = vec4(nx, ny, nz, z_rel),
     };
 }

@@ -25,6 +25,7 @@ pub const Ubo = struct {
 /// Group 0, binding 1: packed `2 x Vec` per trunk instance:
 ///   `[i * 2 + 0]` = `(local_x, local_y, local_z_bot, shaft_radius_m)`
 ///   `[i * 2 + 1]` = `(flare_extra_m, height_m, bark_tex_layer_f, sky_light)`
+/// After the trunks, the bands of the trail flags tied to them (`trunk_shape.packBand`).
 pub const Storage = struct {
     trunks: shader.StorageBuf(Vec, .read),
 };
@@ -36,6 +37,7 @@ pub const Builtins = struct {
 
 pub const Outputs = struct {
     /// xy = cylindrical bark UV (seam-free integer wraps around circumference), z = block_atlas layer, w = root AO.
+    /// On a flag's band: its linear red and green, and in z its blue, below zero: -1 - blue.
     uv_layer_ao: Vec,
     /// xyz = floating-origin-local world position (m), w = sky_light in [0, 1].
     world_pos_sky: Vec,
