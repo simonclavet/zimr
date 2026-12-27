@@ -2337,6 +2337,18 @@ const ZimrWgpu = struct {
         const prefixed_element: Value = page_document.get("webkitFullscreenElement");
         return !element.isNull() or !prefixed_element.isNull();
     }
+    /// How this page gets the whole screen, as `platform/contract.zig`'s `FullscreenWay` numbers it: 0 on request, 1
+    /// always, 2 not at all. It has it always where it runs as an app of its own: opened from an icon on the Home
+    /// Screen, or as the page of an Android app, whose WebView serves it from the host `WebViewActivity.java` names.
+    fn jsFullscreenWay() f64 {
+        const way: Value = global().get("Function").new(.{
+            str("var isWebApp=navigator.standalone===true||" ++
+                "(typeof matchMedia==='function'&&matchMedia('(display-mode: standalone)').matches);" ++
+                "if(isWebApp||location.hostname.endsWith('.androidplatform.net')){return 1;}" ++
+                "return document.fullscreenEnabled===true||document.webkitFullscreenEnabled===true?0:2;"),
+        });
+        return js_to_num(way.call("call", .{global()}).h);
+    }
     /// Takes the canvas fullscreen, or leaves fullscreen - by the standard names, or the prefixed ones of Safari on
     /// iPad before 16.4. Browsers grant it only soon after a click, a tap or a key press, and refuse it otherwise;
     /// Safari on iPhone has no fullscreen for anything but a video. A refusal is logged with its reason - the page's
@@ -8307,6 +8319,7 @@ const ZimrBoot = struct {
                     dom.set("js_keep_awake", funcNum(&ZimrWgpu.jsKeepAwake));
                     dom.set("js_run_while_hidden", funcNum(&jsRunWhileHidden));
                     dom.set("js_is_fullscreen", funcNum(&ZimrWgpu.jsIsFullscreen));
+                    dom.set("js_fullscreen_way", funcNum(&ZimrWgpu.jsFullscreenWay));
                     dom.set("js_toggle_fullscreen", funcNum(&ZimrWgpu.jsToggleFullscreen));
                     dom.set("js_request_paste", funcNum(&ZimrWgpu.jsRequestPaste));
                     dom.set("js_pointer_lock_active", funcNum(&ZimrWgpu.jsPointerLockActive));

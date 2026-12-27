@@ -10,6 +10,7 @@ const std = @import("std");
 const contract = @import("contract.zig");
 const Size = contract.Size;
 const Cursor = contract.Cursor;
+const FullscreenWay = contract.FullscreenWay;
 const TextInputOptions = contract.TextInputOptions;
 const TextInputArea = contract.TextInputArea;
 const AudioFormat = contract.AudioFormat;
@@ -39,6 +40,10 @@ pub fn setTitle(title: []const u8) void {
 pub fn requestFullscreen(on: bool) void {
     _ = on;
     @compileError("template platform: `requestFullscreen` is not written");
+}
+
+pub fn fullscreenWay() FullscreenWay {
+    @compileError("template platform: `fullscreenWay` is not written");
 }
 
 pub fn setCursor(cursor: Cursor) void {

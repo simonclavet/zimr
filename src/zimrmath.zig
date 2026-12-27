@@ -27,6 +27,9 @@
 //!   _u8 _u32 _u64 _usize _i32 _i64 _isize (same value, from an integer); zm.convert(T, x) when T is a parameter
 //! int(T, x) -> zm.trunci(T, x)   float -> integer rounding toward zero, beside floori / roundi / ceili
 //! dot cross normalize length distance reflect -> same names
+//! a position in a big world, dvec3 / double3 -> VecDouble   (f64, on the CPU alone; every other vector is f32)
+//!   vec3 -> vecDouble   splat -> splatDouble   and dot, length, distance2, lerp, floor ... under the same names
+//!   to f32: _f32(place - origin)   back: _f64(local) + origin
 //! abs min max floor ceil sqrt pow exp log -> Zig BUILTINS (@abs, @min, ...),
 //! deliberately NOT wrapped: a wrapper would just hide the builtin.
 //!
@@ -58,11 +61,15 @@
 //! glTF 2.0, DirectX, GLM - the ecosystem zimr builds on.  Math
 //! papers typically write `q = w + xi + yj + zk` (scalar first);
 //! the storage is the GPU/asset convention.
-//! - **No `Vec3` for SIMD storage**.  `Vec = @Vector(4, f32)` is the
-//! primary 3D-math type with a `w` lane reserved for SIMD
-//! alignment (1.0 for points, 0.0 for directions).
-//! `Vec3 = @Vector(3, f32)` exists for compact storage (3D point
-//! arrays, GLSL `vec3` uniforms) but most math operates on `Vec`.
+//! - **`Vec = @Vector(4, f32)` is the 3D type**, with a `w` lane
+//! reserved for SIMD alignment (1.0 for points, 0.0 for
+//! directions).  `Vec3 = @Vector(3, f32)` is for compact storage
+//! (3D point arrays, GLSL `vec3` uniforms) and for the way between
+//! two places in the world; the vector functions take it as well.
+//! - **`VecDouble = @Vector(3, f64)` is a place in the world**, and
+//! nothing else is f64.  What is drawn, simulated or sent to a
+//! shader is f32, counted from an origin nearby: `_f32(place -
+//! origin)`.  The type's own comment has the reasons.
 //! - **`Vec2 = @Vector(2, f32)`** for UI / 2D math - 8 bytes,
 //! distinct from `Vec` for storage efficiency.
 //! - **GLSL-style scalar helpers** (`vec3(x, y, z)`, `clamp01(t)`,
@@ -189,20 +196,19 @@
 //
 // 3. 2D, 3D, 4D vector functions
 //
+// V = Vec, Vec3, VecDouble, an array or a literal with that many lanes; lane = f32, or f64 if one of them is.
+// The number in a name is how many lanes are read; without one it is all of them.
+//
 // swizzle(v: Vec, c, c, c, c) Vec (comptime c = .x | .y | .z | .w)
-// dot2(v0: Vec, v1: Vec) F32x4
-// dot3(v0: Vec, v1: Vec) F32x4
-// dot4(v0: Vec, v1: Vec) F32x4
-// cross(v0: Vec, v1: Vec) Vec
-// lengthSq2(v: Vec) F32x4
-// lengthSq3(v: Vec) F32x4
-// lengthSq4(v: Vec) F32x4
-// length2(v: Vec) F32x4
-// length3(v: Vec) F32x4
-// length4(v: Vec) F32x4
-// normalize2(v: Vec) Vec
-// normalize3(v: Vec) Vec
-// normalize4(v: Vec) Vec
+// sw(v: V, comptime chars: []const u8) @Vector(chars.len, lane)
+// dot(v0: V, v1: V) lane            dot2, dot3; dot4(Vec, Vec) f32
+// cross(v0: V, v1: V) V
+// lengthSq2(v: V) lane              lengthSq3; lengthSq4(Vec) f32
+// length(v: V) lane                 length2, length3; length4(Vec) f32
+// distance(v0: V, v1: V) lane       distance2, distance3, distanceSq2, distanceSq3; distance4(Vec, Vec) f32
+// normalize(v: V) V                 normalize2, normalize3, safeNormalize3; normalize4(Vec) Vec
+// angle2(v0: V, v1: V) lane         angle3, lineAngle2, cross2
+// moveTowards2(v: V, target: V, max_dist: lane) V   moveTowards3; moveTowards4(Vec, Vec, f32) Vec
 // vecToArr2(v: Vec) [2]f32
 // vecToArr3(v: Vec) [3]f32
 // vecToArr4(v: Vec) [4]f32
@@ -477,6 +483,24 @@ pub fn pow(base: anytype, exponent: anytype) @TypeOf(base, exponent) {
 // function that isn't here: add it (vendored if small, gated-delegate if
 // big) - do NOT reach for std.math at the call site.
 
+/// The scalar behind a float type, whether it is already scalar or a vector of them.
+///
+/// The five constant-returning helpers below (`nan`, `inf`, `floatMax`, `floatMin`, `floatEps`)
+/// take a TYPE rather than a value, so `perLane` - which maps over a value - cannot help them.
+/// Before this existed they answered `@compileError` for every vector type, which meant the one
+/// place they are most needed said no: a shader's working type is `@Vector(4, f32)`, and
+/// `zm.floatEps(@Vector(4, f32))` is exactly what a per-lane tolerance wants.
+fn FloatScalar(comptime T: type) type {
+    return switch (@typeInfo(T)) {
+        .vector => |v| v.child,
+        else => T,
+    };
+}
+
+/// What a shader that reaches for a double is told, at the line where it does.
+const no_double_in_a_shader: []const u8 = "zm: a shader has no f64, because WGSL has none. Subtract on the CPU, " ++
+    "where the place is a VecDouble, and give the shader what is left in f32: zm._f32(place - eye)";
+
 /// The one shape every float-only function here takes: a float of any width (f16, f32, f64, ...), a
 /// `comptime_float`, or a vector of floats - `Vec`, `Vec2`, any `@Vector(N, f32)`. It is the first line of
 /// those functions, so an integer fails right at the call, by name, instead of somewhere inside the
@@ -491,6 +515,9 @@ pub fn requireFloatLike(comptime T: type) void {
     if (comptime !float_like) {
         @compileError("zm: expected a float or a vector of floats, got " ++ @typeName(T) ++
             " - convert at the call site (zm._f32)");
+    }
+    if (comptime is_gpu and FloatScalar(T) == f64) {
+        @compileError(no_double_in_a_shader);
     }
 }
 
@@ -664,26 +691,60 @@ pub fn abs(v: anytype) @TypeOf(v) {
     return @abs(v); // load, andps
 }
 
-/// The scalar behind a float type, whether it is already scalar or a vector of them.
-///
-/// The five constant-returning helpers below (`nan`, `inf`, `floatMax`, `floatMin`, `floatEps`)
-/// take a TYPE rather than a value, so `perLane` - which maps over a value - cannot help them.
-/// Before this existed they answered `@compileError` for every vector type, which meant the one
-/// place they are most needed said no: a shader's working type is `@Vector(4, f32)`, and
-/// `zm.floatEps(@Vector(4, f32))` is exactly what a per-lane tolerance wants.
-fn FloatScalar(comptime T: type) type {
-    return switch (@typeInfo(T)) {
-        .vector => |v| v.child,
-        else => T,
-    };
-}
-
 /// Broadcast a scalar constant to `T`, which may be a vector type.
 fn splatTo(comptime T: type, comptime value: FloatScalar(T)) T {
     return switch (@typeInfo(T)) {
         .vector => @splat(value),
         else => value,
     };
+}
+
+/// How many lanes `T` has: a vector, an array, or a literal like `.{ x, y, z }`.
+fn laneCount(comptime T: type) comptime_int {
+    return switch (@typeInfo(T)) {
+        .vector => |vector| vector.len,
+        .array => |array| array.len,
+        .@"struct" => |literal| literal.field_names.len,
+        else => @compileError("zm: expected a vector, an array or a literal like .{ x, y, z }, got " ++ @typeName(T)),
+    };
+}
+
+/// The vector with the lanes of `T`: `T` itself if it is one, and what an array or a literal turns into - a
+/// `[3]f64` into a `VecDouble`, `.{ 0, 1, 0, 0 }` into a `Vec`. Zig converts the value by assignment.
+fn LanesOf(comptime T: type) type {
+    const lanes: T = undefined;
+    return switch (@typeInfo(T)) {
+        .vector => T,
+        else => @Vector(laneCount(T), @TypeOf(lanes[0], @as(f32, 0))),
+    };
+}
+
+/// The one vector type that both `A` and `B` turn into by assignment: as many lanes as `A`, in the wider float. Two
+/// vectors of one type are left as they are.
+fn LanesOfBoth(comptime A: type, comptime B: type) type {
+    const a: A = undefined;
+    const b: B = undefined;
+    return @Vector(laneCount(A), @TypeOf(a[0], b[0], @as(f32, 0)));
+}
+
+/// The scalar that goes with `T`'s lanes: f64 beside doubles, f32 beside all else, a bare literal included.
+fn ScalarBeside(comptime T: type) type {
+    return if (FloatScalar(T) == f64) f64 else f32;
+}
+
+/// Refuses a distance, or a way, between a place in the world, which is f64 here, and something in f32. That one is
+/// measured from another origin, as everything drawn is, so the number would mean nothing - and Zig alone would widen
+/// it without a word. Whole numbers and literals go with either.
+fn requireSameSpace(comptime V0: type, comptime V1: type) void {
+    const v0: V0 = undefined;
+    const v1: V1 = undefined;
+    const Lane0 = @TypeOf(v0[0]);
+    const Lane1 = @TypeOf(v1[0]);
+    if ((Lane0 == f64 and Lane1 == f32) or (Lane0 == f32 and Lane1 == f64)) {
+        @compileError("zm: one of these two is a place in the world (f64), and the other is in f32. Bring them " ++
+            "together first: _f32(place - origin) beside what is measured from that origin, or _f64(v) if v is " ++
+            "a place in the world as well");
+    }
 }
 
 /// Positive infinity of float type `T`.
@@ -1265,6 +1326,9 @@ fn Conversion(comptime Target: type) type {
         fn of(
             x: anytype,
         ) if (@typeInfo(@TypeOf(x)) == .vector) @Vector(@typeInfo(@TypeOf(x)).vector.len, Target) else Target {
+            if (comptime is_gpu and Target == f64) {
+                @compileError(no_double_in_a_shader);
+            }
             const lane: std.builtin.Type = switch (@typeInfo(@TypeOf(x))) {
                 .vector => |vector| @typeInfo(vector.child),
                 else => |info| info,
@@ -1466,7 +1530,13 @@ pub fn blend(
     v0: anytype,
     v1: anytype,
 ) @TypeOf(v0, v1) {
-    return @select(f32, mask, v0, v1);
+    return @select(FloatScalar(@TypeOf(v0, v1)), mask, v0, v1);
+}
+
+/// Whether the rounding functions take `T` to Zig's builtin: a scalar, or doubles. The paths below that are written
+/// out, bit by bit, are for vectors of f32.
+fn roundsByBuiltin(comptime T: type) bool {
+    return @typeInfo(T) != .vector or FloatScalar(T) == f64;
 }
 
 pub fn round(v: anytype) @TypeOf(v) {
@@ -1480,7 +1550,7 @@ pub fn round(v: anytype) @TypeOf(v) {
     // functions share it while differing in whether a scalar works. A caller cannot tell them
     // apart without compiling. Where the scalar case is one builtin away, refusing it is a trap
     // for no benefit.
-    if (comptime @typeInfo(T) != .vector) {
+    if (comptime roundsByBuiltin(T)) {
         return @round(v);
     }
     // [zimr Z0] The `cpu_arch == .x86_64` branch below is x86 inline
@@ -3414,8 +3484,9 @@ pub fn square(v: anytype) @TypeOf(v) {
 // Fundamental types.  `Vec` is the canonical 4-lane f32 SIMD type;
 // it's both 3D (with w lane = 0 for direction, w = 1 for point,
 // per the homogeneous-coordinates convention) and 4D math.  `Vec2`
-// is the 2-lane version.  There are no Vec3/Vec4 names - same
-// underlying type, different function suites (`dot3` vs `dot4`).
+// is the 2-lane version, `Vec3` the one without a w.  There is no
+// Vec4 name - same underlying type, different function suites
+// (`dot3` vs `dot4`).  `VecDouble`, below, is the one in f64.
 // `F32x8` and `F32x16` are wider SIMD types kept for the
 // generic-width SIMD utilities (load, store, all, any, etc.).
 // `F32x4` used to exist as the underlying type for Vec; removed
@@ -3423,6 +3494,45 @@ pub fn square(v: anytype) @TypeOf(v) {
 // described storage, "Vec" describes meaning.
 pub const Vec2 = @Vector(2, f32);
 pub const Vec3 = @Vector(3, f32);
+
+/// A PLACE IN THE WORLD: x, y and z in f64. For positions in a world too big for f32, and for nothing else: `Vec`,
+/// `Vec2` and `Vec3` are for directions, speeds, sizes, colors, vertices, and for places counted from an origin nearby.
+///
+/// WHY. An f32 has 24 bits. In meters, its steps are 1 mm at 10 km from the world's middle, 8 mm at 100 km and 6 cm at
+/// 1000 km, so what stands far out is drawn beside its place, and what moves there jumps. The steps of an f64 are 2 nm
+/// at 10,000 km.
+///
+/// THREE LANES, NOT FOUR, so there is no `w` to get into a length or a comparison, and it goes together with what a
+/// game keeps its places in: a `[3]f64` turns into it and back by assignment, and a `Vec3`, a `[3]f32` or whole
+/// numbers (`[3]i32`) widen by themselves:
+///
+///     const eye: VecDouble = anchor + back * splat3(distance_m);      // a place and a way from it
+///     hiker.place += hiker.velocity * splat3(dt);
+///     const corner: VecDouble = _f64(local) + floating_origin;        // from near an origin, back into the world
+///
+/// A `Vec` has a lane too many for that, and the compiler says so ("vector length mismatch"): `sw(v, "xyz")` is its
+/// first three.
+///
+/// THE WAY TO f32 is never silent ("expected type 'f32', found 'f64'"). Subtract first, then round:
+///
+///     const local: Vec3 = _f32(place - floating_origin);              // near the origin: exact to a hair
+///     const v: Vec = dirFromArr3(_f32(place - eye));                  // the same as a `Vec`, w = 0
+///
+/// `_f32(place) - _f32(eye)` compiles as well, and loses first what the subtraction was to keep.
+///
+/// THE FUNCTIONS ARE THOSE OF `Vec`, under the same names: `dot`, `length`, `distance`, `normalize`, `cross`, `lerp`,
+/// `clamp`, `floor`; along the ground, where z is up, `distance2`, `length2`, `moveTowards2`; `sw`. Their answer is an
+/// f64. `distance` and its kind, `moveTowards2` and `lerp` refuse a place beside something in f32, which is measured
+/// from somewhere else.
+///
+/// It takes 32 bytes, 8 more than a `[3]f64`. Where the layout counts - a message, a save, an `extern struct` - and
+/// where a loop needs `place[axis]`, which vectors no longer have, a `[3]f64` stays the right one.
+///
+/// A SHADER HAS NO f64, so this type does not compile in one, and says what to send instead.
+pub const VecDouble = if (is_gpu) @compileError(no_double_in_a_shader) else @Vector(3, f64);
+
+/// A place on the ground, without its height: x and y in f64. `sw(place, "xy")` takes it from a `VecDouble`.
+pub const Vec2Double = if (is_gpu) @compileError(no_double_in_a_shader) else @Vector(2, f64);
 
 /// Complex number - SIMD alias for `@Vector(2, f32)` (same storage
 /// as `Vec2`).  Lane 0 is the real part, lane 1 the imaginary part.
@@ -4492,7 +4602,7 @@ pub fn trunc(v: anytype) @TypeOf(v) {
     // functions share it while differing in whether a scalar works. A caller cannot tell them
     // apart without compiling. Where the scalar case is one builtin away, refusing it is a trap
     // for no benefit.
-    if (comptime @typeInfo(T) != .vector) {
+    if (comptime roundsByBuiltin(T)) {
         return @trunc(v);
     }
     // [zimr Z0] The `cpu_arch == .x86_64` branch below is x86 inline
@@ -4619,7 +4729,7 @@ pub fn floor(v: anytype) @TypeOf(v) {
     const T = @TypeOf(v);
     // Scalars go straight to the builtin; the vector path below is the hand-rolled
     // round-trip that predates it and is kept for the lanes it is tuned for.
-    if (comptime @typeInfo(T) != .vector) {
+    if (comptime roundsByBuiltin(T)) {
         return @floor(v);
     }
     // [zimr Z0] The `cpu_arch == .x86_64` branch below is x86 inline
@@ -4749,7 +4859,7 @@ pub fn ceil(v: anytype) @TypeOf(v) {
     const T = @TypeOf(v);
     // Scalars go straight to the builtin; the vector path below is the hand-rolled
     // round-trip that predates it and is kept for the lanes it is tuned for.
-    if (comptime @typeInfo(T) != .vector) {
+    if (comptime roundsByBuiltin(T)) {
         return @ceil(v);
     }
     // [zimr Z0] The `cpu_arch == .x86_64` branch below is x86 inline
@@ -5573,15 +5683,21 @@ pub fn sqrt(v: anytype) @TypeOf(v) {
     return @sqrt(v); // sqrtps - floats + vectors, all targets
 }
 
+/// `v0 + (v1 - v0) * t`: scalars, or vectors of any width with one `t` for all lanes (`lerpV` takes one per lane).
+/// `t` is an f32, and an f64 between two doubles. Between a place in the world and a vector of f32 there is no way, as
+/// there is no distance: that does not compile.
 pub fn lerp(
     v0: anytype,
     v1: anytype,
-    t: f32,
+    t: ScalarBeside(@TypeOf(v0, v1)),
 ) @TypeOf(v0, v1) {
     const T = @TypeOf(v0, v1);
     return switch (@typeInfo(T)) {
         // Vec / Vec2 / F32x8 / F32x16: broadcast t and multiply by vector.
-        .vector => v0 + (v1 - v0) * @as(T, @splat(t)),
+        .vector => {
+            comptime requireSameSpace(@TypeOf(v0), @TypeOf(v1));
+            return v0 + (v1 - v0) * @as(T, @splat(t));
+        },
         // f32 / comptime_float / etc: plain scalar arithmetic.
         else => v0 + (v1 - v0) * t,
     };
@@ -6299,6 +6415,20 @@ test "zm.atan2Rad" {
 //
 // 3. 2D, 3D, 4D vector functions
 //
+// WHAT THEY TAKE. The number in a name is how many lanes are read: `dot2` reads the first two and `dot3` the first
+// three, so each takes whatever has that many - a `Vec`, a `Vec3`, a `VecDouble`, a `[3]f32`, a literal - and two of
+// different kinds together. The names without a number read all lanes (`dot`, `length`, `distance`, `normalize`,
+// further down).
+//
+// WHAT THEY ANSWER is in the lanes' own type, which the signatures write as `@TypeOf(v[1], w[1], @as(f32, 0))`: the
+// widest of the lanes and never less than an f32, so an f64 as soon as one of them is a double. It is written with
+// builtins, not with a function that names it, so that a table built at compile time pays for one call and no more
+// (`Conversion` has the story).
+//
+// For two `Vec`s each does what it always did, in the same instructions: the shaders are made of these. The lane by
+// lane forms for everything else are functions of their own for that reason (`dot3Lanes`, `crossLanes`): where a body
+// writes `v[0]`, a shader gets a copy of the whole argument.
+//
 /// 2D dot product (lanes 0,1), splatted across all lanes of the
 /// returned Vec.  Use when the next operation is more SIMD math
 /// (multiplying against a Vec, etc.); use `dot2` (f32) when the
@@ -6309,9 +6439,8 @@ pub fn dot2Splat(v0: Vec, v1: Vec) Vec {
     xmm0 = f32x4(xmm0[0] + xmm1[0], xmm0[1], xmm0[2], xmm0[3]); // | x0*x1 + y0*y1 | -- | -- | -- |
     return swizzle(xmm0, .x, .x, .x, .x);
 }
-/// 2D dot product (lanes 0,1) as f32.  Generic over `Vec` and
-/// `Vec2` - any 2-indexable input.
-pub fn dot2(v: anytype, w: anytype) f32 {
+/// 2D dot product (lanes 0,1).
+pub fn dot2(v: anytype, w: anytype) @TypeOf(v[1], w[1], @as(f32, 0)) {
     return v[0] * w[0] + v[1] * w[1];
 }
 test "zm.dot2" {
@@ -6330,9 +6459,15 @@ pub fn dot3Splat(v0: Vec, v1: Vec) Vec {
     const d_v: Vec = v0 * v1;
     return splat(d_v[0] + d_v[1] + d_v[2]);
 }
-/// 3D dot product (lanes 0,1,2) as f32.  Default form.
-pub fn dot3(v0: Vec, v1: Vec) f32 {
-    return dot3Splat(v0, v1)[0];
+fn dot3Lanes(v0: anytype, v1: anytype) @TypeOf(v0[2], v1[2], @as(f32, 0)) {
+    return v0[0] * v1[0] + v0[1] * v1[1] + v0[2] * v1[2];
+}
+/// 3D dot product (lanes 0,1,2).  Default form.
+pub fn dot3(v0: anytype, v1: anytype) @TypeOf(v0[2], v1[2], @as(f32, 0)) {
+    if (comptime @TypeOf(v0) == Vec and @TypeOf(v1) == Vec) {
+        return dot3Splat(v0, v1)[0];
+    }
+    return dot3Lanes(v0, v1);
 }
 test "zm.dot3" {
     const v0: Vec = .{ -1.0, 2.0, 3.0, 1.0 };
@@ -6361,7 +6496,28 @@ test "zm.dot4" {
     try expectVecApproxEqAbs(dot4Splat(v0, v1), splat(20.0), 0.0001);
 }
 
-pub fn cross(v0: Vec, v1: Vec) Vec {
+/// What `cross` answers in: a `Vec` for two of four lanes, else three lanes of the wider float.
+fn CrossOf(comptime V0: type, comptime V1: type) type {
+    const v0: V0 = undefined;
+    const v1: V1 = undefined;
+    const Lane = @TypeOf(v0[2], v1[2], @as(f32, 0));
+    const is_vec: bool = Lane == f32 and laneCount(V0) == 4 and laneCount(V1) == 4;
+    return if (is_vec) Vec else @Vector(3, Lane);
+}
+
+fn crossLanes(v0: anytype, v1: anytype) CrossOf(@TypeOf(v0), @TypeOf(v1)) {
+    return .{
+        v0[1] * v1[2] - v0[2] * v1[1],
+        v0[2] * v1[0] - v0[0] * v1[2],
+        v0[0] * v1[1] - v0[1] * v1[0],
+    };
+}
+/// 3D cross product (lanes 0,1,2).  Two `Vec`s give a `Vec` whose w is 0; with a `Vec3`, a `VecDouble` or an array
+/// among the two it is three lanes.
+pub fn cross(v0: anytype, v1: anytype) CrossOf(@TypeOf(v0), @TypeOf(v1)) {
+    if (comptime CrossOf(@TypeOf(v0), @TypeOf(v1)) != Vec) {
+        return crossLanes(v0, v1);
+    }
     var xmm0: Vec = swizzle(v0, .y, .z, .x, .w);
     var xmm1: Vec = swizzle(v1, .z, .x, .y, .w);
     var result: Vec = xmm0 * xmm1;
@@ -6408,10 +6564,10 @@ pub fn lengthSq3Splat(v: Vec) Vec {
 pub fn lengthSq4Splat(v: Vec) Vec {
     return dot4Splat(v, v);
 }
-pub fn lengthSq2(v: anytype) f32 {
+pub fn lengthSq2(v: anytype) @TypeOf(v[1], @as(f32, 0)) {
     return dot2(v, v);
 }
-pub fn lengthSq3(v: Vec) f32 {
+pub fn lengthSq3(v: anytype) @TypeOf(v[2], @as(f32, 0)) {
     return dot3(v, v);
 }
 pub fn lengthSq4(v: Vec) f32 {
@@ -6427,11 +6583,10 @@ pub fn length3Splat(v: Vec) Vec {
 pub fn length4Splat(v: Vec) Vec {
     return sqrt(dot4Splat(v, v));
 }
-pub fn length2(v: anytype) f32 {
-    requireFloatLike(@TypeOf(v));
+pub fn length2(v: anytype) @TypeOf(v[1], @as(f32, 0)) {
     return @sqrt(dot2(v, v));
 }
-pub fn length3(v: Vec) f32 {
+pub fn length3(v: anytype) @TypeOf(v[2], @as(f32, 0)) {
     return @sqrt(dot3(v, v));
 }
 pub fn length4(v: Vec) f32 {
@@ -6457,16 +6612,27 @@ test "zm.length3" {
     }
 }
 
-pub fn normalize2(v: Vec) Vec {
-    return v / length2Splat(v);
+/// `v` over the length of its lanes 0,1, which makes those a unit vector.  All lanes are divided: of a way between
+/// two places, lane 2 becomes how much it climbs per meter along the ground.
+pub fn normalize2(v: anytype) LanesOf(@TypeOf(v)) {
+    const lanes: LanesOf(@TypeOf(v)) = v;
+    if (comptime @TypeOf(lanes) == Vec) {
+        return lanes / length2Splat(lanes);
+    }
+    return lanes / @as(@TypeOf(lanes), @splat(length2(lanes)));
 }
-pub fn normalize3(v: Vec) Vec {
+/// `v` over the length of its lanes 0,1,2.  Comes back with as many lanes as it had, an array as a vector.
+pub fn normalize3(v: anytype) LanesOf(@TypeOf(v)) {
+    const lanes: LanesOf(@TypeOf(v)) = v;
     // Guard: normalizing a zero vector divides by 0 -> NaN, which has repeatedly
     // blanked frames. Caught in dev at ZERO release/shader cost (assertf assumes
     // the condition on GPU + in ship). If the input CAN be zero, use
     // safeNormalize3 instead.
-    assertf(dot3(v, v) > 0.0, @src(), "normalize3: zero-length vector", .{});
-    return v / length3Splat(v);
+    assertf(dot3(lanes, lanes) > 0.0, @src(), "normalize3: zero-length vector", .{});
+    if (comptime @TypeOf(lanes) == Vec) {
+        return lanes / length3Splat(lanes);
+    }
+    return lanes / @as(@TypeOf(lanes), @splat(length3(lanes)));
 }
 
 /// NaN-free normalize: returns `fallback` when `v` is at/near the zero vector
@@ -6476,13 +6642,16 @@ pub fn normalize3(v: Vec) Vec {
 /// frame" class: prefer it over normalize3 anywhere the input can be zero (ray
 /// directions, scatter dirs, gradients). `fallback` should be a unit vector
 /// (e.g. .{0,0,1,0}) or .{0,0,0,0} if a zero result is acceptable.
-pub fn safeNormalize3(v: Vec, fallback: Vec) Vec {
-    const len_sq: f32 = dot3(v, v);
-    const eps: f32 = 1.0e-12;
+pub fn safeNormalize3(v: anytype, fallback: LanesOf(@TypeOf(v))) LanesOf(@TypeOf(v)) {
+    const T = LanesOf(@TypeOf(v));
+    const Lane = FloatScalar(T);
+    const lanes: T = v;
+    const len_sq: Lane = dot3(lanes, lanes);
+    const eps: Lane = 1.0e-12;
     // mask lanes are all-true when length is usable; @select picks per-lane.
     const ok: bool = len_sq > eps;
-    const normalized: Vec = v / splat(@sqrt(len_sq + eps)); // +eps: never /0
-    return blend(@as(@Vector(4, bool), @splat(ok)), normalized, fallback);
+    const normalized: T = lanes / @as(T, @splat(@sqrt(len_sq + eps))); // +eps: never /0
+    return blend(@as(@Vector(veclen(T), bool), @splat(ok)), normalized, fallback);
 }
 
 /// Replace any NaN/inf lanes of `v` with the matching lane of `fallback`.
@@ -10403,6 +10572,12 @@ pub fn vec3(x_: f32, y_: f32, z_: f32) Vec3 {
     return .{ x_, y_, z_ };
 }
 
+/// A place in the world, `VecDouble`, where no type says so already: `place + vecDouble(0.0, 0.0, height_m)`.  With the
+/// type given, `const at: VecDouble = .{ x, y, z };` is enough.
+pub fn vecDouble(x: f64, y: f64, z: f64) VecDouble {
+    return .{ x, y, z };
+}
+
 /// A 2D vector - `@Vector(2, f32)`, 8 bytes.  For UI / 2D math.
 /// `Vec2` (the storage type) is `@Vector(2, f32)` post-Z4; this
 /// is its constructor.  The earlier zimr rule of "compute 2D in the
@@ -10424,11 +10599,12 @@ test "zm.vec2" {
 // types.  Shadow zmath's 2-arg `@as(T, @splat(v))` because at zimr call sites the
 // type is almost always `Vec`, and `v * @as(Vec, @splat(s))` reads as pure
 // type-annotation noise.  These give `v * splat(s)` for 3D/4D math,
-// `v * splat3(s)` for Vec3 and `v * splat2(s)` for 2D (Vec2 = @Vector(2, f32)).
+// `v * splat3(s)` for Vec3, `v * splat2(s)` for 2D (Vec2 = @Vector(2, f32)) and
+// `v * splatDouble(s)` for VecDouble.
 // The original `zm.@as(T, @splat(v))` is shadowed at the zimr public surface
 // (`z.splat` resolves to this form) - explicit-type calls can still use `@splat`
 // directly with `@as(T, ...)`.  The `prefer-splat` lint rule rewrites
-// `@as(Vec, @splat(v))` / Vec3 / Vec2 / Vec2i to these.
+// `@as(Vec, @splat(v))` / Vec3 / Vec2 / Vec2i / VecDouble to these.
 
 /// Broadcast a scalar to a 2-wide `@Vector(2, f32)`.  For UI / 2D math.
 pub fn splat2(v: f32) Vec2 {
@@ -10438,6 +10614,13 @@ pub fn splat2(v: f32) Vec2 {
 /// Broadcast a scalar to a 3-wide `@Vector(3, f32)` (`Vec3`).  For shader
 /// and packed-xyz math that works in `Vec3` rather than the 4-wide `Vec`.
 pub fn splat3(v: f32) Vec3 {
+    return @splat(v);
+}
+
+/// Broadcast an f64 to all lanes of a `VecDouble`: `(a + b) * splatDouble(0.5)`.  A way in f32 needs `splat3`, whose
+/// lanes widen by themselves; but a number like 0.1 is another one in f32, which moves a place 100 km out by
+/// 0.15 mm.
+pub fn splatDouble(v: f64) VecDouble {
     return @splat(v);
 }
 
@@ -10797,9 +10980,9 @@ test "zm.roundToBfloat16: within a relative 2^-8 of every finite value, and a fi
 // are *inherently* a plain scalar (a signed angle) return `f32`.
 /// 2D cross product (lanes 0,1): the scalar `x0*y1 - y0*x1`.  This is
 /// the z-component the 3D `cross` would produce for two vectors in
-/// the xy-plane - in 2D it is fundamentally a scalar.  Generic over
-/// `Vec` and `Vec2`; see `cross2Splat` for the Vec broadcast.
-pub fn cross2(v: anytype, w: anytype) f32 {
+/// the xy-plane - in 2D it is fundamentally a scalar.  See
+/// `cross2Splat` for the Vec broadcast.
+pub fn cross2(v: anytype, w: anytype) @TypeOf(v[1], w[1], @as(f32, 0)) {
     // x0*y1 - y0*x1
     return v[0] * w[1] - v[1] * w[0];
 }
@@ -10827,27 +11010,14 @@ test "zm.cross2" {
     try expectApproxEqAbs(cross2(a, b), -cross2(b, a), 1.0e-6);
 }
 
-/// 2D distance between two points (lanes 0,1).  Generic over
-/// `Vec` and `Vec2`.
-pub fn distance2(v0: anytype, v1: anytype) f32 {
-    return length2(v1 - v0);
-}
-pub fn distance2Splat(v0: Vec, v1: Vec) Vec {
-    return length2Splat(v1 - v0);
-}
-test "zm.distance2" {
-    try expectApproxEqAbs(
-        @as(f32, 5.0),
-        distance2(f32x4(0.0, 0.0, 0.0, 0.0), f32x4(3.0, 4.0, 0.0, 0.0)),
-        1.0e-5,
-    );
-}
-
 /// 2D squared distance between two points (lanes 0,1).  Cheaper
-/// than `distance2` when only comparing distances.  Generic over
-/// `Vec` and `Vec2`.
-pub fn distanceSq2(v0: anytype, v1: anytype) f32 {
-    return lengthSq2(v1 - v0);
+/// than `distance2` when only comparing distances.
+pub fn distanceSq2(v0: anytype, v1: anytype) @TypeOf(v0[1], v1[1], @as(f32, 0)) {
+    comptime requireSameSpace(@TypeOf(v0), @TypeOf(v1));
+    const Lane = @TypeOf(v0[1], v1[1], @as(f32, 0));
+    const dx: Lane = v1[0] - v0[0];
+    const dy: Lane = v1[1] - v0[1];
+    return dx * dx + dy * dy;
 }
 pub fn distanceSq2Splat(v0: Vec, v1: Vec) Vec {
     return lengthSq2Splat(v1 - v0);
@@ -10860,11 +11030,27 @@ test "zm.distanceSq2" {
     );
 }
 
+/// 2D distance between two points (lanes 0,1): between two places in
+/// the world, how far it is along the ground.
+pub fn distance2(v0: anytype, v1: anytype) @TypeOf(v0[1], v1[1], @as(f32, 0)) {
+    return @sqrt(distanceSq2(v0, v1));
+}
+pub fn distance2Splat(v0: Vec, v1: Vec) Vec {
+    return length2Splat(v1 - v0);
+}
+test "zm.distance2" {
+    try expectApproxEqAbs(
+        @as(f32, 5.0),
+        distance2(f32x4(0.0, 0.0, 0.0, 0.0), f32x4(3.0, 4.0, 0.0, 0.0)),
+        1.0e-5,
+    );
+}
+
 /// Signed angle (radians) from `v0` to `v1` in the 2D plane (lanes
 /// 0,1), in `(-pi, pi]`.  Positive is counter-clockwise.  This is
 /// `atan2(cross2, dot2)` - inherently a plain scalar, so unlike the
-/// reductions above it returns `f32`, not a splatted `F32x4`.
-pub fn angle2(v0: anytype, v1: anytype) f32 {
+/// reductions above it has no splatted form.
+pub fn angle2(v0: anytype, v1: anytype) @TypeOf(v0[1], v1[1], @as(f32, 0)) {
     return atan2Rad(cross2(v0, v1), dot2(v0, v1));
 }
 test "zm.angle2" {
@@ -10898,7 +11084,8 @@ test "zm.angle2" {
 /// rotations) is counter-clockwise positive, and a 2D library with
 /// one function rotating the other way is a footgun.  Code ported
 /// from raylib that relied on the old sign must negate the result.
-pub fn lineAngle2(start: anytype, end: anytype) f32 {
+pub fn lineAngle2(start: anytype, end: anytype) @TypeOf(start[1], end[1], @as(f32, 0)) {
+    comptime requireSameSpace(@TypeOf(start), @TypeOf(end));
     return atan2Rad(end[1] - start[1], end[0] - start[0]);
 }
 test "zm.lineAngle2" {
@@ -11049,19 +11236,25 @@ test "zm.clampLength2" {
 
 /// Move `v` toward `target` (lanes 0,1) by at most `max_dist`.  If the
 /// remaining distance is within `max_dist`, returns `target` exactly.
+/// The other lanes stay `v`'s until then.
 pub fn moveTowards2(
-    v: Vec,
-    target: Vec,
-    max_dist: f32,
-) Vec {
-    const dx: f32 = target[0] - v[0];
-    const dy: f32 = target[1] - v[1];
-    const dist_sq: f32 = dx * dx + dy * dy;
+    v: anytype,
+    target: anytype,
+    max_dist: @TypeOf(v[1], @as(f32, 0)),
+) LanesOf(@TypeOf(v)) {
+    comptime requireSameSpace(@TypeOf(v), @TypeOf(target));
+    const Lane = @TypeOf(v[1], @as(f32, 0));
+    const dx: Lane = target[0] - v[0];
+    const dy: Lane = target[1] - v[1];
+    const dist_sq: Lane = dx * dx + dy * dy;
     if (dist_sq == 0.0 or (max_dist >= 0.0 and dist_sq <= max_dist * max_dist)) {
         return target;
     }
-    const dist: f32 = @sqrt(dist_sq);
-    return f32x4(v[0] + dx / dist * max_dist, v[1] + dy / dist * max_dist, v[2], v[3]);
+    const dist: Lane = @sqrt(dist_sq);
+    var moved: LanesOf(@TypeOf(v)) = v;
+    moved[0] += dx / dist * max_dist;
+    moved[1] += dy / dist * max_dist;
+    return moved;
 }
 test "zm.moveTowards2" {
     // step partway
@@ -11119,25 +11312,21 @@ test "zm.randomInUnitDisk2" {
 // What follows is the genuine gap.  All operate on `Vec` (3D uses
 // lanes 0,1,2; 4D uses all four).  Ported.
 // ---- 3D
-/// 3D distance between two points (lanes 0,1,2).  Default form (f32).
-pub fn distance3(v0: Vec, v1: Vec) f32 {
-    return length3(v1 - v0);
+fn distanceSq3Lanes(v0: anytype, v1: anytype) @TypeOf(v0[2], v1[2], @as(f32, 0)) {
+    const Lane = @TypeOf(v0[2], v1[2], @as(f32, 0));
+    const dx: Lane = v1[0] - v0[0];
+    const dy: Lane = v1[1] - v0[1];
+    const dz: Lane = v1[2] - v0[2];
+    return dx * dx + dy * dy + dz * dz;
 }
-pub fn distance3Splat(v0: Vec, v1: Vec) Vec {
-    return length3Splat(v1 - v0);
-}
-test "zm.distance3" {
-    try expectApproxEqAbs(
-        @as(f32, 5.0),
-        distance3(f32x4(0.0, 0.0, 0.0, 0.0), f32x4(3.0, 0.0, 4.0, 0.0)),
-        1.0e-5,
-    );
-}
-
 /// 3D squared distance between two points (lanes 0,1,2).  Cheaper
 /// than `distance3` for distance comparisons.
-pub fn distanceSq3(v0: Vec, v1: Vec) f32 {
-    return lengthSq3(v1 - v0);
+pub fn distanceSq3(v0: anytype, v1: anytype) @TypeOf(v0[2], v1[2], @as(f32, 0)) {
+    comptime requireSameSpace(@TypeOf(v0), @TypeOf(v1));
+    if (comptime @TypeOf(v0) == Vec and @TypeOf(v1) == Vec) {
+        return lengthSq3(v1 - v0);
+    }
+    return distanceSq3Lanes(v0, v1);
 }
 pub fn distanceSq3Splat(v0: Vec, v1: Vec) Vec {
     return lengthSq3Splat(v1 - v0);
@@ -11150,11 +11339,25 @@ test "zm.distanceSq3" {
     );
 }
 
+/// 3D distance between two points (lanes 0,1,2).  Default form.
+pub fn distance3(v0: anytype, v1: anytype) @TypeOf(v0[2], v1[2], @as(f32, 0)) {
+    return @sqrt(distanceSq3(v0, v1));
+}
+pub fn distance3Splat(v0: Vec, v1: Vec) Vec {
+    return length3Splat(v1 - v0);
+}
+test "zm.distance3" {
+    try expectApproxEqAbs(
+        @as(f32, 5.0),
+        distance3(f32x4(0.0, 0.0, 0.0, 0.0), f32x4(3.0, 0.0, 4.0, 0.0)),
+        1.0e-5,
+    );
+}
+
 /// Unsigned angle (radians) between two 3D vectors (lanes 0,1,2), in
 /// `[0, pi]`.  `atan2(|cross|, dot)` - more robust than `acos(dot)`
-/// for near-parallel and near-antiparallel inputs.  Returns `f32`
-/// (an angle is inherently scalar).
-pub fn angle3(v0: Vec, v1: Vec) f32 {
+/// for near-parallel and near-antiparallel inputs.
+pub fn angle3(v0: anytype, v1: anytype) @TypeOf(v0[2], v1[2], @as(f32, 0)) {
     return atan2Rad(length3(cross(v0, v1)), dot3(v0, v1));
 }
 test "zm.angle3" {
@@ -11283,17 +11486,22 @@ test "zm.refract3" {
 /// Move `v` toward `target` (lanes 0,1,2) by at most `max_dist`.
 /// Snaps to `target` exactly when within range.
 pub fn moveTowards3(
-    v: Vec,
-    target: Vec,
-    max_dist: f32,
-) Vec {
-    const delta: Vec = target - v;
-    const dist_sq: f32 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    v: anytype,
+    target: anytype,
+    max_dist: @TypeOf(v[2], @as(f32, 0)),
+) LanesOf(@TypeOf(v)) {
+    comptime requireSameSpace(@TypeOf(v), @TypeOf(target));
+    const T = LanesOf(@TypeOf(v));
+    const Lane = FloatScalar(T);
+    const start: T = v;
+    const goal: T = target;
+    const delta: T = goal - start;
+    const dist_sq: Lane = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
     if (dist_sq == 0.0 or (max_dist >= 0.0 and dist_sq <= max_dist * max_dist)) {
-        return target;
+        return goal;
     }
-    const dist: f32 = @sqrt(dist_sq);
-    return v + delta * splat(max_dist / dist);
+    const dist: Lane = @sqrt(dist_sq);
+    return start + delta * @as(T, @splat(max_dist / dist));
 }
 test "zm.moveTowards3" {
     const m: Vec = moveTowards3(f32x4(0.0, 0.0, 0.0, 0.0), f32x4(0.0, 10.0, 0.0, 0.0), 4.0);
@@ -12728,37 +12936,43 @@ test "zm restSpringShare and restSpringRate: the table's shares, half at the hal
     try expect(holden_share > 0.59 and holden_share < 0.6);
 }
 
-/// Generic dot product over `@Vector(N, f32)`.  Use the arity-suffixed
-/// `dot2`/`dot3`/`dot4` for SIMD-hot CPU code; use this for general
+/// Generic dot product, over all lanes: `Vec2`, `Vec3`, `VecDouble`, a longer `@Vector`, an array.  Use the
+/// arity-suffixed `dot2`/`dot3`/`dot4` for SIMD-hot CPU code; use this for general
 /// code and anything intended to read identically on the GPU side.
-pub fn dot(a: anytype, b: @TypeOf(a)) f32 {
-    return @reduce(.Add, a * b);
+/// The two have as many lanes; f32 beside f64 widens, and the answer is an f64 then.
+pub fn dot(a: anytype, b: anytype) @TypeOf(a[0], b[0], @as(f32, 0)) {
+    const Both = LanesOfBoth(@TypeOf(a), @TypeOf(b));
+    return @reduce(.Add, @as(Both, a) * @as(Both, b));
 }
 
-/// Vector length: `sqrt(dot(v, v))`.
-pub fn length(v: anytype) f32 {
-    requireFloatLike(@TypeOf(v));
+/// Vector length: `sqrt(dot(v, v))`, over all lanes - of a `Vec` that is a point, w too (`length3` leaves it out).
+pub fn length(v: anytype) @TypeOf(v[0], @as(f32, 0)) {
+    requireFloatLike(LanesOf(@TypeOf(v)));
     return @sqrt(dot(v, v));
 }
 
-/// Distance between two same-typed vectors.
-pub fn distance(a: anytype, b: @TypeOf(a)) f32 {
-    return length(a - b);
+/// Distance between two points, over all lanes.  Two places in the world, or two points in f32: one of each does not
+/// compile (`requireSameSpace`).
+pub fn distance(a: anytype, b: anytype) @TypeOf(a[0], b[0], @as(f32, 0)) {
+    comptime requireSameSpace(@TypeOf(a), @TypeOf(b));
+    const Both = LanesOfBoth(@TypeOf(a), @TypeOf(b));
+    return length(@as(Both, a) - @as(Both, b));
 }
 
-/// Normalize to unit length.  Returns the input type.
-pub fn normalize(v: anytype) @TypeOf(v) {
-    requireFloatLike(@TypeOf(v));
-    const inv: f32 = 1.0 / length(v);
-    const inv_v: @TypeOf(v) = @splat(inv);
-    return v * inv_v;
+/// Normalize to unit length, over all lanes.  Returns the input type, for an array the vector with its lanes.
+pub fn normalize(v: anytype) LanesOf(@TypeOf(v)) {
+    const T = LanesOf(@TypeOf(v));
+    requireFloatLike(T);
+    const inv: FloatScalar(T) = 1.0 / length(v);
+    const inv_v: T = @splat(inv);
+    const lanes: T = v;
+    return lanes * inv_v;
 }
 
 /// General swizzle: build a new vector from named components of `v`.
 /// `chars` is a comptime string of `x`/`y`/`z`/`w` characters.  String
-/// length 2 returns `Vec2`, length 4 returns `Vec`.  (Length 3 also
-/// works on the GPU side via `shadermath.sw`; here it returns
-/// `@Vector(3, f32)` since `math.zig` has no `Vec3` alias.)
+/// length 2 returns `Vec2`, length 3 `Vec3`, length 4 `Vec` - of a
+/// `VecDouble`, the vector of as many doubles.
 ///
 /// Note: the single-component swizzles `x`/`y`/`z`/`w` that
 /// `shadermath.zig` exposes do NOT exist in `math.zig` - they'd
@@ -12766,7 +12980,7 @@ pub fn normalize(v: anytype) @TypeOf(v) {
 /// vendored zmath code.  For shared code (a function callable from
 /// both CPU and GPU), use direct index access `v[0]` / `v[1]` /
 /// etc - idiomatic Zig, works on both sides.
-pub fn sw(v: anytype, comptime chars: []const u8) @Vector(chars.len, f32) {
+pub fn sw(v: anytype, comptime chars: []const u8) @Vector(chars.len, FloatScalar(@TypeOf(v))) {
     const indices: @Vector(chars.len, i32) = comptime blk: {
         var arr: [chars.len]i32 = undefined;
         for (chars, 0..) |c, i| {
@@ -12780,7 +12994,204 @@ pub fn sw(v: anytype, comptime chars: []const u8) @Vector(chars.len, f32) {
         }
         break :blk arr;
     };
-    return @shuffle(f32, v, undefined, indices);
+    return @shuffle(FloatScalar(@TypeOf(v)), v, undefined, indices);
+}
+
+// The tests of doubles
+//
+// They stand together here, behind the last function they use. The places are whole meters or eighths, so every right
+// answer is exact, and known from school: a triangle with the sides 3, 4 and 5 has them 10,000 km out as well.
+
+/// 10,000 km from the middle of a world, in x and in y. The steps of an f32 are 1 m there.
+const far_place: VecDouble = .{ 10_000_001.0, -9_999_999.0, 120.0 };
+
+test "zm.VecDouble: a triangle far out has the sides it has at the middle" {
+    for ([_]VecDouble{ .{ 0.0, 0.0, 0.0 }, far_place }) |corner| {
+        const across: VecDouble = corner + vec3(0.25, 0.375, 0.75); // 2, 3, 6 and 7 eighths of a meter
+        try expectEqual(@as(f64, 0.875), distance(corner, across));
+        try expectEqual(@as(f64, 0.875), distance3(across, corner));
+        try expectEqual(@as(f64, 0.875 * 0.875), distanceSq3(corner, across));
+        try expectEqual(@as(f64, 0.875), length(across - corner));
+        try expectEqual(@as(f64, 0.875), length3(across - corner));
+        const uphill: VecDouble = corner + vec3(0.375, 0.5, 40.0); // 3, 4 and 5 eighths, along the ground
+        try expectEqual(@as(f64, 0.625), distance2(corner, uphill));
+        try expectEqual(@as(f64, 0.625 * 0.625), distanceSq2(uphill, corner));
+        try expectEqual(@as(f64, 0.625), length2(uphill - corner));
+        try expectApproxEqAbs(@as(f64, pi) / 4.0, lineAngle2(corner, corner + vec3(0.25, 0.25, 9.0)), 1.0e-15);
+    }
+    // In f32 the first two corners, 45 cm apart along the ground, are one.
+    try expectEqual(@as(f32, 0.0), distance2(_f32(far_place), _f32(far_place + vec3(0.25, 0.375, 0.75))));
+}
+
+test "zm.VecDouble: subtract, then round, and nothing is lost" {
+    const eye: VecDouble = far_place;
+    const place: VecDouble = eye + vec3(0.25, -0.375, 1.5);
+    try expectVecEqual(vec3(0.25, -0.375, 1.5), _f32(place - eye));
+    try expectVecEqual(vec(0.25, -0.375, 1.5), dirFromArr3(_f32(place - eye)));
+    // The other way round: the part along the ground is gone.
+    try expectVecEqual(vec3(0.0, 0.0, 1.5), _f32(place) - _f32(eye));
+}
+
+test "zm.VecDouble: what goes together with a place, and what comes out" {
+    const sent: [3]f64 = .{ 4.0, 5.0, 6.0 };
+    const origin_m: [3]i32 = .{ 4, 5, 6 };
+    const listed: [3]f32 = .{ 1.0, 2.0, 3.0 };
+    const way: Vec3 = listed;
+    var place: VecDouble = sent;
+    place += way;
+    try expectVecEqual(vecDouble(5.0, 7.0, 9.0), place);
+    try expectVecEqual(way, _f32(place - origin_m));
+    try expectVecEqual(place, _f64(way) + origin_m);
+    try expectVecEqual(place, vecDouble(4.0, 5.0, 6.0) + listed);
+    try expectVecEqual(vecDouble(4.5, 6.0, 7.5), (place + sent) * splatDouble(0.5));
+    try expectVecEqual(vecDouble(6.0, 9.0, 12.0), place + way * splat3(1.0));
+    const kept: [3]f64 = place;
+    try expectEqual([3]f64{ 5.0, 7.0, 9.0 }, kept);
+
+    const flat: Vec2Double = sw(place, "xy");
+    try expectVecEqual(Vec2Double{ 5.0, 7.0 }, flat);
+    const without_w: Vec3 = sw(f32x4(1.0, 2.0, 3.0, 9.0), "xyz");
+    try expectVecEqual(way, without_w);
+
+    // One lane more than its f32 brother has bytes for, and none of them is a w.
+    try expectEqual(3, veclen(VecDouble));
+    try expectEqual(32, @sizeOf(VecDouble));
+}
+
+test "zm: the vector functions answer in the widest of the lanes they read" {
+    const wide: Vec = .{ 1.0, 2.0, 2.0, 9.0 };
+    const three: Vec3 = .{ 1.0, 2.0, 2.0 };
+    const two: Vec2 = .{ 3.0, 4.0 };
+    const place: VecDouble = .{ 1.0, 2.0, 2.0 };
+    const listed: [3]f32 = three;
+    const sent: [3]f64 = place;
+    // The number in a name says how many lanes are read, so the 9 in w is in none of these.
+    inline for (.{ wide, three, listed, .{ 1.0, 2.0, 2.0 } }) |v| {
+        try expectEqual(@as(f32, 3.0), length3(v));
+        try expectEqual(@as(f32, 9.0), dot3(v, wide));
+        try expectEqual(@as(f32, 5.0), lengthSq2(v));
+        try expectEqual(@as(f32, 11.0), dot2(v, two));
+        try expectEqual(@as(f64, 9.0), dot3(v, place));
+        try expectEqual(@as(f64, 9.0), dot3(sent, v));
+        try expectEqual(@as(f64, 5.0), dot2(place, v));
+    }
+    inline for (.{ place, sent }) |v| {
+        try expectEqual(@as(f64, 3.0), length(v));
+        try expectEqual(@as(f64, 3.0), length3(v));
+        try expectEqual(@as(f64, 9.0), lengthSq3(v));
+        try expectEqual(@as(f64, 5.0), lengthSq2(v));
+        try expectEqual(@as(f64, 9.0), dot(v, v));
+        try expectEqual(@as(f64, 0.0), cross2(v, v));
+        try expectEqual(@as(f64, 0.0), angle2(v, v));
+        try expectEqual(@as(f64, 0.0), angle3(v, v));
+        try expectVecApproxEqAbs(vecDouble(1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0), normalize(v), 1.0e-15);
+        try expectVecApproxEqAbs(vecDouble(1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0), normalize3(v), 1.0e-15);
+    }
+    try expectEqual(f64, @TypeOf(length(place)));
+    try expectEqual(f32, @TypeOf(length(three)));
+    try expectEqual(f32, @TypeOf(dot3(wide, three)));
+    try expectEqual(VecDouble, @TypeOf(normalize(sent)));
+    try expectEqual(Vec3, @TypeOf(normalize3(listed)));
+
+    // Beside a type, a literal is what the other one is.
+    try expectEqual(@as(f32, 5.0), distance(two, .{ 0.0, 0.0 }));
+    try expectEqual(@as(f64, 5.0), distance2(vecDouble(3.0, 4.0, 7.0), .{ 0.0, 0.0 }));
+    try expectVecEqual(vec(0.0, 0.0, 1.0), cross(.{ 1.0, 0.0, 0.0, 0.0 }, vec(0.0, 1.0, 0.0)));
+}
+
+test "zm.cross, normalize2, normalize3, safeNormalize3: three lanes in, three lanes out" {
+    const east: Vec3 = .{ 1.0, 0.0, 0.0 };
+    const north: Vec3 = .{ 0.0, 1.0, 0.0 };
+    const up: Vec3 = .{ 0.0, 0.0, 1.0 };
+    try expectVecEqual(up, cross(east, north));
+    try expectVecEqual(-up, cross(north, east));
+    try expectEqual(Vec3, @TypeOf(cross(east, north)));
+    try expectEqual(Vec3, @TypeOf(cross(east, vec(0.0, 1.0, 0.0))));
+    try expectVecEqual(_f64(up), cross(_f64(east), north));
+    try expectEqual(VecDouble, @TypeOf(cross(east, _f64(north))));
+
+    try expectVecApproxEqAbs(vec3(0.0, 0.6, 0.8), normalize3(vec3(0.0, 3.0, 4.0)), 1.0e-7);
+    try expectVecApproxEqAbs(vecDouble(0.0, 0.6, 0.8), normalize3(vecDouble(0.0, 3.0, 4.0)), 1.0e-15);
+    // Along the ground the way has length 1, and the third lane says how much it climbs per meter.
+    try expectVecApproxEqAbs(vecDouble(0.6, 0.8, 0.1), normalize2(vecDouble(3.0, 4.0, 0.5)), 1.0e-15);
+
+    try expectVecEqual(up, safeNormalize3(splat3(0.0), up));
+    try expectVecEqual(_f64(up), safeNormalize3(splatDouble(0.0), up));
+    try expectVecApproxEqAbs(vecDouble(0.6, 0.0, 0.8), safeNormalize3(vecDouble(3.0, 0.0, 4.0), up), 1.0e-12);
+}
+
+test "zm.floor, ceil, trunc, round: doubles past the last fraction of an f32" {
+    // From 2^23 on an f32 is a whole number, and the paths for lanes of f32 hand it back untouched.
+    const place: VecDouble = .{ 8_388_609.75, -8_388_609.75, 3_000_000_000.25 };
+    try expectVecEqual(vecDouble(8_388_609.0, -8_388_610.0, 3_000_000_000.0), floor(place));
+    try expectVecEqual(vecDouble(8_388_610.0, -8_388_609.0, 3_000_000_001.0), ceil(place));
+    try expectVecEqual(vecDouble(8_388_609.0, -8_388_609.0, 3_000_000_000.0), trunc(place));
+    try expectVecEqual(vecDouble(8_388_610.0, -8_388_610.0, 3_000_000_000.0), round(place));
+    try expectVecEqual(vecDouble(0.75, 0.25, 0.25), fract(place));
+    try expectVecEqual(vecDouble(1.75, -1.75, 0.25), modulo(place, splatDouble(4.0)));
+    // And straight to whole meters, for the block a place is in.
+    const block: @Vector(3, i32) = @floor(far_place + vec3(0.5, 0.5, 0.5));
+    try expectVecEqual(@Vector(3, i32){ 10_000_001, -9_999_999, 120 }, block);
+}
+
+test "zm.lerp, blend, clamp: between places" {
+    const middle: VecDouble = .{ 0.0, 0.0, 0.0 };
+    const goal: VecDouble = .{ 1.0e9, -2.0e9, 40.0 };
+    // A tenth is a little more in f32: over a million km, 1.5 m.
+    try expectVecApproxEqAbs(vecDouble(1.0e8, -2.0e8, 4.0), lerp(middle, goal, @as(f64, 0.1)), 1.0e-6);
+    try expectApproxEqAbs(@as(f64, 1.0e8) + 1.49, lerp(middle, goal, @as(f32, 0.1))[0], 0.01);
+    try expectVecEqual(far_place + vec3(0.25, 0.5, 0.0), lerp(far_place, far_place + vec3(1.0, 2.0, 0.0), 0.25));
+
+    const nearer: @Vector(3, bool) = .{ true, false, true };
+    try expectVecEqual(vecDouble(1.0e9, 0.0, 40.0), blend(nearer, goal, middle));
+    try expectVecEqual(vecDouble(1000.0, -1000.0, 40.0), clamp(goal, splatDouble(-1000.0), splatDouble(1000.0)));
+}
+
+test "zm.moveTowards2, moveTowards3: a walk far out" {
+    const goal: VecDouble = far_place + vec3(3.0, 4.0, 9.0);
+    // Along the ground its height stays, until it is there.
+    try expectVecEqual(far_place + vec3(0.75, 1.0, 0.0), moveTowards2(far_place, goal, 1.25));
+    try expectVecEqual(goal, moveTowards2(far_place, goal, 5.0));
+    try expectVecEqual(goal, moveTowards2(goal, goal, 0.0));
+
+    const above: VecDouble = far_place + vec3(2.0, 3.0, 6.0);
+    try expectVecApproxEqAbs(far_place + vec3(1.0, 1.5, 3.0), moveTowards3(far_place, above, 3.5), 1.0e-8);
+    try expectVecEqual(above, moveTowards3(far_place, above, 7.0));
+
+    // Three lanes of f32, as they are.
+    try expectVecEqual(vec3(0.0, 4.0, 0.0), moveTowards3(splat3(0.0), vec3(0.0, 10.0, 0.0), 4.0));
+    // An array walks as well, and comes back as a vector.
+    const sent: [3]f64 = far_place;
+    try expectVecEqual(far_place + vec3(0.75, 1.0, 0.0), moveTowards2(sent, @as([3]f64, goal), 1.25));
+}
+
+test "zm: lengths and distances of doubles are the sums a person writes, bit for bit" {
+    var prng: Random.DefaultPrng = .init(20261227);
+    const random: Random = prng.random();
+    for (0..500) |_| {
+        var from: [3]f64 = undefined;
+        var to: [3]f64 = undefined;
+        for (&from, &to) |*a, *b| {
+            a.* = (random.float(f64) - 0.5) * 4.0e7;
+            b.* = a.* + (random.float(f64) - 0.5) * 100.0;
+        }
+        const x_m: f64 = to[0] - from[0];
+        const y_m: f64 = to[1] - from[1];
+        const z_m: f64 = to[2] - from[2];
+        const start: VecDouble = from;
+        const end: VecDouble = to;
+        try expectEqual(x_m * x_m + y_m * y_m, distanceSq2(start, end));
+        try expectEqual(x_m * x_m + y_m * y_m + z_m * z_m, distanceSq3(from, end));
+        try expectEqual(@sqrt(x_m * x_m + y_m * y_m), distance2(start, to));
+        try expectEqual(@sqrt(x_m * x_m + y_m * y_m + z_m * z_m), distance3(start, end));
+        try expectEqual(@sqrt(x_m * x_m + y_m * y_m + z_m * z_m), distance(end, start));
+        const way: VecDouble = end - start;
+        const crossed: VecDouble = cross(way, start);
+        try expectEqual(y_m * from[2] - z_m * from[1], crossed[0]);
+        try expectEqual(z_m * from[0] - x_m * from[2], crossed[1]);
+        try expectEqual(x_m * from[1] - y_m * from[0], crossed[2]);
+        try expectEqual(crossed[2], cross2(way, start));
+    }
 }
 
 // Complex arithmetic

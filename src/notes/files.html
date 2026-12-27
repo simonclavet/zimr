@@ -10,7 +10,7 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-27 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1079 .zig files, 1,061,300 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1079 .zig files, 1,061,953 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>182 modules, 949 edges, 0 cycles</strong> (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -373,7 +373,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>build.zig</code></h3>
 <p>The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.</p>
-<p><em>13,622 lines · 156 fns</em></p>
+<p><em>13,699 lines · 156 fns</em></p>
 <p><strong>Deps:</strong> <code>../X.zig</code>, <code>../shader_interface.zig</code>, <code>../spv2wgsl.zig</code>, <code>../x.zig</code>, <code>default_shapes_vs.zig</code>, <code>math.zig</code>, <code>src/asset_pipeline.zig</code>, <code>src/gpu/zn_mlp_kernels.zig</code>, <code>src/robotgpu_program.zig</code>, <code>src/shader_codegen.zig</code>, <code>tools/abi_check_c.zig</code>, <code>tools/fs_space.zig</code>, <code>ui.zig</code>, <code>x.zig</code>, <code>zimr.zig</code>, <code>zn_matmul.zig</code>, <code>zn_mlp_kernel_lists.zig</code>, <code>&lt;basename&gt;</code> (module), <code>&lt;name&gt;_externs</code> (module), <code>assets</code> (module), <code>build.zig.zon</code> (module), <code>build_options</code> (module), <code>ex_&lt;name&gt;</code> (module), <code>io</code> (module), <code>kernels</code> (module), <code>math</code> (module), <code>shader_interface</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>build.zig.zon</code></h3>
@@ -569,7 +569,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/native_input.zig</code>, <code>src/native_loop.zig</code>, <code>src/native_os.zig</code>, <code>src/native_window.zig</code>, <code>src/platform/windows.zig</code>, <code>src/vk_hello.zig</code></p>
 <h3><code>src/zimrmath.zig</code></h3>
 <p>lint:alias zm SHADER-SAFE - this file may be @imported by shader sources (compiled through the SPIR-V pipeline) and by comptime executors. Lint enforces the tier: no allocators, no runtime std, no externs, no bridge imports outside <code>test</code> blocks.</p>
-<p><em>L0 · 14,139 lines · 649 fns · 211 tests</em></p>
+<p><em>L0 · 14,550 lines · 661 fns · 220 tests</em></p>
 <p><strong>Deps:</strong> <code>build_options</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/notes/spikes/spike_ssbo_shader.zig</code>, <code>src/notes/spikes/spike_texture_shader.zig</code></p>
 <h3><code>src/alsa.zig</code></h3>
@@ -744,7 +744,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web.zig</code></h3>
 <p>The dom namespace: log/now_ms/canvas-size externs with host fallbacks, plus fetch/file-loading glue. The function-pointer sinks runtime.effects route through live here.</p>
-<p><em>L1 · 2,054 lines · 143 fns</em></p>
+<p><em>L1 · 2,060 lines · 144 fns</em></p>
 <p><strong>Deps:</strong> <code>src/host.zig</code>, <code>src/page_audio.zig</code>, <code>src/web.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/codecs.zig</code>, <code>src/errors.zig</code>, <code>src/jobs.zig</code>, <code>src/net.zig</code>, <code>src/platform/web.zig</code>, <code>src/runtime.zig</code>, <code>src/sound.zig</code>, <code>src/tests.zig</code>, <code>src/ui.zig</code>, <code>src/web.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/zimrnum.zig</code></h3>
@@ -834,7 +834,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/bridge.zig</code></h3>
 <p>The browser runtime for the wgpu path: WASI shim, DOM/input glue, the WebGPU bridge (integer-registry handle protocol, encoder ops incl. copyTextureToBuffer), audio, and zimrRun boot. Bundled per-example and inlined by the standalone baker.</p>
-<p><em>L4 · 8,571 lines · 620 fns</em></p>
+<p><em>L4 · 8,584 lines · 621 fns</em></p>
 <p><strong>Deps:</strong> <code>src/dom_input.zig</code>, <code>src/page_audio.zig</code>, <code>wz</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/native_input.zig</code></h3>
@@ -899,7 +899,7 @@
 <p><strong>Dependents:</strong> <code>src/draw3d.zig</code>, <code>src/image.zig</code>, <code>src/tests.zig</code>, <code>src/tests/errors_test.zig</code>, <code>src/text2d.zig</code></p>
 <h3><code>src/jobs.zig</code></h3>
 <p>lint:alias jobs src/jobs.zig - run a PURE kernel off the main thread, on a Web Worker.</p>
-<p><em>L6 · 1,992 lines · 66 fns · 21 tests</em></p>
+<p><em>L6 · 2,009 lines · 68 fns · 21 tests</em></p>
 <p><strong>Deps:</strong> <code>src/host.zig</code>, <code>src/jobs_abi.zig</code>, <code>src/web.zig</code>, <code>src/wgpu.zig</code>, <code>profiler</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/compute_host.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/shader_introspect.zig</code></h3>
@@ -1179,7 +1179,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/wgpu_app.zig</code></h3>
 <p>lint:alias wgpu_app src/wgpu_app.zig - the WebGPU <code>App</code> + <code>Frame</code> run-loop.</p>
-<p><em>L13 · 5,945 lines · 279 fns · 1 tests</em></p>
+<p><em>L13 · 5,954 lines · 280 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>src/bind_group_cache.zig</code>, <code>src/codecs.zig</code>, <code>src/dom_input.zig</code>, <code>src/draw3d.zig</code>, <code>src/frame_pacer.zig</code>, <code>src/gpu.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/host.zig</code>, <code>src/image.zig</code>, <code>src/leakwatch.zig</code>, <code>src/memwatch.zig</code>, <code>src/native_loop.zig</code>, <code>src/native_os.zig</code>, <code>src/platform.zig</code>, <code>src/platform/console.zig</code>, <code>src/raster.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/runtime.zig</code>, <code>src/shader2d.zig</code>, <code>src/shader_introspect.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sound.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/ui.zig</code>, <code>src/web.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/wgpu_texture.zig</code>, <code>profiler</code> (module), <code>shader_interface</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/effects2d.zig</code>, <code>src/light_canvas.zig</code>, <code>src/tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/effects2d.zig</code></h3>
@@ -1319,7 +1319,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_tests.zig</code></p>
 <h3><code>src/zimr.zig</code></h3>
 <p>lint:alias z ============================================================================ zimr WebGPU architecture - THE reference doc for the wgpu stack ============================================================================</p>
-<p><em>L19 · 1,124 lines · 5 fns · 1 tests</em></p>
+<p><em>L19 · 1,126 lines · 5 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>src/bind_group_cache.zig</code>, <code>src/canvas.zig</code>, <code>src/character_flow.zig</code>, <code>src/character_flow_kit.zig</code>, <code>src/character_input.zig</code>, <code>src/codecs.zig</code>, <code>src/compute_host.zig</code>, <code>src/draw3d.zig</code>, <code>src/easings.zig</code>, <code>src/effects2d.zig</code>, <code>src/entities.zig</code>, <code>src/fastest_clock.zig</code>, <code>src/fixed_clock.zig</code>, <code>src/gpu.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/host.zig</code>, <code>src/image.zig</code>, <code>src/jobs.zig</code>, <code>src/kit_host.zig</code>, <code>src/kit_mlp.zig</code>, <code>src/light_canvas.zig</code>, <code>src/matched_character.zig</code>, <code>src/material.zig</code>, <code>src/mjcf.zig</code>, <code>src/motion_code.zig</code>, <code>src/motion_matching.zig</code>, <code>src/native_os.zig</code>, <code>src/net.zig</code>, <code>src/physics_common.zig</code>, <code>src/platform.zig</code>, <code>src/plot.zig</code>, <code>src/plot3d.zig</code>, <code>src/plot_core.zig</code>, <code>src/plot_ui.zig</code>, <code>src/profiler_ui.zig</code>, <code>src/raster.zig</code>, <code>src/raster_shader.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/renderer_trait.zig</code>, <code>src/robot_climb.zig</code>, <code>src/robot_control.zig</code>, <code>src/robot_course.zig</code>, <code>src/robot_critic.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_dynaflow.zig</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_geno_shapes.zig</code>, <code>src/robot_ground.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_imaginer.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_latent_kit.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mjcf.zig</code>, <code>src/robot_mpc.zig</code>, <code>src/robot_physics.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_ppo_track.zig</code>, <code>src/robot_scene.zig</code>, <code>src/robot_stream.zig</code>, <code>src/robot_supertrack.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_track_gradient.zig</code>, <code>src/robot_track_resident.zig</code>, <code>src/runtime.zig</code>, <code>src/serialize.zig</code>, <code>src/shader2d.zig</code>, <code>src/shader_connect.zig</code>, <code>src/shader_introspect.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/shaders/cel_fs.zig</code>, <code>src/shaders/decal_fs.zig</code>, <code>src/shaders/decal_vs.zig</code>, <code>src/shaders/default_shapes_fs.zig</code>, <code>src/shaders/default_shapes_vs.zig</code>, <code>src/shaders/deferred_shading_fs.zig</code>, <code>src/shaders/deferred_shading_vs.zig</code>, <code>src/shaders/depth_fs.zig</code>, <code>src/shaders/depth_vs.zig</code>, <code>src/shaders/depth_write_fs.zig</code>, <code>src/shaders/effect_ascii_fs.zig</code>, <code>src/shaders/effect_cubes_fs.zig</code>, <code>src/shaders/effect_grade_fs.zig</code>, <code>src/shaders/effect_mask_fs.zig</code>, <code>src/shaders/effect_outline_fs.zig</code>, <code>src/shaders/effect_palette_fs.zig</code>, <code>src/shaders/effect_sieve_fs.zig</code>, <code>src/shaders/effect_spotlight_fs.zig</code>, <code>src/shaders/effect_tiling_fs.zig</code>, <code>src/shaders/effect_wave_fs.zig</code>, <code>src/shaders/fog_fs.zig</code>, <code>src/shaders/gbuffer_fs.zig</code>, <code>src/shaders/gbuffer_vs.zig</code>, <code>src/shaders/hybrid_raymarch_fs.zig</code>, <code>src/shaders/lit_shadow_fs.zig</code>, <code>src/shaders/lit_shadow_vs.zig</code>, <code>src/shaders/maze_fs.zig</code>, <code>src/shaders/outline_hull_vs.zig</code>, <code>src/shaders/pbr_fs.zig</code>, <code>src/shaders/pbr_vs.zig</code>, <code>src/shaders/points3d_vs.zig</code>, <code>src/shaders/terrain_fs.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sound.zig</code>, <code>src/sprite.zig</code>, <code>src/spv2wgsl.zig</code>, <code>src/stream_measures.zig</code>, <code>src/sw_adapter.zig</code>, <code>src/tests/fixtures/robot/sites_and_activations_arm.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/ui.zig</code>, <code>src/utils.zig</code>, <code>src/web.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/wgpu_texture.zig</code>, <code>src/zimrphysics.zig</code>, <code>src/zimrphysics2d.zig</code>, <code>bvtree</code> (module), <code>profiler</code> (module), <code>robot</code> (module), <code>zimr</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/tests.zig</code>, <code>src/tests/ext_storage_test.zig</code>, <code>src/tests/features_test.zig</code></p>
 <h3><code>src/robot_tests.zig</code></h3>
@@ -1904,7 +1904,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/math.md</code></h3>
 <p>Note: <code>zm</code> — zimr's unified math library</p>
-<p><em>402 lines</em></p>
+<p><em>456 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/memory_ownership_plan.md</code></h3>
@@ -1979,7 +1979,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/platform_api.md</code></h3>
 <p>Note: The platform API</p>
-<p><em>277 lines</em></p>
+<p><em>278 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/platforms_plan.md</code></h3>
@@ -2384,7 +2384,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/tutorials/backends-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>7,344 lines</em></p>
+<p><em>7,346 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/debug-reload-tutorial.md</code></h3>
@@ -2597,6 +2597,11 @@
 <p><em>695 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
+<h3><code>src/notes/zimrmath_double_plan.md</code></h3>
+<p>Note: Double vectors in zimrmath: <code>VecDouble</code>, a place in the world</p>
+<p><em>120 lines</em></p>
+<p><strong>Deps:</strong> —</p>
+<p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/zimrnum_fit_plan.md</code></h3>
 <p>Note: zimrnum_fit - draw a function, watch an MLP learn it, on the CPU or the GPU - the plan (v2, Nov 22 2026)</p>
 <p><em>750 lines</em></p>
@@ -2644,37 +2649,37 @@
 <p><strong>Dependents:</strong> <code>src/native_loop.zig</code>, <code>src/platform/headless.zig</code>, <code>src/platform/linux.zig</code>, <code>src/platform/unwritten.zig</code>, <code>src/platform/windows.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/x11.zig</code></p>
 <h3><code>src/platform/contract.zig</code></h3>
 <p>src/platform/contract.zig - the contract between the engine and a platform.</p>
-<p><em>661 lines · 9 fns</em></p>
+<p><em>674 lines · 9 fns</em></p>
 <p><strong>Deps:</strong> <code>src/types.zig</code></p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/audio_worklet_test_module.zig</code>, <code>src/native_input.zig</code>, <code>src/native_loop.zig</code>, <code>src/platform.zig</code>, <code>src/platform/headless.zig</code>, <code>src/platform/linux.zig</code>, <code>src/platform/template.zig</code>, <code>src/platform/unwritten.zig</code>, <code>src/platform/web.zig</code>, <code>src/platform/windows.zig</code>, <code>src/runtime.zig</code>, <code>src/x11.zig</code></p>
 <h3><code>src/platform/headless.zig</code></h3>
 <p>src/platform/headless.zig - the platform of a build with no window: a headless run, whose person is a script, and the host's tests and tools, which have none.</p>
-<p><em>858 lines · 77 fns · 3 tests</em></p>
+<p><em>863 lines · 78 fns · 3 tests</em></p>
 <p><strong>Deps:</strong> <code>src/host.zig</code>, <code>src/native_os.zig</code>, <code>src/platform/console.zig</code>, <code>src/platform/contract.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/native_loop.zig</code>, <code>src/platform.zig</code></p>
 <h3><code>src/platform/linux.zig</code></h3>
 <p>src/platform/linux.zig - the Linux platform: the contract's requests (<code>contract.zig</code>), carried out with the X11 window <code>native_loop.zig</code> owns (<code>x11.zig</code>), ALSA (<code>alsa.zig</code>), Linux evdev (<code>/dev/input/event*</code>), and the system's own calls (<code>native_os.zig</code>).</p>
-<p><em>963 lines · 72 fns · 1 tests</em></p>
+<p><em>968 lines · 73 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>src/alsa.zig</code>, <code>src/native_input.zig</code>, <code>src/native_loop.zig</code>, <code>src/native_os.zig</code>, <code>src/native_window.zig</code>, <code>src/net_core.zig</code>, <code>src/platform/console.zig</code>, <code>src/platform/contract.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/platform.zig</code></p>
 <h3><code>src/platform/template.zig</code></h3>
 <p>src/platform/template.zig - where a new platform starts: every request of the contract (<code>contract.zig</code>), each declaring itself not yet written.</p>
-<p><em>296 lines · 54 fns · 2 tests</em></p>
+<p><em>301 lines · 55 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>src/platform/contract.zig</code></p>
 <p><strong>Dependents:</strong> <code>src/platform.zig</code></p>
 <h3><code>src/platform/unwritten.zig</code></h3>
 <p>src/platform/unwritten.zig - a native platform not yet written: macOS and Android, until each has its own.</p>
-<p><em>351 lines · 55 fns · 1 tests</em></p>
+<p><em>357 lines · 56 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>src/native_os.zig</code>, <code>src/platform/console.zig</code>, <code>src/platform/contract.zig</code></p>
 <p><strong>Dependents:</strong> <code>src/platform.zig</code></p>
 <h3><code>src/platform/web.zig</code></h3>
 <p>src/platform/web.zig - the browser's platform: the contract's requests (<code>contract.zig</code>), carried out through the bridge's DOM functions (<code>web.zig</code>'s <code>dom</code>).</p>
-<p><em>529 lines · 64 fns</em></p>
+<p><em>536 lines · 65 fns</em></p>
 <p><strong>Deps:</strong> <code>src/platform/contract.zig</code>, <code>src/types.zig</code>, <code>src/web.zig</code></p>
 <p><strong>Dependents:</strong> <code>src/platform.zig</code></p>
 <h3><code>src/platform/windows.zig</code></h3>
 <p>src/platform/windows.zig - the Windows platform: the contract's requests (<code>contract.zig</code>), carried out with the window <code>native_loop.zig</code> owns and the system's own calls.</p>
-<p><em>1,279 lines · 82 fns</em></p>
+<p><em>1,284 lines · 83 fns</em></p>
 <p><strong>Deps:</strong> <code>src/native_input.zig</code>, <code>src/native_loop.zig</code>, <code>src/native_os.zig</code>, <code>src/net_core.zig</code>, <code>src/platform/console.zig</code>, <code>src/platform/contract.zig</code>, <code>src/win32.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/platform.zig</code></p>
 <h2>src/shaders</h2>
@@ -3330,7 +3335,7 @@
 <p><strong>Dependents:</strong> <code>src/shaders/text_sdf_fs.zig</code></p>
 <h3><code>src/shaders/zm_gpu_probe.zig</code></h3>
 <p>A shader whose only job is to fail the build if <code>zm</code> stops working on the GPU.</p>
-<p><em>73 lines · 0 fns</em></p>
+<p><em>98 lines · 0 fns</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/shaders/zn_rl_gpu_probe.zig</code></h3>
@@ -35565,7 +35570,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/c2js.zig</code></h3>
 <p>lint:off std-math: c2js is a standalone host-only transpiler - Zig-emitted C in, JavaScript out. It never reaches a shader, so the GPU-portability reason for the std.math ban does not apply, and it should stay extractable from zimr without dragging zimrmath along for a single NaN constant. c_to_js.zig - a single-file C -&gt; JavaScript transpiler, written in Zig.</p>
-<p><em>11,666 lines · 166 fns · 2 tests</em></p>
+<p><em>11,674 lines · 166 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module), <code>jobs_abi</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/c2js_cases/audio_page_test.cjs</code></h3>
@@ -36526,7 +36531,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>tools/zimrlint.zig</code></h3>
 <p>zimrlint -- zimr's opinionated linter: an extension of the compiler.</p>
-<p><em>12,460 lines · 259 fns · 139 tests</em></p>
+<p><em>12,499 lines · 259 fns · 140 tests</em></p>
 <p><strong>Deps:</strong> <code>tools/*.zig</code>, <code>tools/Thing.zig</code>, <code>tools/codecs.zig</code>, <code>tools/foo.zig</code>, <code>tools/gpu.zig</code>, <code>tools/line_diff.zig</code>, <code>tools/m.zig</code>, <code>tools/types.zig</code>, <code>tools/web.zig</code>, <code>tools/wgpu.zig</code>, <code>tools/x.zig</code>, <code>tools/x_test.zig</code>, <code>tools/zimrmath.zig</code>, <code>...</code> (module), <code>assets</code> (module), <code>cli</code> (module), <code>foo</code> (module), <code>zimrmath</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/zimrnum_ref.zig</code></h3>
