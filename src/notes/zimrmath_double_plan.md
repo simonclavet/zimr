@@ -113,7 +113,7 @@ body has `v[0]` in it, a shader gets a copy of the whole argument.
 5. `sw`, zimrmath's lanes by name, is a name of the file then: a local variable that is called so needs another one.
 
 The first file went over on Dec 27: animals that run on closed paths through the world. Its 3,462 lines became 3,334, and
-its own distance function (16 calls) and its way to the drawn origin (5 calls) are gone. A run of it before and after
+its own distance function (15 calls) and its way to the drawn origin (5 calls) are gone. A run of it before and after
 gave the same 7.5 million numbers to the last bit: 369 paths near the middle of the world and 7,000 km out, the animals
 on them at five frame rates, all that is drawn, sent and saved. One ray test went to f32 with it, after the subtraction
 of its two places, and finds the same target for each of 12,000 rays.
