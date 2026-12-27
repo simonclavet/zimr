@@ -289,7 +289,7 @@ const native_jobs = struct {
             profiler.recordWorkerSpan(slot.worker, slot.name_id, slot.began_ms, slot.ended_ms);
         }
         job_allocator.free(slot.input);
-        job_allocator.free(slot.output);
+        freeOutput(slot.output);
         const next_generation: u24 = slot.generation +% 1;
         slot.* = .{ .generation = next_generation };
     }
@@ -388,13 +388,30 @@ const native_jobs = struct {
         }
     }
 
+    /// A job's output buffer, taken and given back raw. It has room for the largest result there may be, and most need
+    /// a small part of that. `alloc` and `free` write over all of it in a build with safety checks: for 6 MB a
+    /// millisecond on the thread that draws, and more on the worker.
+    fn allocOutput(length: usize) ?[]u8 {
+        if (length == 0) {
+            return &.{};
+        }
+        const bytes: [*]u8 = job_allocator.rawAlloc(length, .of(u8), @returnAddress()) orelse return null;
+        return bytes[0..length];
+    }
+
+    fn freeOutput(output: []u8) void {
+        if (output.len > 0) {
+            job_allocator.rawFree(output, .of(u8), @returnAddress());
+        }
+    }
+
     /// A job's thread: its output buffer, the kernel with an arena of its own writing into it, then the flag. The
     /// output is allocated here, as the job starts, so that a waiting job holds none.
     fn runSlot(slot: *Slot) void {
         defer slot.is_done.store(true, .release);
         slot.began_ms = profiler.nowMs();
         defer slot.ended_ms = profiler.nowMs();
-        const output: []u8 = job_allocator.alloc(u8, slot.max_output) catch {
+        const output: []u8 = allocOutput(slot.max_output) orelse {
             recordFailure(slot, "OutOfMemory");
             return;
         };

@@ -28,6 +28,7 @@ const zm = @import("zm");
 const _f64 = zm._f64;
 const Size = contract.Size;
 const Cursor = contract.Cursor;
+const FullscreenWay = contract.FullscreenWay;
 const TextInputOptions = contract.TextInputOptions;
 const TextInputArea = contract.TextInputArea;
 const AudioFormat = contract.AudioFormat;
@@ -219,6 +220,10 @@ pub fn requestFullscreen(on: bool) void {
         is_fullscreen = on;
         addWaitingEvent(.{ .fullscreen_changed = on });
     }
+}
+
+pub fn fullscreenWay() FullscreenWay {
+    return .on_request;
 }
 
 /// The cursor asked for, kept (`cursor`).
