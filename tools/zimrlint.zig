@@ -684,7 +684,7 @@ const keywords = std.StaticStringMap(void).initComptime(.{
     .{ "Color", {} },             .{ "Ray", {} },              .{ "RayCollision", {} }, .{ "Transform", {} },
     .{ "quat", {} },              .{ "Camera2D", {} },         .{ "Camera3D", {} },
     // more functions (distinctive, no collisions). `splat3` / `splat2` / `splat2i` are the rest of the `splat`
-    // family - what `prefer-splat` writes for Vec3 / Vec2 / Vec2i.
+    // family - what `prefer-splat` writes for Vec3 / Vec2 / Vec2i (and `splatDouble`, below, for VecDouble).
         .{ "complex", {} },
     .{ "determinant", {} },       .{ "f32x4", {} },            .{ "f32x8", {} },        .{ "lerpV", {} },
     .{ "mapLinear", {} },         .{ "modAngle", {} },         .{ "mulMat", {} },       .{ "mulMatVec", {} },
@@ -698,6 +698,9 @@ const keywords = std.StaticStringMap(void).initComptime(.{
     .{ "_i32", {} },              .{ "_i64", {} },             .{ "_isize", {} },       .{ "trunci", {} },
     // assertions: the check that a line is never reached, on the CPU and in a kernel alike
     .{ "assertUnreachable", {} },
+    // places in the world, in f64
+    .{ "VecDouble", {} },        .{ "Vec2Double", {} },   .{ "vecDouble", {} },
+    .{ "splatDouble", {} },
 });
 
 /// The types zm's conversions are named for: `_f32(x)` is `x` as an f32 (zimrmath's NUMERIC CONVERSIONS). A call to
@@ -1247,18 +1250,20 @@ const rule_notes = [_]RuleNote{
         \\`@Vector(4, f32)` in a local, param, return type, or non-extern type
         \\buries the most important type in the codebase under boilerplate, so
         \\use the alias: `Vec`, and likewise `Vec3` for `@Vector(3, f32)` and
-        \\`Vec2` for `@Vector(2, f32)`.  The alias resolves through the file's
-        \\`zm` import like every other math name (see reserved-math-names).
+        \\`Vec2` for `@Vector(2, f32)`.  A place in the world has a name as well:
+        \\`VecDouble` for `@Vector(3, f64)`, `Vec2Double` for `@Vector(2, f64)`.
+        \\The alias resolves through the file's `zm` import like every other math
+        \\name (see reserved-math-names).
         \\
         \\`Vec` works even in `extern`/`packed` UBO/vertex schema fields — it
         \\transpiles to the identical `vec4<f32>` std140 layout — so those are
         \\flagged too.  The ONLY exemption is the canonical definitions in
         \\`zimrmath.zig` themselves (`pub const Vec = @Vector(4, f32)` etc.).
         \\
-        \\`--fix` rewrites the whole `@Vector(N, f32)` span to the alias (only
-        \\the f32 widths 2/3/4 have aliases; other element types / widths keep
-        \\the raw form).  `// lint:off prefer-vec: <why>` for a single
-        \\deliberate raw use.
+        \\`--fix` rewrites the whole `@Vector(N, T)` span to the alias (only the
+        \\f32 widths 2/3/4 and the f64 widths 2/3 have aliases; other element
+        \\types / widths keep the raw form).  `// lint:off prefer-vec: <why>` for
+        \\a single deliberate raw use.
         ,
     },
     .{
@@ -1749,7 +1754,7 @@ const rule_notes = [_]RuleNote{
         \\gives it none - so `v * @splat(s)` does not compile, and the usual way out,
         \\`v * @as(Vec, @splat(s))`, spells the type to say nothing. zm's broadcast
         \\helpers carry it: `splat(s)` -> Vec, `splat3(s)` -> Vec3, `splat2(s)` ->
-        \\Vec2, `splat2i(s)` -> Vec2i. The type may be qualified (`zm.Vec`,
+        \\Vec2, `splat2i(s)` -> Vec2i, `splatDouble(s)` -> VecDouble. The type may be qualified (`zm.Vec`,
         \\`rbt.Vec`): these names are reserved for zm's types, so any `Vec` is zm's.
         \\A `const k: Vec = @splat(s);` already has its type and is left alone, as
         \\is any other vector type (`@as(T, @splat(s))` in generic code).
@@ -3358,12 +3363,13 @@ fn checkStdMath(
 
 /// Rule `prefer-vec`: `Vec` is zimr's central type; the verbose
 /// `@Vector(4, f32)` (and `@Vector(3, f32)` / `@Vector(2, f32)`) should be its
-/// named alias `Vec` / `Vec3` / `Vec2` everywhere EXCEPT:
+/// named alias `Vec` / `Vec3` / `Vec2`, and `@Vector(3, f64)` / `@Vector(2, f64)`
+/// their `VecDouble` / `Vec2Double`, everywhere EXCEPT:
 ///   - the canonical definitions in `zimrmath.zig` (`pub const Vec = @Vector(...)`),
 ///   - `extern`/`packed` struct field types, where the explicit width documents
 ///     the GPU memory layout (a UBO/vertex `vec4<f32>`) - pre-marked in
 ///     `ctx.extern_field_vecs`.
-/// Autofix: splice the alias name over the whole `@Vector(N, f32)` span. The
+/// Autofix: splice the alias name over the whole `@Vector(N, T)` span. The
 /// alias resolves through `zm` in any file that does vector math (which, by the
 /// reserved-math rule, is every file using these types); a file that somehow
 /// lacks the binding gets a report to add it.
@@ -3388,16 +3394,18 @@ fn checkPreferVec(ctx: Ctx, node: Index, tag: Ast.Node.Tag) !void {
     if (ast.nodeTag(a0) != .number_literal or ast.nodeTag(a1) != .identifier) {
         return;
     }
-    if (!eql(u8, ast.tokenSlice(ast.nodeMainToken(a1)), "f32")) {
-        return; // only the f32 vectors have Vec/Vec2/Vec3 aliases
+    const lane_type: []const u8 = ast.tokenSlice(ast.nodeMainToken(a1));
+    const is_double: bool = eql(u8, lane_type, "f64");
+    if (!is_double and !eql(u8, lane_type, "f32")) {
+        return; // only the vectors of floats have names
     }
     const lanes: []const u8 = ast.tokenSlice(ast.nodeMainToken(a0));
-    const alias: []const u8 = if (eql(u8, lanes, "4"))
+    const alias: []const u8 = if (eql(u8, lanes, "4") and !is_double)
         "Vec"
     else if (eql(u8, lanes, "3"))
-        "Vec3"
+        if (is_double) "VecDouble" else "Vec3"
     else if (eql(u8, lanes, "2"))
-        "Vec2"
+        if (is_double) "Vec2Double" else "Vec2"
     else
         return; // exotic widths keep the explicit form
 
@@ -3409,9 +3417,9 @@ fn checkPreferVec(ctx: Ctx, node: Index, tag: Ast.Node.Tag) !void {
         "prefer-vec",
         0,
         .{ .start = span_start, .end = span_end, .replacement = alias },
-        "use '{s}' instead of the verbose '@Vector({s}, f32)' — Vec is zimr's " ++
+        "use '{s}' instead of the verbose '@Vector({s}, {s})' — Vec is zimr's " ++
             "central type (`// lint:off prefer-vec: <why>` for a deliberate raw form)",
-        .{ alias, lanes },
+        .{ alias, lanes, lane_type },
     );
 }
 
@@ -4898,12 +4906,13 @@ fn bareNameResolvesAbove(ctx: Ctx, name: []const u8, use_token: u32) bool {
 }
 
 /// `prefer-splat`: `@as(Vec, @splat(x))` - the `@as` only gives `@splat` a result type, which zm's broadcast
-/// helpers carry themselves: `splat(x)` -> Vec, `splat3` -> Vec3, `splat2` -> Vec2, `splat2i` -> Vec2i. The
-/// type may be bare or qualified (`zm.Vec`, `rbt.Vec`): the names are reserved for zm's types
-/// (`reserved-math-names`), so a `Vec` reached through any module is zm's. Each helper takes the lane type
-/// (`f32`, or `i32` for `splat2i`), which `@splat` coerces `x` to as well, so the two spellings accept the same
-/// arguments. Autofixes like `float-from-int`: bare when the name resolves above the use, `zm.<helper>(x)` when the
-/// file only imports zm (`no-qualified-zm` then binds it), a report alone when it has no zm import.
+/// helpers carry themselves: `splat(x)` -> Vec, `splat3` -> Vec3, `splat2` -> Vec2, `splat2i` -> Vec2i,
+/// `splatDouble` -> VecDouble. The type may be bare or qualified (`zm.Vec`, `rbt.Vec`): the names are reserved for
+/// zm's types (`reserved-math-names`), so a `Vec` reached through any module is zm's. Each helper takes the lane
+/// type (`f32`, `i32` for `splat2i`, `f64` for `splatDouble`), which `@splat` coerces `x` to as well, so the two
+/// spellings accept the same arguments. Autofixes like `float-from-int`: bare when the name resolves above the use,
+/// `zm.<helper>(x)` when the file only imports zm (`no-qualified-zm` then binds it), a report alone when it has no
+/// zm import.
 fn checkPreferSplat(ctx: Ctx, node: Index, tag: Ast.Node.Tag) !void {
     if (tag != .builtin_call_two and tag != .builtin_call_two_comma) {
         return;
@@ -4917,7 +4926,7 @@ fn checkPreferSplat(ctx: Ctx, node: Index, tag: Ast.Node.Tag) !void {
     const ty: Index = ty_opt.unwrap() orelse return;
     const val: Index = val_opt.unwrap() orelse return;
 
-    // T is `Vec` / `Vec3` / `Vec2` / `Vec2i`, bare or as the last segment of a member access.
+    // T is `Vec` / `Vec3` / `Vec2` / `Vec2i` / `VecDouble`, bare or as the last segment of a member access.
     const type_token: u32 = switch (ast.nodeTag(ty)) {
         .identifier => ast.nodeMainToken(ty),
         .field_access => ast.nodeData(ty).node_and_token[1],
@@ -4932,6 +4941,8 @@ fn checkPreferSplat(ctx: Ctx, node: Index, tag: Ast.Node.Tag) !void {
         "splat2"
     else if (eql(u8, type_name, "Vec2i"))
         "splat2i"
+    else if (eql(u8, type_name, "VecDouble"))
+        "splatDouble"
     else
         return;
 
@@ -11214,6 +11225,33 @@ test "float-from-int fixes to the spelling the file can resolve" {
     try expectFires(no_zm, "float-from-int");
 }
 
+test "prefer-vec: the f32 widths and the f64 ones that have a name, and no other vector" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const a: Allocator = arena.allocator();
+    const Case = struct { lanes: []const u8, name: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .lanes = "4, f32", .name = "Vec" },
+        .{ .lanes = "3, f32", .name = "Vec3" },
+        .{ .lanes = "2, f32", .name = "Vec2" },
+        .{ .lanes = "3, f64", .name = "VecDouble" },
+        .{ .lanes = "2, f64", .name = "Vec2Double" },
+        .{ .lanes = "4, f64", .name = null },
+        .{ .lanes = "8, f32", .name = null },
+        .{ .lanes = "3, i32", .name = null },
+    };
+    for (cases) |case| {
+        const src: []const u8 = try allocPrint(a, "pub fn f(v: @Vector({s})) void {{\n    _ = v;\n}}\n", .{case.lanes});
+        const fixed: ?[]const u8 = try fixReplacement(a, src, "prefer-vec");
+        if (case.name) |name| {
+            try expectEqualStrings(name, fixed.?);
+        } else {
+            try expect(fixed == null);
+            try expectClean(src, "prefer-vec");
+        }
+    }
+}
+
 test "prefer-splat fixes to the spelling the file can resolve" {
     var arena: ArenaAllocator = .init(testing_allocator);
     defer arena.deinit();
@@ -11276,6 +11314,7 @@ test "prefer-splat: each width gets its helper, the type bare or qualified, the 
         .{ .expression = "@as(Vec3, @splat(r * 2.0))", .replacement = "zm.splat3(r * 2.0)" },
         .{ .expression = "@as(Vec2, @splat(1.0 / r))", .replacement = "zm.splat2(1.0 / r)" },
         .{ .expression = "@as(Vec2i, @splat(0))", .replacement = "zm.splat2i(0)" },
+        .{ .expression = "@as(VecDouble, @splat(0.5))", .replacement = "zm.splatDouble(0.5)" },
         .{ .expression = "@as(zm.Vec, @splat(r))", .replacement = "zm.splat(r)" },
         .{ .expression = "@as(rbt.Vec, @splat(length(v)))", .replacement = "zm.splat(length(v))" },
     };

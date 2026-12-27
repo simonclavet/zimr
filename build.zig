@@ -11945,6 +11945,72 @@ pub fn build(b: *std.Build) void {
     zm_gpu_step.dependOn(&zm_gpu_probe.step);
     tripwires_step.dependOn(&zm_gpu_probe.step);
 
+    // WHAT MUST NOT COMPILE, and what the person reads who writes it. A shader has no f64, and a place in the world
+    // (`zm.VecDouble`) has no distance to a point in f32: Zig alone would say nothing about the second, and about the
+    // first a sentence on the SPIR-V feature set. Each source here has to fail, with these words.
+    const Refusal = struct {
+        name: []const u8,
+        target: []const []const u8,
+        source: []const u8,
+        expected: []const u8,
+    };
+    const shader_target: []const []const u8 = &.{ "-target", "spirv32-vulkan", "-mcpu", "vulkan_v1_2", "-ofmt=spirv" };
+    const refusals = [_]Refusal{
+        .{
+            .name = "zm-gpu (a place in the world, in a shader)",
+            .target = shader_target,
+            .source =
+            \\const zm = @import("zm");
+            \\export fn shaderMain(
+            \\    out: *addrspace(.storage_buffer) zm.Vec,
+            \\    x: zm.Vec,
+            \\) callconv(.{ .spirv_fragment = .{} }) void {
+            \\    const place: zm.VecDouble = .{ x[0], x[1], x[2] };
+            \\    out.* = zm.dirFromArr3(zm._f32(place));
+            \\}
+            ,
+            .expected = "zm: a shader has no f64",
+        },
+        .{
+            .name = "zm-gpu (a conversion to f64, in a shader)",
+            .target = shader_target,
+            .source =
+            \\const zm = @import("zm");
+            \\export fn shaderMain(
+            \\    out: *addrspace(.storage_buffer) zm.Vec,
+            \\    x: zm.Vec,
+            \\) callconv(.{ .spirv_fragment = .{} }) void {
+            \\    out.* = zm._f32(zm._f64(x));
+            \\}
+            ,
+            .expected = "zm: a shader has no f64",
+        },
+        .{
+            .name = "zm-gpu (the distance from a place in the world to a point in f32)",
+            .target = &.{},
+            .source =
+            \\const zm = @import("zm");
+            \\export fn main(place: *const zm.VecDouble, drawn: *const zm.Vec3) f64 {
+            \\    return zm.distance(place.*, drawn.*);
+            \\}
+            ,
+            .expected = "zm: one of these two is a place in the world (f64), and the other is in f32",
+        },
+    };
+    const refused_sources: *Step.WriteFile = b.addWriteFiles();
+    for (refusals, 0..) |refusal, i| {
+        const refused: *Run = b.addSystemCommand(&.{ b.graph.zig_exe, "build-obj", "-fno-llvm", "-fno-lld" });
+        refused.addArgs(refusal.target);
+        refused.addArgs(&.{ "-fno-emit-bin", "--dep", "zm" });
+        refused.addPrefixedFileArg("-Mroot=", refused_sources.add(b.fmt("refused_{d}.zig", .{i}), refusal.source));
+        refused.addPrefixedFileArg("-Mzm=", b.path("src/zimrmath.zig"));
+        refused.expectExitCode(1);
+        refused.expectStdErrMatch(refusal.expected);
+        refused.step.name = refusal.name;
+        zm_gpu_step.dependOn(&refused.step);
+        tripwires_step.dependOn(&refused.step);
+    }
+
     // ---- THE SAME TRIPWIRE FOR ZIMRNUM'S RL ARITHMETIC ----
     //
     // `zimrnum.zig` is shader-FREE by design - that is what keeps it a `test-fast` root - but

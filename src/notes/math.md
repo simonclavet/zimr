@@ -2,13 +2,13 @@
 
 `src/zimrmath.zig` (module name `zimrmath`, conventionally aliased
 `zm`) is zimr's universal math library.  It compiles for both host
-and shader (SPIR-V) targets from a single source file.  Vector,
-matrix, quaternion, complex, GLSL-style helpers, SDF primitives,
-and SPIR-V decorators all live here.
+and shader (SPIR-V) targets from a single source file.  Vectors
+(in f32, and in f64 for places in a big world), matrices,
+quaternions, complex numbers and GLSL-style helpers all live here.
 
 This document covers the public API and the conventions every
 caller follows.  For implementation history see
-[`math_unification.md`](math_unification.md).
+[`math_unification.md`](archive/math_unification.md).
 
 ## Quick start
 
@@ -25,7 +25,13 @@ const dist: f32 = zm.length(p - q);     // √27
 const t: zm.Mat = zm.translation(1, 2, 3);
 const r: zm.Mat = zm.rotationY(0.5);
 const m: zm.Mat = zm.mulMat(t, r);      // t * r  (apply r first, then t)
-const moved: zm.Vec3 = zm.mulMatPoint(m, p);
+const moved: zm.Vec = zm.mulMatPoint(m, p);
+
+// A place in a world too big for f32, and what is near it
+const tree: zm.VecDouble = .{ 1_250_000.5, -80_000.25, 312.0 };
+const eye: zm.VecDouble = tree - zm.vec3(3.0, 4.0, 1.0);
+const far_m: f64 = zm.distance2(eye, tree);     // 5, along the ground
+const drawn: zm.Vec3 = zm._f32(tree - eye);     // (3, 4, 1): subtract, then round
 
 // Complex numbers — SIMD-aligned Vec2 with named ops
 const z: zm.Complex = zm.complex(1, 1);
@@ -38,10 +44,12 @@ const z2: zm.Complex = zm.cmul(z, z) + zm.c_i;  // (1+i)² + i
 
 | Type | Definition | Use |
 |---|---|---|
-| `Vec` | `@Vector(4, f32)` | 4D vectors, mat columns, quaternions |
-| `Vec3` | `@Vector(3, f32)` | 3D positions, directions, colors |
+| `Vec` | `@Vector(4, f32)` | The 3D type: a point (w = 1), a direction (w = 0); a color, a matrix's column, a quaternion |
+| `Vec3` | `@Vector(3, f32)` | Three numbers without a w: stored points, uniforms, the way between two places |
 | `Vec2` | `@Vector(2, f32)` | 2D positions, UVs, screen coords |
 | `Vec2i` | `@Vector(2, i32)` | Pixel coordinates, viewport dims |
+| `VecDouble` | `@Vector(3, f64)` | A place in a world too big for f32, on the CPU ([below](#places-in-the-world-vecdouble)) |
+| `Vec2Double` | `@Vector(2, f64)` | The same on the ground, without its height |
 | `Mat` | `[4]Vec` | 4×4 matrix, column-major |
 | `Quat` | `Vec` (alias) | Quaternion (x, y, z, w) |
 | `Complex` | `@Vector(2, f32)` | Complex number (re, im) — SIMD alias for Vec2 |
@@ -49,16 +57,23 @@ const z2: zm.Complex = zm.cmul(z, z) + zm.c_i;  // (1+i)² + i
 
 ### Operations
 
-Constructors and field accessors are at the top of the file
-(`vec2`, `vec3`, `vec4`, `f32x4`, `f32x8`, `f32x16`, `mat4`).
-Field swizzle helpers: `sw(v, .{0, 2, 1})` for arbitrary
-shuffles; named accessors `xy`, `xz`, etc. where they make
-sense.
+Constructors: `vec(x, y, z)` (a `Vec` with w = 0), `vec2`, `vec3`,
+`vec4`, `f32x4`, `f32x8`, `f32x16`, `vecDouble`.  One number in all
+lanes: `splat`, `splat2`, `splat3`, `splat2i`, `splatDouble`.
+Lanes by name: `sw(v, "zyx")`, any 1 to 4 of `x y z w`.
 
-Geometry: `dot`, `cross3`, `length`, `lengthSqr`, `normalize`,
-`distance`.
+Geometry: `dot`, `cross`, `length`, `lengthSq2` / `3` / `4`,
+`normalize`, `distance`, `angle2` / `3`, `moveTowards2` / `3` / `4`.
+**The number in a name says how many lanes are read**, and a name
+without one reads them all: `length3(v)` of a `Vec` leaves its w
+out, `distance2(a, b)` is the distance along the ground where z is
+up.  Each takes whatever has that many lanes — a `Vec`, a `Vec3`, a
+`VecDouble`, a `[3]f64`, a literal — and answers in f32, or in f64
+as soon as one of the lanes is one.  The names that end in a 4 are
+for `Vec`.
 
-GLSL-style: `clamp`, `clamp01`, `mix` (lerp), `fract`, `step`, `sign`.
+GLSL-style: `clamp`, `clamp01`, `lerp`, `fract`, `step`, `sign`.
+(`mix` and `saturate` are private stubs that name these.)
 
 Easing, f32 or vectors of f32 (a bare literal computes as f32), branch-free for shaders:
 `smoothStep(e0, e1, x)` and `smoothStep01(t)` (the cubic), `smootherStep(e0, e1, x)` and
@@ -70,43 +85,92 @@ closed form toward a goal that may move every frame; `T` is f32 or a vector of f
 
 Matrices (column-major, M*v):
 - Construction: `identity`, `translation`, `rotationX/Y/Z`,
-  `rotation` (axis-angle), `scaling`, `lookAt`, `perspective`,
-  `orthographic`.
+  `matFromAxisAngle`, `matFromQuat`, `scaling`, `lookAtRh`,
+  `perspectiveFovRh`, `orthographicRh` (and their siblings for
+  left-handed axes, and for GL's depth from -1 to 1).
 - Multiplication: `mulMat(A, B)` (matrix*matrix),
-  `mulMatVec(M, v)` (matrix*Vec — applies homogeneous division
-  if `v.w != 1`), `mulMatPoint(M, v)` (matrix*Vec3 — treats v as
-  a point, i.e. (x, y, z, 1)), `mulMatScalar(M, s)`.
+  `mulMatVec(M, v)` (matrix*Vec, all four lanes, no division by w),
+  `mulMatPoint(M, p)` (matrix*Vec3 — treats p as a point, i.e.
+  (x, y, z, 1), and answers a `Vec`), `mulMatScalar(M, s)`.
 - The polymorphic `mul()` that pre-Stage-2 of math-unification
   guessed at intent is GONE.  Pick the right function for the
   operands.
 
-Quaternions: `quat`, `quatFromEuler`, `quatToMat`, `quatMul`,
-`quatNormalize`, `slerp`.
+Quaternions: `quat`, `quatFromAxisAngle`, `quatFromEulerXYZ`,
+`matFromQuat`, `qmul`, `normalizeQuat`, `rotate`, `slerp`.
 
 Complex: `complex(re, im)`, constants `c_zero`/`c_one`/`c_i`,
 ops `cmul`, `cdiv`, `cconj`, `cnorm2`, `cabs`, `carg`, `cexp`,
 `clog`, `cpow`, iteration helpers `cmandelbrotStep`.
 
-Trig: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`.
-On host these dispatch to Zig builtins (`@sin`, `@cos`, …).
-On SPIR-V the same names dispatch to `atan2Scalar`,
-`asinScalar` — polynomial fallbacks that avoid `std.math.X`
-lookup tables SPIR-V's Logical addressing rejects.  Vector
-trig (`sin(v: Vec)`, `cos(v: Vec)`) is host-only for now — see
-the Limitations section.
+Trig has its unit in the name: `sinRad`, `cosRad`, `tanRad`,
+`asinRad`, `acosRad`, `atanRad`, `atan2Rad`, and `sinTurns`,
+`cosTurns`, ... for whole circles.  Scalars and vectors alike, on
+the CPU and in a shader, where polynomials stand in for `std.math`,
+whose lookup tables SPIR-V's Logical addressing rejects.
 
-SDF primitives (minimal kit): `sdfBox`, `sdfSphere`, `sdfPlane`,
-`sdfSmin` (smooth-min), `sdfOpUnion`, `sdfOpIntersect`,
-`sdfOpSubtract`.
+What only a shader has — textures, samplers, storage buffers — is in
+`src/shader_builtins.zig`.
 
-SPIR-V shader decorators (shader-only — these emit inline SPIR-V
-asm; host-target callers get no-ops via comptime lazy elision):
-- `location(&extern_var, n)` — assign a stage location/binding.
-- `binding(&extern_var, set, binding)` — assign a descriptor set + binding.
-- `zsample2d(&sampler, uv)` — placeholder for textureSample (rewritten
-  to OpImageSampleImplicitLod by the zspv post-processing pass).
+Constants: `pi`, `tau` (2π), `euler`, `golden_ratio`; `inf(T)`,
+`nan(T)`, `floatEps(T)` for the type they are asked for.
 
-Constants: `pi`, `tau` (2π), `e`, `epsilon`.
+## Places in the world: `VecDouble`
+
+An f32 has 24 bits.  In meters, its steps are:
+
+| Distance from the world's middle | f32 | f64 |
+|---|---|---|
+| 1 km | 0.06 mm | 0.0001 nm |
+| 10 km | 1 mm | 0.002 nm |
+| 100 km | 8 mm | 0.015 nm |
+| 1000 km | 6 cm | 0.1 nm, an atom |
+| 10,000 km | 1 m | 2 nm |
+
+So in a big world a **place** is a `VecDouble`, and nothing else is:
+directions, speeds, sizes, colors, vertices, and everything counted
+from an origin nearby stay in f32.
+
+```zig
+const place: VecDouble = anchor + ahead * splat3(distance_m);  // a place, and a way from it
+hiker.place += hiker.velocity * splat3(dt);
+const near: bool = distance2(hiker.place, tent.place) < 3.0;   // along the ground
+const at: VecDouble = lerp(from, to, t);
+const block: @Vector(3, i32) = @floor(place);
+
+const local: Vec3 = _f32(place - floating_origin);             // to f32: subtract, then round
+const v: Vec = dirFromArr3(_f32(place - eye));                 // the same as a `Vec`, w = 0
+const back: VecDouble = _f64(local) + floating_origin;         // and back into the world
+```
+
+It has **three lanes**, so there is no w to get into a length, and it
+goes together with what a game keeps its places in.  A `[3]f64` turns
+into it and back by assignment; a `Vec3`, a `[3]f32` and whole numbers
+(`[3]i32`) widen beside it by themselves.  Of a `Vec`, `sw(v, "xyz")`
+is the first three lanes.
+
+What goes wrong with doubles does not compile:
+
+| Written | The compiler says |
+|---|---|
+| `const way: Vec3 = place - eye;` | expected type 'f32', found 'f64' (`_f32` around it) |
+| `distance(place, drawn_point)` | zm: one of these two is a place in the world (f64), and the other is in f32 |
+| `place + v`, `v` a `Vec` | vector length mismatch (`sw(v, "xyz")`) |
+| `VecDouble` or `_f64` in a shader | zm: a shader has no f64, because WGSL has none |
+| `place[axis]`, `axis` known only at run time | vector index must be comptime-known |
+
+The second is the one that matters: Zig alone would widen the drawn
+point, which is counted from another origin, and give a number that
+means nothing.  The fourth is why there is no f64 on the GPU: WGSL,
+the language of a browser's shaders, has no such type, so a shader
+gets what is left after the subtraction, in f32.
+
+A `[3]f64` stays the right one where the layout counts (a message, a
+save, an `extern struct`: 24 bytes, a `VecDouble` takes 32) and where
+a loop goes over the axes.
+
+The reasons for this form, what was measured and what was tried
+instead: [`zimrmath_double_plan.md`](zimrmath_double_plan.md).
 
 ## Conventions
 
@@ -261,16 +325,6 @@ discipline the call site via the named functions.
 
 ## Limitations
 
-- **Vector trig on SPIR-V**: `sin(v: Vec)`, `cos(v: Vec)`,
-  `atan(v: Vec)` are not yet GPU-portable.  zmath's
-  implementation does `@bitCast(Vec, @Vector(4, u32))` for
-  sign-bit manipulation, which SPIR-V's Logical addressing
-  model rejects.  Rewriting the int-op family (33 call sites)
-  to use componentwise scalar bitcasts is post-plan work.
-  Shader code that needs trig should use the SCALAR forms
-  (`zm.atan2(f32, f32)`, `zm.asin(f32)`) which route through
-  the polynomial fallbacks.
-
 - **`std.math.X` for transcendentals is unavailable on SPIR-V**.
   Use Zig builtins (`@sqrt`, `@sin`, `@cos`, `@exp`, `@log`) or
   zm's polynomial fallbacks.  `@log(x)` and `@exp(x)` lower to
@@ -368,7 +422,7 @@ declaration.
 ## History
 
 This module went through ten stages of unification.  See
-[`math_unification.md`](math_unification.md) for the full log,
+[`math_unification.md`](archive/math_unification.md) for the full log,
 including:
 
 - The `shadermath.zig` → `zm` migration (Stages 3, 5, 10).
@@ -381,7 +435,7 @@ including:
   (build.zig 2026-05-27 refactor).
 
 If you're touching `zm`, read the
-[locked decisions](math_unification.md#decisions-locked) first.
+[locked decisions](archive/math_unification.md#decisions-locked) first.
 Many design choices are deliberate trade-offs that took multiple
 sessions to settle.
 
