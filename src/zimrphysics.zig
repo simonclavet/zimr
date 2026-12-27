@@ -19018,13 +19018,16 @@ pub fn step(world: *World, dt: f32) !void {
 
         // Link movable/movable pairs (a static endpoint is left out of the graph).
         // Pairs that can't actually collide are not linked, so filtering keeps their
-        // islands (and therefore their sleeping) independent.
+        // islands (and therefore their sleeping) independent. Nor are pairs too far apart
+        // for a contact in this step: the broad phase's boxes are 0.1 m wider on every side,
+        // and all that lies within 0.2 m of something awake would stay awake with it.
         for (pairs.items) |pair| {
             const body_a: *const Body = &world.bodies.data[pair.a];
             const body_b: *const Body = &world.bodies.data[pair.b];
             const a_movable: bool = body_a.motion_type != .static;
             const b_movable: bool = body_b.motion_type != .static;
-            if (a_movable and b_movable and bodiesShouldCollide(body_a, body_b)) {
+            const may_touch: bool = body_a.bounds.expandedBy(s.speculative_distance).overlaps(body_b.bounds);
+            if (a_movable and b_movable and may_touch and bodiesShouldCollide(body_a, body_b)) {
                 dsuUnion(parent, pair.a, pair.b);
             }
         }
@@ -20100,6 +20103,53 @@ test "a floor made in the slot of a body that is gone stands still" {
     }
     try expectEqual(vec_zero, world.motion[ground.index()].ang_vel);
     try expect(length3(getPosition(&world, box) - place) < 0.001);
+}
+
+test "a body sleeps on until something touches it, however close that moves by" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 8);
+    defer world.deinit(gpa);
+    world.gravity = vec(0.0, 0.0, -20.0);
+    const ground_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(2.0, 2.0, 0.5), .convex_radius = 0.02 },
+    });
+    _ = try world.createBody(.{
+        .shape = ground_shape,
+        .position = vec(0.0, 0.0, -0.5),
+        .motion_type = .static,
+        .friction = 0.8,
+    });
+    const box_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = splat(0.1), .convex_radius = 0.015 },
+    });
+    // Their sides are 5 cm apart.
+    var boxes: [2]BodyHandle = undefined;
+    for (&boxes, [_]f32{ 0.0, 0.25 }) |*box, x| {
+        box.* = try world.createBody(.{
+            .shape = box_shape,
+            .position = vec(x, 0.0, 0.1),
+            .motion_type = .dynamic,
+            .friction = 0.8,
+        });
+    }
+    for (0..60) |_| {
+        try step(&world, 1.0 / 60.0);
+    }
+    const sleeper: *const Body = &world.bodies.data[boxes[1].index()];
+    try expect(sleeper.asleep);
+    // The other one slides along its side.
+    for (0..60) |_| {
+        try world.setLinearVelocity(gpa, boxes[0], vec(0.0, 0.2, 0.0));
+        try step(&world, 1.0 / 60.0);
+        try expect(sleeper.asleep);
+    }
+    // And then into it.
+    for (0..30) |_| {
+        try world.setLinearVelocity(gpa, boxes[0], vec(1.0, 0.0, 0.0));
+        try step(&world, 1.0 / 60.0);
+    }
+    try expect(!sleeper.asleep);
+    try expect(getPosition(&world, boxes[1])[0] > 0.4);
 }
 
 test "PathConstraint points are freed cleanly by removeBody and World.deinit" {
