@@ -72,6 +72,10 @@ const MockPc = struct {
 var g_sockets: [max_sock]MockSocket = undefined;
 var g_pcs: [max_pc]MockPc = undefined;
 var g_next_id: u32 = 1;
+/// What the browsers' clock says. It stands still until a test moves it.
+var g_now_ms: f64 = 0;
+/// The browsers hear of each other and find no way between them, and none of them says so.
+var g_finds_no_way: bool = false;
 
 fn resetMocks() void {
     var i: usize = 0;
@@ -83,6 +87,8 @@ fn resetMocks() void {
         g_pcs[i] = .{ .used = false, .linked = 0, .events = undefined, .head = 0, .count = 0 };
     }
     g_next_id = 1;
+    g_now_ms = 0;
+    g_finds_no_way = false;
 }
 
 fn sockEnqueue(sock: *MockSocket, text: []const u8) void {
@@ -306,12 +312,14 @@ const mock_rtc = struct {
             return;
         }
         // Wire the two pcs together, both ways, and open both channels on each.
-        me.linked = src;
-        g_pcs[src - 1].linked = h;
-        pcEnqueue(me, .channel_open, 0, "");
-        pcEnqueue(me, .channel_open, 1, "");
-        pcEnqueue(&g_pcs[src - 1], .channel_open, 0, "");
-        pcEnqueue(&g_pcs[src - 1], .channel_open, 1, "");
+        if (!g_finds_no_way) {
+            me.linked = src;
+            g_pcs[src - 1].linked = h;
+            pcEnqueue(me, .channel_open, 0, "");
+            pcEnqueue(me, .channel_open, 1, "");
+            pcEnqueue(&g_pcs[src - 1], .channel_open, 0, "");
+            pcEnqueue(&g_pcs[src - 1], .channel_open, 1, "");
+        }
         if (is_offer) {
             var ab: [msg_cap]u8 = undefined;
             const ans: []const u8 = bufPrint(&ab, "SDP:answer:pc={d}", .{h}) catch return;
@@ -359,6 +367,10 @@ const mock_rtc = struct {
             return;
         }
         g_pcs[h - 1].used = false;
+    }
+
+    pub fn milliseconds() f64 {
+        return g_now_ms;
     }
 };
 
@@ -434,6 +446,9 @@ const no_rtc = struct {
     }
     pub fn close(h: Handle) void {
         _ = h;
+    }
+    pub fn milliseconds() f64 {
+        return g_now_ms;
     }
 };
 
@@ -705,6 +720,89 @@ test "a failed connection falls back to relaying through the server" {
     pump(&sessions, &logs, 8);
     const at_b: ?[]const u8 = logs[1].message(1, 1);
     try expect(at_b != null and eql(u8, at_b.?, "relayed-msg"));
+}
+
+/// A star of two whose browsers find no way to each other and stay silent: the host is peer 1, the guest peer 2.
+const SilentPair = struct {
+    host: TestSession = .initWithConfig(.{ .topology = .star, .is_host = true }),
+    guest: TestSession = .initWithConfig(.{ .topology = .star }),
+    logs: [2]Log = @splat(Log.init()),
+
+    fn meet(self: *SilentPair) void {
+        resetMocks();
+        g_finds_no_way = true;
+        self.host.connect("mock://s", "silent-9");
+        self.guest.connect("mock://s", "silent-9");
+        self.pumpBoth(24);
+    }
+
+    fn pumpBoth(self: *SilentPair, rounds: usize) void {
+        const sessions = [_]*TestSession{ &self.host, &self.guest };
+        pump(&sessions, &self.logs, rounds);
+    }
+
+    fn areRelayed(self: *const SilentPair) [2]bool {
+        return .{ self.logs[0].hasState(2, .relayed), self.logs[1].hasState(1, .relayed) };
+    }
+
+    /// Neither has lost the other, and what each says arrives.
+    fn expectBothHeard(self: *SilentPair) !void {
+        try expect(!self.logs[0].has(.peer_left, 2) and !self.logs[1].has(.peer_left, 1));
+        self.host.broadcast(1, "welcome-camp");
+        self.guest.sendTo(1, 1, "here-i-am");
+        self.pumpBoth(8);
+        const from_host: ?[]const u8 = self.logs[1].message(1, 1);
+        const from_guest: ?[]const u8 = self.logs[0].message(2, 1);
+        try expect(from_host != null and eql(u8, from_host.?, "welcome-camp"));
+        try expect(from_guest != null and eql(u8, from_guest.?, "here-i-am"));
+    }
+};
+
+test "a direct connection that neither opens nor fails is given up after ten seconds" {
+    var pair: SilentPair = .{};
+    pair.meet();
+    g_now_ms += 9_999;
+    pair.pumpBoth(4);
+    try expect(eql(bool, &pair.areRelayed(), &.{ false, false }));
+    g_now_ms += 1;
+    pair.pumpBoth(4);
+    try expect(eql(bool, &pair.areRelayed(), &.{ true, true }));
+    try pair.expectBothHeard();
+}
+
+test "whoever finds no way tells the other, whose own browser says nothing" {
+    // The clock stands still: what the other one does, it does because it was told.
+    for ([_]bool{ true, false }) |is_host_hidden| {
+        var pair: SilentPair = .{};
+        pair.meet();
+        const hidden: *TestSession = if (is_host_hidden) &pair.host else &pair.guest;
+        pcEnqueue(&g_pcs[hidden.peers[0].pc - 1], .state, 0, "failed");
+        pair.pumpBoth(4);
+        try expect(eql(bool, &pair.areRelayed(), &.{ true, true }));
+        try pair.expectBothHeard();
+    }
+}
+
+test "a friend whose game sleeps for an hour still gets a direct connection, and keeps it" {
+    resetMocks();
+    var host: TestSession = .initWithConfig(.{ .topology = .star, .is_host = true });
+    var guest: TestSession = .initWithConfig(.{ .topology = .star });
+    const sessions = [_]*TestSession{ &host, &guest };
+    var logs: [2]Log = @splat(Log.init());
+    host.connect("mock://s", "sleepy-31");
+    pump(sessions[0..1], logs[0..1], 6);
+    guest.connect("mock://s", "sleepy-31");
+    // The host has sent the code and looks at the messenger: only the guest's game runs.
+    for (0..60) |_| {
+        pump(sessions[1..2], logs[1..2], 1);
+        g_now_ms += 60_000;
+    }
+    try expect(logs[1].has(.peer_joined, 1));
+    pump(&sessions, &logs, 24);
+    g_now_ms += 60_000;
+    pump(&sessions, &logs, 4);
+    try expect(logs[0].hasChannel(2, 1) and logs[1].hasChannel(1, 1));
+    try expect(!logs[0].hasState(2, .relayed) and !logs[1].hasState(1, .relayed));
 }
 
 test "with no direct connections at all, peers relay through the server from the start" {

@@ -54,13 +54,6 @@ it and says so (`JoinWait` in the example), and while somebody plays, each game 
 does not fall asleep under them (`Session.sayHere` in `src/net_core.zig`). 750 hours and 5 GB out a month; what is used
 up stops until the next month. That is why it hands a visitor one line of text and no page.
 
-### A fault, found on Dec 27, 2026, and its repair in work
-
-A guest whose browser hides its own address, behind a VPN or a privacy add-on, never gets in. The direct line then stays
-`new` and never says `failed`, and only at `failed` does `Session.poll` (`src/net_core.zig`) hand the peer over to the
-relay (`switchToRelay`). The repair gives the session a clock: a line that has not come up in time goes over to the
-relay as well. This paragraph goes when the repair is in main.
-
 ---
 
 ## zimr P2P — the shared-cursors demo
