@@ -2,7 +2,7 @@
 
 *Generated 2026-12-27 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1079 .zig files, 1,061,008 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1079 .zig files, 1,061,123 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -767,7 +767,7 @@ Raylib's easing functions (linear through bounce/elastic, in/out/inout) used by 
 
 The ECS: comptime-dispatched Entities(T) pools with unified spawn, forEach, handles and generation checks (the pool/world_stamp/ecs consolidation).
 
-*L1 · 7,754 lines · 300 fns · 27 tests*  
+*L1 · 7,784 lines · 301 fns · 28 tests*  
 **Deps:** `zm` (module)  
 **Dependents:** `src/raster.zig`, `src/tests.zig`, `src/zimr.zig`, `src/zimrphysics.zig`, `src/zimrphysics2d.zig`
 
@@ -1063,7 +1063,7 @@ THE X11 WINDOW LAYER - one window on an X server and its events, through Xlib: l
 
 lint:alias zimrphysics physics.zig - a single-file, single-threaded rigid-body engine.
 
-*L2 · 20,056 lines · 474 fns · 6 tests*  
+*L2 · 20,141 lines · 474 fns · 8 tests*  
 **Deps:** `src/entities.zig`, `src/physics_common.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_bench.zig`, `src/robot_control.zig`, `src/robot_dance.zig`, `src/robot_geno.zig`, `src/robot_gym.zig`, `src/robot_maximal.zig`, `src/robot_mocap_tutorial.zig`, `src/robot_physics.zig`, `src/robot_track.zig`, `src/robot_world.zig`, `src/tests.zig`, `src/tests/character_walk_test.zig`, `src/tests/zimrphysics_contact_test.zig`, `src/tests/zimrphysics_stack_test.zig`, `src/zimr.zig`
 

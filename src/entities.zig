@@ -4861,10 +4861,16 @@ pub fn Handle(comptime T_primary: type) type {
             // making old handles fail the equality check) and
             // push the slot onto the LIFO free list.
             const idx: u32 = self.index();
-            world.cycle[idx] +%= 1;
+            world.cycle[idx] = cycleAfter(world.cycle[idx]);
             world.free_list[world.free_count] = idx;
             world.free_count += 1;
             return true;
+        }
+
+        /// The cycle of a slot after it is given back: the next one, and after 255 it is 1 again, as it is for the
+        /// ECS side (`SlotMap.remove`). 0 is left out, it is the cycle of `nil`.
+        fn cycleAfter(cyc: u8) u8 {
+            return if (cyc == 255) 1 else cyc + 1;
         }
 
         /// True iff `deref(world)` would return non-null.
@@ -5213,7 +5219,7 @@ pub fn Entities(comptime T_primary: type) type {
                 // Roll back: bump cycle past the value we issued so
                 // any handle holding it fails, then push to free
                 // list.
-                self.cycle[idx] +%= 1;
+                self.cycle[idx] = Handle(T_primary).cycleAfter(self.cycle[idx]);
                 self.free_list[self.free_count] = idx;
                 self.free_count += 1;
                 return .nil;
@@ -5737,6 +5743,30 @@ test "Entities: pool and ecs allocate matched indices through churn" {
 
     _ = e1;
     _ = e3;
+}
+
+test "Entities: one slot can be used again any number of times" {
+    // A cycle is one byte. A thing that is taken up and laid down again uses the same slot each time, and gets through
+    // all of its cycles in one evening.
+    const TestPrimary = struct { v: i32 };
+
+    var w: Entities(TestPrimary) = try .init(testing.allocator, .{
+        .capacity = 4,
+    });
+    defer w.deinit(testing.allocator);
+
+    var last: Handle(TestPrimary) = .nil;
+    for (0..1000) |use| {
+        const v: i32 = @intCast(use);
+        const e: Handle(TestPrimary) = try w.spawn(testing.allocator, .{ .v = v });
+        try testing.expectEqual(1, e.index());
+        try testing.expectEqual(v, e.deref(&w).?.v);
+        try testing.expect(last.deref(&w) == null);
+        try testing.expect(e.destroy(&w));
+        try testing.expect(e.deref(&w) == null);
+        last = e;
+    }
+    try testing.expectEqual(0, w.count());
 }
 
 test "Entities: attach + get(secondary) goes through the archetype" {
