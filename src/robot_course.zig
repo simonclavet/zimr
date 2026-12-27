@@ -165,8 +165,8 @@ pub const Stick = enum {
     /// Down on his back, his front or his side, by the character, for nine seconds; then up, and six seconds later off
     /// at a walk. No other stick lets him lie so long: in the lab he then stayed there (robotgpu_plan.md, 4.18).
     lying,
-    /// A walk with his facing held: ahead, aside, aslant and back, three seconds each. It is how Outfirst Trails is
-    /// played, where he faces the way the camera looks (Simon, Dec 25).
+    /// A walk with his facing held: ahead, aside, aslant and back, three seconds each. It is how the game is played,
+    /// where he faces the way the camera looks (Simon, Dec 25).
     strafing,
 
     /// How long it asks, in seconds.

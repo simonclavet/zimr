@@ -5,8 +5,8 @@ helped, what comes next, how a night is made and judged, where everything lies, 
 ONE NETWORK CARRIES HIM IN PHYSICS, DynaFlow+, THE FOLLOWER (4.25), behind motion matching; THE IMAGINER, which makes up
 motion by itself (4.24), has led nobody in training since Dec 25. The twenty-first night (4.31) gave him big steps and
 speed; the first second after a new wish did not come.
-WHAT IS NEXT: 4.31 f 4, a target that a body can do, which begins its turns at once and leans into them (4.32 c). All
-else that is open: 4.26 i, the one list.
+WHAT IS NEXT: the target that a body can do is built and measured (4.33); its night waits for Simon's go
+(`examples/geno_lab/recipes/twenty_second_night/`). All else that is open: 4.26 i, the one list.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -32,7 +32,7 @@ HOW TO READ THIS FILE
   4  the design, then each day's work, in order  10  who does what
   5  Dec 22, hour by hour                        11  what stays from v9
   6  the recipe of its night, the seventeenth    12  the journal
-  4.32, the last part of 4, is the handover of Dec 27: read it before all others.
+  4.32 is the handover of Dec 27: read it before all others. 4.33, the last part of 4: what came of its c.
 
 NAMES. THE MOTION MATCHING CHARACTER is a kinematic Geno played by Bob's `motion_matching.zig`. THE SIMULATED CHARACTER
 is Geno in physics, driven by the policy. A ROUND is one step of training: 33 decisions, 1.1 s of motion, of 256
@@ -2151,8 +2151,8 @@ THE WHOLE
       1 His go for each night.
       2 When dances, get-ups and shoves come back: he set them aside on Dec 26 "for one or two days".
       3 Whether the walker goes onto the lab's public page. He is good to look at there, but he lies where he falls.
-      4 What becomes of `examples/cubyz`, frozen since Dec 27. Many files name it: `build.zig`, the doc tools, the
-        shader corpus, two tutorials. The discovery server and its branch `online` stay (`deploy-render.md`).
+      4 SETTLED, Dec 27, 13:55: `examples/cubyz` is gone. The discovery server and its branch `online` stay
+        (`deploy-render.md`).
       5 `src/notes/claude.md`: "THE LEADER" and "Current plan" speak of a leader and a plan that are gone. Its new text
         on files as structs is ready (`file_struct_plan.md`, section 5).
       6 Two small finished repairs of the fps_playground session, held since Dec 22 for his yes there: the closed
@@ -2162,6 +2162,52 @@ THE WHOLE
   h  SMALL THINGS LEFT OPEN: `tools/physics_audit.zig` does not compile; robot_3d's change since autumn is not bisected;
      an iPhone gives its motion sensors only after a tap that asks for them (`src/bridge.zig`); `--judge-course` prints
      its lines and writes no `course.csv`, which training alone does; and the rest of 4.26 i.
+
+4.33 A TARGET THAT A BODY CAN DO (Dec 27, afternoon; 4.32 c, built). Simon: "We will try to be as physically correct
+     as possible, but add magic forces to be more responsive and not fall". Everything here is off unless a recipe asks
+     for it.
+  a  HE GOES ONLY AS HIS FEET CAN PUSH HIM (`motion_matching.zig`, `BalanceSettings`; a recipe's `task.stream.balance`).
+     His middle c is moved by a = stiffness (c - p), the stiffness g and its lift over its height, about 10 a second
+     squared in a walk, and p a place inside the soles that stand (`Push.toward`). ONE CENTIMETRE OUTSIDE THEM IS ONE
+     HUNDREDTH OF HIS WEIGHT: so what a wish asks beyond the feet is a push from outside, and has a number. The pose is
+     shifted with that middle and the feet are set by the leg IK. What it took to work, in the order of what it gave:
+        + a foot comes down when its step ends, wherever it is then. Waiting until it was near its place, he had no
+          foot on the floor a third of the time
+        + the next foot is set further ahead by what a pendulum needs to be caught there (`NextStep.furtherFor`)
+        + a foot that pushes lifts its heel and rolls over its toe before its leg is too short (`heelLiftToReach`)
+        + motion matching looks for frames whose feet stand as his do (the 13th feature, `Support`)
+        + the push from outside grows with the speed that is missing, a tenth of his weight for each m/s
+          (`help_share_per_speed`): none for who goes as he is asked, a quarter of his weight as he turns back at 1.4
+          m/s. A push that is always there made him glide
+  b  THE TARGET ALONE, on the game's seven takes, 32 characters behind each stick. Impossible: pushed from more than 10
+     cm outside, the heels and the named push counted.
+          the stick       1st second     after it       impossible
+          strafes         64 -> 35 %     100 -> 106 %   62 -> 9 %
+          wild            63 -> 53 %     100 -> 97 %    70 -> 16 %
+          a run turned    20 -> 7 %      100 -> 99 %    71 -> 19 %
+          calm            94 -> 82 %     100 -> 98 %    66 -> 4 %
+     Captured walks read 0 to 1 % by the same measure, captured runs 13 to 34 %: their touch-downs and lift-offs. So the
+     15 % that were the bar are reached but for the run, where the measure ends.
+  c  HE GETS THE SAME PUSH (`robot_track.Help.leaders_share`, `dance.Clip.helps`; a recipe's `task.stream.pushes_share`,
+     the judge's `--course-help-leaders`): a second gravity, a small one, along the floor, M(q) (a, 0) on his joints, so
+     that no joint bears any of it. Its backward is one more pass of `inverseDynamicsBackward`, and since DynaFlow+
+     trains on the processor's fleet, nothing on the card had to change.
+     LAST NIGHT'S WALKER BEHIND IT, never trained on it, told six points; in brackets behind the old target:
+          the stick       a fall every     1st second   after it    a step         the push, of his weight
+          strafes         787 s (799)      33 % (17)    90 % (78)   1.07 m (0.81)   4 %
+          a run turned    192 s (254)      9 % (-5)     88 % (71)   1.76 m (1.49)   8 %
+          wild            166 s (359)      48 % (32)    88 % (71)   1.69 m (1.40)   8 %
+          calm            1,919 s (947)    82 % (69)    100 % (86)  1.54 m (1.36)   3 %
+     Without the push the new target alone gives him longer steps and no quicker first second (11 %, -16 %).
+  d  WHAT DID NOT HELP. Today's helping force (`Help.most_share`) behind today's target: 10 to 30 % of his weight, and
+     his first second grows by 5 points at most. The same beside the new push, a tenth of his weight on a lever of 5 m,
+     which holds him upright: a fall every 1,919 s behind the wild stick, and he shuffles along at 38 % of the speed.
+     So falling less has to be learned.
+  e  THE JUDGE reads both ways now: "moves as no body could", toes alone, as before; and "with the heels and the help
+     counted". IT RUNS ANYWHERE, on the game's seven takes: `networks`, `game_judge/`, and a copy of `night20/run.zon`
+     with `.balance = .{ .is_on = true }` and `.pushes_share = 1` in its stream.
+  f  NEXT: the night (`recipes/twenty_second_night/README.md`, its bars and what the laptop has to read first). Then
+     half the push. Then what 4.32 c lists after it: he sees the turn coming, real steps.
 
 ## 5. The day
 
@@ -2707,3 +2753,9 @@ Since Dec 27. (Until then: git.)
   read from the policy. (2) Half of idea 4 is built, the steering, and stands at 0. (3) 4.31 i promised too much of it:
   a body has to have a foot behind it before it can push. Reckoned with one: 33 to 40 % of a strafe's first second, not
   63.
+- Dec 27, 13:10 to 17:00, in the cloud: A TARGET THAT A BODY CAN DO (4.33), its judge, the push that he shares with his
+  leader, and the recipes of the twenty-second night.
+  FOUND ON THE WAY: (1) the soles were read in the middle of a step, when the pose is in the anchor's own frame: the
+  speed at the next landing came out as anything, and pushes of 3 g with it. They are read once, as the step begins. (2)
+  The night's physics and its gradient are the processor's alone: a force of a new kind needs no shader. (3) A trainer
+  for this machine's driver, 128 MB a buffer, is `-Dtrainer-portable=true`.
