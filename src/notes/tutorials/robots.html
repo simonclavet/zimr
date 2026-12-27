@@ -12904,7 +12904,7 @@ is. Each hands the one before it the cotangents of the state, the action it was 
 /// window's start into `out_start`, each overwritten. Each decision backwards in reverse (`decisionBackward`),
 /// handing the one before it the cotangents of what it began from: the state, the action given before it, the
 /// filter's state. The open-loop gradient: how a choice would change the policy's later choices is not followed.
-/// WHERE A DECISION's EFFORT COUNTS, `end_efforts` says what a unit of each of its two sums adds to its T_k, one a
+/// WHERE A DECISION's EFFORT COUNTS, `end_efforts` says what a unit of each of its sums adds to its T_k, one a
 /// decision; empty: nowhere. Character `env` is left at the window's start, forward-current.
 pub fn windowBackward(
     self: *Fleet,
@@ -12912,7 +12912,7 @@ pub fn windowBackward(
     records: []const DecisionRecord,
     end_positions: []const f32,
     end_velocities: []const f32,
-    end_efforts: []const rbt.EffortSums,
+    end_efforts: []const rbt.BodyEffort,
     discount: f32,
     shares: DecisionShares,
     scratch: *WindowAdjointScratch,
@@ -12950,13 +12950,13 @@ pub fn windowBackward(
         for (scratch.end_velocities, tracking_velocities) |*bar, gradient| {
             bar.* += weight * gradient;
         }
-        const effort: rbt.EffortSums = if (counts_effort) end_efforts[decision] else .{};
+        const effort: rbt.BodyEffort = if (counts_effort) end_efforts[decision] else .{};
         const at_end: DecisionEndCotangents = .{
             .positions = scratch.end_positions,
             .velocities = scratch.end_velocities,
             .given = scratch.end_given,
             .applied = scratch.end_applied,
-            .effort = .{ .energy = weight * effort.energy, .torque_squares = weight * effort.torque_squares },
+            .effort = effort.times(weight),
         };
         try self.decisionBackward(env, &amp;records[decision], shares, at_end, &amp;scratch.decision, .{
             .positions = out_start.positions,

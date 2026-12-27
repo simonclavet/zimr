@@ -1785,20 +1785,28 @@ fn drawRobot(
     }
 }
 
-/// WHAT HIS JOINTS SPEND, over about the last second (`drawEffort`): watts for each kilogram of him, and the mean of
-/// the torques' squares, in (N m)^2.
+/// WHAT HIS BODY SPENDS, over about the last second (`drawEffort`): watts for each kilogram of him, and the means of
+/// his joints' torques' squares, in (N m)^2, and of their accelerations', in (rad/s^2)^2.
 const SpentLately = struct {
     watts: f32 = 0,
     torque_square: f32 = 0,
+    acceleration_square: f32 = 0,
 
     /// The decision that the show's character has just taken, counted in. What is older than a second is worth less
     /// than a quarter.
     fn see(lately: *SpentLately, fleet: *const track.Fleet) void {
         const spent: track.Fleet.Spent = fleet.spentBy(0);
         const seconds: f32 = _f32(fleet.options.decide_every) * fleet.m.opt.timestep;
-        const halvings_a_second: f32 = 2;
-        lately.watts = lerpOverTime(lately.watts, spent.work / seconds, halvings_a_second, seconds);
-        lately.torque_square = lerpOverTime(lately.torque_square, spent.torque_square, halvings_a_second, seconds);
+        const now: SpentLately = .{
+            .watts = spent.work / seconds,
+            .torque_square = spent.torque_square,
+            .acceleration_square = spent.acceleration_square,
+        };
+        inline for (@typeInfo(SpentLately).@"struct".field_names) |name| {
+            const halvings_a_second: f32 = 2;
+            const before: f32 = @field(lately, name);
+            @field(lately, name) = lerpOverTime(before, @field(now, name), halvings_a_second, seconds);
+        }
     }
 };
 
@@ -3302,11 +3310,12 @@ fn drawBalance(s: *State, u: ui.Ui) void {
     u.text("pushed from outside: {d:.0} % of his weight", .{100 * length3(controller.help)});
 }
 
-/// WHAT IT COSTS HIM, IN THE PANEL (robotgpu_plan.md, 4.34): the power and the torque of his joints over about the last
-/// second, and how fast he has made the springs of each limb for it.
+/// WHAT IT COSTS HIM, IN THE PANEL (robotgpu_plan.md, 4.34): the power, the torque and the acceleration of his joints
+/// over about the last second, and how fast he has made the springs of each limb for it.
 fn drawEffort(s: *State, u: ui.Ui, fleet: *const track.Fleet) void {
     const lately: SpentLately = s.spent_lately;
     u.text("his joints: {d:.0} W for each kg, {d:.0} N m", .{ lately.watts, @sqrt(lately.torque_square) });
+    u.text("  {d:.0} rad/s^2, most of it trembling", .{@sqrt(lately.acceleration_square)});
     // The limbs in his model's order (`rbt.dofLimbs`): the back, the neck, the right arm, the left, the right leg, the
     // left.
     var springs: [6]f32 = undefined;

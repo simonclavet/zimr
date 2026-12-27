@@ -85,11 +85,11 @@ pub const Options = struct {
     /// measures (`track.StepRecording.counts_joint_limit`), its slope through the walk back like the tracking's.
     action_rate_weight: f32 = 0,
     counts_joint_limit: bool = false,
-    /// WHAT HIS JOINTS' WORK AND TORQUE COST (robotgpu_plan.md, 4.34): what a unit of each of a decision's two sums
-    /// (`track.Fleet.effort_sums`) adds to its tracking, below zero for a cost. The value is in the tracking already,
+    /// WHAT HIS BODY's EFFORT COSTS (robotgpu_plan.md, 4.34): what a unit of each of a decision's sums
+    /// (`track.Fleet.body_efforts`) adds to its tracking, below zero for a cost. The value is in the tracking already,
     /// where a learner's own measure counts it (`robot_dynaflow.ChunkTerms`); this is its slope, which the walk back
     /// takes up at every physics step. 0: nothing.
-    effort_price: rbt.EffortSums = .{},
+    effort_price: rbt.BodyEffort = .{},
     /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a): below 1, each
     /// piece's objective is the lambda-return of `lambdaPieceWeights` - the critic's value and its gradient at every
     /// decision's end, where a learner kept them for every decision of the window (`Window.keepStartValues`) - and
@@ -244,7 +244,7 @@ const BackwardTask = struct {
     value_weights: []f32,
     end_positions: []f32,
     end_velocities: []f32,
-    end_efforts: []rbt.EffortSums,
+    end_efforts: []rbt.BodyEffort,
     choices: []f32,
     start_positions: []f32,
     start_velocities: []f32,
@@ -602,7 +602,7 @@ pub const Window = struct {
                 .value_weights = try arena.alloc(f32, decisions),
                 .end_positions = try arena.alloc(f32, decisions * dof_count),
                 .end_velocities = try arena.alloc(f32, decisions * dof_count),
-                .end_efforts = try arena.alloc(rbt.EffortSums, decisions),
+                .end_efforts = try arena.alloc(rbt.BodyEffort, decisions),
                 .choices = try arena.alloc(f32, decisions * width),
                 .start_positions = try arena.alloc(f32, dof_count),
                 .start_velocities = try arena.alloc(f32, dof_count),
@@ -967,11 +967,7 @@ pub const Window = struct {
             const row: usize = window.rowOf(first + step, character);
             const tracking_weight: f32 = task.tracking_weights[step];
             window.tracking_weights[row] = tracking_weight;
-            const effort_price: rbt.EffortSums = window.options.effort_price;
-            task.end_efforts[step] = .{
-                .energy = tracking_weight * effort_price.energy,
-                .torque_squares = tracking_weight * effort_price.torque_squares,
-            };
+            task.end_efforts[step] = window.options.effort_price.times(tracking_weight);
             const termination_weight: f32 = task.termination_gradients[step];
             const tracking_positions: []const f32 = rowNumbers(window.tracking_positions, row, dof_count);
             const tracking_velocities: []const f32 = rowNumbers(window.tracking_velocities, row, dof_count);

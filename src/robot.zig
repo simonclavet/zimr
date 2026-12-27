@@ -10371,9 +10371,9 @@ pub const ServoLaw = struct {
     /// *** WHAT A JOINT FEELS OF IT IS LESS. The spring is solved at the end of its step (`stableSpringAccelToward`):
     /// of what is left of the way to its target, a joint goes (w / (1 + w))^2 in a step, w = 2 pi frequency dt. At 20
     /// Hz and 60 steps a second that is 46 % already; from s = -1 to 1 by default it is 38 to 54 %, a factor of 1.4:
-    /// such a choice is hardly one. At 3 octaves it is 4 to 89 %: from a limb that gives way, at 2.5 Hz, to a rigid
-    /// one. A load that wants 20 rad/s^2 of a joint, a forearm held out level, moves it by 7 degrees or by 0.4
-    /// (robotgpu_plan.md, 4.34).
+    /// such a choice is hardly one. At 3 octaves it is 4 to 89 %. A joint holds against a load by this and by the
+    /// inertia it has, for Geno its flywheel's 2 kg m^2 (`BodyEffort`): 47 to 68 N m for each degree by default, 5 to
+    /// 112 at 3 octaves (robotgpu_plan.md, 4.34).
     stiffness_octaves: f32 = a_factor_of_three_octaves,
 
     const a_factor_of_three_octaves: f32 = @log2(@as(f32, 3.0)) / 4.0;
@@ -17063,23 +17063,98 @@ pub fn addDofEffort(
     sums.torque_squares += relative * relative;
 }
 
-/// ONE DOF's EFFORT OVER ONE PHYSICS STEP, BACKWARDS (`addDofEffort`): where a unit of each sum is worth `price`, what
-/// the dof's `torque` and `velocity` are worth, added into their cotangents. Where the dof passes from giving work to
-/// braking the energy has a corner, not a slope: either side's will do.
-pub fn addDofEffortBackward(
-    price: EffortSums,
+/// WHAT MOVING COSTS A BODY, summed over its joints' axes and over physics steps: their WORK in joules, what they give
+/// and what they brake alike, for braking gives nothing back; their TORQUES' SQUARES in (N m)^2, which holding a weight
+/// costs whether or not it moves; and their ACCELERATIONS' SQUARES in (rad/s^2)^2, most of which is trembling.
+///
+/// *** THE TORQUE IS THE LIMB's, NOT THE SERVO's. A servo is as strong as the inertia it finds
+/// (`torquesForAccelerations`), so in each axis of Geno's joints turns a flywheel of 2 kg m^2, `Model.dof_armature`,
+/// for him to be strong enough to stand. A forearm with its hand has 0.06. No body has such a flywheel: what the servo
+/// gives to speed it up, it takes back to slow it down, and the limb gets the rest, torque - armature acceleration
+/// (robotgpu_plan.md, 4.34). `EffortSums` counts the servo's.
+pub const BodyEffort = struct {
+    work: f32 = 0,
+    torque_squares: f32 = 0,
+    acceleration_squares: f32 = 0,
+
+    pub fn plus(effort: BodyEffort, other: BodyEffort) BodyEffort {
+        const added: BodyEffort = .{
+            .work = effort.work + other.work,
+            .torque_squares = effort.torque_squares + other.torque_squares,
+            .acceleration_squares = effort.acceleration_squares + other.acceleration_squares,
+        };
+        return added;
+    }
+
+    pub fn times(effort: BodyEffort, factor: f32) BodyEffort {
+        const scaled: BodyEffort = .{
+            .work = effort.work * factor,
+            .torque_squares = effort.torque_squares * factor,
+            .acceleration_squares = effort.acceleration_squares * factor,
+        };
+        return scaled;
+    }
+};
+
+/// ONE AXIS OVER ONE PHYSICS STEP: the servo's torque about it, the inertia of its flywheel, and its speed where the
+/// step began and where it ended.
+pub const AxisStep = struct {
     torque: f32,
-    velocity: f32,
+    armature: f32,
+    speed_before: f32,
+    speed_after: f32,
     timestep: f32,
-    weight: f32,
-    torque_bar: *f32,
-    velocity_bar: *f32,
-) void {
-    const gives_work: bool = torque * velocity >= 0;
-    const power_price: f32 = if (gives_work) price.energy * timestep else -price.energy * timestep;
-    torque_bar.* += power_price * velocity + 2 * price.torque_squares * torque / (weight * weight);
-    velocity_bar.* += power_price * torque;
-}
+
+    fn acceleration(axis: AxisStep) f32 {
+        return (axis.speed_after - axis.speed_before) / axis.timestep;
+    }
+
+    /// What its limb gets: the servo's less the flywheel's.
+    fn limbTorque(axis: AxisStep) f32 {
+        return axis.torque - axis.armature * axis.acceleration();
+    }
+
+    fn meanSpeed(axis: AxisStep) f32 {
+        return 0.5 * (axis.speed_before + axis.speed_after);
+    }
+
+    /// What it costs his body.
+    pub fn effort(axis: AxisStep) BodyEffort {
+        const limb_torque: f32 = axis.limbTorque();
+        const spent: BodyEffort = .{
+            .work = @abs(limb_torque * axis.meanSpeed()) * axis.timestep,
+            .torque_squares = limb_torque * limb_torque,
+            .acceleration_squares = axis.acceleration() * axis.acceleration(),
+        };
+        return spent;
+    }
+
+    /// What the servo's torque and the two speeds are worth, where a unit of each of the effort's sums is worth
+    /// `price`: `effort` backwards. Where a joint passes from giving work to braking the work has a corner, not a
+    /// slope: either side's will do.
+    pub fn effortBackward(axis: AxisStep, price: BodyEffort) Cotangents {
+        const limb_torque: f32 = axis.limbTorque();
+        const speed: f32 = axis.meanSpeed();
+        const gives_work: bool = limb_torque * speed >= 0;
+        const work_price: f32 = if (gives_work) price.work * axis.timestep else -price.work * axis.timestep;
+        const torque_bar: f32 = work_price * speed + 2 * price.torque_squares * limb_torque;
+        const speed_bar: f32 = work_price * limb_torque;
+        const own_bar: f32 = 2 * price.acceleration_squares * axis.acceleration();
+        const acceleration_bar: f32 = own_bar - axis.armature * torque_bar;
+        const worth: Cotangents = .{
+            .torque = torque_bar,
+            .speed_before = 0.5 * speed_bar - acceleration_bar / axis.timestep,
+            .speed_after = 0.5 * speed_bar + acceleration_bar / axis.timestep,
+        };
+        return worth;
+    }
+
+    pub const Cotangents = struct {
+        torque: f32,
+        speed_before: f32,
+        speed_after: f32,
+    };
+};
 
 /// A character's mass: every body's but the world's.
 pub fn characterMass(m: *const Model) f32 {

@@ -297,15 +297,15 @@ pub const Recipe = struct {
         if (!octaves_usable) {
             return "learner.supertrack.dynaflow.stiffness_octaves: above 0, at most 8";
         }
-        const effort_usable: bool = recipe.aux.torque >= 0 and recipe.aux.torque < 1.0e3 and recipe.aux.power >= 0 and
-            recipe.aux.power < 1.0e3;
-        if (!effort_usable) {
-            return "learner.supertrack.dynaflow.aux: torque and power are weights, 0 (off) or above";
+        for ([_]f32{ recipe.aux.torque, recipe.aux.power, recipe.aux.acceleration }) |weight| {
+            const is_usable: bool = weight >= 0 and weight < 1.0e3;
+            if (!is_usable) {
+                return "learner.supertrack.dynaflow.aux: torque, power and acceleration are weights, 0 (off) or above";
+            }
         }
-        const counts_effort: bool = recipe.aux.torque > 0 or recipe.aux.power > 0;
-        if (counts_effort and recipe.objective == .kernels) {
-            return "learner.supertrack.dynaflow.aux: torque and power are the chunk's terms - not under " ++
-                "objective = .kernels, which counts none of them";
+        if (recipe.aux.countsEffort() and recipe.objective == .kernels) {
+            return "learner.supertrack.dynaflow.aux: torque, power and acceleration are the chunk's terms - not " ++
+                "under objective = .kernels, which counts none of them";
         }
         if (recipe.times_ahead.len == 0) {
             return "learner.supertrack.dynaflow.times_ahead: one time ahead at least";

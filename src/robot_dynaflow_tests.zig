@@ -1166,9 +1166,9 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
     // N4a's survival test's form (robot_geno.zig) on the chunk's terms. Geno lifted 0.29 m off the dance's floor - past
     // SuperMimic's fall height, so the soft termination is at work and every survival weight with it - and in flight,
     // where no contact row appears or leaves. Two chunks of three decisions of random choices; the aux terms on, the
-    // rate, the torque and the power weighed so that their slopes are of the others' order; a choice before the window,
-    // so that the rate counts at both seams - the window's first decision and the second chunk's. The window's walk
-    // back, what his joints spend walked with it (`ChunkTerms.effortPrice`) and the rate's own gradient added at each
+    // rate and his body's effort weighed so that their slopes are of the others' order; a choice before the window, so
+    // that the rate counts at both seams - the window's first decision and the second chunk's. The window's walk back,
+    // what his body spends walked with it (`ChunkTerms.effortPrice`) and the rate's own gradient added at each
     // decision's survival and discount (`ChunkTerms.addRateGradients`), against central differences of the objective
     // taken again (`SurvivalChunkRoll`) along random directions in every choice at once, extrapolated from h and 3h -
     // at N4a's step and bar.
@@ -1221,6 +1221,7 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
         .choice_rate = 1,
         .torque = 0.1,
         .power = 0.01,
+        .acceleration = 1.0e-4,
     };
     const root_weights: dynaflow.SpaceWeights = .{ .root_position = 2 };
     var terms: dynaflow.ChunkTerms = try .init(arena, fleet, rule, root_weights, aux, 4.5, chunk_decisions);
@@ -1279,7 +1280,7 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
     roll.alive_value = window.aliveValue();
     const unperturbed: f64 = try roll.objective(choices);
     const last_parts: dynaflow.TermParts = terms.parts[0];
-    try expect(last_parts.torque > 0.01 and last_parts.power > 0.01);
+    try expect(last_parts.torque > 0.01 and last_parts.power > 0.01 and last_parts.acceleration > 0.01);
     const direction: []f32 = try arena.alloc(f32, choice_count);
     const moved: []f32 = try arena.alloc(f32, choice_count);
     const step_size: f32 = 1.0e-1;
@@ -1311,8 +1312,8 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
         difference.* = (9 * central[0] - central[1]) / 8;
     }
     report.print("\n  DF4 aux and survival: exact {d:.5} {d:.5}, differences {d:.5} {d:.5}; objective {d:.4}, " ++
-        "alive {d:.3}, {d} terminations at work; the last decision's rate {d:.4}, torque {d:.4}, power {d:.4}, of " ++
-        "l {d:.4}", .{
+        "alive {d:.3}, {d} terminations at work; the last decision's rate {d:.4}, torque {d:.4}, power {d:.4}, " ++
+        "acceleration {d:.4}, of l {d:.4}", .{
         exacts[0],
         exacts[1],
         differences[0],
@@ -1323,6 +1324,7 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
         last_parts.choice_rate,
         last_parts.torque,
         last_parts.power,
+        last_parts.acceleration,
         last_parts.total(),
     });
     var largest: f64 = 0;

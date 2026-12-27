@@ -17670,17 +17670,20 @@ fn runDynaFlow(
         // What his joints spent in those chunks, where the recipe charges it: as the course reads it, and its share of
         // l.
         const aux: dynaflow.AuxWeights = dynaflow_run.recipe.aux;
-        if (aux.torque > 0 or aux.power > 0) {
+        if (aux.countsEffort()) {
             const reference_l: dynaflow.TermParts = measures.reference_parts.mean();
             const mass: f32 = rbt.characterMass(dynaflow_run.model);
             const torque_a_kilogram: f32 = if (aux.torque > 0) @sqrt(reference_l.torque / aux.torque) else 0;
             const power_a_kilogram: f32 = if (aux.power > 0) reference_l.power / aux.power else 0;
-            say(io, "geno_trainer: what his joints spent there - {d:.1} N m an axis (root mean square) and {d:.2} W " ++
-                "a kilogram, {d:.4} and {d:.4} of their l", .{
+            const accelerations: f32 = if (aux.acceleration > 0) reference_l.acceleration / aux.acceleration else 0;
+            say(io, "geno_trainer: what his joints spent there - {d:.1} N m an axis (root mean square), {d:.2} W a " ++
+                "kilogram and {d:.1} rad/s^2, {d:.4}, {d:.4} and {d:.4} of their l", .{
                 mass * torque_a_kilogram,
                 power_a_kilogram,
+                @sqrt(accelerations),
                 reference_l.torque,
                 reference_l.power,
+                reference_l.acceleration,
             });
         }
         // The critic's line, N4a's (`saySimulatorGradientLine`), where the window's end is valued by one.

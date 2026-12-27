@@ -1690,8 +1690,8 @@ pub fn Learner(comptime M: type) type {
             );
             terms.floor_terms = options.floor_terms;
             terms.kernels_count_joint_limit = options.differentiates_penalties;
-            // His joints' torque and power: the terms count them in each decision's T, the window walks them back.
-            // Scored by N4a's kernels alone, no term is counted.
+            // What his body spends: the terms count it in each decision's T, the window walks it back. Scored by N4a's
+            // kernels alone, no term is counted.
             if (options.objective != .kernels) {
                 window.options.effort_price = terms.effortPrice();
             }

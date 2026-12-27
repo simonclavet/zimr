@@ -359,7 +359,7 @@ pub fn rolledBlockBackward(
 
 // =============================================================================
 // THE AUX TERMS (5.5, D5): l_aux beside the squared term - the bodies' world positions, the hips' velocity, the feet's
-// slip, the choice's rate, the joints' torque and power
+// slip, the choice's rate, the joints' torque, power and trembling
 // =============================================================================
 
 /// THE AUX TERMS' WEIGHTS (5.5, D5): what each adds to a decision's l beside the squared term - 0 leaves it out. The
@@ -386,28 +386,33 @@ pub const AuxWeights = struct {
     /// THE CHOICE's RATE: the mean over the action's numbers of the squared step from the choice before
     /// (`choiceRate`), between consecutive decisions of an episode - across a chunk's seam and a window's too.
     choice_rate: f32 = 0.1,
-    /// HIS JOINTS' TORQUE (robotgpu_plan.md, 4.34): the servo's, for each kilogram of him, squared - the mean over his
-    /// joints' axes and the decision's physics steps, in (N m/kg)^2. What holding a weight costs, whether or not it
-    /// moves. Off by default.
+    /// HIS JOINTS' TORQUE (robotgpu_plan.md, 4.34): what his limbs get of it (`rbt.BodyEffort`), for each kilogram of
+    /// him, squared - the mean over his joints' axes and the decision's physics steps, in (N m/kg)^2. What holding a
+    /// weight costs, whether or not it moves. Off by default.
     torque: f32 = 0,
-    /// HIS JOINTS' POWER: what they give and what they brake, both counted - braking gives nothing back - for each
-    /// kilogram of him, the mean over the decision, in W/kg. Divided by his speed it is the work of a metre
-    /// (`robot_course.Effort.workAMetre`). Off by default.
+    /// THEIR POWER: what they give and what they brake, both counted, for each kilogram of him, the mean over the
+    /// decision, in W/kg. Divided by his speed it is the work of a metre (`robot_course.Effort.workAMetre`). Off by
+    /// default.
     power: f32 = 0,
+    /// THEIR ACCELERATIONS, squared, the mean over the same, in (rad/s^2)^2: what trembling is made of. Off by default.
+    acceleration: f32 = 0,
 
-    /// WHAT THE TWO COST IN THE FLEET's OWN COUNT: what a unit of each of a decision's two sums
-    /// (`track.Fleet.effort_sums`) adds to l.
-    pub fn effortCost(weights: AuxWeights, fleet: *const track.Fleet) rbt.EffortSums {
+    /// Whether any of the three counts.
+    pub fn countsEffort(weights: AuxWeights) bool {
+        return weights.torque > 0 or weights.power > 0 or weights.acceleration > 0;
+    }
+
+    /// WHAT THE THREE COST IN THE FLEET's OWN COUNT: what a unit of each of a decision's sums
+    /// (`track.Fleet.body_efforts`) adds to l.
+    pub fn effortCost(weights: AuxWeights, fleet: *const track.Fleet) rbt.BodyEffort {
         const m: *const rbt.Model = fleet.m;
         const mass: f32 = rbt.characterMass(m);
         const steps: f32 = _f32(fleet.options.decide_every);
         const axes: f32 = _f32(m.dof_count - rbt.rootDofCount(m));
-        const decision_seconds: f32 = steps * m.opt.timestep;
-        // The fleet sums the torques as shares of his weight (`rbt.addDofEffort`): this makes them N m a kilogram.
-        const weight_a_kilogram: f32 = fleet.character_weight / mass;
-        const cost: rbt.EffortSums = .{
-            .energy = weights.power / (mass * decision_seconds),
-            .torque_squares = weights.torque * weight_a_kilogram * weight_a_kilogram / (axes * steps),
+        const cost: rbt.BodyEffort = .{
+            .work = weights.power / (mass * steps * m.opt.timestep),
+            .torque_squares = weights.torque / (mass * mass * axes * steps),
+            .acceleration_squares = weights.acceleration / (axes * steps),
         };
         return cost;
     }
@@ -418,7 +423,7 @@ pub const no_aux: AuxWeights = .{ .world_positions = 0, .root_velocity = 0, .fee
 
 /// l's PARTS AT ONE DECISION (5.5), each as l counts it - weighted, the squared term a mean over the block's numbers:
 /// the squared term, the bodies' world positions, the hips' velocity, the feet's slip, the choice's rate, and the
-/// joints' torque and power.
+/// joints' torque, power and accelerations.
 pub const TermParts = struct {
     squared: f32 = 0,
     world_positions: f32 = 0,
@@ -427,6 +432,7 @@ pub const TermParts = struct {
     choice_rate: f32 = 0,
     torque: f32 = 0,
     power: f32 = 0,
+    acceleration: f32 = 0,
 
     /// The state's part of l - the squared term and the state's aux terms, summed as the step's measure sums them
     /// (`ChunkTerms.measureOf`): l less what the decision itself costs (`ofDecision`).
@@ -436,7 +442,7 @@ pub const TermParts = struct {
 
     /// The decision's own part of l, wherever it led: the choice's rate, and what his joints spent.
     pub fn ofDecision(parts: TermParts) f32 {
-        return parts.choice_rate + (parts.torque + parts.power);
+        return parts.choice_rate + (parts.torque + parts.power + parts.acceleration);
     }
 
     /// l: every part.
@@ -1828,9 +1834,9 @@ pub const WindowDraw = struct {
 /// decision ended (the fleet's own, evaluated there before the measure), the feet's slip - go back to the joints with
 /// the squared term (`squaredTermOfState`); the choice's rate, between the choice the step takes and the one before
 /// it in the episode (`choose`, `forget`), is counted in T here but its gradient is the choices' own, which the walk
-/// back cannot carry: the learner adds it after (`addRateGradients`). His joints' torque and power are summed at every
-/// physics step (`track.Fleet.effort_sums`) and counted in T here; their gradient is the walk back's, at every physics
-/// step again, by the price the learner's window is given (`effortPrice`).
+/// back cannot carry: the learner adds it after (`addRateGradients`). What his body spends is summed at every physics
+/// step (`track.Fleet.body_efforts`) and counted in T here; its gradient is the walk back's, at every physics step
+/// again, by the price the learner's window is given (`effortPrice`).
 ///
 /// A CHUNK AIMED AT A TARGET OF ITS OWN (`aimAtOwnTarget`; robotgpu_plan.md v9's F2b) - a shortcut's X1*, the
 /// policy's own best generation: its X_1 is that target's blocks, and its world positions term aims where that target
@@ -1850,9 +1856,9 @@ pub const ChunkTerms = struct {
     scratch: TermScratch,
     /// Each number's weight in a block (`SpaceWeights.perNumber`).
     number_weights: []const f32,
-    /// The aux terms' weights, and what his joints' torque and power cost by them (`AuxWeights.effortCost`).
+    /// The aux terms' weights, and what his body's effort costs by them (`AuxWeights.effortCost`).
     aux: AuxWeights,
-    effort_cost: rbt.EffortSums,
+    effort_cost: rbt.BodyEffort,
     /// beta: what a decision earns at no distance (5.5) - about what SuperMimic's total earns a tracked decision, so
     /// that a fall's price is what it was.
     beta: f32,
@@ -1971,14 +1977,10 @@ pub const ChunkTerms = struct {
         return terms;
     }
 
-    /// WHAT A UNIT OF EACH OF A DECISION's TWO EFFORT SUMS ADDS TO ITS T: for the window that these terms are walked
+    /// WHAT A UNIT OF EACH OF A DECISION's EFFORT SUMS ADDS TO ITS T: for the window that these terms are walked
     /// back in (`gradient.Options.effort_price`).
-    pub fn effortPrice(terms: *const ChunkTerms) rbt.EffortSums {
-        const price: rbt.EffortSums = .{
-            .energy = -terms.effort_cost.energy,
-            .torque_squares = -terms.effort_cost.torque_squares,
-        };
-        return price;
+    pub fn effortPrice(terms: *const ChunkTerms) rbt.BodyEffort {
+        return terms.effort_cost.times(-1);
     }
 
     /// Character `character`'s row of `choices` (`choices_now`, `choices_before`, `window_before`).
@@ -2133,7 +2135,7 @@ pub const ChunkTerms = struct {
     /// T = beta - l for character `env` at its place in its chunk - at zero where it is below and the terms are
     /// floored (`floor_terms`) - and -dl into the two gradients, whole either way; beta - l itself kept (`earned`),
     /// and l in its parts (`parts`). A character scored by the kernels (`scored_by_kernels`, D20) earns SuperMimic's
-    /// tracking total in beta - l's place, its slope in -dl's; the choice's rate, his torque and his power are counted
+    /// tracking total in beta - l's place, its slope in -dl's; the choice's rate and his body's effort are counted
     /// either way.
     fn measureOf(
         context: *anyopaque,
@@ -2207,10 +2209,11 @@ pub const ChunkTerms = struct {
             const before: []const f32 = terms.choiceOf(terms.choices_before, env);
             parts.choice_rate = terms.aux.choice_rate * choiceRate(now, before, null);
         }
-        // What his joints spent on the way: its value here, its gradient the walk back's (`effortPrice`).
-        const spent: rbt.EffortSums = terms.fleet.effort_sums[env];
+        // What his body spent on the way: its value here, its gradient the walk back's (`effortPrice`).
+        const spent: rbt.BodyEffort = terms.fleet.body_efforts[env];
         parts.torque = terms.effort_cost.torque_squares * spent.torque_squares;
-        parts.power = terms.effort_cost.energy * spent.energy;
+        parts.power = terms.effort_cost.work * spent.work;
+        parts.acceleration = terms.effort_cost.acceleration_squares * spent.acceleration_squares;
         const earned: f32 = earned_by_state - parts.ofDecision();
         terms.earned[env] = earned;
         terms.parts[env] = parts;
@@ -2301,6 +2304,7 @@ pub const PartsRead = struct {
     choice_rate_sum: f64 = 0,
     torque_sum: f64 = 0,
     power_sum: f64 = 0,
+    acceleration_sum: f64 = 0,
 
     /// One decision's parts.
     pub fn add(read: *PartsRead, parts: TermParts) void {
@@ -2315,6 +2319,7 @@ pub const PartsRead = struct {
         read.choice_rate_sum += parts.choice_rate;
         read.torque_sum += parts.torque;
         read.power_sum += parts.power;
+        read.acceleration_sum += parts.acceleration;
     }
 
     /// Each part's mean over the decisions counted; every part 0 with none.
@@ -2331,6 +2336,7 @@ pub const PartsRead = struct {
             .choice_rate = @floatCast(read.choice_rate_sum / count),
             .torque = @floatCast(read.torque_sum / count),
             .power = @floatCast(read.power_sum / count),
+            .acceleration = @floatCast(read.acceleration_sum / count),
         };
         return means;
     }

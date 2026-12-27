@@ -2786,6 +2786,8 @@ pub const DriveScratch = struct {
     dense: []f32,
     full: []f32,
     torque: []f32,
+    /// The dofs' speeds as the step began (`Fleet.axisStep`).
+    speeds_before: []f32,
     /// A pull's point Jacobian (`rbt.addPullForce`), a column per dof.
     pull_jacobian: []Vec,
     /// How hard the task's helping force pulled in the last step driven, as a share of his weight (`Help`).
@@ -2793,6 +2795,8 @@ pub const DriveScratch = struct {
     /// What of his leader's helping hand pushed him in it, the same measure along the world's axes
     /// (`Help.leaders_share`).
     pushed: Vec = vec_zero,
+    /// What the last step driven cost his body.
+    body_effort: rbt.BodyEffort = .{},
 
     /// Scratch for model `m`. Memory: `owned`, the fleet's.
     pub fn init(owned: Allocator, m: *const rbt.Model) !DriveScratch {
@@ -2806,6 +2810,7 @@ pub const DriveScratch = struct {
             .dense = try owned.alloc(f32, m.dof_count * m.dof_count),
             .full = try owned.alloc(f32, m.dof_count),
             .torque = try owned.alloc(f32, m.dof_count),
+            .speeds_before = try owned.alloc(f32, m.dof_count),
             .pull_jacobian = try owned.alloc(Vec, m.dof_count),
         };
         return drive;
@@ -2973,9 +2978,9 @@ pub const DecisionRecord = struct {
 
     /// ONE PHYSICS STEP's START AND AIM: the body's state and Newton's warm start where it began; the physics-rate
     /// filter's state before it and the action it applied; the reference pose a step ahead its targets were made on,
-    /// and the reference's velocity the servo damps toward where the gains feed it forward; what pushed him from
-    /// outside, as a share of his weight (`Help.leaders_share`); how many rows the solve had and which of them pushed -
-    /// what a difference of the decision must leave as it was.
+    /// and the reference's velocity the servo damps toward where the gains feed it forward; the velocities it ended
+    /// with; what pushed him from outside, as a share of his weight (`Help.leaders_share`); how many rows the solve had
+    /// and which of them pushed - what a difference of the decision must leave as it was.
     pub const StepRecord = struct {
         positions: []f32,
         velocities: []f32,
@@ -2984,6 +2989,7 @@ pub const DecisionRecord = struct {
         applied: []f32,
         reference_pose: []f32,
         target_velocity: []f32,
+        velocities_after: []f32,
         pushed: Vec,
         row_count: u32,
         active_rows: []bool,
@@ -3002,8 +3008,8 @@ pub const DecisionRecord = struct {
         }
 
         /// WHAT THE STEP AIMED AT AND MET, kept once it is taken: the action it applied, the reference it aimed at
-        /// and the velocity fed forward with it (`drive`, the scratch the step was driven in), its rows and which of
-        /// them pushed.
+        /// and the velocity fed forward with it (`drive`, the scratch the step was driven in), the velocities it ended
+        /// with, its rows and which of them pushed.
         fn keepTaken(
             step_record: *StepRecord,
             d: *const rbt.Data,
@@ -3013,6 +3019,7 @@ pub const DecisionRecord = struct {
             @memcpy(step_record.applied, applied);
             @memcpy(step_record.reference_pose, drive.reference_pose);
             @memcpy(step_record.target_velocity, drive.target_velocity);
+            @memcpy(step_record.velocities_after, d.joint_velocities);
             step_record.pushed = drive.pushed;
             const rows: u32 = d.constraint_count;
             step_record.row_count = rows;
@@ -3028,7 +3035,7 @@ pub const DecisionRecord = struct {
     ) !DecisionRecord {
         const coordinate_count: usize = m.coordinate_count;
         const dof_count: usize = m.dof_count;
-        const step_numbers: usize = 2 * coordinate_count + 3 * dof_count + 2 * width;
+        const step_numbers: usize = 2 * coordinate_count + 4 * dof_count + 2 * width;
         const numbers: []f32 = try gpa.alloc(f32, 3 * width + physics_steps * step_numbers);
         errdefer gpa.free(numbers);
         const row_capacity: usize = m.constraint_capacity;
@@ -3049,6 +3056,7 @@ pub const DecisionRecord = struct {
                 .applied = own[after_state + width ..][0..width],
                 .reference_pose = own[after_actions..][0..coordinate_count],
                 .target_velocity = own[after_actions + coordinate_count ..][0..dof_count],
+                .velocities_after = own[after_actions + coordinate_count + dof_count ..][0..dof_count],
                 .pushed = vec_zero,
                 .row_count = 0,
                 .active_rows = row_flags[index * row_capacity ..][0..row_capacity],
@@ -3077,13 +3085,13 @@ pub const DecisionRecord = struct {
 /// THE COTANGENTS AT A DECISION's END (`Fleet.decisionBackward`'s input): of the state it leaves - the positions along
 /// their tangents, the velocities - of the action given, which the next decision's blend reads, and of the
 /// physics-rate filter's state, which the next decision's first step starts from. Zero where nothing comes after. And
-/// of what the decision's steps cost his joints: a unit of each of its two sums (`Fleet.effort_sums`).
+/// of what the decision cost his body: a unit of each of its sums (`Fleet.body_efforts`).
 pub const DecisionEndCotangents = struct {
     positions: []const f32,
     velocities: []const f32,
     given: []const f32,
     applied: []const f32,
-    effort: rbt.EffortSums = .{},
+    effort: rbt.BodyEffort = .{},
 };
 
 /// THE COTANGENTS AT A DECISION's START (`Fleet.decisionBackward`'s output, each overwritten): of the state it began
@@ -3909,6 +3917,8 @@ pub const Fleet = struct {
     asked_actions: []f32,
     /// EACH CHARACTER's EFFORT through the current decision (`rbt.EffortSums`), zeroed at each decision's start.
     effort_sums: []rbt.EffortSums,
+    /// WHAT THE SAME DECISION COST EACH ONE's BODY (`rbt.BodyEffort`), without the flywheels that its servo turns.
+    body_efforts: []rbt.BodyEffort,
     /// How hard each was helped in its last decision (`Task.help`), as a share of its weight: its physics steps' mean.
     helped_shares: []f32,
     /// The character's weight, its effort's torque scale (`rbt.characterWeight`).
@@ -4100,6 +4110,7 @@ pub const Fleet = struct {
             .applied_actions = undefined,
             .asked_actions = undefined,
             .effort_sums = undefined,
+            .body_efforts = undefined,
             .helped_shares = undefined,
             .character_weight = undefined,
             .rotation_boxes = undefined,
@@ -4183,6 +4194,7 @@ pub const Fleet = struct {
             .applied_actions = try owned.alloc(f32, options.envs * action_width),
             .asked_actions = try owned.alloc(f32, options.envs * action_width),
             .effort_sums = try owned.alloc(rbt.EffortSums, options.envs),
+            .body_efforts = try owned.alloc(rbt.BodyEffort, options.envs),
             .helped_shares = try owned.alloc(f32, options.envs),
             .character_weight = rbt.characterWeight(m),
             .rotation_boxes = try owned.alloc(?rbt.RotationBox, m.joint_count),
@@ -5427,6 +5439,7 @@ pub const Fleet = struct {
         self.watched_push_left[env] = 0;
         self.decisions_since_push[env] = maxInt(u32);
         self.effort_sums[env] = .{};
+        self.body_efforts[env] = .{};
         self.segment[env] = self.next_segment;
         self.next_segment += 1;
     }
@@ -6157,11 +6170,37 @@ pub const Fleet = struct {
         // body poses and velocities (the fleet's state, the bridge's sync) and the mass matrix
         // (the servo's torques). Exactly those four stages, in `forward`'s own order - which
         // leaves the watermark at `velocity`, and the guard above asks for no more than that.
+        @memcpy(drive.speeds_before, d.joint_velocities);
         rbt.step(self.m, d);
+        // And what the step cost his body, which only its end tells: the servo's torques less what turned the
+        // flywheels.
+        drive.body_effort = .{};
+        for (rbt.rootDofCount(self.m)..self.m.dof_count) |dof| {
+            const axis: rbt.AxisStep = self.axisStep(dof, drive.torque, drive.speeds_before, d.joint_velocities);
+            drive.body_effort = drive.body_effort.plus(axis.effort());
+        }
         rbt.kinematics(self.m, d);
         rbt.comPos(self.m, d);
         rbt.crb(self.m, d);
         rbt.comVel(self.m, d);
+    }
+
+    /// Dof `dof` over one physics step, by the servo's torques and every dof's speed where it began and where it ended.
+    fn axisStep(
+        self: *const Fleet,
+        dof: usize,
+        torques: []const f32,
+        speeds_before: []const f32,
+        speeds_after: []const f32,
+    ) rbt.AxisStep {
+        const axis: rbt.AxisStep = .{
+            .torque = torques[dof],
+            .armature = self.m.dof_armature[dof],
+            .speed_before = speeds_before[dof],
+            .speed_after = speeds_after[dof],
+            .timestep = self.m.opt.timestep,
+        };
+        return axis;
     }
 
     /// THE LIMBS' STIFFNESS AN APPLIED ACTION CARRIES (`rbt.LimbStiffness`), after its joints' offsets - none where the
@@ -6175,22 +6214,24 @@ pub const Fleet = struct {
         return limbs;
     }
 
-    /// WHAT A CHARACTER's JOINTS SPENT OVER ITS LAST DECISION (`spentBy`): `work` for each kilogram of it, in joules,
-    /// what they gave and what they braked alike; and the mean of the torques' squares over its axes and the decision's
-    /// physics steps, in (N m)^2.
+    /// WHAT A CHARACTER's LAST DECISION COST ITS BODY (`spentBy`): `work` for each kilogram of it, in joules, what its
+    /// joints gave and what they braked alike; and the means over its axes and the decision's physics steps of their
+    /// torques' squares, in (N m)^2, and of their accelerations', in (rad/s^2)^2.
     pub const Spent = struct {
         work: f32,
         torque_square: f32,
+        acceleration_square: f32,
     };
 
-    /// `Spent` for character `env`, out of its effort's two sums (`rbt.EffortSums`).
+    /// `Spent` for character `env`, out of its three sums (`rbt.BodyEffort`).
     pub fn spentBy(self: *const Fleet, env: usize) Spent {
-        const sums: rbt.EffortSums = self.effort_sums[env];
+        const sums: rbt.BodyEffort = self.body_efforts[env];
         const axes: f32 = _f32(self.m.dof_count - rbt.rootDofCount(self.m));
-        const weight: f32 = self.character_weight;
+        const summed: f32 = axes * _f32(self.options.decide_every);
         const spent: Spent = .{
-            .work = sums.energy / rbt.characterMass(self.m),
-            .torque_square = sums.torque_squares * weight * weight / (axes * _f32(self.options.decide_every)),
+            .work = sums.work / rbt.characterMass(self.m),
+            .torque_square = sums.torque_squares / summed,
+            .acceleration_square = sums.acceleration_squares / summed,
         };
         return spent;
     }
@@ -6320,6 +6361,7 @@ pub const Fleet = struct {
                 drive,
                 self.pulls[env],
             );
+            self.body_efforts[env] = self.body_efforts[env].plus(drive.body_effort);
             step_record.keepTaken(d, applied, drive);
             self.advanceReferenceFrame(env);
         }
@@ -6439,7 +6481,8 @@ pub const Fleet = struct {
     /// again (`stepStartRemade`):
     ///
     ///     the step       `rbt.stepBackward`: the state's cotangent before it, and the applied torques'
-    ///     the effort     `rbt.addDofEffortBackward`: what the step's torques and speeds cost, at `at_end.effort`
+    ///     the effort     `rbt.AxisStep.effortBackward`: what the step cost his body, at `at_end.effort`, by the speeds
+    ///                    it ended with - these before the step - and by its torques and the speeds it began with
     ///     the servo      `rbt.servoTorquesBackward`: its own reach to the state, the targets' and the stiffnesses'
     ///     the targets    the holds reversed, then the offsets (`trackerTargetsBackward`); a pose command's through
     ///                    its joints' ranges (`commandTargetsBackward`)
@@ -6482,6 +6525,14 @@ pub const Fleet = struct {
             physics_step -= 1;
             const step_record: DecisionRecord.StepRecord = record.steps[physics_step];
             try self.stepStartRemade(env, record.frame_time, step_record, scratch.task);
+            // What the step cost his body, by the speeds it ended with. The servo's torques are what the start made
+            // again has left in its scratch.
+            const speeds_before: []const f32 = step_record.velocities;
+            const speeds_after: []const f32 = step_record.velocities_after;
+            for (rbt.rootDofCount(m)..m.dof_count) |dof| {
+                const axis: rbt.AxisStep = self.axisStep(dof, drive.torque, speeds_before, speeds_after);
+                scratch.after_velocities[dof] += axis.effortBackward(at_end.effort).speed_after;
+            }
             // The step: the state before it, and the torques the servo applied.
             rbt.stepBackward(
                 m,
@@ -6494,18 +6545,12 @@ pub const Fleet = struct {
                 scratch.torques,
             );
             Help.leadersBackward(m, d, step_record.pushed, scratch.torques, &scratch.step, scratch.before_positions);
-            // The effort: `driveOnce` counts the servo's torques, which the start made again has left in its scratch,
-            // at the velocities the step begins with.
+            // And what it cost his body, by its torques and by the speeds it began with.
             for (rbt.rootDofCount(m)..m.dof_count) |dof| {
-                rbt.addDofEffortBackward(
-                    at_end.effort,
-                    drive.torque[dof],
-                    step_record.velocities[dof],
-                    m.opt.timestep,
-                    self.character_weight,
-                    &scratch.torques[dof],
-                    &scratch.before_velocities[dof],
-                );
+                const axis: rbt.AxisStep = self.axisStep(dof, drive.torque, speeds_before, speeds_after);
+                const worth: rbt.AxisStep.Cotangents = axis.effortBackward(at_end.effort);
+                scratch.torques[dof] += worth.torque;
+                scratch.before_velocities[dof] += worth.speed_before;
             }
             // The servo: its own reach to the state, the targets' and the limbs' stiffnesses'.
             const moving: ?[]const f32 = if (gains.velocity_feedforward) step_record.target_velocity else null;
@@ -6785,7 +6830,7 @@ pub const Fleet = struct {
     /// window's start into `out_start`, each overwritten. Each decision backwards in reverse (`decisionBackward`),
     /// handing the one before it the cotangents of what it began from: the state, the action given before it, the
     /// filter's state. The open-loop gradient: how a choice would change the policy's later choices is not followed.
-    /// WHERE A DECISION's EFFORT COUNTS, `end_efforts` says what a unit of each of its two sums adds to its T_k, one a
+    /// WHERE A DECISION's EFFORT COUNTS, `end_efforts` says what a unit of each of its sums adds to its T_k, one a
     /// decision; empty: nowhere. Character `env` is left at the window's start, forward-current.
     pub fn windowBackward(
         self: *Fleet,
@@ -6793,7 +6838,7 @@ pub const Fleet = struct {
         records: []const DecisionRecord,
         end_positions: []const f32,
         end_velocities: []const f32,
-        end_efforts: []const rbt.EffortSums,
+        end_efforts: []const rbt.BodyEffort,
         discount: f32,
         shares: DecisionShares,
         scratch: *WindowAdjointScratch,
@@ -6831,13 +6876,13 @@ pub const Fleet = struct {
             for (scratch.end_velocities, tracking_velocities) |*bar, gradient| {
                 bar.* += weight * gradient;
             }
-            const effort: rbt.EffortSums = if (counts_effort) end_efforts[decision] else .{};
+            const effort: rbt.BodyEffort = if (counts_effort) end_efforts[decision] else .{};
             const at_end: DecisionEndCotangents = .{
                 .positions = scratch.end_positions,
                 .velocities = scratch.end_velocities,
                 .given = scratch.end_given,
                 .applied = scratch.end_applied,
-                .effort = .{ .energy = weight * effort.energy, .torque_squares = weight * effort.torque_squares },
+                .effort = effort.times(weight),
             };
             try self.decisionBackward(env, &records[decision], shares, at_end, &scratch.decision, .{
                 .positions = out_start.positions,
@@ -6958,6 +7003,7 @@ pub const Fleet = struct {
                 self.drive_failed[env] = true;
             };
             self.helped_shares[env] += drive.helped_share / _f32(self.options.decide_every);
+            self.body_efforts[env] = self.body_efforts[env].plus(drive.body_effort);
             if (step_record) |kept| {
                 kept.keepTaken(character, applied, drive);
             }
@@ -7811,6 +7857,7 @@ pub const Fleet = struct {
         var reward_total: f32 = 0.0;
         // Each character's effort counted afresh for this decision.
         @memset(self.effort_sums, .{});
+        @memset(self.body_efforts, .{});
         @memset(self.helped_shares, 0);
         // Every character's state recorded, in order.
         for (0..self.options.envs) |env| {

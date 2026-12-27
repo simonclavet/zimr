@@ -1010,16 +1010,19 @@ pub const Gait = struct {
     }
 };
 
-/// WHAT HIS GOING COSTS HIS JOINTS, while he is on his feet and asked to go somewhere, and how stiff he makes himself
-/// for it: what no look at where his bodies are tells (`Gait`). Motion matching has neither, for nothing drives it.
+/// WHAT HIS GOING COSTS HIS BODY (`rbt.BodyEffort`), while he is on his feet and asked to go somewhere, and how stiff
+/// he makes himself for it: what no look at where his bodies are tells (`Gait`). Motion matching has neither, for
+/// nothing drives it.
 pub const Effort = struct {
     /// How far he went the way he was asked, in metres, and for how long.
     metres: f64 = 0,
     seconds: f64 = 0,
     /// The work of his joints for each kilogram of him, in joules: what they give and what they brake alike.
     work: f64 = 0,
-    /// The mean square of the torques about his joints' axes, in (N m)^2, times how long.
+    /// The mean square of the torques about his joints' axes, in (N m)^2, times how long; and of their accelerations,
+    /// in (rad/s^2)^2.
     torque_square_seconds: f64 = 0,
+    acceleration_square_seconds: f64 = 0,
     /// HOW FAST THE SPRINGS OF HIS LIMBS ARE, his own choice (`rbt.limbSpringFrequency`), by what a limb does.
     leg_down: Springs = .{},
     leg_up: Springs = .{},
@@ -1062,6 +1065,12 @@ pub const Effort = struct {
     /// The torque about an axis of his joints, in N m: the root of its mean square.
     pub fn torque(effort: Effort) f64 {
         return @sqrt(effort.torque_square_seconds / @max(effort.seconds, 1.0e-9));
+    }
+
+    /// The acceleration about an axis of his joints, in rad/s^2: the root of its mean square. Of 28, a calm walk needs
+    /// about 10; the rest is trembling (robotgpu_plan.md, 4.34).
+    pub fn acceleration(effort: Effort) f64 {
+        return @sqrt(effort.acceleration_square_seconds / @max(effort.seconds, 1.0e-9));
     }
 
     fn add(effort: *Effort, other: Effort) void {
@@ -1568,7 +1577,8 @@ pub const Reading = struct {
         "shoved,came_back,seconds_to_come_back,at_first_share,matched_at_first_share,going_share," ++
         "matched_going_share,step_cm,matched_step_cm,lift_cm,matched_lift_cm," ++
         "slide_cm_s,matched_slide_cm_s,dance_step_cm,matched_dance_step_cm,still_share,matched_still_share," ++
-        "impossible_share,matched_impossible_share,work_j_kg_m,torque_nm,leg_down_hz,leg_up_hz,arms_hz,back_hz," ++
+        "impossible_share,matched_impossible_share,work_j_kg_m,torque_nm,acceleration_rad_s2,leg_down_hz,leg_up_hz," ++
+        "arms_hz,back_hz," ++
         "lacks\n";
 
     /// What was read as a row of a file (`csv_header`).
@@ -1634,9 +1644,10 @@ pub const Reading = struct {
             matched.impossibleShare(),
         });
         const effort: Effort = reading.effort;
-        try writer.print("{d:.2},{d:.2},{d:.2},{d:.2},{d:.2},{d:.2},", .{
+        try writer.print("{d:.2},{d:.2},{d:.2},{d:.2},{d:.2},{d:.2},{d:.2},", .{
             effort.workAMetre(),
             effort.torque(),
+            effort.acceleration(),
             effort.leg_down.middle(),
             effort.leg_up.middle(),
             effort.arms.middle(),
@@ -1710,16 +1721,15 @@ pub const Reading = struct {
         }
     }
 
-    /// WHAT IT COSTS HIM, in words, a semicolon before each: his joints' work and torques, and how he holds his limbs.
+    /// WHAT IT COSTS HIM, in words, a semicolon before each: his joints' work, torques and accelerations, and how he
+    /// holds his limbs.
     fn writeEffort(reading: Reading, writer: *Io.Writer) Io.Writer.Error!void {
         const effort: Effort = reading.effort;
         if (effort.metres <= 0) {
             return;
         }
-        try writer.print("; his joints work {d:.2} J for each kilogram and metre, at {d:.1} N m (root mean square)", .{
-            effort.workAMetre(),
-            effort.torque(),
-        });
+        try writer.print("; his joints work {d:.2} J for each kilogram and metre, at {d:.1} N m and {d:.1} rad/s^2 " ++
+            "(root mean squares)", .{ effort.workAMetre(), effort.torque(), effort.acceleration() });
         if (effort.leg_down.seen == 0) {
             return;
         }
@@ -2725,6 +2735,7 @@ const Seat = struct {
         const spent: track.Fleet.Spent = fleet.spentBy(0);
         effort.work += spent.work;
         effort.torque_square_seconds += spent.torque_square * seconds;
+        effort.acceleration_square_seconds += spent.acceleration_square * seconds;
         const bodies: GaitBodies = seat.gait_bodies;
         const own: *const GaitReader = &seat.gaits.own;
         for (0..model.limb_count) |limb| {
@@ -3306,6 +3317,7 @@ fn readingOf(number: u32) Reading {
         .seconds = _f64(number),
         .work = _f64(number),
         .torque_square_seconds = _f64(number),
+        .acceleration_square_seconds = _f64(number),
         .leg_down = springs,
         .leg_up = springs,
         .arms = springs,

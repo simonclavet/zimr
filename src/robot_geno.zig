@@ -11608,7 +11608,7 @@ const DecisionProbe = struct {
         const d: *rbt.Data = &fleet.data[0];
         const width: usize = fleet.action_width;
         probe.putBack(positions, velocities, applied_before);
-        fleet.effort_sums[0] = .{};
+        fleet.body_efforts[0] = .{};
         try fleet.decideRecorded(0, chosen, given_before, probe.shares, probe.record);
         for (probe.record.steps, probe.unperturbed.steps) |step_record, unperturbed_step| {
             const rows: u32 = unperturbed_step.row_count;
@@ -11629,8 +11629,10 @@ const DecisionProbe = struct {
         for (probe.end.applied, fleet.applied_actions[0..width]) |weight, applied| {
             total += weight * applied;
         }
-        const spent: rbt.EffortSums = fleet.effort_sums[0];
-        total += probe.end.effort.energy * spent.energy + probe.end.effort.torque_squares * spent.torque_squares;
+        const spent: rbt.BodyEffort = fleet.body_efforts[0];
+        const price: rbt.BodyEffort = probe.end.effort;
+        total += price.work * spent.work + price.torque_squares * spent.torque_squares +
+            price.acceleration_squares * spent.acceleration_squares;
         return total;
     }
 };
@@ -11641,9 +11643,9 @@ const DecidedOn = struct {
     ground: ?robot_ground.Field = null,
     /// What his leader's helping hand gives him all along, a share of his weight along the world's axes.
     pushed: Vec = splat(0),
-    /// What a unit of each of his effort's two sums is worth. Where one is worth something, nothing else is: not what
-    /// the decision ends with, whose derivatives would hide the effort's.
-    effort: rbt.EffortSums = .{},
+    /// What a unit of each of his effort's sums is worth. Where one is worth something, nothing else is: not what the
+    /// decision ends with, whose derivatives would hide the effort's.
+    effort: rbt.BodyEffort = .{},
     /// By how many octaves a stiffness of 1 raises the frequency of a limb's springs.
     stiffness_octaves: f32 = (robot_track.Gains{}).stiffness_octaves,
 };
@@ -11768,7 +11770,8 @@ fn expectDecisionBackward(on: DecidedOn) !void {
         position_weight.* = random.floatNorm(f32);
         velocity_weight.* = random.floatNorm(f32);
     }
-    const counts_effort: bool = on.effort.energy != 0 or on.effort.torque_squares != 0;
+    const counts_effort: bool = on.effort.work != 0 or on.effort.torque_squares != 0 or
+        on.effort.acceleration_squares != 0;
     if (counts_effort) {
         for ([_][]f32{ end_position_bar, end_velocity_bar, end_given_bar, end_applied_bar }) |end_bar| {
             @memset(end_bar, 0);
@@ -11977,11 +11980,18 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
     try expectDecisionBackward(.{});
 }
 
-test "robot_geno: what his joints spend backwards - work and torque, on springs whose stiffness has a real say" {
-    // N1d once more, worth nothing but what it costs: the work that his joints give and brake, and their torques
-    // squared (`rbt.EffortSums`), counted at each physics step - the part of a chunk's l that asks him to go softly
-    // (`robot_dynaflow.AuxWeights.torque` and `power`). His limbs' stiffnesses reach three octaves (`rbt.ServoLaw`).
-    try expectDecisionBackward(.{ .effort = .{ .energy = 0.1, .torque_squares = 1 }, .stiffness_octaves = 3 });
+test "robot_geno: what his body spends backwards - work, torque and trembling, on springs whose stiffness has a say" {
+    // N1d once more, worth nothing but what it costs his body (`rbt.BodyEffort`), counted at each physics step - the
+    // part of a chunk's l that asks him to go softly (`robot_dynaflow.AuxWeights.torque`, `power` and `acceleration`):
+    // each of the three alone. His limbs' stiffnesses reach three octaves (`rbt.ServoLaw`).
+    const prices = [_]rbt.BodyEffort{
+        .{ .work = 0.1 },
+        .{ .torque_squares = 1.0e-5 },
+        .{ .acceleration_squares = 1.0e-5 },
+    };
+    for (prices) |price| {
+        try expectDecisionBackward(.{ .effort = price, .stiffness_octaves = 3 });
+    }
 }
 
 test "robot_geno: a force that helps him holds him by a share of his weight, and lets who keeps up alone" {
@@ -12830,7 +12840,7 @@ test "robot_geno: a window's action gradient - SuperMimic's tracking after each 
     const velocity_bar: []f32 = buffers.get(.velocity_bar);
     const given_before_bar: []f32 = buffers.get(.given_before_bar);
     const applied_before_bar: []f32 = buffers.get(.applied_before_bar);
-    const no_efforts: []const rbt.EffortSums = &.{};
+    const no_efforts: []const rbt.BodyEffort = &.{};
     try fleet.windowBackward(
         0,
         &unperturbed,
