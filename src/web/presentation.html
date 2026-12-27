@@ -429,31 +429,7 @@ comptime {
     </section>
 
     <!-- ================================================================ -->
-    <!-- SLIDE 14: STRESS TEST — OUTFIRST TRAILS (CUBYZ)                   -->
-    <!-- ================================================================ -->
-    <section class="dk-slide dk-demo-slide" data-section="Real Game" data-title="Outfirst Trails (Cubyz in Pure Zig)"
-             data-demos='[{"slug":"cubyz","label":"cubyz — Outfirst Trails"}]'>
-      <div class="dk-split">
-        <div class="dk-rail">
-          <div class="dk-rail-body">
-            <div>
-              <p class="dk-eyebrow"><span class="dk-num">14</span> · REAL GAME PROOF</p>
-              <h2 class="dk-title">Outfirst Trails (Cubyz)</h2>
-            </div>
-            <ul class="dk-points">
-              <li>Multiplayer voxel survival — <strong>zero C deps, zero globals</strong>.</li>
-              <li>5-LOD horizons, weather, GPU firelight, worker chunks, P2P co-op.</li>
-              <li>One source: WebGPU, Vulkan, headless server.</li>
-            </ul>
-          </div>
-          <div class="dk-hint">Click to enter · <code>WASD</code> + <code>Space</code>.</div>
-        </div>
-        <div class="dk-stage"></div>
-      </div>
-    </section>
-
-    <!-- ================================================================ -->
-    <!-- SLIDE 15: VERIFICATION, LINTER & HONEST LIMITS                    -->
+    <!-- SLIDE 14: VERIFICATION, LINTER & HONEST LIMITS                    -->
     <!-- ================================================================ -->
     <section class="dk-slide dk-demo-slide" data-section="Verification" data-title="Trust nothing — verify against oracles"
              data-demos='[{"slug":"import_map","label":"import_map — Live Module DAG"}]'>
@@ -461,7 +437,7 @@ comptime {
         <div class="dk-rail">
           <div class="dk-rail-body">
             <div>
-              <p class="dk-eyebrow"><span class="dk-num">15</span> · DISCIPLINE &amp; LIMITS</p>
+              <p class="dk-eyebrow"><span class="dk-num">14</span> · DISCIPLINE &amp; LIMITS</p>
               <h2 class="dk-title">Trust nothing &mdash; use oracles</h2>
             </div>
             <ul class="dk-points">
@@ -478,7 +454,7 @@ comptime {
     </section>
 
     <!-- ================================================================ -->
-    <!-- SLIDE 16: CLOSING & Q&A — FLAGSHIP LAUNCHER                       -->
+    <!-- SLIDE 15: CLOSING & Q&A — FLAGSHIP LAUNCHER                       -->
     <!-- ================================================================ -->
     <section class="dk-slide dk-full-demo" data-section="Q&amp;A" data-title="39+ flagships, one lazy WASM"
              data-demos='[{"slug":"launcher","label":"launcher — 39+ flagship demos","poster":"share_card.png"}]'>
@@ -517,7 +493,7 @@ comptime {
       <button class="dk-nav" id="btn-overview" type="button" title="All slides (G)">grid</button>
       <button class="dk-nav" id="btn-help" type="button" title="Shortcuts (?)">?</button>
       <button class="dk-nav" id="btn-prev" type="button" title="Previous (Left)">&#8249;</button>
-      <button class="dk-count" id="slide-counter" type="button" title="Jump to slide (G)">01 / 16</button>
+      <button class="dk-count" id="slide-counter" type="button" title="Jump to slide (G)">01 / 15</button>
       <button class="dk-nav" id="btn-next" type="button" title="Next (Right / Space)">&#8250;</button>
     </div>
   </footer>
@@ -526,7 +502,7 @@ comptime {
   <!-- Slide Overview Modal (G) -->
   <div class="dk-modal" id="overview-modal" role="dialog" aria-modal="true" aria-label="Slide overview">
     <div class="dk-mhead">
-      <h3>Slides (16)</h3>
+      <h3>Slides (15)</h3>
       <div class="dk-mctrl">
         <span id="demo-source-label">demos: ./</span>
         <button class="dk-btn" id="btn-toggle-source" type="button">switch local / live</button>
@@ -563,7 +539,7 @@ comptime {
   const LIVE_BASE = "https://simonclavet.github.io/zimr/";
   const MOSAIC_SLUGS = [
     "zimr_raytracer_v2", "helmet_sw", "fluid_3d", "particle_life",
-    "quadruped", "cubyz", "ui_full_showcase", "import_map"
+    "quadruped", "ui_full_showcase", "import_map"
   ];
 
   const CUES = [
@@ -593,8 +569,6 @@ comptime {
       cue: "DEMO: Click canvas and steer with WASD+Shift. Quick peek at Go1 (tab 2) and geno_dance retargeting (tab 3)." },
     { lead: "Rounding out the stack: zimrnum & zimrrl (autograd, flow matching, GPU RL — debug on CPU, train on GPU); a 48 kHz mixer running inside a browser AudioWorklet via a second WASM instance; pure-Zig codecs (Vorbis via zimrnum MDCT, FBX, glTF, PNG); Go MCTS on a worker; WebRTC P2P; and a hitch flame graph that compiles to 0 bytes in ship mode.",
       cue: "DEMO: Sketch a density in Flow Matching; click tab 3 (AudioWorklet) or tab 5 (Profiler)." },
-    { lead: "To prove this isn't toy demos: Outfirst Trails — a port of Cubyz, a full multiplayer voxel survival game, zero C deps, zero globals, 5-LOD horizons, weather, GPU firelight, worker chunking, OPFS saves, P2P co-op. Same codebase builds WebGPU browser, native Vulkan, and dedicated server.",
-      cue: "DEMO: Click in, look around alpine terrain & walk/jump for 15 seconds." },
     { lead: "Honest engineering reality: AI wrote most of these 1.1M lines under my direction, so we trust nothing. Every port is held to an oracle — CPU/GPU twins, MuJoCo recordings, byte-for-byte spirvopt, `zimrlint` (82 `std.zig.Ast` rules, zero cycles), headless Vulkan validation + leak checks, `doc_sync`, 5,692 tests. And we're upfront about what isn't done yet.",
       cue: "DEMO: Hover `zimrmath` (bottom) and `zimr` (top) in import_map to show the zero-cycle DAG." },
     { lead: "And for Q&A, here's the launcher — 39+ flagship apps compiled into one lazy WASM module. Ask me anything and we can jump right into any demo live.",
