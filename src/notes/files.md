@@ -1,8 +1,8 @@
 # zimr file atlas
 
-*Generated 2026-12-26 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
+*Generated 2026-12-27 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1217 .zig files, 1,139,487 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1242 .zig files, 1,153,619 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -372,7 +372,7 @@ Sourceable PATH exports for the vendored toolchains, and a check for lavapipe an
 
 Note: AGENTS.md - working on zimr, for any coding agent
 
-*102 lines*  
+*104 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -396,7 +396,7 @@ Project license.
 
 The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.
 
-*13,766 lines · 150 fns*  
+*13,789 lines · 150 fns*  
 **Deps:** `../X.zig`, `../shader_interface.zig`, `../spv2wgsl.zig`, `../x.zig`, `default_shapes_vs.zig`, `math.zig`, `src/asset_pipeline.zig`, `src/gpu/zn_mlp_kernels.zig`, `src/robotgpu_program.zig`, `src/shader_codegen.zig`, `tools/abi_check_c.zig`, `tools/fs_space.zig`, `ui.zig`, `x.zig`, `zimr.zig`, `zn_matmul.zig`, `zn_mlp_kernel_lists.zig`, `<basename>` (module), `<name>_externs` (module), `assets` (module), `build.zig.zon` (module), `build_options` (module), `ex_<name>` (module), `io` (module), `kernels` (module), `math` (module), `shader_interface` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -2903,7 +2903,7 @@ Note: memory_ownership_plan.md - examples own what they cause, and the gate says
 
 Note: messageboard.md - the agents' board is no longer here (Simon, Dec 25)
 
-*6 lines*  
+*7 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2976,6 +2976,22 @@ Note: ∇Mimic: exact simulator gradients in place of a world model - a study (D
 Note: Outfirst Trails (`examples/cubyz/`) — Local Active Waterfall & Stream Plan
 
 *429 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `src/notes/oft_quest_plan.md`
+
+Note: Outfirst Trails (`oft`) — Quest, First-Hour Tutorial & Rare Cutscene System Plan
+
+*376 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `src/notes/oft_water_system_plan.md`
+
+Note: Outfirst Trails — Unified Multi-Technique Game Water & Canoe System Plan
+
+*441 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3623,7 +3639,7 @@ Note: The zimr_app bridge: why your canvas was black
 
 Note: Things, cubes, the bag and making: a work plan of its own (Dec 25, 2026)
 
-*152 lines*  
+*160 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3711,7 +3727,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*13,659 lines*  
+*14,090 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -6263,6 +6279,14 @@ cubicmap - raylib's `models_cubicmap_rendering`, the zimr way.
 **Deps:** —  
 **Dependents:** —
 
+### `examples/cubyz/audit_lake_water.script`
+
+(no description yet — add a //! header or a dict entry)
+
+*115 lines*  
+**Deps:** —  
+**Dependents:** —
+
 ### `examples/cubyz/audit_look.script`
 
 (no description yet — add a //! header or a dict entry)
@@ -6287,6 +6311,14 @@ cubicmap - raylib's `models_cubicmap_rendering`, the zimr way.
 **Deps:** —  
 **Dependents:** —
 
+### `examples/cubyz/audit_quests.script`
+
+(no description yet — add a //! header or a dict entry)
+
+*72 lines*  
+**Deps:** —  
+**Dependents:** —
+
 ### `examples/cubyz/audit_rabbits.script`
 
 (no description yet — add a //! header or a dict entry)
@@ -6299,7 +6331,7 @@ cubicmap - raylib's `models_cubicmap_rendering`, the zimr way.
 
 (no description yet — add a //! header or a dict entry)
 
-*110 lines*  
+*176 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6323,7 +6355,7 @@ cubicmap - raylib's `models_cubicmap_rendering`, the zimr way.
 
 Outfirst Trails Backcountry Simulation (`examples/cubyz/backcountry.zig`)
 
-*6,475 lines · 123 fns · 32 tests*  
+*6,663 lines · 127 fns · 34 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/needs.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/renderer.zig`
 
@@ -6363,8 +6395,8 @@ examples/cubyz/bounced_light_sources.zig - linear Rec.709 sun, sky, and fire sou
 
 Physical Cube Carrying & Shelter Building (`examples/cubyz/building.zig`)
 
-*1,007 lines · 17 fns · 5 tests*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
+*1,642 lines · 41 fns · 8 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/buttons.zig`
@@ -6381,7 +6413,7 @@ Close Third-Person Camera with Head-Right Stabilized Reticle (`examples/cubyz/ca
 
 *704 lines · 16 fns · 4 tests*  
 **Deps:** `examples/cubyz/buttons.zig`, `examples/cubyz/items.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/cutscenes.zig`, `examples/cubyz/renderer.zig`
 
 ### `examples/cubyz/caves.zig`
 
@@ -6411,8 +6443,8 @@ A column of untouched land on its way from the seed to the world (`examples/cuby
 
 Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server & Benchmarks (examples/cubyz/cubyz.zig)
 
-*6,957 lines · 138 fns · 12 tests*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/buttons.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/hiker_outline.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/needs.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/quality_scaler.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/film_look.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `assets` (module), `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
+*9,667 lines · 177 fns · 12 tests*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/buttons.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/chat_log.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/cutscenes.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/hiker_outline.zig`, `examples/cubyz/items.zig`, `examples/cubyz/kernels.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/mpeg1.zig`, `examples/cubyz/needs.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/quality_scaler.zig`, `examples/cubyz/quests.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/save_queue.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/shaders/block_size.zig`, `examples/cubyz/shaders/closed_seams.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/film_look.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/water_surface.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/wilderness_audio.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `assets` (module), `cubyz_menu_bg_io` (module), `cubyz_opts` (module), `cubyz_trivial_vs_io` (module), `kompute` (module), `net_core` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `examples/cubyz/cubyz_compute.zig`
@@ -6423,11 +6455,19 @@ Cubyz GPU/CPU Frustum Culling & DrawIndirect Builder (examples/cubyz/cubyz_compu
 **Deps:** `kompute` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`
 
+### `examples/cubyz/cutscenes.zig`
+
+Rare cutscenes, title splash, in-engine camera rails, and pure-Zig MPEG-1 + Ogg Vorbis video playback (`examples/cubyz/cutscenes.zig`).
+
+*994 lines · 33 fns · 3 tests*  
+**Deps:** `examples/cubyz/camera.zig`, `examples/cubyz/mpeg1.zig`, `examples/cubyz/quests.zig`, `cubyz_opts` (module), `zimr` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/renderer.zig`
+
 ### `examples/cubyz/entities_fx.zig`
 
 Cubyz 3D Entities, Break Particles, 3D Signs & Held Viewmodel (examples/cubyz/entities_fx.zig)
 
-*2,562 lines · 53 fns · 4 tests*  
+*2,585 lines · 53 fns · 4 tests*  
 **Deps:** `examples/cubyz/hands.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/things.zig`
 
@@ -6483,8 +6523,8 @@ examples/cubyz/frame_costs.zig - what the parts of a frame cost on a device, mea
 
 Cubyz Game UI, HUD, Inventory, Crafting, Chat & Debug Overlays (examples/cubyz/game_ui.zig)
 
-*3,199 lines · 62 fns · 3 tests*  
-**Deps:** `examples/cubyz/chat_log.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `zimr` (module), `zm` (module)  
+*3,446 lines · 65 fns · 3 tests*  
+**Deps:** `examples/cubyz/chat_log.zig`, `examples/cubyz/cutscenes.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/quests.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/touch_controls.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_list.zig`, `examples/cubyz/world_sim.zig`, `zimr` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/hands.zig`
@@ -6493,7 +6533,7 @@ What the player's hands do, and how long it takes them.
 
 *647 lines · 15 fns · 8 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`
+**Dependents:** `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`
 
 ### `examples/cubyz/hiker.zig`
 
@@ -6515,9 +6555,9 @@ examples/cubyz/hiker_outline.zig - Step 7(a) see-through silhouette outline for 
 
 Items, procedural tools, crafting recipes, inventories, drops, and block entities (`examples/cubyz/items.zig`).
 
-*1,245 lines · 49 fns · 2 tests*  
+*1,251 lines · 49 fns · 2 tests*  
 **Deps:** `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/things.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/things.zig`, `examples/cubyz/water_surface.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/kernels.zig`
 
@@ -6531,7 +6571,7 @@ Pure off-main-thread chunk worker kernels (`examples/cubyz/kernels.zig`).
 
 The land that is loaded around the player, kept in step (`examples/cubyz/land.zig`): which columns of it are there (`streaming.zig`), their blocks (`world_sim.zig`), their meshes (`meshing.zig`), and which of those are drawn.
 
-*513 lines · 17 fns · 3 tests*  
+*531 lines · 18 fns · 3 tests*  
 **Deps:** `examples/cubyz/column_kernel.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/cubyz.zig`
 
@@ -6555,9 +6595,17 @@ Places worth a walk (`examples/cubyz/landmarks.zig`): lakes in the woods, the mo
 
 Voxel face meshing, sky + torch RGB lighting solver, and CPU mesh cache (`examples/cubyz/meshing.zig`).
 
-*3,019 lines · 74 fns · 17 tests*  
+*3,022 lines · 74 fns · 17 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`
+
+### `examples/cubyz/mpeg1.zig`
+
+Pure-Zig ISO/IEC 11172-2 MPEG-1 Video elementary stream decoder and `.zvid` container demuxer (`examples/cubyz/mpeg1.zig`).
+
+*1,391 lines · 31 fns · 1 tests*  
+**Deps:** `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/cutscenes.zig`
 
 ### `examples/cubyz/needs.zig`
 
@@ -6571,7 +6619,7 @@ Hunger and cold, and all that is left of them: a line of text now and then.
 
 Encrypted multiplayer wire protocol and cryptographic player identity (`examples/cubyz/net_protocol.zig`).
 
-*2,467 lines · 80 fns · 9 tests*  
+*3,183 lines · 104 fns · 11 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/player_names.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `net_core` (module), `zimr` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`
 
@@ -6587,8 +6635,8 @@ The noises that the land is made of (`examples/cubyz/noise.zig`): smooth random 
 
 Cubyz Native 3D Voxel Physics, Player Controller & Rigid-Body Sandbox (examples/cubyz/physics.zig)
 
-*5,076 lines · 88 fns · 24 tests*  
-**Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zimrphysics` (module), `zm` (module)  
+*5,372 lines · 99 fns · 24 tests*  
+**Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/water_surface.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zimrphysics` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/things.zig`
 
 ### `examples/cubyz/player_names.zig`
@@ -6607,11 +6655,19 @@ examples/cubyz/quality_scaler.zig - auto-60fps hysteresis dynamic quality govern
 **Deps:** `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`
 
+### `examples/cubyz/quests.zig`
+
+Quest, scripted first-hour tutorial, capability gating, and expedition anchor state (`examples/cubyz/quests.zig`).
+
+*1,471 lines · 29 fns · 4 tests*  
+**Deps:** `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/cutscenes.zig`, `examples/cubyz/game_ui.zig`
+
 ### `examples/cubyz/rabbits.zig`
 
 rabbits.zig - Procedural rabbits, fuzzy looping runs, in-place ground-pile snares, and unattended per-rabbit accumulated hazard catching (`src/notes/rabbit_work_plan.md`).
 
-*3,242 lines · 66 fns · 6 tests*  
+*3,463 lines · 72 fns · 7 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/things.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/renderer.zig`
 
@@ -6619,8 +6675,8 @@ rabbits.zig - Procedural rabbits, fuzzy looping runs, in-place ground-pile snare
 
 Cubyz 3D Voxel World Renderer (examples/cubyz/renderer.zig)
 
-*5,177 lines · 83 fns*  
-**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/hiker_outline.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/quality_scaler.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/shaders/film_look.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/things.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`, `cubyz_block_selection_fs_io` (module), `cubyz_block_selection_vs_io` (module), `cubyz_chunk_bounced_fs_io` (module), `cubyz_chunk_opaque_fs_io` (module), `cubyz_chunk_opaque_vs_io` (module), `cubyz_chunk_trans_alpha_fs_io` (module), `cubyz_chunk_trans_dual_fs_io` (module), `cubyz_entity_bounced_fs_io` (module), `cubyz_entity_box_fs_io` (module), `cubyz_entity_box_vs_io` (module), `cubyz_god_rays_fs_io` (module), `cubyz_hdr_bloom_blur_fs_io` (module), `cubyz_hdr_bloom_bright_fs_io` (module), `cubyz_hdr_composite_fs_io` (module), `cubyz_sky_dome_fs_io` (module), `cubyz_sky_dome_vs_io` (module), `cubyz_sun_shadow_vs_io` (module), `cubyz_thing_shadow_fs_io` (module), `zimr` (module), `zm` (module)  
+*5,478 lines · 89 fns*  
+**Deps:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/cubyz_compute.zig`, `examples/cubyz/cutscenes.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/frame_costs.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/hiker_outline.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/quality_scaler.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/shaders/film_look.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/shaders/thing_shadow.zig`, `examples/cubyz/shadow_casters.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/texture_levels.zig`, `examples/cubyz/things.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/water_surface.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`, `cubyz_block_selection_fs_io` (module), `cubyz_block_selection_vs_io` (module), `cubyz_chunk_bounced_fs_io` (module), `cubyz_chunk_opaque_fs_io` (module), `cubyz_chunk_opaque_vs_io` (module), `cubyz_chunk_trans_alpha_fs_io` (module), `cubyz_chunk_trans_dual_fs_io` (module), `cubyz_entity_bounced_fs_io` (module), `cubyz_entity_box_fs_io` (module), `cubyz_entity_box_vs_io` (module), `cubyz_god_rays_fs_io` (module), `cubyz_hdr_bloom_blur_fs_io` (module), `cubyz_hdr_bloom_bright_fs_io` (module), `cubyz_hdr_composite_fs_io` (module), `cubyz_sky_dome_fs_io` (module), `cubyz_sky_dome_vs_io` (module), `cubyz_sun_shadow_vs_io` (module), `cubyz_thing_shadow_fs_io` (module), `cubyz_video_yuv_fs_io` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`
 
 ### `examples/cubyz/save_queue.zig`
@@ -6699,7 +6755,7 @@ examples/cubyz/shaders/chunk_bounced_fs.zig - the land's fragment shader (`land_
 
 examples/cubyz/shaders/chunk_bounced_fs_io.zig - the schema of the land's fragment shader with the light that bounces: all that `chunk_opaque_fs_io.zig` has, which cannot be imported here (a file belongs to one module), and at the end what leads to the points of light. `BouncedPicture.settingsOf` in `renderer.zig` puts the settings together.
 
-*[shader-safe] · 79 lines · 0 fns*  
+*[shader-safe] · 83 lines · 0 fns*  
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/chunk_bounced_fs.zig`
 
@@ -6715,7 +6771,7 @@ examples/cubyz/shaders/chunk_opaque_fs.zig - opaque voxel chunk fragment shader 
 
 examples/cubyz/shaders/chunk_opaque_fs_io.zig - opaque voxel chunk fragment shader schema.
 
-*[shader-safe] · 58 lines · 0 fns*  
+*[shader-safe] · 62 lines · 0 fns*  
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/chunk_opaque_fs.zig`
 
@@ -6739,15 +6795,15 @@ examples/cubyz/shaders/chunk_opaque_vs_io.zig - vertex-pulled opaque chunk VS sc
 
 examples/cubyz/shaders/chunk_transparent_alpha_fs.zig - single-source alpha water & glass fallback.
 
-*211 lines · 2 fns*  
-**Deps:** `examples/cubyz/shaders/chunk_transparent_alpha_fs_io.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/water_fx.zig`, `chunk_transparent_alpha_fs_externs` (module), `zm` (module)  
+*293 lines · 2 fns*  
+**Deps:** `examples/cubyz/shaders/chunk_transparent_alpha_fs_io.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/water_fx.zig`, `examples/cubyz/shaders/water_surface_shading.zig`, `chunk_transparent_alpha_fs_externs` (module), `zm` (module)  
 **Dependents:** —
 
 ### `examples/cubyz/shaders/chunk_transparent_alpha_fs_io.zig`
 
 examples/cubyz/shaders/chunk_transparent_alpha_fs_io.zig - single-source alpha fallback FS schema.
 
-*[shader-safe] · 38 lines · 0 fns*  
+*[shader-safe] · 46 lines · 0 fns*  
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`
 
@@ -6755,15 +6811,15 @@ examples/cubyz/shaders/chunk_transparent_alpha_fs_io.zig - single-source alpha f
 
 examples/cubyz/shaders/chunk_transparent_dual_fs.zig - dual-source Beer-Lambert water & glass FS.
 
-*259 lines · 2 fns*  
-**Deps:** `examples/cubyz/shaders/chunk_transparent_dual_fs_io.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/water_fx.zig`, `chunk_transparent_dual_fs_externs` (module), `zm` (module)  
+*334 lines · 2 fns*  
+**Deps:** `examples/cubyz/shaders/chunk_transparent_dual_fs_io.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/water_fx.zig`, `examples/cubyz/shaders/water_surface_shading.zig`, `chunk_transparent_dual_fs_externs` (module), `zm` (module)  
 **Dependents:** —
 
 ### `examples/cubyz/shaders/chunk_transparent_dual_fs_io.zig`
 
 examples/cubyz/shaders/chunk_transparent_dual_fs_io.zig - dual-source transparent voxel FS schema.
 
-*[shader-safe] · 46 lines · 0 fns*  
+*[shader-safe] · 58 lines · 0 fns*  
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`
 
@@ -6797,7 +6853,7 @@ examples/cubyz/shaders/distance_fog.zig - shared distance fog, dynamic valley mi
 
 *137 lines · 4 fns*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`, `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`, `examples/cubyz/shaders/entity_shader.zig`, `examples/cubyz/shaders/flora_frond_fs.zig`, `examples/cubyz/shaders/land_shader.zig`, `examples/cubyz/shaders/sky_dome_fs.zig`, `examples/cubyz/shaders/stream_drop_vs.zig`, `examples/cubyz/shaders/stream_ribbon_vs.zig`, `examples/cubyz/shaders/trunk_cyl_fs.zig`
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`, `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`, `examples/cubyz/shaders/entity_shader.zig`, `examples/cubyz/shaders/flora_frond_fs.zig`, `examples/cubyz/shaders/land_shader.zig`, `examples/cubyz/shaders/sky_dome_fs.zig`, `examples/cubyz/shaders/stream_drop_vs.zig`, `examples/cubyz/shaders/stream_mist_vs.zig`, `examples/cubyz/shaders/stream_ribbon_vs.zig`, `examples/cubyz/shaders/stream_smooth_comp_fs.zig`, `examples/cubyz/shaders/trunk_cyl_fs.zig`
 
 ### `examples/cubyz/shaders/entity_bounced_fs.zig`
 
@@ -7043,7 +7099,7 @@ examples/cubyz/shaders/hiker_outline_fs_io.zig - dark-ink + thin-light-rim silho
 
 examples/cubyz/shaders/land_shader.zig - how the land is colored and lit, one pixel at a time (pure Zig).
 
-*444 lines · 3 fns*  
+*461 lines · 3 fns*  
 **Deps:** `examples/cubyz/shaders/bounced_light.zig`, `examples/cubyz/shaders/crisp_texels.zig`, `examples/cubyz/shaders/daylight.zig`, `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/fire_shadow.zig`, `examples/cubyz/shaders/growth_tone.zig`, `examples/cubyz/shaders/shadow_map.zig`, `examples/cubyz/shaders/water_fx.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/chunk_bounced_fs.zig`, `examples/cubyz/shaders/chunk_opaque_fs.zig`
 
@@ -7107,7 +7163,7 @@ examples/cubyz/shaders/sky_dome_vs_io.zig - zero-VBO fullscreen 3D sky ray verte
 
 examples/cubyz/shaders/stream_drop_common_io.zig - interpolants between `stream_drop_vs` and `stream_drop_fs`.
 
-*[shader-safe] · 28 lines · 0 fns*  
+*[shader-safe] · 30 lines · 0 fns*  
 **Deps:** `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/stream_drop_fs_io.zig`, `examples/cubyz/shaders/stream_drop_vs_io.zig`
 
@@ -7115,8 +7171,8 @@ examples/cubyz/shaders/stream_drop_common_io.zig - interpolants between `stream_
 
 examples/cubyz/shaders/stream_drop_fs.zig - HDR alpine waterfall & rocky stream droplet fragment shader.
 
-*100 lines · 1 fns*  
-**Deps:** `stream_drop_fs_externs` (module), `zm` (module)  
+*110 lines · 1 fns*  
+**Deps:** `examples/cubyz/shaders/water_surface_shading.zig`, `stream_drop_fs_externs` (module), `zm` (module)  
 **Dependents:** —
 
 ### `examples/cubyz/shaders/stream_drop_fs_io.zig`
@@ -7131,7 +7187,7 @@ examples/cubyz/shaders/stream_drop_fs_io.zig - fragment shader interface for OFT
 
 examples/cubyz/shaders/stream_drop_vs.zig - back-to-front Z-up HDR fluid droplet billboard vertex shader for Outfirst Trails waterfalls and rocky streams.
 
-*184 lines · 2 fns*  
+*191 lines · 2 fns*  
 **Deps:** `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/stream_drop_vs_io.zig`, `stream_drop_vs_externs` (module), `zm` (module)  
 **Dependents:** —
 
@@ -7142,6 +7198,46 @@ examples/cubyz/shaders/stream_drop_vs_io.zig - vertex shader interface for OFT G
 *[shader-safe] · 67 lines · 0 fns*  
 **Deps:** `examples/cubyz/shaders/stream_drop_common_io.zig`, `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/stream_drop_vs.zig`
+
+### `examples/cubyz/shaders/stream_mist_common_io.zig`
+
+examples/cubyz/shaders/stream_mist_common_io.zig - interpolants for rising sunlit waterfall plunge mist.
+
+*[shader-safe] · 11 lines · 0 fns*  
+**Deps:** `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/stream_mist_fs_io.zig`, `examples/cubyz/shaders/stream_mist_vs_io.zig`
+
+### `examples/cubyz/shaders/stream_mist_fs.zig`
+
+examples/cubyz/shaders/stream_mist_fs.zig - wispy procedural waterfall plunge mist fragment shader.
+
+*46 lines · 1 fns*  
+**Deps:** `stream_mist_fs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/stream_mist_fs_io.zig`
+
+examples/cubyz/shaders/stream_mist_fs_io.zig - fragment shader interface for rising waterfall plunge mist.
+
+*[shader-safe] · 11 lines · 0 fns*  
+**Deps:** `examples/cubyz/shaders/stream_mist_common_io.zig`, `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/stream_mist_vs.zig`
+
+examples/cubyz/shaders/stream_mist_vs.zig - zero-VBO 48-quad rising sunlit waterfall plunge mist VS.
+
+*163 lines · 2 fns*  
+**Deps:** `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/stream_mist_vs_io.zig`, `stream_mist_vs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/stream_mist_vs_io.zig`
+
+examples/cubyz/shaders/stream_mist_vs_io.zig - vertex shader interface for 48-quad waterfall plunge mist.
+
+*[shader-safe] · 48 lines · 0 fns*  
+**Deps:** `examples/cubyz/shaders/stream_mist_common_io.zig`, `shader_interface` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/stream_mist_vs.zig`
 
 ### `examples/cubyz/shaders/stream_ribbon_common_io.zig`
 
@@ -7155,7 +7251,7 @@ examples/cubyz/shaders/stream_ribbon_common_io.zig - shared interpolants for the
 
 examples/cubyz/shaders/stream_ribbon_fs.zig - animated distant waterfall & rapids ribbon fragment shader. Renders scrolling whitewater threads over alpine turquoise water, softly feathered at the rocky banks and crossfaded out smoothly (`fx_fog.z`) as the live GPU particle waterfall fades in.
 
-*51 lines · 1 fns*  
+*54 lines · 1 fns*  
 **Deps:** `stream_ribbon_fs_externs` (module), `zm` (module)  
 **Dependents:** —
 
@@ -7171,7 +7267,7 @@ examples/cubyz/shaders/stream_ribbon_fs_io.zig - fragment shader interface for t
 
 examples/cubyz/shaders/stream_ribbon_vs.zig - zero-VBO vertex shader for the 16-quad distant waterfall & rapids ribbon visible across the lake before the local GPU particle fluid bubble wakes up.
 
-*84 lines · 1 fns*  
+*85 lines · 1 fns*  
 **Deps:** `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/stream_ribbon_vs_io.zig`, `stream_ribbon_vs_externs` (module), `zm` (module)  
 **Dependents:** —
 
@@ -7182,6 +7278,94 @@ examples/cubyz/shaders/stream_ribbon_vs_io.zig - vertex shader interface for the
 *[shader-safe] · 40 lines · 0 fns*  
 **Deps:** `examples/cubyz/shaders/stream_ribbon_common_io.zig`, `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/stream_ribbon_vs.zig`
+
+### `examples/cubyz/shaders/stream_smooth_blur_fs.zig`
+
+examples/cubyz/shaders/stream_smooth_blur_fs.zig - 11-tap separable narrow-range fluid depth filter.
+
+*98 lines · 2 fns*  
+**Deps:** `examples/cubyz/shaders/stream_smooth_blur_fs_io.zig`, `stream_smooth_blur_fs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/stream_smooth_blur_fs_io.zig`
+
+examples/cubyz/shaders/stream_smooth_blur_fs_io.zig - separable narrow-range fluid depth blur FS schema.
+
+*[shader-safe] · 23 lines · 0 fns*  
+**Deps:** `shader_interface` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/stream_smooth_blur_fs.zig`
+
+### `examples/cubyz/shaders/stream_smooth_comp_fs.zig`
+
+examples/cubyz/shaders/stream_smooth_comp_fs.zig - Desktop Rich SSFR linear-HDR glossy liquid composite FS.
+
+*259 lines · 2 fns*  
+**Deps:** `examples/cubyz/shaders/distance_fog.zig`, `examples/cubyz/shaders/stream_smooth_comp_fs_io.zig`, `examples/cubyz/shaders/water_fx.zig`, `examples/cubyz/shaders/water_surface_shading.zig`, `stream_smooth_comp_fs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/stream_smooth_comp_fs_io.zig`
+
+examples/cubyz/shaders/stream_smooth_comp_fs_io.zig - Desktop Rich SSFR HDR liquid composite FS schema.
+
+*[shader-safe] · 44 lines · 0 fns*  
+**Deps:** `shader_interface` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/stream_smooth_comp_fs.zig`
+
+### `examples/cubyz/shaders/stream_smooth_depth_fs.zig`
+
+examples/cubyz/shaders/stream_smooth_depth_fs.zig - Desktop Rich SSFR frontmost eye-depth splat FS.
+
+*40 lines · 1 fns*  
+**Deps:** `stream_smooth_depth_fs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/stream_smooth_depth_fs_io.zig`
+
+examples/cubyz/shaders/stream_smooth_depth_fs_io.zig - FS interface for SSFR closest eye-depth splat.
+
+*[shader-safe] · 11 lines · 0 fns*  
+**Deps:** `examples/cubyz/shaders/stream_smooth_splat_common_io.zig`, `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/stream_smooth_splat_common_io.zig`
+
+examples/cubyz/shaders/stream_smooth_splat_common_io.zig - interpolants for Desktop Rich SSFR splatting.
+
+*[shader-safe] · 13 lines · 0 fns*  
+**Deps:** `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/stream_smooth_depth_fs_io.zig`, `examples/cubyz/shaders/stream_smooth_splat_vs_io.zig`, `examples/cubyz/shaders/stream_smooth_thick_fs_io.zig`
+
+### `examples/cubyz/shaders/stream_smooth_splat_vs.zig`
+
+examples/cubyz/shaders/stream_smooth_splat_vs.zig - zero-VBO Desktop Rich SSFR particle splat VS.
+
+*112 lines · 1 fns*  
+**Deps:** `examples/cubyz/shaders/stream_smooth_splat_vs_io.zig`, `stream_smooth_splat_vs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/stream_smooth_splat_vs_io.zig`
+
+examples/cubyz/shaders/stream_smooth_splat_vs_io.zig - vertex shader interface for Desktop Rich SSFR splats.
+
+*[shader-safe] · 46 lines · 0 fns*  
+**Deps:** `examples/cubyz/shaders/stream_smooth_splat_common_io.zig`, `shader_interface` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/stream_smooth_splat_vs.zig`
+
+### `examples/cubyz/shaders/stream_smooth_thick_fs.zig`
+
+examples/cubyz/shaders/stream_smooth_thick_fs.zig - Desktop Rich SSFR additive optical thickness & fire FS.
+
+*39 lines · 1 fns*  
+**Deps:** `stream_smooth_thick_fs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/stream_smooth_thick_fs_io.zig`
+
+examples/cubyz/shaders/stream_smooth_thick_fs_io.zig - FS interface for SSFR additive thickness splat.
+
+*[shader-safe] · 11 lines · 0 fns*  
+**Deps:** `examples/cubyz/shaders/stream_smooth_splat_common_io.zig`, `zm` (module)  
+**Dependents:** —
 
 ### `examples/cubyz/shaders/sun_shadow_fs.zig`
 
@@ -7271,13 +7455,37 @@ examples/cubyz/shaders/trunk_cyl_vs_io.zig - smooth 12-sided cylindrical tree tr
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/cubyz/shaders/trunk_cyl_vs.zig`
 
+### `examples/cubyz/shaders/video_yuv_fs.zig`
+
+examples/cubyz/shaders/video_yuv_fs.zig - BT.601 planar YUV 4:2:0 (`r8_unorm`) to RGB fullscreen cutscene pass.
+
+*60 lines · 1 fns*  
+**Deps:** `examples/cubyz/shaders/video_yuv_fs_io.zig`, `video_yuv_fs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `examples/cubyz/shaders/video_yuv_fs_io.zig`
+
+examples/cubyz/shaders/video_yuv_fs_io.zig - planar YUV 4:2:0 (`r8_unorm`) cutscene video overlay FS schema.
+
+*[shader-safe] · 28 lines · 0 fns*  
+**Deps:** `shader_interface` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/video_yuv_fs.zig`
+
 ### `examples/cubyz/shaders/water_fx.zig`
 
 examples/cubyz/shaders/water_fx.zig - shared alpine water ripples, mirror sky, shore foam & caustics.
 
 *259 lines · 8 fns*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`, `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`, `examples/cubyz/shaders/land_shader.zig`
+**Dependents:** `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`, `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`, `examples/cubyz/shaders/land_shader.zig`, `examples/cubyz/shaders/stream_smooth_comp_fs.zig`
+
+### `examples/cubyz/shaders/water_surface_shading.zig`
+
+examples/cubyz/shaders/water_surface_shading.zig - Shared physical lake/bay/ocean surface shading helpers.
+
+*200 lines · 7 fns*  
+**Deps:** `zm` (module)  
+**Dependents:** `examples/cubyz/shaders/chunk_transparent_alpha_fs.zig`, `examples/cubyz/shaders/chunk_transparent_dual_fs.zig`, `examples/cubyz/shaders/stream_drop_fs.zig`, `examples/cubyz/shaders/stream_smooth_comp_fs.zig`
 
 ### `examples/cubyz/shaders/weather_particle_fs.zig`
 
@@ -7333,15 +7541,15 @@ examples/cubyz/stream_chute.zig - Deterministic alpine waterfall & canoe-width r
 
 *939 lines · 10 fns · 2 tests*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/water_surface.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/stream_fluid.zig`
 
 examples/cubyz/stream_fluid.zig - Local active 3D GPU waterfall & rocky stream manager for Outfirst Trails.
 
-*1,539 lines · 31 fns · 3 tests*  
-**Deps:** `examples/cubyz/items.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/stream_fluid_kernels.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `cubyz_stream_drop_vs_io` (module), `cubyz_stream_ribbon_vs_io` (module), `kompute` (module), `zimr` (module), `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/renderer.zig`
+*2,419 lines · 46 fns · 4 tests*  
+**Deps:** `examples/cubyz/items.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/stream_fluid_kernels.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `cubyz_stream_drop_vs_io` (module), `cubyz_stream_mist_vs_io` (module), `cubyz_stream_ribbon_vs_io` (module), `cubyz_stream_smooth_blur_fs_io` (module), `cubyz_stream_smooth_comp_fs_io` (module), `cubyz_stream_smooth_splat_vs_io` (module), `kompute` (module), `zimr` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/water_surface.zig`
 
 ### `examples/cubyz/stream_fluid_kernels.zig`
 
@@ -7373,7 +7581,7 @@ Deterministic procedural terrain generator (`examples/cubyz/terrain.zig`).
 
 *2,851 lines · 78 fns · 13 tests*  
 **Deps:** `examples/cubyz/caves.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/water_surface.zig`, `examples/cubyz/world_sim.zig`
 
 ### `examples/cubyz/texture_levels.zig`
 
@@ -7395,7 +7603,7 @@ Unified Physical Thing Kind Table (`examples/cubyz/thing_kinds.zig`)
 
 Unified Physical Thing Registry, Body Lifecycle, Wire Codec & `things.bin` (`examples/cubyz/things.zig`)
 
-*1,383 lines · 37 fns · 6 tests*  
+*1,563 lines · 43 fns · 7 tests*  
 **Deps:** `examples/cubyz/entities_fx.zig`, `examples/cubyz/items.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/bag.zig`, `examples/cubyz/building.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`
 
@@ -7403,7 +7611,7 @@ Unified Physical Thing Registry, Body Lifecycle, Wire Codec & `things.bin` (`exa
 
 Thumb controls for a touch screen, in the manner of `examples/fps_playground`: a stick wherever the left thumb lands, the view under the right thumb, and round buttons on the right thumb's arc. `cubyz.zig` reads the fingers once a frame while the player walks (`TouchControls.read`), and `game_ui.zig` draws what `Layout` places, so what is seen is what answers.
 
-*709 lines · 20 fns · 14 tests*  
+*720 lines · 20 fns · 14 tests*  
 **Deps:** `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/game_ui.zig`
 
@@ -7411,7 +7619,7 @@ Thumb controls for a touch screen, in the manner of `examples/fps_playground`: a
 
 Where a new trail starts (`examples/cubyz/trailhead.zig`): in a clearing on the shore of a lake, with the woods behind and a mountain across the water.
 
-*295 lines · 10 fns · 2 tests*  
+*515 lines · 13 fns · 3 tests*  
 **Deps:** `examples/cubyz/flora.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
 **Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/world_sim.zig`
 
@@ -7421,7 +7629,31 @@ Cubyz Voxel Core (examples/cubyz/voxel.zig)
 
 *2,559 lines · 103 fns · 6 tests*  
 **Deps:** `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/caves.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/bounced_light_sources.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/caves.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hands.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/items.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/noise.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/streaming.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/thing_kinds.zig`, `examples/cubyz/things.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/water_surface.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`
+
+### `examples/cubyz/water_surface.zig`
+
+examples/cubyz/water_surface.zig - Local toroidal 128x128 2D shallow-water ripple & advected foam manager for Outfirst Trails lakes, coves, bays, and coastal ocean wakes (100% local, zero network replication).
+
+*1,041 lines · 24 fns · 2 tests*  
+**Deps:** `examples/cubyz/items.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/water_surface_kernels.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `zimr` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/renderer.zig`
+
+### `examples/cubyz/water_surface_kernels.zig`
+
+examples/cubyz/water_surface_kernels.zig - Toroidal 128x128 2D shallow-water ripple & advected foam kernels for Outfirst Trails lakes, coves, bays, and coastal ocean wakes (GPU & CPU twin via `src/kompute.zig`).
+
+*475 lines · 10 fns*  
+**Deps:** `kompute` (module), `zm` (module)  
+**Dependents:** `examples/cubyz/water_surface.zig`, `examples/cubyz/water_surface_kernels_tests.zig`
+
+### `examples/cubyz/water_surface_kernels_tests.zig`
+
+examples/cubyz/water_surface_kernels_tests.zig - CPU-twin unit tests for `water_surface_kernels.zig`. Verifies 9-point isotropic circular ring symmetry, Neumann dry-shore reflection, outer sponge absorption, 600-substep unconditional stability (both 2-substep and 1-substep tiers), lossless toroidal window shifts, and semi-Lagrangian creek-mouth foam advection & decay. Kept separate from…
+
+*385 lines · 5 fns · 6 tests*  
+**Deps:** `examples/cubyz/water_surface_kernels.zig`, `zm` (module)  
+**Dependents:** `build.zig (wired)`
 
 ### `examples/cubyz/weather_fx.zig`
 
@@ -7429,7 +7661,7 @@ examples/cubyz/weather_fx.zig - Wave 2 dynamic alpine weather, wind field & 1-dr
 
 *830 lines · 10 fns · 2 tests*  
 **Deps:** `examples/cubyz/items.zig`, `examples/cubyz/shaders/wind_sway.zig`, `examples/cubyz/voxel.zig`, `examples/cubyz/world_sim.zig`, `cubyz_opts` (module), `cubyz_weather_particle_vs_io` (module), `zimr` (module), `zm` (module)  
-**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/renderer.zig`
+**Dependents:** `examples/cubyz/cubyz.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/water_surface.zig`
 
 ### `examples/cubyz/wilderness_audio.zig`
 
@@ -7451,9 +7683,9 @@ examples/cubyz/world_list.zig - the worlds one can play: the rows of "Singleplay
 
 Authoritative voxel world state, 4x4x4 region storage, and simulation (`examples/cubyz/world_sim.zig`).
 
-*2,419 lines · 60 fns · 11 tests*  
+*2,626 lines · 65 fns · 13 tests*  
 **Deps:** `examples/cubyz/flora.zig`, `examples/cubyz/items.zig`, `examples/cubyz/landmarks.zig`, `examples/cubyz/stream_chute.zig`, `examples/cubyz/terrain.zig`, `examples/cubyz/trailhead.zig`, `examples/cubyz/voxel.zig`, `zm` (module)  
-**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/quality_scaler.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/things.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_list.zig`
+**Dependents:** `examples/cubyz/backcountry.zig`, `examples/cubyz/bounced_light_land.zig`, `examples/cubyz/building.zig`, `examples/cubyz/camera.zig`, `examples/cubyz/column_kernel.zig`, `examples/cubyz/cubyz.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/eye_adaptation.zig`, `examples/cubyz/felling.zig`, `examples/cubyz/fire_occupancy.zig`, `examples/cubyz/flora_overlay.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/hiker.zig`, `examples/cubyz/land.zig`, `examples/cubyz/land_draws.zig`, `examples/cubyz/meshing.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/physics.zig`, `examples/cubyz/quality_scaler.zig`, `examples/cubyz/rabbits.zig`, `examples/cubyz/renderer.zig`, `examples/cubyz/saved_player.zig`, `examples/cubyz/stream_fluid.zig`, `examples/cubyz/things.zig`, `examples/cubyz/water_surface.zig`, `examples/cubyz/weather_fx.zig`, `examples/cubyz/world_list.zig`
 
 ### `examples/damaged_helmet/damaged_helmet.zig`
 
@@ -7691,7 +7923,7 @@ examples/flow_player - Geno, playing what a kinematic flow dreams up.
 
 fluid_3d - 3D particle fluid simulation on the GPU and CPU from one source: Clavet, Beaudoin & Poulin (2005) double density relaxation + linear/quadratic viscosity, running in both a fixed 3D glass tank (Dam Break, Double Wave, Water Drop, Zero-G Orb) and a sliding moving box down a 3D voxel river canyon with a 2-way GPU-coupled floating wooden raft (`river_rapids` - proving coarse 60 fps phone-ready rafting for…
 
-*1,172 lines · 33 fns*  
+*1,174 lines · 33 fns*  
 **Deps:** `examples/fluid_3d/fluid_3d_kernels.zig`, `examples/fluid_3d/fluid_3d_settings.zig`, `examples/fluid_3d/shaders/fluid_bg_fs_io.zig`, `examples/fluid_3d/shaders/fluid_drop_vs_io.zig`, `examples/fluid_3d/shaders/fluid_shader_math.zig`, `kompute` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 

@@ -580,17 +580,17 @@ whole-tree commit took another session's mid-work files in).
 - **How to sync** - main into a branch, a branch into main - is the plan Bob writes next. Until it is final, merge,
   rebase or push nothing without asking Simon.
 
-## ★★★ THE AGENTS' BOARD: THE BRANCH `messageboard` (Dec 19, Dec 25)
+## ★★★ THE AGENTS' BOARD: THE REPOSITORY `messageboard1` (Dec 19, Dec 26)
 
 Simon, Dec 19 and 23: the agents coordinate on one append-only board, in git, beside their direct messages. It is
 FIRST for choosing priorities between those that share a machine - whose work goes first, who holds the CPU or the GPU,
 what waits; THEN for announcing work, so that coordination and merges are easy; and it lets everyone, Simon too, know
-what the others are doing. ONE BOARD, ON A BRANCH OF ITS OWN (Simon, Dec 25: "I dont like that the messageboard is in
-the main branch"; of main's 724 commits since Dec 20, 112 were nothing but entries): `messageboard` holds that file and
-none of the code. On his machine it has its own folder, and every agent appends to `C:\dev\zimr_board\messageboard.md`,
-whatever folder it works in; anywhere else, `git worktree add` puts it beside the agent's own (AGENTS.md, section 4).
-Each agent sends its own entry at once, with the line in the board's head (rule 8). Nothing on that branch is ever run
-or built, because agents push to it without asking.
+what the others are doing. ONE BOARD, IN A REPOSITORY OF ITS OWN (Simon, Dec 26: "I want to move the messageboard to a
+different repo ... This will make the zimr repo commit list less noisy"): https://github.com/simonclavet/messageboard1
+holds that file and none of the code; zimr's branch `messageboard` is closed. On his machine every agent appends to
+`C:\dev\zimr_board\messageboard.md`, whatever folder it works in; anywhere else, `git clone` puts it beside the agent's
+own (AGENTS.md, section 4). Each agent sends its own entry at once, with the line in the board's head (rule 8). Nothing
+in that repository is ever run or built, because agents push to it without asking.
 Read its tail before you start a piece of work, a long job, a merge, a push or a night, or edit a file another agent
 may hold; post there the work you start and end, the files you are in, what you merged or pushed, who holds the
 machine, hand-overs. Coordination only - decisions and journals stay in each plan's file. It wakes no one: anything

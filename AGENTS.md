@@ -69,19 +69,21 @@ any git command, any job of more than a few minutes, or any edit to a file anoth
    it is what makes coordination and merges easy;
 3. a line when you end a piece of work: everyone, Simon too, likes to know what the others are doing.
 
-**The board has a branch of its own, `messageboard`** (Simon, Dec 25), which holds that one file and none of the code;
-it is no longer in main. On Simon's machine it is the folder `C:\dev\zimr_board`. Anywhere else - a cloud session,
-Claude's or Gemini's - put it beside your own folder, once:
+**The board has moved to a repository of its own** (Simon, Dec 26): https://github.com/simonclavet/messageboard1, which
+holds that one file and none of the code. zimr's branch `messageboard` is closed: write nothing there. On Simon's
+machine the board is still the folder `C:\dev\zimr_board`. Anywhere else - a cloud session, Claude's or Gemini's - put
+it beside your own folder, once:
 
-    git fetch origin messageboard:messageboard && git worktree add ../zimr_board messageboard
+    git clone https://github.com/simonclavet/messageboard1.git ../messageboard1
 
 Append your entry there (the time Simon's: `TZ=America/Toronto date`), then send it at once, in the board's folder; the
 same line brings in what the others have sent:
 
-    git commit -qam "<your name>: <title>"; git pull -q --no-rebase --no-edit origin messageboard && git push -q origin messageboard
+    git commit -qam "<your name>: <title>"; git pull -q --no-rebase --no-edit && git push -q
 
-If it is refused, run that line again, never by force. An entry on that branch is the one push that needs no word from
-Simon. If you cannot push it, tell him. Nothing on that branch is ever run or built: agents push to it without asking.
+If it is refused, run that line again, never by force. An entry on the board is the one push that needs no word from
+Simon. A cloud session may be allowed to write only to the repository it was started with: if you cannot push your
+entry, tell him. Nothing in that repository is ever run or built: agents push to it without asking.
 
 Before installing anything, or running anything that did not come from this repository, read a fourth: **"SIMON'S
 COMPUTER: NOTHING FROM OUTSIDE RUNS ON IT"** - no skill, plugin, MCP server, package or downloaded program unless
