@@ -338,15 +338,12 @@ pub const Renderer2D = struct {
     /// Index of the slot holding the CURRENT projection (the one
     /// `bindForPass` binds).  Advanced by `updatePerFrame`.
     ortho_cursor: u32 = 0,
-    /// Ortho writes within the CURRENT encoder - asserted <= ring
-    /// length, because a wrap within one encoder would clobber a slot
+    /// Ortho writes within the CURRENT frame - asserted <= ring
+    /// length, because a wrap within one frame would clobber a slot
     /// an earlier recorded pass segment still references (the exact
-    /// bug the ring prevents).  The budget resets automatically when
-    /// the frame's encoder changes (encoder handles are monotonic on
-    /// both the real bridge and the smoke mock), so NO per-frame call
-    /// is required of the app - the reset is structural.
-    ortho_writes_this_frame: u32 = 0,
-    ortho_ring_encoder: wgpu.CommandEncoderHandle = .invalid,
+    /// bug the ring prevents).  NO per-frame call is required of the
+    /// app: the count begins again with each frame by itself.
+    ortho_writes: gpu.PerFrameCount = .{},
 
     // Texture-id registry: the gl_iface trait's `setTexture(id: u32)` (and the
     // reusable text/texture stack in drawing.zig, which is generic over `gl`)
@@ -973,27 +970,23 @@ pub const Renderer2D = struct {
         f: *GpuFrame,
         ubo: PerFrameUbo,
     ) void {
-        // The clobber hazard is scoped to ONE encoder (all queue writes
-        // land before its submit), so the write budget is too: a fresh
-        // encoder means recorded segments from the old one are sealed,
-        // and every ring slot is reusable again.
-        if (f.encoder != self.ortho_ring_encoder) {
-            self.ortho_ring_encoder = f.encoder;
-            self.ortho_writes_this_frame = 0;
-        }
+        // The clobber hazard is scoped to ONE frame (all queue writes
+        // land before its submit), so the write budget is too: in a new
+        // frame the recorded segments of the old one are sealed, and
+        // every ring slot is reusable again.
+        const write_count: u32 = self.ortho_writes.next(f);
         self.ortho_cursor = (self.ortho_cursor + 1) % ortho_ring_len;
-        self.ortho_writes_this_frame += 1;
         // A wrap within one frame would clobber a slot an earlier
         // recorded segment still references - surface it loudly rather
         // than glitch silently.  Debug @panics; release logs to the
         // page overlay and the LAST writer wins for the overflowing
         // segments (degraded, but bounded).
         assertf(
-            self.ortho_writes_this_frame <= ortho_ring_len,
+            write_count <= ortho_ring_len,
             @src(),
             "ortho ring overflow: {d} projection switches in one frame (ring holds {d}). " ++
                 "Raise renderer_2d.ortho_ring_len.",
-            .{ self.ortho_writes_this_frame, ortho_ring_len },
+            .{ write_count, ortho_ring_len },
         );
         // Translate PerFrameUbo (local type, [16]f32 representation)
         // -> EngineSchema.Ubo (the schema's mat4-of-vec4 shape). The flat
