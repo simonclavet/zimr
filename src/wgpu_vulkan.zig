@@ -438,10 +438,13 @@ const PassSlot = struct {
 /// THE NAMES come from the profiler as numbers (`gpuTag`), and go back to it with the times (`gpuRowsTake`). The
 /// host itself only adds them up: `gpuMsLast`.
 const PassTimes = struct {
-    /// The stamps of one frame: two for each pass, and one for each part of a render pass, which may take at most half
-    /// of them, so that a frame that draws a thousand small things under as many names still has its passes timed.
+    /// The stamps of one frame: two for each pass, and one for each part of a render pass - and one more for either on
+    /// a software card (`takeStamp`). The parts may take at most half of them, so that a frame that draws a thousand
+    /// small things under as many names still has its passes timed.
     const stamps_per_frame: u32 = 1024;
-    const part_stamps_per_frame: u32 = stamps_per_frame / 2;
+    const most_stamps_per_pass: u32 = 3;
+    const most_stamps_per_part: u32 = 2;
+    const most_parts_per_frame: u32 = stamps_per_frame / 2 / most_stamps_per_part;
     /// The frames the card may be working on, the one being recorded, and one to spare.
     const slice_count: u32 = frames_in_flight + 2;
     /// The most rows kept for a profiler that does not come for them.
@@ -450,6 +453,8 @@ const PassTimes = struct {
     /// A stretch of the card's time between two stamps: a pass, or a part of one.
     const Interval = struct {
         tag: u32,
+        /// The one kernel that the pass runs, 0 for any other pass.
+        kernel: u32 = 0,
         is_part: bool = false,
         from_stamp: u32,
         to_stamp: u32,
@@ -463,7 +468,7 @@ const PassTimes = struct {
         /// The submission that presented the frame: once the timeline has passed it, every stamp is written.
         serial: u64 = 0,
         stamp_count: u32 = 0,
-        part_stamp_count: u32 = 0,
+        part_count: u32 = 0,
         interval_count: u32 = 0,
         /// How many intervals are in commands that have not been handed to the card yet, and the first that may be.
         unsubmitted_count: u32 = 0,
@@ -480,8 +485,10 @@ const PassTimes = struct {
     read_count: u64 = 0,
     /// Whether the last slice begun is the frame's in progress, still being written into.
     is_open: bool = false,
-    /// The name of what is recorded from now on (`gpuTag`), and the render pass that is open, 0 for none.
+    /// The name of what is recorded from now on and the kernel's (`gpuTag`), and the render pass that is open, 0 for
+    /// none.
     tag: u32 = 0,
+    kernel: u32 = 0,
     open_render_pass: u32 = 0,
     /// The card's clock at the first stamp ever read: every other one is counted from it, so that a number of
     /// milliseconds keeps its small digits.
@@ -2042,11 +2049,14 @@ fn deferDestroy(self: *Host, destroy: Destroy) Allocator.Error!void {
 // while it was recorded - is reclaimed once the counter passes its number.
 
 /// Waits until the timeline reaches `value`: every submission numbered `value` or lower has finished. `completed`
-/// remembers the highest value seen, so waiting for one already reached costs nothing.
+/// remembers the highest value seen, so waiting for one already reached costs nothing. The profiler shows the wait
+/// wherever in the frame it falls, and does not count it as work.
 fn waitTimeline(self: *Host, value: u64) vk.ResultError!void {
     if (value <= self.completed) {
         return;
     }
+    const wait: profiler.Zone = profiler.zoneWait(@src(), "wait for the card");
+    defer wait.end();
     const semaphores = [_]vk.Semaphore{self.timeline};
     const values = [_]u64{value};
     const wait_info: vk.SemaphoreWaitInfo = .{
@@ -2287,7 +2297,7 @@ fn timedFrame(self: *Host) BringUpError!?*PassTimes.Slice {
     }
     slice.serial = 0;
     slice.stamp_count = 0;
-    slice.part_stamp_count = 0;
+    slice.part_count = 0;
     slice.interval_count = 0;
     slice.unsubmitted_count = 0;
     slice.first_unsubmitted = 0;
@@ -2302,6 +2312,24 @@ fn writeStamp(self: *Host, command_buffer: vk.CommandBuffer, stamp: u32) void {
     self.device_dispatch.cmdWriteTimestamp(command_buffer, bottom, times.pool, times.openBase() + stamp);
 }
 
+/// The next stamp of the open slice, written like that where more is about to be drawn. Returns its number.
+///
+/// A SOFTWARE CARD NEEDS A SECOND ONE. It collects what is drawn into a batch, and its threads go through the whole
+/// batch once for each tile of the picture. A stamp is one more command of the batch: written again at every tile, it
+/// ends up at the time of the last, when nearly all that was drawn behind it is done as well. So a part of a pass was
+/// given the time of the part after it. The card closes its batch before a stamp, though: a second one right behind the
+/// first leaves the first alone in its own. Nobody reads the second.
+fn takeStamp(self: *Host, slice: *PassTimes.Slice, command_buffer: vk.CommandBuffer) u32 {
+    const stamp: u32 = slice.stamp_count;
+    writeStamp(self, command_buffer, stamp);
+    slice.stamp_count += 1;
+    if (self.gpu.device_type == .cpu) {
+        writeStamp(self, command_buffer, stamp + 1);
+        slice.stamp_count += 1;
+    }
+    return stamp;
+}
+
 fn addInterval(slice: *PassTimes.Slice, interval: PassTimes.Interval) u32 {
     const index: u32 = slice.interval_count;
     slice.intervals[index] = interval;
@@ -2314,16 +2342,17 @@ fn addInterval(slice: *PassTimes.Slice, interval: PassTimes.Interval) u32 {
 /// that is begun can always be ended. Null when the frame has no stamps left, or nothing is timed.
 fn beginTiming(self: *Host, command_buffer: vk.CommandBuffer) BringUpError!?PassTiming {
     const slice: *PassTimes.Slice = try timedFrame(self) orelse return null;
-    if (slice.stamp_count + 2 > PassTimes.stamps_per_frame) {
+    if (slice.stamp_count + PassTimes.most_stamps_per_pass > PassTimes.stamps_per_frame) {
         return null;
     }
-    const from_stamp: u32 = slice.stamp_count;
-    slice.stamp_count += 2;
-    writeStamp(self, command_buffer, from_stamp);
+    const from_stamp: u32 = takeStamp(self, slice, command_buffer);
+    const to_stamp: u32 = slice.stamp_count;
+    slice.stamp_count += 1;
     const interval: u32 = addInterval(slice, .{
         .tag = self.pass_times.tag,
+        .kernel = self.pass_times.kernel,
         .from_stamp = from_stamp,
-        .to_stamp = from_stamp + 1,
+        .to_stamp = to_stamp,
         .command_buffer = command_buffer,
     });
     return .{ .interval = interval, .last_stamp = from_stamp };
@@ -2355,15 +2384,13 @@ fn nameWork(self: *Host, slot: *PassSlot, tag: u32) void {
     const timing: *PassTiming = &slot.timing.?;
     const slice: *PassTimes.Slice = self.pass_times.openSlice();
     if (timing.has_drawn) {
-        const has_room: bool = slice.part_stamp_count < PassTimes.part_stamps_per_frame and
-            slice.stamp_count < PassTimes.stamps_per_frame;
+        const has_room: bool = slice.part_count < PassTimes.most_parts_per_frame and
+            slice.stamp_count + PassTimes.most_stamps_per_part <= PassTimes.stamps_per_frame;
         if (!has_room) {
             return;
         }
-        const stamp: u32 = slice.stamp_count;
-        slice.stamp_count += 1;
-        slice.part_stamp_count += 1;
-        writeStamp(self, slot.command_buffer, stamp);
+        const stamp: u32 = takeStamp(self, slice, slot.command_buffer);
+        slice.part_count += 1;
         if (timing.part) |part| {
             slice.intervals[part].to_stamp = stamp;
         }
@@ -2371,12 +2398,12 @@ fn nameWork(self: *Host, slot: *PassSlot, tag: u32) void {
         timing.has_drawn = false;
         timing.part = null;
     }
+    const is_the_pass_itself: bool = tag == slice.intervals[timing.interval].tag;
     if (timing.part) |part| {
-        // Nothing was drawn in it, so it takes the new name, whatever that is.
-        slice.intervals[part].tag = tag;
+        // Nothing was drawn in it, so it takes the new name. The pass's own gives it none, and no row.
+        slice.intervals[part].tag = if (is_the_pass_itself) 0 else tag;
         return;
     }
-    const is_the_pass_itself: bool = tag == slice.intervals[timing.interval].tag;
     if (is_the_pass_itself) {
         return;
     }
@@ -2436,6 +2463,9 @@ fn collectPassTimes(self: *Host) void {
             return;
         }
         var ticks: [PassTimes.stamps_per_frame]u64 = undefined;
+        // A graphics card hands its numbers over at once. The software one first finishes all it was given (lavapipe),
+        // which is no work of the frame's.
+        const reading: profiler.Zone = profiler.zoneWait(@src(), "read the card's clock");
         const result: vk.Result = self.device_dispatch.getQueryPoolResults(
             self.device,
             times.pool,
@@ -2446,6 +2476,7 @@ fn collectPassTimes(self: *Host) void {
             @sizeOf(u64),
             .{ .@"64" = true },
         );
+        reading.end();
         if (result != .success) {
             continue; // a stamp is missing: a pass in commands that were never submitted
         }
@@ -2465,16 +2496,25 @@ fn collectPassTimes(self: *Host) void {
                 busy_until = @max(busy_until, end_ms);
             }
             const has_length: bool = interval.from_stamp != interval.to_stamp;
-            const has_room: bool = times.rows.items.len < PassTimes.kept_row_count;
+            const has_room: bool = times.rows.items.len + 2 <= PassTimes.kept_row_count;
             const is_wanted: bool = interval.tag != 0 and has_length and has_room;
-            if (is_wanted) {
-                times.rows.append(self.gpa, .{
-                    .tag = _f64(interval.tag),
-                    .depth = if (interval.is_part) 1 else 0,
-                    .submitted_ms = interval.submitted_ms,
-                    .begin_ms = begin_ms,
-                    .end_ms = end_ms,
-                }) catch outOfMemory();
+            if (!is_wanted) {
+                continue;
+            }
+            const row: profiler.GpuRow = .{
+                .tag = _f64(interval.tag),
+                .depth = if (interval.is_part) 1 else 0,
+                .submitted_ms = interval.submitted_ms,
+                .begin_ms = begin_ms,
+                .end_ms = end_ms,
+            };
+            times.rows.append(self.gpa, row) catch outOfMemory();
+            if (interval.kernel != 0) {
+                // Its kernel is all of the pass.
+                var under: profiler.GpuRow = row;
+                under.tag = _f64(interval.kernel);
+                under.depth = 1;
+                times.rows.append(self.gpa, under) catch outOfMemory();
             }
         }
         times.last_ms = busy_ms;
@@ -2986,6 +3026,8 @@ fn waitForOldestStagingChunk(self: *Host) BringUpError!bool {
     if (budget_allows_a_new_chunk or no_submission_holds_a_chunk) {
         return false;
     }
+    const room: profiler.Zone = profiler.zoneWait(@src(), "no room for more data to send");
+    defer room.end();
     // `retiring` is in submission order, so its first entry is the oldest.
     try waitTimeline(self, self.staging.retiring.items[0].serial);
     try retireCompleted(self);
@@ -4815,11 +4857,13 @@ pub fn gpuMsLast() f64 {
 }
 
 /// The name of what is recorded from here on, as a number the host only keeps (`profiler.openTag`; 0 for no name): of
-/// the passes begun after it, and, in a render pass that is open, of what is drawn after it (`nameWork`).
-pub fn gpuTag(tag: u32) void {
+/// the passes begun after it, and, in a render pass that is open, of what is drawn after it (`nameWork`). `kernel` is
+/// the name of a compute pass's one kernel (`profiler.tagNamed`), and 0 for any other pass.
+pub fn gpuTag(tag: u32, kernel: u32) void {
     const self: *Host = theHost();
     const times: *PassTimes = &self.pass_times;
     times.tag = tag;
+    times.kernel = kernel;
     if (times.open_render_pass != 0) {
         nameWork(self, self.render_passes.get(times.open_render_pass, "render pass"), tag);
     }

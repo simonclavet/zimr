@@ -1179,6 +1179,7 @@ const BridgeGlobals = struct {
             page_frame: u32 = 0,
             pass_count: u32 = 0,
             tags: [most_passes]u32 = undefined,
+            kernels: [most_passes]u32 = undefined,
             encoders: [most_passes]u32 = undefined,
             submitted_ms: [most_passes]f64 = undefined,
         };
@@ -1197,8 +1198,9 @@ const BridgeGlobals = struct {
         /// The next encoder made is the screen's: the module has just asked for the screen's texture. And that encoder.
         screen_encoder_is_next: bool = false,
         screen_encoder: u32 = 0,
-        /// The name of the passes begun from now on, as a number that is only kept (`jsGpuTag`).
+        /// The name of the passes begun from now on, as a number that is only kept, and their kernel's (`jsGpuTag`).
         tag: u32 = 0,
+        kernel: u32 = 0,
         rows: [most_rows]Row = undefined,
         row_count: u32 = 0,
         /// How long the card was busy with the last frame that was read, and which frame that was.
@@ -3235,9 +3237,11 @@ const ZimrWgpu = struct {
     fn jsGpuMsLast() f64 {
         return g.wgpu.pass_times.last_ms;
     }
-    /// The name of the passes begun from now on, as a number: the profiler's (`profiler.openTag`), 0 for none.
-    fn jsGpuTag(tag: f64) void {
+    /// The name of the passes begun from now on, as a number: the profiler's (`profiler.openTag`), 0 for none. And that
+    /// of the one kernel they run (`profiler.tagNamed`), 0 where there is not one.
+    fn jsGpuTag(tag: f64, kernel: f64) void {
         g.wgpu.pass_times.tag = @trunc(tag);
+        g.wgpu.pass_times.kernel = @trunc(kernel);
     }
     /// Hands over the times read since the last call, of the passes that have a name: at most `capacity` rows, written
     /// at `ptr` in the module's memory, and the number of them.
@@ -3438,6 +3442,7 @@ const ZimrWgpu = struct {
         }
         frame.pass_count += 1;
         frame.tags[pass] = times.tag;
+        frame.kernels[pass] = times.kernel;
         frame.encoders[pass] = @trunc(encoder);
         frame.submitted_ms[pass] = 0;
         return .{ .h = js_get_index(times.stamp_writes.h, pass) };
@@ -7863,15 +7868,24 @@ const ZimrBoot = struct {
             // The card may run passes side by side: time that two of them share counts once.
             busy_ms += @max(0, end_ms - @max(begin_ms, busy_until));
             busy_until = @max(busy_until, end_ms);
-            const is_wanted: bool = frame.tags[pass] != 0 and times.row_count < BridgeGlobals.PassTimes.most_rows;
-            if (is_wanted) {
-                times.rows[times.row_count] = .{
-                    .tag = @floatFromInt(frame.tags[pass]),
-                    .depth = 0,
-                    .submitted_ms = frame.submitted_ms[pass],
-                    .begin_ms = begin_ms,
-                    .end_ms = end_ms,
-                };
+            const has_room: bool = times.row_count + 2 <= BridgeGlobals.PassTimes.most_rows;
+            if (frame.tags[pass] == 0 or !has_room) {
+                continue;
+            }
+            const row: BridgeGlobals.PassTimes.Row = .{
+                .tag = @floatFromInt(frame.tags[pass]),
+                .depth = 0,
+                .submitted_ms = frame.submitted_ms[pass],
+                .begin_ms = begin_ms,
+                .end_ms = end_ms,
+            };
+            times.rows[times.row_count] = row;
+            times.row_count += 1;
+            if (frame.kernels[pass] != 0) {
+                // Its kernel is all of the pass.
+                times.rows[times.row_count] = row;
+                times.rows[times.row_count].tag = @floatFromInt(frame.kernels[pass]);
+                times.rows[times.row_count].depth = 1;
                 times.row_count += 1;
             }
         }

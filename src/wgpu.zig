@@ -140,7 +140,7 @@ extern "wgpu" fn js_surface_get_size(surface: u32) u32;
 extern "wgpu" fn js_surface_get_css_size(surface: u32) u32;
 extern "wgpu" fn js_now_ms() f64;
 extern "wgpu" fn js_gpu_ms_last() f64;
-extern "wgpu" fn js_gpu_tag(tag: u32) void;
+extern "wgpu" fn js_gpu_tag(tag: u32, kernel: u32) void;
 extern "wgpu" fn js_gpu_rows_take(rows: [*]f64, capacity: u32) u32;
 
 // --- Buffer ---
@@ -755,7 +755,7 @@ fn tagGpuWork(tag: u32) void {
     if (comptime !host.has_gpu) {
         return;
     }
-    gpu_host.gpuTag(tag);
+    gpu_host.gpuTag(tag, 0);
 }
 
 /// NAMES THE PASS THAT IS ABOUT TO BEGIN for the profiler: the zone that is open on the app's thread (`openTag`).
@@ -2207,6 +2207,18 @@ pub const compute_pass = struct {
             return .invalid;
         }
         namePass();
+        return @fromBackingInt(@intCast(gpu_host.encoderBeginComputePass(@backingInt(encoder))));
+    }
+
+    /// `begin`, of a pass that runs one kernel, the one called `kernel`. The profiler knows it by the open zone's name,
+    /// as any other pass, and shows the kernel's under that.
+    pub fn beginKernel(encoder: CommandEncoderHandle, kernel: []const u8) ComputePassEncoderHandle {
+        if (comptime !host.has_gpu) {
+            return .invalid;
+        }
+        if (profiler.enabled) {
+            gpu_host.gpuTag(profiler.openTag(), profiler.tagNamed(kernel));
+        }
         return @fromBackingInt(@intCast(gpu_host.encoderBeginComputePass(@backingInt(encoder))));
     }
 

@@ -11396,8 +11396,9 @@ fn drawOnScreen(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) bool {
 /// screen, each with a pass that clears a few texels, one that clears sixteen million, and a compute pass with nothing
 /// in it, every one inside a zone. Each frame must get its own three passes back, under the zones' names and in the
 /// order they were recorded; none begun before it was submitted or ended after the program saw the queue idle; the
-/// large one longer than the small one by far; and the frame's time on the card their sum. The expected numbers are the
-/// program's own clock and the sizes of the textures, neither of which the timing knows.
+/// large one longer than the small one by far; the compute pass once more, as its kernel; and the frame's time on the
+/// card the sum of the three. The expected numbers are the program's own clock and the sizes of the textures, neither
+/// of which the timing knows.
 fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
     const frame_count: usize = 6;
     const large_side: u32 = 4096;
@@ -11427,7 +11428,7 @@ fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
             const zone: profiler.Zone = profiler.zoneNamed(@src(), name);
             defer zone.end();
             if (pass_index == 2) {
-                wgpu.compute_pass.end(wgpu.compute_pass.begin(encoder));
+                wgpu.compute_pass.end(wgpu.compute_pass.beginKernel(encoder, "no kernel"));
                 continue;
             }
             wgpu.render_pass.end(wgpu.render_pass.begin(.{
@@ -11444,9 +11445,9 @@ fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
     const idle_ms: f64 = z.native_os.monotonicMilliseconds();
     var rows: [64]profiler.GpuRow = undefined;
     const taken: []const profiler.GpuRow = wgpu.takeGpuRows(&rows);
-    try expectEqual(frame_count * names.len, taken.len);
+    try expectEqual(frame_count * (names.len + 1), taken.len);
     try expectEqual(@as(usize, 0), wgpu.takeGpuRows(&rows).len); // taken once, they are gone
-    profiler.recordGpuSpans(rows[0 .. frame_count * names.len]);
+    profiler.recordGpuSpans(rows[0 .. frame_count * (names.len + 1)]);
 
     var shortest: [names.len]f64 = @splat(inf(f64));
     for (0..frame_count) |frame_index| {
@@ -11455,8 +11456,16 @@ fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
         var lengths: [names.len]f64 = undefined;
         var last_end: f64 = frame.t0;
         var pass_index: usize = 0;
+        var kernel_count: usize = 0;
         while (spans.next()) |pass| {
             if (pass.frame != frame.index) {
+                continue;
+            }
+            if (pass.depth == 1) {
+                try testing.expectEqualStrings("no kernel", profiler.srcOf(pass.src).name);
+                try expectEqual(names.len, pass_index); // its pass came before it
+                try expectEqual(last_end, pass.t1);
+                kernel_count += 1;
                 continue;
             }
             try testing.expectEqualStrings(names[pass_index], profiler.srcOf(pass.src).name);
@@ -11469,6 +11478,7 @@ fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
             pass_index += 1;
         }
         try expectEqual(names.len, pass_index);
+        try expectEqual(@as(usize, 1), kernel_count);
         try expectApproxEqAbs(lengths[0] + lengths[1] + lengths[2], frame.gpu_ms, 1e-6);
         print("vk-host-test: frame {d}: the card was busy for {d:.3} ms, {d:.3} of them the large clear\n", .{
             frame_index, frame.gpu_ms, lengths[1],
@@ -16114,6 +16124,155 @@ test "stage C1: indirect draws, viewport, color_write_mask=none, subtractive & d
         try expect(@abs(@as(i32, dual_px[1]) - 102) <= 2); // (0.2 + 0.4*0.5) * 255
         try expect(@abs(@as(i32, dual_px[2]) - 102) <= 2); // (0.3 + 0.2*0.5) * 255
     }
+    try opened.expectNoNewValidationErrors();
+}
+
+/// THE PARTS OF A RENDER PASS: one pass, drawn in as a program does it - first under the pass's own zone, then under
+/// one that draws a little, one that draws many times as much, one that draws nothing, and at last one inside which the
+/// pass's own zone comes back, as the screen's does when a program goes on to its next picture. Then a second pass over
+/// the same picture, which draws as much as the greater part. Two parts must come back and no more, in the order they
+/// were drawn, each inside the pass and after the one before; the greater one and the second pass longer by far than
+/// the small one. The order and the sizes are the program's; the timing knows neither.
+fn passPartsHold(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+) !void {
+    const vertex_words: [69]u32 = spvPassthroughVsWords();
+    const vertices: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(device, sliceAsBytes(&vertex_words), "all");
+    defer wgpu.destroyShaderModule(vertices);
+    const pixel_words: [78]u32 = spvSolidColorFsWords(.{ 0.2, 0.2, 0.2, 0.5 });
+    const pixels: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(device, sliceAsBytes(&pixel_words), "grey");
+    defer wgpu.destroyShaderModule(pixels);
+    const layout: wgpu.PipelineLayoutHandle = wgpu.createPipelineLayout(device, &.{}, "no groups");
+    defer wgpu.destroyPipelineLayout(layout);
+    // One layer is blended over the other, so that no card may leave out those that others cover.
+    const blob: []const u8 = try z.gpu.encodeRenderPipelineDescriptor(gpa, .{
+        .vertex_buffer_layouts = &.{.{
+            .array_stride = 16,
+            .step_mode = .vertex,
+            .attributes = &.{.{ .format = .float32x4, .offset = 0, .shader_location = 0 }},
+        }},
+        .vs_entry_point = "main",
+        .fs_entry_point = "main",
+        .state = .{ .blend = @backingInt(wgpu.BlendMode.alpha) },
+    });
+    defer gpa.free(blob);
+    const pipeline: wgpu.RenderPipelineHandle =
+        wgpu.createRenderPipeline(device, layout, vertices, pixels, blob, "a grey layer");
+    defer wgpu.destroyRenderPipeline(pipeline);
+    // One triangle, larger than the picture it covers.
+    const corners = [_][4]f32{ .{ -1, -1, 0, 1 }, .{ 3, -1, 0, 1 }, .{ -1, 3, 0, 1 } };
+    const corner_buffer: wgpu.BufferHandle = wgpu.createBuffer(device, .{
+        .size = @sizeOf(@TypeOf(corners)),
+        .usage = .{ .vertex = true, .copy_dst = true },
+        .label = "corners",
+    });
+    defer wgpu.destroyBuffer(corner_buffer);
+    wgpu.queueWriteBuffer(queue, corner_buffer, 0, sliceAsBytes(&corners));
+    const side: u32 = 1024;
+    const texture: wgpu.TextureHandle = wgpu.createTexture(device, .{
+        .width = side,
+        .height = side,
+        .format = .rgba8_unorm,
+        .usage = .{ .render_attachment = true },
+        .label = "picture",
+    });
+    defer wgpu.destroyTexture(texture);
+    const view: wgpu.TextureViewHandle = wgpu.createTextureView(texture);
+    defer wgpu.destroyTextureView(view);
+    const Picture = struct {
+        /// The pass's zone: the same place in the program each time it is opened.
+        fn zone() profiler.Zone {
+            return profiler.zoneNamed(@src(), "the picture");
+        }
+        /// Begins a pass over the picture, ready to draw.
+        fn begin(
+            encoder: wgpu.CommandEncoderHandle,
+            picture_view: wgpu.TextureViewHandle,
+            layer: wgpu.RenderPipelineHandle,
+            layer_corners: wgpu.BufferHandle,
+        ) wgpu.RenderPassEncoderHandle {
+            const pass: wgpu.RenderPassEncoderHandle =
+                wgpu.render_pass.begin(.{ .encoder = encoder, .color_view = picture_view });
+            // lint:off raw-pass-state-bind: low-level Vulkan host test has no WgpuBackend PassState
+            wgpu.render_pass.setPipeline(pass, layer);
+            wgpu.render_pass.setVertexBuffer(pass, .{ .slot = 0, .buffer = layer_corners });
+            return pass;
+        }
+    };
+    const many: u32 = 32;
+
+    profiler.setClock(&z.native_os.monotonicMilliseconds);
+    profiler.reset();
+    // A frame of the tests before this one may have been left without a present: this one closes it.
+    const surface: wgpu.SurfaceHandle = wgpu.getSurface();
+    _ = wgpu.getCurrentTextureView(surface);
+    wgpu.surfacePresent(surface);
+    profiler.frameMark();
+    _ = wgpu.getCurrentTextureView(surface);
+    const encoder: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(device);
+    const picture: profiler.Zone = Picture.zone();
+    const pass: wgpu.RenderPassEncoderHandle = Picture.begin(encoder, view, pipeline, corner_buffer);
+    wgpu.render_pass.draw(pass, .{ .vertex_count = corners.len });
+    for ([_][]const u8{ "a little", "much", "nothing" }, [_]u32{ 1, many, 0 }) |name, layer_count| {
+        const zone: profiler.Zone = profiler.zoneNamed(@src(), name);
+        defer zone.end();
+        if (layer_count > 0) {
+            wgpu.render_pass.draw(pass, .{ .vertex_count = corners.len, .instance_count = layer_count });
+        }
+    }
+    picture.end();
+    const next_picture: profiler.Zone = profiler.zoneNamed(@src(), "the next picture");
+    const last_of_this: profiler.Zone = Picture.zone();
+    wgpu.render_pass.draw(pass, .{ .vertex_count = corners.len });
+    wgpu.render_pass.end(pass);
+    last_of_this.end();
+    const over_it: wgpu.RenderPassEncoderHandle = Picture.begin(encoder, view, pipeline, corner_buffer);
+    wgpu.render_pass.draw(over_it, .{ .vertex_count = corners.len, .instance_count = many });
+    wgpu.render_pass.end(over_it);
+    next_picture.end();
+    wgpu.queueSubmit(queue, wgpu.finishCommandEncoder(encoder));
+    wgpu.surfacePresent(surface);
+    profiler.frameMark();
+    wgpu.queueWaitIdle(queue);
+
+    var rows: [16]profiler.GpuRow = undefined;
+    const taken: []const profiler.GpuRow = wgpu.takeGpuRows(&rows);
+    profiler.recordGpuSpans(taken);
+    const frame: profiler.Frame = profiler.frameAt(0) orelse return error.FrameMissing;
+    var spans: profiler.SpanIter = profiler.spansFrom(frame, inf(f64));
+    const whole: profiler.Span = spans.next() orelse return error.PassMissing;
+    try testing.expectEqualStrings("the picture", profiler.srcOf(whole.src).name);
+    try expectEqual(@as(u16, 0), whole.depth);
+    var lengths: [2]f64 = undefined;
+    var last_end: f64 = whole.t0;
+    for ([_][]const u8{ "a little", "much" }, &lengths) |name, *length| {
+        const part: profiler.Span = spans.next() orelse return error.PartMissing;
+        try testing.expectEqualStrings(name, profiler.srcOf(part.src).name);
+        try expectEqual(@as(u16, 1), part.depth);
+        try expect(part.t0 >= last_end);
+        try expect(part.t1 <= whole.t1);
+        length.* = part.t1 - part.t0;
+        last_end = part.t1;
+    }
+    const next: profiler.Span = spans.next() orelse return error.PassMissing;
+    try testing.expectEqualStrings("the next picture", profiler.srcOf(next.src).name);
+    try expectEqual(@as(u16, 0), next.depth);
+    try expect(spans.next() == null);
+    const next_length: f64 = next.t1 - next.t0;
+    print("vk-host-test: of a pass of {d:.3} ms, a little is {d:.3}, much {d:.3}; as much again: {d:.3}\n", .{
+        whole.t1 - whole.t0, lengths[0], lengths[1], next_length,
+    });
+    try expect(lengths[1] > 4 * lengths[0]);
+    try expect(next_length > 4 * lengths[0]);
+}
+
+test "what is drawn under a zone inside a pass is a part of it, timed by the card, and no other zone is" {
+    const timer: TestTimer = .start("the parts of a pass");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try passPartsHold(testing.allocator, opened.device, opened.queue);
     try opened.expectNoNewValidationErrors();
 }
 

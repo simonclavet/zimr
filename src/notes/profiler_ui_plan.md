@@ -1,8 +1,12 @@
-# The profiler, v2: more useful, and one call away from any example (PLAN - UNDER REVIEW)
+# The profiler, v2: more useful, and one call away from any example (PLAN - BUILT, but for the rest named below)
 
-Status (Oct 12): S0 is done - `examples/profiler_flamegraph` runs on today's API (web, Windows build, smoke
-PASS, lint clean). Decisions D1-D5 in section 9 are answered; the plan waits for Simon to confirm the whole
-list and to say go. Nothing in `src/` has changed.
+Status (Dec 27): built, S1 to S5, and three lanes that this plan only named for later (5.8): the graphics card's
+passes, the workers' jobs, and one time axis for all. Simon's ask of that day: "Make the profiling detailed enough to
+see where the time goes. Maybe improve the profiler to see gpu, workers, etc". What is as it is, and why, is said in
+the code: the heads of `src/profiler.zig` and `src/profiler_ui.zig`, `PassTimes` in `src/wgpu_vulkan.zig` (the card's
+clock natively) and `js_gpu_tag` in `src/bridge.zig` (in a page). THE REST: S6 (`zoneCollapsed`, and the ten examples
+that mute the profiler by freezing it), S7; and not timed yet are the writes that go ahead of a frame's commands,
+zones inside a job, and the kernels of a compute pass that runs several. Section 10 has the day's journal.
 
 `profiler.md` is the v1 design (Tracy-inspired, in-process, worst-frame-first) and everything it scheduled
 is built; its STATUS section is stale. This file is v2.
@@ -265,3 +269,23 @@ cull / loadLevel / drawPanel` and their children as designed, and the same captu
 against the real `profiler.zig` with a fake clock (a scratch test, not in the tree) confirmed F1 and F2.
 Simon answered D1-D5, each the recommended option; recorded in section 9. Waiting on his confirmation of
 the full list and a go before S1.
+
+**Dec 27.** Simon asked for the flamegraph in the game that is built on zimr, detailed enough to see where the time
+goes, with the card and the workers. Read as the go this plan waited for. Built on branch
+`claude/project-thread-6i993j`; decisions D1, D3, D4 and D5 as he had answered them.
+
+- *One picture, one axis.* A frame is three lanes - main thread, GPU, workers - over the same ruler, so what stands
+  above and below one another happened at the same time. The card's clock is not the program's: `GpuClock` lays one on
+  the other by what must be true, that no pass begins before its commands were handed over.
+- *Names come from the zones.* A pass is called what the zone was called that was open as it began, so one zone names
+  the work of both processors and nobody labels passes. Natively the zones opened INSIDE a render pass also name its
+  parts; a page can have the clock written at a pass's ends and nowhere else.
+- *Waiting is not work.* `zoneWait` marks what the thread only waits in: grey in the picture, and in no sum. Before
+  it, waiting for the screen's next image made every frame look full.
+- *What it costs.* Off (`setRecording(false)`) a zone is one test. The game's own numbers are in its repository.
+- *Three things that only pictures and a test on the card showed.* (1) What a program had drawn on the screen was
+  still in the 2D batch when it went on to its next picture, and was drawn, and named, there: `leaveScreenPass`. (2)
+  Every line of a tooltip but the first began at the left edge of the window, in every program (`src/ui.zig`). (3) On
+  a software card (lavapipe) a stamp inside a pass is written again at each tile, so each part had the time of the part
+  after it: `takeStamp` writes a second stamp there. The test is "what is drawn under a zone inside a pass is a part of
+  it" in `tools/vk_host_test.zig`.

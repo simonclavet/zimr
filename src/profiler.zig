@@ -38,6 +38,7 @@
 //! This file only collects: the views are profiler_ui.zig's, and the engine marks the frames (wgpu_app.zig).
 
 const std = @import("std");
+const Io = std.Io;
 const eql = std.mem.eql;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const sortSlice = std.mem.sort;
@@ -85,8 +86,9 @@ const hcap: usize = if (enabled) src_slot_cap else 0;
 /// A distinct instrumented call site, interned once from `@src()`.
 pub const SourceLoc = struct {
     name: []const u8 = "",
+    function: []const u8 = "",
     file: []const u8 = "",
-    line: u32 = 0,
+    line: u32 = 0, // 0 for a name that belongs to no line (`nameId`)
 };
 
 /// One timed scope.  `t1 == t0` until the zone is ended.
@@ -303,7 +305,7 @@ fn internSrc(src: SourceLocation, name: []const u8) u32 {
         return 0; // registry full: everything further is nobody's
     }
     const id: u32 = store.src_count;
-    store.srcs[id] = .{ .name = name, .file = src.file, .line = src.line };
+    store.srcs[id] = .{ .name = name, .function = src.fn_name, .file = src.file, .line = src.line };
     store.src_slots[slot] = @intCast(id);
     store.src_count += 1;
     return id;
@@ -318,6 +320,22 @@ comptime {
     }
 }
 
+/// The number of a name that belongs to no line of the program: a job's, asked for as the job is handed out, or a
+/// compute kernel's. 0 while nothing is recorded, and then the job is not timed. The name is a literal, as a zone's is.
+pub fn nameId(name: []const u8) u32 {
+    if (enabled) {
+        if (store.recording) {
+            return internSrc(.{ .module = "", .file = "", .fn_name = "", .line = 0, .column = 0 }, name);
+        }
+    }
+    return 0;
+}
+
+fn tagOf(src: u32) u32 {
+    const frame: u32 = @as(u32, @truncate(store.frame_seq)) & tag_frame_mask;
+    return (frame << tag_src_bits) | (src + 1);
+}
+
 /// WHAT A PASS IS MARKED WITH AS IT IS BEGUN: the zone that is open and the frame it is in, in one number, which the
 /// card's host keeps beside the pass and hands back with its time (`GpuRow.tag`). 0 while nothing is recorded.
 pub fn openTag() u32 {
@@ -326,8 +344,17 @@ pub fn openTag() u32 {
             return 0;
         }
         const src: u32 = if (store.depth == 0) 0 else store.open_srcs[@min(store.depth, open_cap) - 1];
-        const frame: u32 = @as(u32, @truncate(store.frame_seq)) & tag_frame_mask;
-        return (frame << tag_src_bits) | (src + 1);
+        return tagOf(src);
+    }
+    return 0;
+}
+
+/// `openTag` with a name of its own in the open zone's place, for what has one: a compute kernel.
+pub fn tagNamed(name: []const u8) u32 {
+    if (enabled) {
+        if (store.live and marks_frames) {
+            return tagOf(nameId(name));
+        }
     }
     return 0;
 }
@@ -481,7 +508,7 @@ pub inline fn zoneWait(src: SourceLocation, name: []const u8) Zone {
 
 /// THE SECTIONS OF A LONG FUNCTION, one zone after the other: `next` ends the last and begins another, so that each
 /// section is a row of its own with one line where it begins, and no block around it. A `return` out of the middle
-/// closes the section it is in:
+/// closes the section it is in, and an `end` before the function's closes the last one there:
 ///
 ///     var part: profiler.Parts = .begin(@src(), "find what is in view");
 ///     defer part.end();
@@ -499,8 +526,9 @@ pub const Parts = struct {
         self.open = zoneNamed(src, name);
     }
 
-    pub inline fn end(self: *const Parts) void {
+    pub inline fn end(self: *Parts) void {
         self.open.end();
+        self.open = .{};
     }
 };
 
@@ -713,17 +741,6 @@ pub fn recordGpuSpans(rows: []const GpuRow) void {
     }
 }
 
-/// The number a job's name is known by, asked for as the job is handed out: 0 while nothing is recorded, and then the
-/// job is not timed. The name is a literal, as a zone's is.
-pub fn nameId(name: []const u8) u32 {
-    if (enabled) {
-        if (store.recording) {
-            return internSrc(.{ .module = "", .file = "", .fn_name = "", .line = 0, .column = 0 }, name);
-        }
-    }
-    return 0;
-}
-
 /// A job that worker number `worker`, from 1, did from `t0` to `t1`, on the app's clock, under the name `src`
 /// (`nameId`). Called on the thread that marks the frames, when it hears of the job's end. While the picture is held,
 /// only what began before the hold belongs to it.
@@ -809,6 +826,7 @@ pub const WindowMeans = struct {
     frame_count: usize = 0,
     frame_ms: f64 = 0, // from mark to mark
     work_ms: f64 = 0, // `Frame.work_ms`
+    wait_ms: f64 = 0, // `Frame.wait_ms`
     gpu_ms: f64 = 0, // `Frame.gpu_ms`, over the frames whose passes have been handed back; 0 if none has
 };
 pub fn windowMeans() WindowMeans {
@@ -820,11 +838,13 @@ pub fn windowMeans() WindowMeans {
             means.frame_count += 1;
             means.frame_ms += frame.dur;
             means.work_ms += frame.work_ms;
+            means.wait_ms += frame.wait_ms;
             means.gpu_ms += frame.gpu_ms;
             gpu_frames += @intFromBool(frame.gpu_ms > 0);
         }
         means.frame_ms /= _f64(@max(means.frame_count, 1));
         means.work_ms /= _f64(@max(means.frame_count, 1));
+        means.wait_ms /= _f64(@max(means.frame_count, 1));
         means.gpu_ms /= _f64(@max(gpu_frames, 1));
     }
     return means;
@@ -932,16 +952,107 @@ pub fn srcOf(id: u32) SourceLoc {
     return .{ .name = "(no zone)" };
 }
 
+/// A zone that has ended, and what of its time is what.
+const ZoneSum = struct {
+    src: u32,
+    waits: bool,
+    all_ms: f64, // with the zones inside it, but without what the thread waited in there
+    own_ms: f64, // without any zone inside it
+};
+
+/// Walks the zones of a frame in the order they ENDED, though the ring holds them in the order they began, each with
+/// its depth:
+///
+///     began     update 0   simulate 1   wait 2   draw 1   shadow 2
+///     ended     wait       simulate     shadow   draw     update
+///
+/// So the walk keeps the zones that are open around the place it has come to, one at each depth. When one of the same
+/// depth or a lesser one comes by, they have ended, and their sums are known: the time of the zones inside has come off
+/// a zone's own, and what was waited inside has come off all of it. A wait inside a wait is the same wait, and comes
+/// off once.
+const ZoneSumIter = struct {
+    zones: ZoneIter,
+    ahead: ?ZoneEvent, // the zone the walk has come to
+    open: [open_cap]ZoneSum = undefined,
+    open_count: usize = 0,
+    waited_until: f64 = -inf(f64),
+
+    fn init(frame: Frame) ZoneSumIter {
+        var zones: ZoneIter = frameZones(frame);
+        const first: ?ZoneEvent = zones.next();
+        return .{ .zones = zones, .ahead = first };
+    }
+
+    fn next(self: *ZoneSumIter) ?ZoneSum {
+        while (self.ahead) |event| {
+            if (self.open_count > event.depth) {
+                break;
+            }
+            self.ahead = self.zones.next();
+            if (self.open_count == open_cap) {
+                continue; // too deep to follow: it stays the own time of the last zone that is followed
+            }
+            const duration: f64 = event.t1 - event.t0;
+            if (self.open_count > 0) {
+                self.open[self.open_count - 1].own_ms -= duration;
+            }
+            if (event.waits and event.t0 >= self.waited_until) {
+                self.waited_until = event.t1;
+                for (self.open[0..self.open_count]) |*around| {
+                    around.all_ms -= duration;
+                }
+            }
+            self.open[self.open_count] =
+                .{ .src = event.src, .waits = event.waits, .all_ms = duration, .own_ms = duration };
+            self.open_count += 1;
+        }
+        if (self.open_count == 0) {
+            return null;
+        }
+        self.open_count -= 1;
+        return self.open[self.open_count];
+    }
+};
+
 /// Per-source-location aggregate over the rolling window (the "statistics").
 pub const SrcStat = struct {
     src: u32 = 0,
     count: u32 = 0, // zones
-    total_ms: f64 = 0, // their time, what they hold included
-    self_ms: f64 = 0, // and without the zones inside them: these add up to the frames' whole time
-    min_ms: f64 = 0,
+    total_ms: f64 = 0, // their time with the zones inside them, but without what was waited in there
+    self_ms: f64 = 0, // and without any zone inside them: these add up to the frames' whole time
+    min_ms: f64 = 0, // the shortest and the longest zone, as `total_ms` counts them
     max_ms: f64 = 0,
     gpu_ms: f64 = 0, // the card's time on the passes that have this name
     worker_ms: f64 = 0, // the workers' time on the jobs that have it
+    waits: bool = false, // the thread only waited in it: none of this is work (`zoneWait`)
+
+    /// What it is ranked by: its own time on the main thread, the card's or the workers', whichever is the longest.
+    /// What was only waited is nobody's work.
+    fn cost(self: SrcStat) f64 {
+        const own_ms: f64 = if (self.waits) 0 else self.self_ms;
+        return @max(own_ms, @max(self.gpu_ms, self.worker_ms));
+    }
+
+    fn costsMore(_: void, a: SrcStat, b: SrcStat) bool {
+        return a.cost() > b.cost();
+    }
+
+    /// The headings of a table of places, and a place's row in it: milliseconds in an average one of `frame_count`
+    /// frames, but for its longest zone and for how many zones a frame has. Null where there is nothing to say.
+    pub const headings = [_][]const u8{ "own", "all", "longest", "calls", "GPU", "workers" };
+
+    pub fn row(self: SrcStat, frame_count: usize) [headings.len]?f64 {
+        const frames: f64 = _f64(@max(frame_count, 1));
+        const has_zones: bool = self.count > 0;
+        return .{
+            if (has_zones) self.self_ms / frames else null,
+            if (has_zones) self.total_ms / frames else null,
+            if (has_zones) self.max_ms else null,
+            if (has_zones) _f64(self.count) / frames else null,
+            if (self.gpu_ms > 0) self.gpu_ms / frames else null,
+            if (self.worker_ms > 0) self.worker_ms / frames else null,
+        };
+    }
 };
 
 /// Accumulate per-call-site stats across every frame in the ~2s window into
@@ -957,31 +1068,18 @@ pub fn aggregate(out: []SrcStat) usize {
         var frames: WindowIter = .{};
         while (frames.next()) |frame| {
             oldest = frame;
-            var open_srcs: [open_cap]u32 = @splat(0); // who is open at each depth, as the zones go by
-            var zones: ZoneIter = frameZones(frame);
-            while (zones.next()) |event| {
-                const duration: f64 = event.t1 - event.t0;
-                if (event.depth < open_cap) {
-                    open_srcs[event.depth] = event.src;
-                }
-                const has_parent: bool = event.depth > 0 and event.depth <= open_cap;
-                if (has_parent) {
-                    const parent: u32 = open_srcs[event.depth - 1];
-                    if (parent < n) {
-                        out[parent].self_ms -= duration;
-                    }
-                }
-                if (event.src >= n) {
+            var sums: ZoneSumIter = .init(frame);
+            while (sums.next()) |zone_sum| {
+                if (zone_sum.src >= n) {
                     continue;
                 }
-                const stat: *SrcStat = &out[event.src];
-                if (stat.count == 0 or duration < stat.min_ms) {
-                    stat.min_ms = duration;
-                }
-                stat.max_ms = @max(stat.max_ms, duration);
-                stat.total_ms += duration;
-                stat.self_ms += duration;
+                const stat: *SrcStat = &out[zone_sum.src];
+                stat.min_ms = if (stat.count == 0) zone_sum.all_ms else @min(stat.min_ms, zone_sum.all_ms);
+                stat.max_ms = @max(stat.max_ms, zone_sum.all_ms);
+                stat.total_ms += zone_sum.all_ms;
+                stat.self_ms += zone_sum.own_ms;
                 stat.count += 1;
+                stat.waits = zone_sum.waits;
             }
         }
         const from: Frame = oldest orelse return n;
@@ -1010,23 +1108,65 @@ pub fn aggregate(out: []SrcStat) usize {
     return 0;
 }
 
-/// Fill `out` with one value per frame in the rolling window: the total (inclusive)
-/// time spent in zones matching `src` that frame, newest first. Returns the count.
-/// Feeds the find-zone histogram (the per-frame distribution of one call site).
+/// THE PLACES THAT COST SOMETHING, the costliest first: `aggregate`'s sums, sorted, without the places that only
+/// waited. They stand at the front of `room`, which has room for every name with `src_cap` entries.
+pub fn costliest(room: []SrcStat) []SrcStat {
+    const all: []SrcStat = room[0..aggregate(room)];
+    sortSlice(SrcStat, all, {}, SrcStat.costsMore);
+    for (all, 0..) |stat, rank| {
+        if (stat.cost() <= 0) {
+            return all[0..rank];
+        }
+    }
+    return all;
+}
+
+/// The same in words, for a log: a line about the average frame of the window, one of headings, and one for each of the
+/// `most_lines` costliest places.
+pub fn writeCosts(out: *Io.Writer, most_lines: usize) Io.Writer.Error!void {
+    if (enabled) {
+        const means: WindowMeans = windowMeans();
+        try out.print("a frame of {d:.2} ms: main thread {d:.2} ms and waited {d:.2}, GPU {d:.2} ms\n", .{
+            means.frame_ms,
+            means.work_ms,
+            means.wait_ms,
+            means.gpu_ms,
+        });
+        for (SrcStat.headings) |heading| {
+            try out.print("{s:>9}", .{heading});
+        }
+        try out.writeByte('\n');
+        var room: [src_cap]SrcStat = undefined;
+        const costs: []const SrcStat = costliest(&room);
+        for (costs[0..@min(costs.len, most_lines)]) |stat| {
+            for (stat.row(means.frame_count)) |figure| {
+                if (figure) |value| {
+                    try out.print("{d:>9.2}", .{value});
+                } else {
+                    try out.splatByteAll(' ', 9);
+                }
+            }
+            try out.print("  {s}\n", .{srcOf(stat.src).name});
+        }
+    }
+}
+
+/// Fills `out` with one value for each frame of the rolling window, newest first: what the zones of `src` took in it,
+/// as `SrcStat.total_ms` counts it. Returns the count. For the bars of one place, frame by frame.
 pub fn frameSeriesFor(src: u32, out: []f64) usize {
     var n: usize = 0;
     if (enabled) {
         var frames: WindowIter = .{};
         while (n < out.len) : (n += 1) {
             const frame: Frame = frames.next() orelse break;
-            var sum: f64 = 0;
-            var zones: ZoneIter = frameZones(frame);
-            while (zones.next()) |event| {
-                if (event.src == src) {
-                    sum += event.t1 - event.t0;
+            var frame_ms: f64 = 0;
+            var sums: ZoneSumIter = .init(frame);
+            while (sums.next()) |zone_sum| {
+                if (zone_sum.src == src) {
+                    frame_ms += zone_sum.all_ms;
                 }
             }
-            out[n] = sum;
+            out[n] = frame_ms;
         }
     }
     return n;
@@ -1232,6 +1372,70 @@ test "what a zone waits is in the picture and not in the frame's work" {
     var zones: ZoneIter = frameZones(frame);
     try expect(!zones.next().?.waits);
     try expect(zones.next().?.waits);
+    // The sums over the window say the same: 11 of its 15 ms are the update's in name only.
+    try expectApproxEqAbs(@as(f64, 11), windowMeans().wait_ms, 1e-9);
+    var stats: [src_cap]SrcStat = undefined;
+    var work_ms: f64 = 0;
+    var wait_ms: f64 = 0;
+    var update_src: u32 = 0;
+    for (stats[0..aggregate(&stats)]) |stat| {
+        if (stat.waits) {
+            wait_ms += stat.self_ms;
+        } else {
+            work_ms += stat.self_ms;
+        }
+        if (stat.count > 0 and eql(u8, srcOf(stat.src).name, "update")) {
+            update_src = stat.src;
+        }
+    }
+    try expectApproxEqAbs(@as(f64, 4), work_ms, 1e-9);
+    try expectApproxEqAbs(@as(f64, 11), wait_ms, 1e-9);
+    // And so does the update's own row, and its bar in the series of the frames.
+    try expectApproxEqAbs(@as(f64, 4), stats[update_src].total_ms, 1e-9);
+    try expectApproxEqAbs(@as(f64, 4), stats[update_src].max_ms, 1e-9);
+    var series: [4]f64 = undefined;
+    try expectEqual(@as(usize, 1), frameSeriesFor(update_src, &series));
+    try expectApproxEqAbs(@as(f64, 4), series[0], 1e-9);
+}
+
+test "the costliest places are told in words, and waiting is none of them" {
+    if (!enabled) {
+        return;
+    }
+    testStart(0);
+    frameMark();
+    for (0..2) |_| {
+        const update: Zone = zoneNamed(@src(), "update");
+        const physics: Zone = zoneNamed(@src(), "physics");
+        test_now += 2;
+        physics.end();
+        const draw: Zone = zoneNamed(@src(), "draw");
+        test_now += 5.25;
+        draw.end();
+        const card: Zone = zoneWait(@src(), "wait for the card");
+        test_now += 8;
+        card.end();
+        test_now += 1;
+        update.end();
+        test_now += 0.5;
+        frameMark();
+    }
+    const told: []const u8 =
+        \\a frame of 16.75 ms: main thread 8.25 ms and waited 8.00, GPU 0.00 ms
+        \\      own      all  longest    calls      GPU  workers
+        \\     5.25     5.25     5.25     1.00                    draw
+        \\     2.00     2.00     2.00     1.00                    physics
+        \\
+    ;
+    var text: [1024]u8 = undefined;
+    var out: Io.Writer = .fixed(&text);
+    try writeCosts(&out, 2);
+    try expectEqualStrings(told, out.buffered());
+    // The update's own time is what it did itself, and all of it what it did and called: neither holds the 8 ms that it
+    // waited.
+    out = .fixed(&text);
+    try writeCosts(&out, 100);
+    try expectEqualStrings(told ++ "     1.00     8.25     8.25     1.00                    update\n", out.buffered());
 }
 
 /// A function with two sections, left from inside the second.
@@ -1394,6 +1598,7 @@ test "a pass takes the open zone's name and its own frame, and time that passes 
     frameMark();
     var shadow_tag: u32 = 0;
     var land_tag: u32 = 0;
+    var kernel_tag: u32 = 0;
     {
         const render: Zone = zoneNamed(@src(), "render");
         defer render.end();
@@ -1403,6 +1608,7 @@ test "a pass takes the open zone's name and its own frame, and time that passes 
         shadow.end();
         const land: Zone = zoneNamed(@src(), "land");
         land_tag = openTag();
+        kernel_tag = tagNamed("pressure");
         land.end();
         test_now += 1;
     }
@@ -1415,7 +1621,7 @@ test "a pass takes the open zone's name and its own frame, and time that passes 
     recordGpuSpans(&.{
         .{ .tag = _f64(shadow_tag), .submitted_ms = submitted, .begin_ms = submitted - 5000, .end_ms = -4895 },
         .{ .tag = _f64(land_tag), .submitted_ms = submitted, .begin_ms = -4896, .end_ms = -4890 },
-        .{ .tag = _f64(land_tag), .depth = 1, .submitted_ms = submitted, .begin_ms = -4896, .end_ms = -4892 },
+        .{ .tag = _f64(kernel_tag), .depth = 1, .submitted_ms = submitted, .begin_ms = -4896, .end_ms = -4892 },
         .{ .tag = 0, .submitted_ms = submitted, .begin_ms = -4890, .end_ms = -4880 }, // nobody was recording
     });
     const drawn: Frame = frameAt(2).?;
@@ -1432,13 +1638,16 @@ test "a pass takes the open zone's name and its own frame, and time that passes 
     try expectEqualStrings("land", srcOf(land_span.src).name);
     try expectApproxEqAbs(@as(f64, 102), shadow_span.t0, 1e-9);
     try expectApproxEqAbs(@as(f64, 105), shadow_span.t1, 1e-9);
+    try expectEqualStrings("pressure", srcOf(part_span.src).name);
     try expectEqual(@as(u16, 1), part_span.depth);
     try expectEqual(drawn.index, land_span.frame);
+    try expectEqual(drawn.index, part_span.frame);
 
-    // A name's time on the card is without the parts that have a name of their own: here both are "land".
+    // A name's time on the card is without the parts that have a name of their own.
     var stats: [src_cap]SrcStat = undefined;
     _ = aggregate(&stats);
-    try expectApproxEqAbs(@as(f64, 6), stats[land_span.src].gpu_ms, 1e-9);
+    try expectApproxEqAbs(@as(f64, 2), stats[land_span.src].gpu_ms, 1e-9);
+    try expectApproxEqAbs(@as(f64, 4), stats[part_span.src].gpu_ms, 1e-9);
     try expectApproxEqAbs(@as(f64, 3), stats[shadow_span.src].gpu_ms, 1e-9);
 }
 

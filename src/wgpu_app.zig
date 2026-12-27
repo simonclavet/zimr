@@ -971,6 +971,12 @@ pub const App = struct {
         self.frame_begun = true;
     }
 
+    /// Every pass over the screen has this name in the profiler: the engine begins the screen's again after each
+    /// picture of its own that a program draws, and the last of them holds what comes after all of those.
+    fn screenZone() profiler.Zone {
+        return profiler.zoneNamed(@src(), "the screen");
+    }
+
     /// Open a 2D drawing frame: acquire the surface + encoder, begin a render
     /// pass (clearing to `clear_color`), lazily create the Renderer2D, program
     /// its per-frame view-projection to a top-left ortho matching the live
@@ -1003,6 +1009,8 @@ pub const App = struct {
         }
         try self.ensureFrame();
 
+        const screen: profiler.Zone = screenZone();
+        defer screen.end();
         self.pass = Backend.beginRenderPass(self.frameEncoder(), .{
             .color_view = self.gpu_frame.surface_view,
             .clear = .{ .r = clear_color.r, .g = clear_color.g, .b = clear_color.b, .a = clear_color.a },
@@ -1334,6 +1342,8 @@ pub fn endShaderMode(gl: *WgpuGl) void {
 /// the 2D renderer's ortho + pass binding. Shared by endTextureMode (after
 /// offscreen rendering) and endMode3D (after the depth-isolated 3D pass).
 fn reopen2DPass(app: *App) void {
+    const screen: profiler.Zone = App.screenZone();
+    defer screen.end();
     Backend.endRenderPass(&app.pass);
     app.pass = Backend.beginRenderPass(app.frameEncoder(), .{
         .color_view = app.gpu_frame.surface_view,
@@ -3740,6 +3750,15 @@ pub fn registerTexture(gl: *WgpuGl, tex: WgpuTexture) u32 {
     return renderer.registerTexture(tex);
 }
 
+/// Leaves the screen's pass for one into a picture. What the program has drawn on the screen so far may still wait in
+/// the batch, and is drawn here: it is the screen's work, whatever zone the program has open by now.
+fn leaveScreenPass(app: *App) void {
+    const screen: profiler.Zone = App.screenZone();
+    defer screen.end();
+    Backend.flushBatch(&app.pass);
+    Backend.endRenderPass(&app.pass);
+}
+
 /// Redirect 2D drawing to the offscreen `rt`. Flushes the current pass, opens a fresh
 /// pass targeting the render texture, and sets the 2D ortho to the render texture's size.
 /// `clear` is explicit: a color clears the texture on entry; `null` PRESERVES last frame's
@@ -3772,8 +3791,7 @@ pub fn beginTextureMode(
     // (3D INTO a render texture) works whether or not the screen was open.
     app.enterFrame2D();
     if (app.drawing_active) {
-        Backend.flushBatch(&app.pass);
-        Backend.endRenderPass(&app.pass);
+        leaveScreenPass(app);
     }
     app.pass = Backend.beginRenderPass(app.frameEncoder(), .{
         .color_view = rt.color_view,
@@ -3854,8 +3872,7 @@ pub fn beginTextureModeRaw(gl: *WgpuGl, rt: WgpuRenderTexture, clear: ?Color) vo
     // (3D INTO a render texture) works whether or not the screen was open.
     app.enterFrame2D();
     if (app.drawing_active) {
-        Backend.flushBatch(&app.pass);
-        Backend.endRenderPass(&app.pass);
+        leaveScreenPass(app);
     }
     openRawPass(app, rt, clear);
 }
@@ -3935,8 +3952,7 @@ pub fn beginTextureModeMrtRaw(
     app.rtt_reopen_screen = app.drawing_active;
     app.enterFrame2D();
     if (app.drawing_active) {
-        Backend.flushBatch(&app.pass);
-        Backend.endRenderPass(&app.pass);
+        leaveScreenPass(app);
     }
     var views: [8]wgpu.TextureViewHandle = undefined;
     const n: usize = @min(rts.len, views.len);

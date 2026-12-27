@@ -3028,7 +3028,7 @@ pub fn Compute(comptime M: type) type {
                         gp.rec_slots[slot] = self.params;
                         const size: u32 = @sizeOf(Params);
                         wgpu.copyBufferToBuffer(gp.rec_enc, gp.rec_table, slot * size, gp.uniform, 0, size);
-                        const rp: wgpu.ComputePassEncoderHandle = compute_pass.begin(gp.rec_enc);
+                        const rp: wgpu.ComputePassEncoderHandle = compute_pass.beginKernel(gp.rec_enc, run_name);
                         compute_pass.setPipeline(rp, pipeline);
                         compute_pass.setBindGroup(rp, 0, bind_group);
                         if (comptime pushes) {
@@ -3057,7 +3057,7 @@ pub fn Compute(comptime M: type) type {
                     }
                     self.syncParamsUniform(gp);
                     const enc: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(gp.dev);
-                    const cp: wgpu.ComputePassEncoderHandle = compute_pass.begin(enc);
+                    const cp: wgpu.ComputePassEncoderHandle = compute_pass.beginKernel(enc, run_name);
                     compute_pass.setPipeline(cp, pipeline);
                     compute_pass.setBindGroup(cp, 0, bind_group);
                     if (comptime pushes) {

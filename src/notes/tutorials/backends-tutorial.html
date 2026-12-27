@@ -2842,11 +2842,14 @@ Every batch the host submits signals the timeline semaphore with the batch's num
 counter tells the host when a batch is done - by reading it, or by waiting for it to reach a value:</p>
 
 <pre data-src="src/wgpu_vulkan.zig" data-decl="fn waitTimeline(self: *Host, value: u64)"><code class="zig">/// Waits until the timeline reaches `value`: every submission numbered `value` or lower has finished. `completed`
-/// remembers the highest value seen, so waiting for one already reached costs nothing.
+/// remembers the highest value seen, so waiting for one already reached costs nothing. The profiler shows the wait
+/// wherever in the frame it falls, and does not count it as work.
 fn waitTimeline(self: *Host, value: u64) vk.ResultError!void {
     if (value &lt;= self.completed) {
         return;
     }
+    const wait: profiler.Zone = profiler.zoneWait(@src(), "wait for the card");
+    defer wait.end();
     const semaphores = [_]vk.Semaphore{self.timeline};
     const values = [_]u64{value};
     const wait_info: vk.SemaphoreWaitInfo = .{
@@ -3294,6 +3297,8 @@ fn waitForOldestStagingChunk(self: *Host) BringUpError!bool {
     if (budget_allows_a_new_chunk or no_submission_holds_a_chunk) {
         return false;
     }
+    const room: profiler.Zone = profiler.zoneWait(@src(), "no room for more data to send");
+    defer room.end();
     // `retiring` is in submission order, so its first entry is the oldest.
     try waitTimeline(self, self.staging.retiring.items[0].serial);
     try retireCompleted(self);

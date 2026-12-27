@@ -13,9 +13,8 @@
 //!
 //!     0         2         4         6         8 ms
 //!     main thread 5.2 ms
-//!     [frame                             ]
-//!     [update                    ][submit]           under a bar: what was done inside it
-//!     [simulate   ][shadow][land ]
+//!     [simulate   ][draw the world       ]
+//!     [move ][hit ][shadow][land ][glow  ]           under a bar: what was done inside it
 //!     GPU 5.6 ms in 3 passes
 //!                    [shadow][land           ][glow]   a pass has the name and the colour of the zone that began it
 //!     workers
@@ -27,6 +26,9 @@
 //! when nothing is wrong; or the one whose bar was clicked in the strip. That click also holds the picture, since the
 //! profiler remembers a frame for a few seconds only.
 //!
+//! A CLOSER LOOK (`Look`): the wheel makes the moment under the mouse larger, and a drag moves along the frame. Where
+//! the card takes thirty milliseconds and the main thread three, that thread's rows are only then to be read.
+//!
 //! THE MOUSE may be busy with something else - a game turns its camera with it. The window then lets it through and
 //! says how to get it back, in the place of its buttons (`Options.hands_off`).
 //!
@@ -34,14 +36,17 @@
 
 const profiler = @import("profiler");
 const std = @import("std");
-const sortSlice = std.mem.sort;
 const bufPrint = std.fmt.bufPrint;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const ui = @import("ui.zig");
 const zm = @import("zm");
 const _f64 = zm._f64;
 const _f32 = zm._f32;
 const clamp = zm.clamp;
 const inf = zm.inf;
+const pow = zm.pow;
 
 const Ui = ui.Ui;
 const Rectangle = ui.Rectangle;
@@ -124,6 +129,32 @@ fn lettersThatFit(u: Ui, text: []const u8, room: f32) usize {
     return count;
 }
 
+/// The part of a frame that the flamegraph shows. `whole_ms` is always the length of all there is to show of it.
+const Look = struct {
+    /// How many times as large as the whole frame it is drawn, and where it begins, after the frame's start.
+    zoom: f64 = 1,
+    from_ms: f64 = 0,
+
+    /// The shortest time the picture's width may stand for.
+    const shortest_ms: f64 = 0.02;
+    /// What one tick of the wheel does.
+    const per_tick: f64 = 1.25;
+
+    /// Closer by `ticks` of the wheel, or farther when they are negative. The moment `share` of the way across the
+    /// picture stays where it is.
+    fn closer(self: Look, whole_ms: f64, share: f64, ticks: f64) Look {
+        const most_zoom: f64 = @max(1, whole_ms / shortest_ms);
+        const zoom: f64 = clamp(self.zoom * pow(per_tick, ticks), 1, most_zoom);
+        const moment: f64 = self.from_ms + share * whole_ms / self.zoom;
+        return self.at(whole_ms, zoom, moment - share * whole_ms / zoom);
+    }
+
+    /// The same, drawn `zoom` times as large, from `from_ms` on: or as near to that as the frame goes.
+    fn at(_: Look, whole_ms: f64, zoom: f64, from_ms: f64) Look {
+        return .{ .zoom = zoom, .from_ms = clamp(from_ms, 0, whole_ms - whole_ms / zoom) };
+    }
+};
+
 /// One flamegraph being drawn: where a moment is, and what the mouse is on.
 const Picture = struct {
     u: Ui,
@@ -155,6 +186,9 @@ const Picture = struct {
     /// mouse is on it. `painted_to` is the row's own, from bar to bar: how far it is painted. A thousand calls in a row
     /// that are each too short to see fill it as one block, with one rectangle for a pixel and not one for a call.
     fn bar(self: *const Picture, top: f32, painted_to: *f32, shown: Bar) bool {
+        if (shown.t1 < self.from or shown.t0 > self.to) {
+            return false; // beside the part one looks at
+        }
         const x0: f32 = self.xOf(shown.t0);
         const x1: f32 = self.xOf(shown.t1);
         var has_mouse: bool = false;
@@ -211,6 +245,9 @@ pub const ProfilerView = struct {
     page: Page = .flamegraph,
     /// The name that was clicked, marked wherever it stands; 0 for none.
     marked: u32 = 0,
+    /// The part of the frame that is shown, and the mouse button's hold on it.
+    look: Look = .{},
+    grab: ?Grab = null,
     /// Where the window was drawn last, for a program that asks whether a click was meant for it. Empty while it is
     /// closed.
     place: Rectangle = nowhere,
@@ -240,6 +277,9 @@ pub const ProfilerView = struct {
     /// What the mouse is on.
     const Pointed = union(enum) { nothing, zone: ZoneEvent, span: Span };
 
+    /// The button went down on the picture at `mouse_x`, which began at `from_ms` then. A click that moves is a drag.
+    const Grab = struct { mouse_x: f32, from_ms: f64, is_a_drag: bool = false };
+
     pub const Options = struct {
         /// Where the window opens, and how large it is then.
         place: Vec2 = .{ 8, 8 },
@@ -260,11 +300,26 @@ pub const ProfilerView = struct {
     pub fn show(self: *ProfilerView, on: bool) void {
         self.is_open = on;
         self.shown = .worst;
+        self.look = .{};
         self.typical_index = 0;
         self.stat_count = 0;
         profiler.disarmAutoFreeze();
         profiler.unfreeze();
         profiler.setRecording(on);
+    }
+
+    /// Holds the picture, for a closer look, or lets it go on. A program whose mouse is busy holds it when the mouse
+    /// comes free.
+    pub fn hold(self: *ProfilerView, on: bool) void {
+        if (on) {
+            profiler.freeze();
+            return;
+        }
+        profiler.unfreeze();
+        self.look = .{};
+        if (self.shown == .picked) {
+            self.shown = .worst; // what was picked is soon forgotten
+        }
     }
 
     /// A button for one of the program's own windows, which opens the profiler's and closes it.
@@ -443,14 +498,7 @@ pub const ProfilerView = struct {
     fn buttons(self: *ProfilerView, u: Ui) void {
         const is_held: bool = profiler.isFrozen();
         if (u.button(if (is_held) "Go on" else "Hold", .{})) {
-            if (is_held) {
-                profiler.unfreeze();
-                if (self.shown == .picked) {
-                    self.shown = .worst;
-                }
-            } else {
-                profiler.freeze();
-            }
+            self.hold(!is_held);
         }
         u.sameLine(.{});
         var choice: i32 = switch (self.shown) {
@@ -471,7 +519,16 @@ pub const ProfilerView = struct {
             self.page = if (self.page == .table) .flamegraph else .table;
             self.stat_count = 0;
         }
-        const has_room: bool = u.getContentRegionAvail()[0] > u.style().font_size * 30;
+        if (self.page == .flamegraph) {
+            u.sameLine(.{});
+            u.beginDisabled(self.look.zoom <= 1);
+            if (u.button("Whole frame", .{})) {
+                self.look = .{};
+            }
+            u.endDisabled();
+            u.setItemTooltip("the wheel looks closer, a drag moves along", .{});
+        }
+        const has_room: bool = u.getContentRegionAvail()[0] > u.style().font_size * 38;
         if (!has_room) {
             return;
         }
@@ -495,11 +552,21 @@ pub const ProfilerView = struct {
         // It ends with the frame's last work, not at the next frame's start: the pause between would take most of it.
         var to: f64 = frame.t0;
         var main_rows: usize = 1;
+        var bars_at_depth: [3]u32 = @splat(0);
         var zones: ZoneIter = profiler.frameZones(frame);
         while (zones.next()) |event| {
             to = @max(to, event.t1);
             main_rows = @max(main_rows, @as(usize, event.depth) + 1);
+            bars_at_depth[@min(event.depth, 2)] += 1;
         }
+        // The engine wraps every frame in "frame" and "update". A single bar over all that is below says no more than
+        // the caption: the picture begins with the first row that is divided.
+        const first_row: usize = if (bars_at_depth[0] != 1 or main_rows < 2)
+            0
+        else if (bars_at_depth[1] != 1 or main_rows < 3)
+            1
+        else
+            2;
         const end_of_time: f64 = inf(f64);
         var gpu_rows: usize = 0;
         var pass_count: u32 = 0;
@@ -515,7 +582,7 @@ pub const ProfilerView = struct {
                 pass_count += @intFromBool(span.depth == 0);
             }
         }
-        main_rows = @min(main_rows, most_rows);
+        main_rows = @min(main_rows - first_row, most_rows);
         gpu_rows = @min(gpu_rows, 2);
         const worker_rows: usize = @min(self.workers_seen, most_rows);
         if (to <= frame.t0) {
@@ -534,13 +601,16 @@ pub const ProfilerView = struct {
         const workers_top: f32 = after_gpu + caption_height;
         const bottom: f32 = if (worker_rows > 0) workers_top + _f32(worker_rows) * row_height else after_gpu;
         const size: Vec2 = .{ @max(u.getContentRegionAvail()[0], 1), bottom - corner[1] + 2 };
-        const is_clicked: bool = u.invisibleButton("flamegraph", size);
+        const is_released: bool = u.invisibleButton("flamegraph", size);
+        const has_dragged: bool = self.lookAround(u, corner[0], size[0], to - frame.t0);
+        const from: f64 = frame.t0 + self.look.from_ms;
+        to = from + (to - frame.t0) / self.look.zoom;
         const picture: Picture = .{
             .u = u,
             .draws = u.getWindowDrawList(),
             .left = corner[0],
             .width = size[0],
-            .from = frame.t0,
+            .from = from,
             .to = to,
             .row_height = row_height,
             .mouse = if (u.isItemHovered(.{})) u.getMousePos() else null,
@@ -549,15 +619,15 @@ pub const ProfilerView = struct {
         draws.addRectFilled(.{ .x = corner[0], .y = corner[1], .width = size[0], .height = size[1] }, backdrop_color);
 
         // ---- the ruler ----
-        const length_ms: f64 = to - frame.t0;
-        const step: f64 = roundStep(length_ms * font_size * 4 / size[0]);
-        var mark: u32 = 0;
-        while (_f64(mark) * step < length_ms) : (mark += 1) {
+        const step: f64 = roundStep((to - from) * font_size * 5 / size[0]);
+        const decimals: usize = if (step >= 1) 0 else if (step >= 0.1) 1 else if (step >= 0.01) 2 else 3;
+        var mark: u32 = @trunc(@ceil(self.look.from_ms / step));
+        while (_f64(mark) * step < to - frame.t0) : (mark += 1) {
             const moment: f64 = _f64(mark) * step;
             const x: f32 = picture.xOf(frame.t0 + moment);
             draws.addLine(.{ x, corner[1] }, .{ x, bottom }, guide_color, 1);
             var buffer: [32]u8 = undefined;
-            const text: []const u8 = bufPrint(&buffer, "{d} ms", .{moment}) catch "";
+            const text: []const u8 = bufPrint(&buffer, "{d:.[1]} ms", .{ moment, decimals }) catch "";
             const has_room: bool = x + u.calcTextSize(text)[0] < corner[0] + size[0];
             if (has_room) {
                 draws.addText(text, .{ x + 3, corner[1] + 1 }, font_size, quiet_color);
@@ -576,7 +646,10 @@ pub const ProfilerView = struct {
         var painted_to: [most_rows]f32 = @splat(corner[0]);
         zones = profiler.frameZones(frame);
         while (zones.next()) |event| {
-            const row: usize = @min(event.depth, most_rows - 1);
+            if (event.depth < first_row) {
+                continue;
+            }
+            const row: usize = @min(event.depth - first_row, most_rows - 1);
             const plain: Color = if (event.color != 0) colorOfWord(event.color) else colorOfName(event.src);
             const is_under_mouse: bool = picture.bar(main_top + _f32(row) * row_height, &painted_to[row], .{
                 .t0 = event.t0,
@@ -631,7 +704,7 @@ pub const ProfilerView = struct {
         }
 
         // The next frame's start, when this one's work goes on past it.
-        if (frame.t1 < to) {
+        if (frame.t1 >= from and frame.t1 < to) {
             const x: f32 = picture.xOf(frame.t1);
             draws.addLine(.{ x, corner[1] }, .{ x, bottom }, chosen_color, 1);
             const text: []const u8 = "the next frame";
@@ -652,28 +725,85 @@ pub const ProfilerView = struct {
             .zone => |event| zoneTooltip(u, frame, event),
             .span => |span| spanTooltip(u, frame, span),
         }
-        if (is_clicked) {
+        if (is_released and !has_dragged) {
             self.marked = if (self.marked == src) 0 else src;
+        }
+    }
+
+    /// The wheel and a drag over the picture, which lies from `left` on, `width` pixels wide (`Look`). Says whether the
+    /// button that comes up now has dragged it along: then it was no click.
+    fn lookAround(
+        self: *ProfilerView,
+        u: Ui,
+        left: f32,
+        width: f32,
+        whole_ms: f64,
+    ) bool {
+        const mouse_x: f32 = u.getMousePos()[0];
+        const ticks: f32 = u.getMouseWheel();
+        if (ticks != 0 and u.isItemHovered(.{})) {
+            u.ctx.mouse_wheel_consumed = true; // it does not scroll the window as well
+            self.look = self.look.closer(whole_ms, _f64(clamp((mouse_x - left) / width, 0, 1)), _f64(ticks));
+        }
+        const has_dragged: bool = if (self.grab) |grab| grab.is_a_drag else false;
+        if (!u.isItemActive()) {
+            self.grab = null;
+            // Another frame may be shorter than the one that was looked at.
+            self.look = self.look.at(whole_ms, self.look.zoom, self.look.from_ms);
+            return has_dragged;
+        }
+        var grab: Grab = self.grab orelse .{ .mouse_x = mouse_x, .from_ms = self.look.from_ms };
+        const moved: f32 = mouse_x - grab.mouse_x;
+        grab.is_a_drag = grab.is_a_drag or @abs(moved) > 3;
+        if (grab.is_a_drag) {
+            const moved_ms: f64 = _f64(moved / width) * whole_ms / self.look.zoom;
+            self.look = self.look.at(whole_ms, self.look.zoom, grab.from_ms - moved_ms);
+        }
+        self.grab = grab;
+        return false;
+    }
+
+    /// Where in the program a name comes from, for whoever wants to read the code behind a bar.
+    fn whereItIs(u: Ui, loc: SourceLoc) void {
+        if (loc.line > 0) {
+            u.textDisabled("{s}, {s}:{d}", .{ loc.function, loc.file, loc.line });
         }
     }
 
     fn zoneTooltip(u: Ui, frame: Frame, event: ZoneEvent) void {
         const duration: f64 = event.t1 - event.t0;
         var own: f64 = duration;
+        var waited: f64 = 0;
+        var waited_until: f64 = event.t0;
         var zones: ZoneIter = profiler.frameZones(frame);
         while (zones.next()) |other| {
-            const is_one_deeper: bool = other.depth == event.depth + 1;
-            const is_directly_inside: bool = is_one_deeper and other.t0 >= event.t0 and other.t1 <= event.t1;
-            if (is_directly_inside) {
+            const is_inside: bool = other.depth > event.depth and other.t0 >= event.t0 and other.t1 <= event.t1;
+            if (!is_inside) {
+                continue;
+            }
+            if (other.depth == event.depth + 1) {
                 own -= other.t1 - other.t0;
+            }
+            // What waits inside another wait is the same wait: the outer one comes first here.
+            if (other.waits and other.t0 >= waited_until) {
+                waited += other.t1 - other.t0;
+                waited_until = other.t1;
             }
         }
         const loc: SourceLoc = profiler.srcOf(event.src);
         u.beginTooltip();
         defer u.endTooltip();
         u.text("{s}", .{loc.name});
-        u.textDisabled("{s}:{d}", .{ loc.file, loc.line });
-        u.text("{d:.3} ms, {d:.0}% of the frame's work", .{ duration, 100 * duration / @max(frame.work_ms, 0.001) });
+        whereItIs(u, loc);
+        if (event.waits) {
+            u.text("{d:.3} ms in which the program only waited", .{duration});
+        } else {
+            const share: f64 = 100 * (duration - waited) / @max(frame.work_ms, 0.001);
+            u.text("{d:.3} ms, {d:.0}% of the frame's work", .{ duration - waited, share });
+        }
+        if (waited > 0.0005 and !event.waits) {
+            u.text("and {d:.3} ms in which it waited", .{waited});
+        }
         const has_others_inside: bool = duration - own > 0.0005;
         if (has_others_inside) {
             u.text("{d:.3} ms of it outside the bars below", .{own});
@@ -692,9 +822,7 @@ pub const ProfilerView = struct {
         u.beginTooltip();
         defer u.endTooltip();
         u.text("{s}", .{loc.name});
-        if (loc.line > 0) {
-            u.textDisabled("{s}:{d}", .{ loc.file, loc.line });
-        }
+        whereItIs(u, loc);
         if (span.lane != profiler.gpu_lane) {
             u.text("{d:.2} ms on worker {d}", .{ duration, span.lane });
             const is_older: bool = span.t0 < frame.t0;
@@ -711,50 +839,33 @@ pub const ProfilerView = struct {
         u.text("{d:.0}% of the frame's time on the GPU", .{100 * duration / @max(frame.gpu_ms, 0.001)});
     }
 
-    fn costsMore(_: void, a: SrcStat, b: SrcStat) bool {
-        return dearest(a) > dearest(b);
-    }
-
-    /// The time a name is ranked by: its own on the main thread, the card's or the workers', whichever is the longest.
-    fn dearest(stat: SrcStat) f64 {
-        return @max(stat.self_ms, @max(stat.gpu_ms, stat.worker_ms));
-    }
-
     fn refreshStats(self: *ProfilerView, u: Ui) void {
         const newest: Frame = profiler.frameAt(0) orelse return;
         const stands: bool = self.stat_count > 0 and @abs(newest.t1 - self.stats_since_ms) < look_again_ms;
         if (stands) {
             return;
         }
-        const all: []SrcStat = u.ctx.frame_arena.allocator().alloc(SrcStat, profiler.src_cap) catch return;
-        const count: usize = profiler.aggregate(all);
-        sortSlice(SrcStat, all[0..count], {}, costsMore);
-        self.stat_count = 0;
+        const room: []SrcStat = u.ctx.frame_arena.allocator().alloc(SrcStat, profiler.src_cap) catch return;
+        const costs: []const SrcStat = profiler.costliest(room);
+        self.stat_count = @min(costs.len, most_stats);
         self.stats_since_ms = newest.t1;
-        for (all[0..@min(count, most_stats)]) |stat| {
-            if (dearest(stat) <= 0) {
-                break;
-            }
-            self.stats[self.stat_count] = stat;
-            self.stat_count += 1;
-        }
+        @memcpy(self.stats[0..self.stat_count], costs[0..self.stat_count]);
     }
 
     /// WHAT EVERY NAMED PLACE COSTS, in an average frame of the last two seconds: steadier than one frame, and it adds
     /// up the calls that are each too short to see.
     fn table(self: *ProfilerView, u: Ui) void {
         self.refreshStats(u);
-        const frames: f64 = _f64(@max(profiler.windowMeans().frame_count, 1));
-        u.textDisabled("milliseconds in an average frame of the last 2 s", .{});
-        if (u.beginTable("profiler_table", 7, .{ .borders_inner_v = false })) {
+        const means: WindowMeans = profiler.windowMeans();
+        u.textDisabled("work in an average frame of the last 2 s, in ms; it waited {d:.1} besides", .{means.wait_ms});
+        u.pushStyle("frame_padding", Vec2{ 4, 0 }); // rows as high as their letters
+        defer u.popStyle();
+        if (u.beginTable("profiler_table", 1 + SrcStat.headings.len, .{ .borders_inner_v = false })) {
             defer u.endTable();
             u.tableSetupColumn("name", .{ .weight = 2.6 });
-            u.tableSetupColumn("own", .{});
-            u.tableSetupColumn("all", .{});
-            u.tableSetupColumn("longest", .{});
-            u.tableSetupColumn("calls", .{});
-            u.tableSetupColumn("GPU", .{});
-            u.tableSetupColumn("workers", .{});
+            for (SrcStat.headings) |heading| {
+                u.tableSetupColumn(heading, .{});
+            }
             u.tableHeadersRow();
             for (self.stats[0..self.stat_count]) |stat| {
                 u.tableNextRow();
@@ -762,19 +873,10 @@ pub const ProfilerView = struct {
                 if (u.selectable(profiler.srcOf(stat.src).name, stat.src == self.marked, .{})) {
                     self.marked = if (stat.src == self.marked) 0 else stat.src;
                 }
-                const is_a_zone: bool = stat.count > 0;
-                const figures = [_]struct { value: f64, is_there: bool }{
-                    .{ .value = stat.self_ms / frames, .is_there = is_a_zone },
-                    .{ .value = stat.total_ms / frames, .is_there = is_a_zone },
-                    .{ .value = stat.max_ms, .is_there = is_a_zone },
-                    .{ .value = _f64(stat.count) / frames, .is_there = is_a_zone },
-                    .{ .value = stat.gpu_ms / frames, .is_there = stat.gpu_ms > 0 },
-                    .{ .value = stat.worker_ms / frames, .is_there = stat.worker_ms > 0 },
-                };
-                for (figures) |figure| {
+                for (stat.row(means.frame_count)) |figure| {
                     _ = u.tableNextColumn();
-                    if (figure.is_there) {
-                        u.text("{d:.2}", .{figure.value});
+                    if (figure) |value| {
+                        u.text("{d:.2}", .{value});
                     }
                 }
             }
@@ -830,3 +932,24 @@ pub const ProfilerView = struct {
         }
     }
 };
+
+test "a closer look keeps the moment under the mouse, and never leaves the frame" {
+    const whole_ms: f64 = 100;
+    const quarter: Look = (Look{}).closer(whole_ms, 0.25, 6);
+    // 25 ms stood a quarter of the way across, and stands there still.
+    try expect(quarter.zoom > 3);
+    try expectApproxEqAbs(@as(f64, 25), quarter.from_ms + 0.25 * whole_ms / quarter.zoom, 1e-9);
+    // Another place, from where one is: the moment there stays as well.
+    const moment: f64 = quarter.from_ms + 0.9 * whole_ms / quarter.zoom;
+    const nearer: Look = quarter.closer(whole_ms, 0.9, 4);
+    try expectApproxEqAbs(moment, nearer.from_ms + 0.9 * whole_ms / nearer.zoom, 1e-9);
+    // Away again, farther than the whole: it is the whole.
+    const away: Look = nearer.closer(whole_ms, 0.5, -100);
+    try expectEqual(@as(f64, 1), away.zoom);
+    try expectEqual(@as(f64, 0), away.from_ms);
+    // A drag past either end stops there: four times as large, the last quarter begins at 75 ms.
+    try expectEqual(@as(f64, 75), (Look{}).at(whole_ms, 4, 1000).from_ms);
+    try expectEqual(@as(f64, 0), (Look{}).at(whole_ms, 4, -1000).from_ms);
+    // No closer than a fiftieth of a millisecond across the whole picture.
+    try expectApproxEqAbs(@as(f64, 5000), (Look{}).closer(whole_ms, 0.5, 1000).zoom, 1e-6);
+}
