@@ -346,19 +346,35 @@ pub fn LandShader(
                 lit_b += io_in.u.sun_color[2] * sss * 0.36;
             }
 
-            // Weather surface coupling (packed in free `origin_in_turn.zw`): gated by `sky_light` so cabin
-            // interiors, caves, and overhangs stay completely dry while exposed alpine rock, wood, and foliage react.
+            // Weather & water surface coupling: gated by `sky_light` so cabin interiors, caves, and dry overhangs
+            // stay dry while rain, lake shorelines, and waterfall spray zones darken and glisten physically.
             const wetness: f32 = io_in.u.origin_in_turn[2];
             const snow_frost: f32 = io_in.u.origin_in_turn[3];
             const outdoor_mask: f32 = clamp01((sky_light - 0.30) * 2.4);
             const up_mask: f32 = clamp01((normal[2] - 0.25) * 1.6);
 
+            const shore_dz: f32 = world_pos[2] - io_in.u.water_wet_shore[0];
+            const shore_above: f32 = clamp01((0.68 - shore_dz) * 1.45);
+            const shore_below: f32 = clamp01((shore_dz + 0.90) * 1.65);
+            const shore_wet: f32 = shore_above * shore_below * io_in.u.water_wet_shore[1] * outdoor_mask * 0.84;
+
+            var fall_wet: f32 = 0.0;
+            const spray_rad: f32 = io_in.u.waterfall_wet_spray[3];
+            if (spray_rad > 0.5) {
+                const fdx: f32 = world_pos[0] - io_in.u.waterfall_wet_spray[0];
+                const fdy: f32 = world_pos[1] - io_in.u.waterfall_wet_spray[1];
+                const fdz: f32 = (world_pos[2] - io_in.u.waterfall_wet_spray[2]) * 0.62;
+                const fdist: f32 = sqrt(fdx * fdx + fdy * fdy + fdz * fdz);
+                fall_wet = clamp01((spray_rad - fdist) / @max(spray_rad * 0.65, 1.0)) * outdoor_mask * 0.92;
+            }
+
             var surf_r: f32 = albedo[0];
             var surf_g: f32 = albedo[1];
             var surf_b: f32 = albedo[2];
 
-            // Rain wetness: porous rock/bark/grass darkens physically in linear light when wet.
-            const wet_mask: f32 = wetness * outdoor_mask * (0.45 + 0.55 * up_mask);
+            // Rain, shoreline, and waterfall spray wetness: porous granite/sand/bark darkens deeply in linear light.
+            const rain_wet: f32 = wetness * outdoor_mask * (0.45 + 0.55 * up_mask);
+            const wet_mask: f32 = @max(rain_wet, @max(shore_wet, fall_wet));
             if (wet_mask > 0.005) {
                 const darken: f32 = 1.0 - 0.44 * wet_mask;
                 surf_r *= darken;
@@ -383,13 +399,14 @@ pub fn LandShader(
             var color_g: f32 = surf_g * lit_g;
             var color_b: f32 = surf_b * lit_b;
 
-            // Glossy wet specular + storm-sky Fresnel reflection on rain-slick upward faces.
-            if (wet_mask > 0.005 and up_mask > 0.05) {
+            // Glossy wet specular + sky Fresnel sheen on rain-slick tops, wet shores, and dripping waterfall granite.
+            const sheen_face: f32 = @max(up_mask, @max(fall_wet * 0.85, shore_wet * 0.42));
+            if (wet_mask > 0.005 and sheen_face > 0.05) {
                 const eye_dot_n: f32 = from_eye[0] * normal[0] + from_eye[1] * normal[1] + from_eye[2] * normal[2];
                 const ndotv: f32 = clamp01(-eye_dot_n);
                 const fres1: f32 = 1.0 - ndotv;
                 const fres3: f32 = fres1 * fres1 * fres1;
-                const sky_sheen: f32 = fres3 * wet_mask * up_mask * (0.14 + 0.22 * day_bright) * ao;
+                const sky_sheen: f32 = fres3 * wet_mask * sheen_face * (0.14 + 0.22 * day_bright) * ao;
                 color_r += io_in.u.fog_color[0] * sky_sheen;
                 color_g += io_in.u.fog_color[1] * sky_sheen;
                 color_b += io_in.u.fog_color[2] * sky_sheen;
@@ -405,7 +422,7 @@ pub fn LandShader(
                 const sp8: f32 = sp4 * sp4;
                 const sp16: f32 = sp8 * sp8;
                 const sp32: f32 = sp16 * sp16;
-                const wet_spec: f32 = sp32 * wet_mask * up_mask * sun_vis * (0.45 + 0.55 * day_bright) * ao;
+                const wet_spec: f32 = sp32 * wet_mask * sheen_face * sun_vis * (0.45 + 0.55 * day_bright) * ao;
                 const l_r: f32 = if (moon_active) daylight.moon_color[0] else io_in.u.sun_color[0];
                 const l_g: f32 = if (moon_active) daylight.moon_color[1] else io_in.u.sun_color[1];
                 const l_b: f32 = if (moon_active) daylight.moon_color[2] else io_in.u.sun_color[2];

@@ -13,7 +13,9 @@ const dot3 = zm.dot3;
 const length3 = zm.length3;
 const lerp = zm.lerp;
 const pow = zm.pow;
+const smoothStep = zm.smoothStep;
 const splat = zm.splat;
+const water_shade = @import("water_surface_shading.zig");
 const shader_externs = @import("stream_drop_fs_externs");
 
 pub const Io = shader_externs.IoT(void);
@@ -30,10 +32,13 @@ pub fn shaderMain(io_in: Io) Out {
     const left: f32 = @max(1.0 - r_sq, 0.0);
     const dist: f32 = @sqrt(r_sq);
 
-    // Smooth liquid radial falloff so overlapping droplets coalesce seamlessly into a silky rushing curtain
-    // without hard circular egg borders on stray spray.
+    // Smooth liquid radial falloff modulated by organic cellular lace so aerated whitewater breaks up into
+    // crisp rushing foam threads and wispy spray edges instead of smooth uniform ovals.
+    const foam: f32 = io_in.color_foam[3];
+    const lace_web: f32 = water_shade.lacyFoamWeb(io_in.flow_uv[0], io_in.flow_uv[1], 0.0, 0.0, 1.0);
     const edge_aa: f32 = clamp01((1.0 - dist) * @max(0.55 * io_in.pixels, 1.65));
-    const soft_core: f32 = edge_aa * left * (0.55 + 0.45 * left);
+    const spray_erode: f32 = lerp(@as(f32, 1.0), smoothStep(0.18, 0.82, lace_web + left * 0.65), foam * 0.62);
+    const soft_core: f32 = edge_aa * left * (0.55 + 0.45 * left) * spray_erode;
 
     const heading: Vec2 = io_in.heading;
     const sphere_x: f32 = local_x * heading[0] - local_y * heading[1];
@@ -54,8 +59,13 @@ pub fn shaderMain(io_in: Io) Out {
     const sky_rgb: Vec = .{ io_in.sky_fog[0], io_in.sky_fog[1], io_in.sky_fog[2], 0 };
     const fog_amt: f32 = clamp01(io_in.sky_fog[3]);
     const fog_rgb: Vec = .{ io_in.fog_alpha[0], io_in.fog_alpha[1], io_in.fog_alpha[2], 0 };
-    const foam: f32 = io_in.color_foam[3];
-    const base_rgb: Vec = .{ io_in.color_foam[0], io_in.color_foam[1], io_in.color_foam[2], 0 };
+    const lace_lift: f32 = clamp01(foam * smoothStep(0.35, 0.88, lace_web) * 0.55);
+    const base_rgb: Vec = .{
+        lerp(io_in.color_foam[0], 0.68, lace_lift),
+        lerp(io_in.color_foam[1], 0.72, lace_lift),
+        lerp(io_in.color_foam[2], 0.76, lace_lift),
+        0,
+    };
 
     // Linear Rec.709 alpine outdoor lighting: sun/moon diffuse + hemisphere sky bounce + subtle aqua subsurface.
     const ndotl: f32 = clamp01(0.68 * dot3(normal, sun_dir) + 0.32);
@@ -88,7 +98,7 @@ pub fn shaderMain(io_in: Io) Out {
     const fogged_b: f32 = clamp(lerp(lit[2], fog_rgb[2], fog_amt), 0.0, 8.0);
 
     // Premultiplied alpha compositing into `hdr_scene_rt`: clear translucent blue water + bright frothy whitewater.
-    const foam_density: f32 = 0.46 + 0.36 * foam;
+    const foam_density: f32 = 0.46 + 0.38 * foam;
     const cover: f32 = clamp01(io_in.fog_alpha[3] * soft_core * foam_density);
     out.out_color = .{ fogged_r * cover, fogged_g * cover, fogged_b * cover, cover };
     return out;

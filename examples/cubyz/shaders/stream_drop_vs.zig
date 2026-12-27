@@ -77,13 +77,15 @@ pub fn shaderMain(io_in: Io) Out {
     var base_col: Vec3 = mix3(deep_col, shallow_col, shallow_t);
     base_col = mix3(base_col, foam_col, clamp01(foam * foam * 0.85));
 
-    // Crisp droplet sizing matched to OFT's 1/3 m voxel scale; fast waterfall drops stretch into sleek curtains.
+    // Crisp droplet sizing matched to OFT's 1/3 m voxel scale: cohesive waterfall/rapids sheets stay rich and
+    // volumetric while isolated airborne spray specks shrink into fine delicate mist beads.
+    const cohesion_w: f32 = smoothStep(0.5, 4.5, dens[2]);
     const base_r: f32 = io_in.u.eye_radius[3];
-    const radius_m: f32 = base_r * (0.82 + 0.26 * bulk + 0.14 * foam);
+    const radius_m: f32 = base_r * lerp(@as(f32, 0.42), 0.82 + 0.26 * bulk + 0.14 * foam, cohesion_w);
     const min_px_r: f32 = @max(ahead, 0.1) * cam_fwd[3] * 0.85;
     const drawn_r: f32 = if (presence > 0.0) @max(radius_m, min_px_r) else 0.0;
     const share: f32 = if (drawn_r > 1.0e-5) radius_m / drawn_r else 0.0;
-    const strength: f32 = presence * share * share;
+    const strength: f32 = presence * share * share * lerp(@as(f32, 0.45), @as(f32, 1.0), cohesion_w);
 
     // Project particle velocity into the camera plane for silky waterfall curtains & fast rapids streaks.
     const vel_r: f32 = vel_spd[0] * cam_right[0] + vel_spd[1] * cam_right[1] + vel_spd[2] * cam_right[2];
@@ -91,7 +93,7 @@ pub fn shaderMain(io_in: Io) Out {
     const seen_spd: f32 = sqrt(vel_r * vel_r + vel_u * vel_u);
     const heading: Vec2 = if (seen_spd > 1.0e-4) .{ vel_r / seen_spd, vel_u / seen_spd } else .{ 0.0, -1.0 };
     const stretch_t: f32 = clamp01(smoothStep(0.025, 0.14, seen_spd));
-    const stretch: f32 = stretch_t * (1.25 + 0.95 * (0.45 + 0.55 * exposure));
+    const stretch: f32 = stretch_t * lerp(@as(f32, 0.45), 1.25 + 0.90 * (0.45 + 0.55 * exposure), cohesion_w);
     const perp_w: f32 = 1.0 - 0.14 * stretch_t;
 
     const along: f32 = if (corner[0] < 0.0) -1.0 - stretch else 1.0 + stretch * 0.32;
@@ -175,6 +177,11 @@ pub fn shaderMain(io_in: Io) Out {
     out.fog_alpha = vec4(fog_rgb[0], fog_rgb[1], fog_rgb[2], alpha);
     out.fire_stretch = vec4(fire_rgb[0], fire_rgb[1], fire_rgb[2], stretch);
     out.pixels = if (ahead > 1.0e-3) 2.0 * drawn_r / (ahead * cam_fwd[3]) else 0.0;
+    const t_s: f32 = io_in.u.sky_color_time[3];
+    out.flow_uv = .{
+        pos_foam[0] * 1.4 + pos_foam[2] * 0.9 + corner[0] * 0.42,
+        pos_foam[1] * 1.4 - t_s * (1.2 + speed * 4.5) + corner[1] * 0.55,
+    };
     return out;
 }
 
