@@ -2406,13 +2406,11 @@ pub const Cube3D = struct {
     vp_ring_bgs: [vp_ring_len]wgpu.BindGroupHandle,
     /// Slot holding the CURRENT pass's view-projection (what the flushes bind).
     vp_slot: u32,
-    /// Writes within the CURRENT encoder - a wrap inside one encoder would
-    /// clobber a slot an already-recorded pass still points at, i.e. the very
-    /// bug the ring exists to prevent. Reset structurally when the encoder
-    /// handle changes (monotonic on both the bridge and the smoke mock), so no
-    /// per-frame call is required of the app.
-    vp_writes_this_frame: u32,
-    vp_ring_encoder: wgpu.CommandEncoderHandle,
+    /// Writes within the CURRENT frame - a wrap inside one frame would clobber
+    /// a slot an already-recorded pass still points at, i.e. the very bug the
+    /// ring exists to prevent. No per-frame call is required of the app: the
+    /// count begins again with each frame by itself.
+    vp_writes: gpu.PerFrameCount,
 
     // ---- Frame-scoped APPEND cursors for the vertex streams ----
     //
@@ -2423,7 +2421,7 @@ pub const Cube3D = struct {
     // survives to the submit. The 2D shapes batch fixed this years ago by
     // appending at a running offset (`gpu_iface.flushBatch`, `vbo_ring_vertices`);
     // the 3D streams never did. Each cursor is an ELEMENT count into its buffer,
-    // reset when the frame's encoder changes.
+    // reset by the first 3D pass of each frame.
     batch_cursor: u32,
     line_cursor: u32,
     tex_cursor: u32,
@@ -2789,8 +2787,7 @@ pub const Cube3D = struct {
             .vp_ring_buffer = vp_ring_buffer,
             .vp_ring_bgs = vp_ring_bgs,
             .vp_slot = 0,
-            .vp_writes_this_frame = 0,
-            .vp_ring_encoder = .invalid,
+            .vp_writes = .{},
             .batch_cursor = 0,
             .line_cursor = 0,
             .tex_cursor = 0,
@@ -2845,24 +2842,20 @@ pub const Cube3D = struct {
     /// safe for a single 3D pass per frame (see the ring's field comment).
     fn writeViewProj(self: *Cube3D, view_proj: Mat) void {
         const f: *gpu.GpuFrame = self.resources.f;
-        // Structural budget reset: a new encoder = a new frame = the previously
-        // recorded passes are gone, so every slot is free again.
-        if (f.encoder != self.vp_ring_encoder) {
-            self.vp_ring_encoder = f.encoder;
-            self.vp_writes_this_frame = 0;
-            self.vp_slot = 0;
-            // A new encoder = a new frame: last frame's recorded draws are gone,
-            // so every vertex stream may start appending from zero again.
+        // The first 3D pass of a frame finds every slot free: the passes that
+        // the last frame recorded are submitted.
+        const write_count: u32 = self.vp_writes.next(f);
+        self.vp_slot = (write_count - 1) % vp_ring_len;
+        if (write_count == 1) {
+            // So are its draws, and every vertex stream may start appending
+            // from zero again.
             self.batch_cursor = 0;
             self.line_cursor = 0;
             self.tex_cursor = 0;
             self.inst_cursor = 0;
-        } else {
-            self.vp_slot = (self.vp_slot + 1) % vp_ring_len;
         }
-        self.vp_writes_this_frame += 1;
         assertf(
-            self.vp_writes_this_frame <= vp_ring_len,
+            write_count <= vp_ring_len,
             @src(),
             "more than {d} beginMode3D passes in one frame: the view-projection ring " ++
                 "wrapped, so an already-recorded pass would silently get another pass's " ++
