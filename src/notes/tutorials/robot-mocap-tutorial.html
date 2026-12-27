@@ -5889,11 +5889,20 @@ pub const Clip = struct {
     /// where the retargeted skeleton asked for it.
     residual: []f32,
     residual_body: []u32,
+    /// THE HELPING HAND THAT ITS MOTION TOOK, a frame each: a force on all of the body beside the floor's push, as a
+    /// share of its weight, in the robot's world (`motion_matching.BalanceSettings`). Empty: nobody kept it.
+    helps: []Vec = &amp;.{},
 
     pub fn deinit(self: *Clip) void {
         self.gpa.free(self.targets);
         self.gpa.free(self.residual);
         self.gpa.free(self.residual_body);
+        self.gpa.free(self.helps);
+    }
+
+    /// The helping hand at `frame`; none, where nobody kept it.
+    pub fn helpAt(self: *const Clip, frame: usize) Vec {
+        return if (frame &lt; self.helps.len) self.helps[frame] else splat(0);
     }
 
     /// The first bytes of a baked clip, with the format's version as its last digit.
@@ -19620,6 +19629,10 @@ pub const Fleet = struct {
             const speed: []const f32 = drive.target_velocity;
             drive.helped_share = help.give(self.m, d, apart, speed, hips[2] - level, weight, drive.dense, forces);
         }
+        // And his leader's own: what pushed it into the frame that this step goes toward.
+        drive.pushed = clip.helpAt(head.clipTime(last_frame).frame + 1) * splat(help.leaders_share);
+        drive.helped_share += length3(drive.pushed);
+        Help.giveLeaders(self.m, d, drive.pushed, drive.dense, d.applied_joint_forces);
         // A hand pulling the character, when someone holds one (`pulls`): its force at this state, on the servo's.
         if (pull) |held| {
             _ = rbt.addPullForce(self.m, d, held, drive.pull_jacobian, d.applied_joint_forces);
@@ -19810,6 +19823,7 @@ pub const Fleet = struct {
             moving,
             drive,
         );
+        Help.giveLeaders(self.m, d, step_record.pushed, drive.dense, d.applied_joint_forces);
         rbt.forward(self.m, d);
     }
 
@@ -19915,11 +19929,12 @@ pub const Fleet = struct {
     ) !void {
         const m: *const rbt.Model = self.m;
         const gains: Gains = self.options.task.gains;
-        const is_helped: bool = gains.assist &gt; 0 or self.options.task.help.isOn();
-        const is_differentiable: bool = self.options.task.contacts == .robot_floor and !is_helped and
+        const help: Help = self.options.task.help;
+        const is_held: bool = gains.assist &gt; 0 or help.most_share &gt; 0 or help.joints_share &gt; 0;
+        const is_differentiable: bool = self.options.task.contacts == .robot_floor and !is_held and
             self.pulls[env] == null;
         assertf(is_differentiable, @src(), "a decision backwards: on the robot's floor, no root assist ({d}), no " ++
-            "helping force, no pull", .{gains.assist});
+            "force toward his leader, no pull", .{gains.assist});
         const joint_numbers: usize = actionSize(m);
         @memcpy(scratch.after_positions, at_end.positions);
         @memcpy(scratch.after_velocities, at_end.velocities);
@@ -19943,6 +19958,7 @@ pub const Fleet = struct {
                 scratch.before_velocities,
                 scratch.torques,
             );
+            Help.leadersBackward(m, d, step_record.pushed, scratch.torques, &amp;scratch.step, scratch.before_positions);
             // The servo: its own reach to the state, the targets' and the limbs' stiffnesses'.
             const moving: ?[]const f32 = if (gains.velocity_feedforward) step_record.target_velocity else null;
             rbt.servoTorquesBackward(

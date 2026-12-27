@@ -11633,10 +11633,13 @@ const DecisionProbe = struct {
 };
 
 /// N1D's DECISION WALKED BACKWARDS AND HELD AGAINST DIFFERENCES, on the floor or, with a `ground`, on its columns.
-fn expectDecisionBackward(ground: ?robot_ground.Field) !void {
+/// `pushed`, a share of his weight along the world's axes, is what his leader's helping hand gives him all along.
+fn expectDecisionBackward(ground: ?robot_ground.Field, pushed: Vec) !void {
     const gpa: Allocator = testing_allocator;
     const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
+    task.clip.helps = try task.clip.gpa.alloc(Vec, task.clip.frame_count);
+    @memset(task.clip.helps, pushed);
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
     m.opt.solver.max_iterations = 100;
@@ -11645,6 +11648,7 @@ fn expectDecisionBackward(ground: ?robot_ground.Field) !void {
     var task_options: robot_track.Task = .{};
     task_options.gains.max_acceleration = 1.0e6;
     task_options.ground = ground;
+    task_options.help.leaders_share = 1;
     const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
         .envs = 1,
         .capacity = 16,
@@ -11946,7 +11950,7 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
     // 3h as the floor's step test does), the velocities, the choice, the action given before and the filter's state
     // before - every step's active rows the same across each difference (`DecisionProbe`). And the record replays its
     // decision to the bit (`stepStartRemade`, then `rbt.step`).
-    try expectDecisionBackward(null);
+    try expectDecisionBackward(null, splat(0));
 }
 
 test "robot_geno: a force that helps him holds him by a share of his weight, and lets who keeps up alone" {
@@ -12009,6 +12013,44 @@ test "robot_geno: a force that helps him holds him by a share of his weight, and
         const gained: f32 = speeds[0] - speeds[1];
         try expectApproxEqRel(falling.share_of_gravity * gravity * 0.5, gained, 0.01);
         try expectApproxEqAbs(1 - falling.share_of_gravity, fleet.helped_shares[0], 0.001);
+    }
+    // HIS LEADER's OWN HELPING HAND, a push that the clip names: he gets as much of it as is asked for, along the floor
+    // as well as up, and every part of him alike, so that no joint of his is bent by it.
+    {
+        const names: []Vec = try gpa.alloc(Vec, high_up.frame_count);
+        @memset(names, vec(0.1, -0.2, 0.3));
+        high_up.helps = names;
+        const pushed_share: f32 = 0.5;
+        const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&high_up}, .{
+            .envs = 1,
+            .capacity = 16,
+            .restarts_episodes = false,
+            .task = .{ .gains = servo_gains, .help = .{ .leaders_share = pushed_share } },
+        });
+        defer fleet.deinit();
+        const alone: *robot_track.Fleet = try .init(gpa, m, &.{&high_up}, .{
+            .envs = 1,
+            .capacity = 16,
+            .restarts_episodes = false,
+            .task = .{ .gains = servo_gains },
+        });
+        defer alone.deinit();
+        for (0..half_a_second) |_| {
+            _ = fleet.step(nothing_chosen);
+            _ = alone.step(nothing_chosen);
+        }
+        const pushed: *const rbt.Data = &fleet.data[0];
+        const left_alone: *const rbt.Data = &alone.data[0];
+        inline for (0..3) |axis| {
+            const gained: f32 = pushed.joint_velocities[axis] - left_alone.joint_velocities[axis];
+            const asked: f32 = pushed_share * names[0][axis] * gravity * 0.5;
+            try expectApproxEqAbs(asked, gained, 0.01);
+        }
+        for (pushed.joint_velocities[3..], left_alone.joint_velocities[3..]) |one, other| {
+            try expectApproxEqAbs(other, one, 0.001);
+        }
+        try expectApproxEqAbs(pushed_share * length3(names[0]), fleet.helped_shares[0], 1.0e-5);
+        try expectEqual(@as(f32, 0), alone.helped_shares[0]);
     }
     // Held by as much as it takes, by one who goes on, and begun a foot aside, too fast and turning: he comes to be
     // where he should be, no step behind, turned as he should be, and as far below as the spring gives way under his
@@ -12076,6 +12118,82 @@ test "robot_geno: a force that helps him holds him by a share of his weight, and
         } else {
             try expect(height_share < 0.5);
         }
+    }
+}
+
+test "robot_geno: his leader's helping hand pushes him by his centre of mass, and its backward is its own gradient" {
+    const gpa: Allocator = testing_allocator;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var document: codecs.xml.Document = try codecs.xml.parse(gpa, assets.geno_xml.bytes(), null);
+    defer document.deinit();
+    var described: mjcf.Robot = try mjcf.readRobot(gpa, &document);
+    defer described.deinit();
+    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &described, physicsOptions());
+    defer imported.deinit();
+    const m: *rbt.Model = &imported.model;
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    const d: *rbt.Data = &data;
+    const dofs: usize = m.dof_count;
+    var prng: Random.DefaultPrng = .init(5);
+    const random: Random = prng.random();
+    // Turned and bent at every joint, so that no two of his frames agree.
+    const bent: []f32 = try arena.alloc(f32, dofs);
+    for (bent) |*rate| {
+        rate.* = 0.4 * random.floatNorm(f32);
+    }
+    rbt.integratePos(m, d.joint_positions, bent, 1);
+    d.stage = .stale;
+    rbt.forward(m, d);
+    const dense: []f32 = try arena.alloc(f32, dofs * dofs);
+    const forces: []f32 = try arena.alloc(f32, dofs);
+    const weight: f32 = rbt.characterWeight(m);
+    const pushed: Vec = vec(0.2, -0.1, 0.15);
+    // THE PUSH: that share of his weight, that way, and turning nobody about his centre of mass.
+    @memset(forces, 0);
+    robot_track.Help.giveLeaders(m, d, pushed, dense, forces);
+    const pull: Vec = vec(forces[0], forces[1], forces[2]);
+    try expectApproxEqAbs(0, length3(pull / splat(weight) - pushed), 1.0e-5);
+    const lever: Vec = d.subtree_centres_of_mass[1] - d.body_positions[1];
+    const about_hips: Vec = rotate(conjugate(d.body_orientations[1]), cross(lever, pull));
+    try expectApproxEqAbs(0, length3(vec(forces[3], forces[4], forces[5]) - about_hips) / weight, 1.0e-4);
+    // ITS BACKWARD: how the forces, each weighed by a number, change with his pose, against their own differences.
+    const force_bar: []f32 = try arena.alloc(f32, dofs);
+    for (force_bar) |*bar| {
+        bar.* = random.floatNorm(f32);
+    }
+    var scratch: rbt.StepAdjointScratch = try .init(gpa, m);
+    defer scratch.deinit(gpa);
+    const position_bar: []f32 = try arena.alloc(f32, dofs);
+    @memset(position_bar, 0);
+    robot_track.Help.leadersBackward(m, d, pushed, force_bar, &scratch, position_bar);
+    const start: []const f32 = try arena.dupe(f32, d.joint_positions);
+    const direction: []f32 = try arena.alloc(f32, dofs);
+    const small: f32 = 0.01;
+    for (0..4) |_| {
+        var exact: f32 = 0;
+        for (direction, position_bar) |*component, bar| {
+            component.* = random.floatNorm(f32);
+            exact += component.* * bar;
+        }
+        var sides: [2]f32 = .{ 0, 0 };
+        for (&sides, [2]f32{ small, -small }) |*side, distance| {
+            @memcpy(d.joint_positions, start);
+            rbt.integratePos(m, d.joint_positions, direction, distance);
+            d.stage = .stale;
+            rbt.forward(m, d);
+            @memset(forces, 0);
+            robot_track.Help.giveLeaders(m, d, pushed, dense, forces);
+            for (forces, force_bar) |force, bar| {
+                side.* += force * bar;
+            }
+        }
+        const difference: f32 = (sides[0] - sides[1]) / (2 * small);
+        report.print("  his leader's push backwards: {d:.3}, by differences {d:.3}\n", .{ exact, difference });
+        try expect(@abs(difference) > 1);
+        try expectApproxEqAbs(difference, exact, 0.01 * @abs(difference) + 0.1);
     }
 }
 
@@ -12153,6 +12271,12 @@ test "robot_geno: held by a share to his leader's pose, his joints settle that f
     try expect(worst_held < 0.006);
 }
 
+test "robot_geno: a decision backwards under his leader's helping hand - a push that stays as it is while he moves" {
+    // N1d once more, pushed along the floor and up by a third of his weight (`robot_track.Help.leaders_share`). What
+    // the push asks of his root's turn and of every joint depends on how he stands, which the backward has to know.
+    try expectDecisionBackward(null, vec(0.25, -0.15, 0.1));
+}
+
 test "robot_geno: a decision backwards on uneven ground - his feet on columns of two heights" {
     // N1d once more, his feet on a board of columns a third of a metre wide, every other one 4 mm higher: they touch
     // tops of two heights in the same step.
@@ -12161,7 +12285,7 @@ test "robot_geno: a decision backwards on uneven ground - his feet on columns of
         const is_high: bool = (index / 8 + index % 8) % 2 == 1;
         height.* = if (is_high) 0.004 else 0;
     }
-    try expectDecisionBackward(.{ .side_bits = 3, .heights = &heights });
+    try expectDecisionBackward(.{ .side_bits = 3, .heights = &heights }, splat(0));
 }
 
 test "robot_geno: on uneven ground whose steps have not grown a fleet is a fleet on the floor, to the bit" {

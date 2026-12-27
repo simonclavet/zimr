@@ -1674,6 +1674,7 @@ const TrainerArgs = struct {
     @"--course-help": f32 = 0,
     @"--course-help-frequency": f32 = (track.Help{}).frequency,
     @"--course-help-joints": f32 = 0,
+    @"--course-help-leaders": f32 = -1,
     @"--course-help-lever": f32 = (track.Help{}).lever,
     @"--course-help-turning": f32 = (track.Help{}).turning_frequency,
     @"--course-saves": f32 = (robot_stream.Together{}).saves_himself_apart_metres,
@@ -1844,6 +1845,10 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
         .@"--course-help-joints" = .{
             .description = "with a judgement by the course: how far his joints aim at his leader's pose instead of " ++
                 "at his policy's (robot_track.Help.joints_share). 0, he moves himself; 1, he is a puppet",
+        },
+        .@"--course-help-leaders" = .{
+            .description = "with a judgement by the course: how much he gets of the push that his leader names, a " ++
+                "leader who keeps its balance (robot_track.Help.leaders_share). Below 0, as much as in his training",
         },
         .@"--course-help-lever" = .{
             .description = "with --course-help: the lever its turn has, in metres (robot_track.Help.lever)",
@@ -2913,7 +2918,7 @@ const RunStream = struct {
     ) !void {
         const started_ms: f64 = wgpu.nowMs();
         const recipe: robot_stream.Recipe = run.task.stream;
-        var stage: robot_stream.GenoMotions = try readMotions(gpa, io, body, recipe.folder);
+        var stage: robot_stream.GenoMotions = try readMotions(gpa, io, body, recipe.folder, recipe.balance);
         errdefer stage.deinit();
         var imaginer: ?Imaginer = try readImaginer(gpa, io, recipe.imaginer);
         errdefer if (imaginer) |*read| {
@@ -3051,6 +3056,7 @@ const RunStream = struct {
         io: Io,
         body: *const GenoBody,
         folder: []const u8,
+        balance: z.motion_matching.BalanceSettings,
     ) !robot_stream.GenoMotions {
         // The takes' bytes, needed until the motions are made of them.
         var takes_arena: ArenaAllocator = .init(gpa);
@@ -3066,7 +3072,12 @@ const RunStream = struct {
             };
         var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
         defer bind.deinit(gpa);
-        return robot_stream.GenoMotions.init(gpa, &body.imported, bind, files);
+        var stage: robot_stream.GenoMotions = try .init(gpa, &body.imported, bind, files);
+        errdefer stage.deinit();
+        if (balance.is_on) {
+            try stage.keepBalance(balance);
+        }
+        return stage;
     }
 
     /// The imaginer kept at `path`; none where that is empty.
@@ -3437,7 +3448,11 @@ const RunCourse = struct {
             saving.sampler.steps = watch.saves_steps;
         }
         judged.saving = saving;
+        const trained_with: f32 = judged.options.task.help.leaders_share;
         judged.options.task.help = watch.help;
+        if (watch.help.leaders_share < 0) {
+            judged.options.task.help.leaders_share = trained_with;
+        }
         const is_on_the_land: bool = watch.steepness > 0;
         if (is_on_the_land) {
             const hills: robot_ground.Hills = Watch.hills;
@@ -17037,7 +17052,7 @@ fn judgeOnProcessor(
     var body: GenoBody = undefined;
     try body.init(gpa);
     defer body.deinit();
-    var motions: robot_stream.GenoMotions = try RunStream.readMotions(gpa, io, &body, stream.folder);
+    var motions: robot_stream.GenoMotions = try RunStream.readMotions(gpa, io, &body, stream.folder, stream.balance);
     defer motions.deinit();
     var imaginer: ?Imaginer = try RunStream.readImaginer(gpa, io, stream.imaginer);
     defer if (imaginer) |*read| {
@@ -17059,8 +17074,10 @@ fn judgeOnProcessor(
     say(io, "geno_trainer: --judge-course: the chunk policy {s} (round {d}), on the processor alone - nothing " ++
         "trained, no device", .{ policy_path, rounds });
     const seed: u32 = @truncate(settings.seed);
+    var task: track.Task = geno.tracking_task;
+    task.help.leaders_share = stream.pushes_share;
     const judged: robot_course.Judged = try .ofPlayer(&body.imported.model, &player, recipe, seed, .{
-        .task = geno.tracking_task,
+        .task = task,
         .body_names = body.imported.names,
     });
     try course.judge(io, null, judged, rounds, 0, saved.course);
@@ -17253,13 +17270,16 @@ fn runDynaFlow(
     };
     // The pipe cleared for the learner, as SuperTrack's is: the kernels' check wrote its buffers before it.
     z.kit_mlp.clearBuffers(zn_mlp, pipe);
+    // His judges push him as his training does.
+    var judge_task: track.Task = geno.tracking_task;
+    judge_task.help.leaders_share = fleet.options.task.help.leaders_share;
     const made: ?DynaFlowRun = try DynaFlowRun.init(
         gpa,
         pipe,
         model,
         fleet,
         normalizer,
-        geno.tracking_task,
+        judge_task,
         settings.dynaflow,
         shared,
     );
@@ -17928,6 +17948,7 @@ fn runSuperTrack(
         const boxes_of_policy: ?[]const ?rbt.RotationBox = try policyBoxes(arena, io, policy_path);
         fleet_options.rotation_boxes = boxes_of_policy orelse run_stream.rotation_boxes;
         fleet_options.task.ground = run_stream.ground();
+        fleet_options.task.help.leaders_share = run.task.stream.pushes_share;
         const has_a_ground: bool = fleet_options.task.ground != null;
         const plays_on_the_floor: bool = !settings.dynaflow.enabled or asksForRollouts(&settings.dynaflow);
         if (has_a_ground and plays_on_the_floor) {
@@ -19297,6 +19318,7 @@ pub fn main(init: std.process.Init) !u8 {
             .most_share = arguments.@"--course-help",
             .frequency = arguments.@"--course-help-frequency",
             .joints_share = arguments.@"--course-help-joints",
+            .leaders_share = arguments.@"--course-help-leaders",
             .lever = arguments.@"--course-help-lever",
             .turning_frequency = arguments.@"--course-help-turning",
         },

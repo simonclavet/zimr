@@ -173,6 +173,8 @@ pub const GenoMotions = struct {
     /// HOW FAR EACH FRAME OF A TAKE PLAYED IN STRETCHES IS LIFTED to stand on the floor, smoothed over the frames
     /// around it (`smoothLifts`); a searched take's list is empty, each of its frames lifted as it is met.
     lifts: [][]f32,
+    /// How whoever plays them keeps his balance (`keepBalance`): he does not, unless asked to.
+    balance: motion_matching.BalanceSettings = .{},
 
     /// The motions of `files` on the robot `imported`, whose rest `bind` is (`geno.readPose` of `geno.bind_bvh`).
     pub fn init(
@@ -211,6 +213,17 @@ pub const GenoMotions = struct {
             .take_frames = try reader.frames.toOwnedSlice(gpa),
             .lifts = try reader.lifts.toOwnedSlice(gpa),
         };
+    }
+
+    /// EVERY MOVER MADE FROM NOW ON KEEPS HIS BALANCE as `balance` says: his own body is moved only as his feet can
+    /// push it, and the search looks for frames whose feet stand as his do.
+    pub fn keepBalance(stage: *GenoMotions, balance: motion_matching.BalanceSettings) Allocator.Error!void {
+        const database: *motion_matching.Database = &stage.motions.database;
+        var features: motion_matching.FeatureSettings = database.features;
+        const support: usize = @backingInt(motion_matching.FeatureKind.support);
+        features.weights[support] = if (balance.is_on) balance.support_weight else 0;
+        try database.rebuild(stage.gpa, features);
+        stage.balance = balance;
     }
 
     pub fn deinit(stage: *GenoMotions) void {
@@ -410,8 +423,11 @@ pub fn emptyClip(
     const residual: []f32 = try gpa.alloc(f32, frame_count);
     errdefer gpa.free(residual);
     const residual_body: []u32 = try gpa.alloc(u32, frame_count);
+    errdefer gpa.free(residual_body);
+    const helps: []Vec = try gpa.alloc(Vec, frame_count);
     @memset(residual, 0);
     @memset(residual_body, 0);
+    @memset(helps, splat(0));
     return .{
         .gpa = gpa,
         .frame_count = frame_count,
@@ -420,6 +436,7 @@ pub fn emptyClip(
         .targets = targets,
         .residual = residual,
         .residual_body = residual_body,
+        .helps = helps,
     };
 }
 
@@ -486,7 +503,14 @@ pub const Mover = struct {
         stage: *const GenoMotions,
         settings: matched_character.Settings,
     ) Allocator.Error!Mover {
-        return .{ .matched = try MatchedCharacter.init(gpa, &stage.motions, settings) };
+        var goes: matched_character.Settings = settings;
+        if (stage.balance.is_on) {
+            goes.controller.balance = stage.balance;
+            // the captured actor's own speed says nothing to him: he goes as his player asks, as far as his feet let
+            // him
+            goes.controller.steering.velocity_share = 1;
+        }
+        return .{ .matched = try MatchedCharacter.init(gpa, &stage.motions, goes) };
     }
 
     pub fn deinit(mover: *Mover, gpa: Allocator) void {
@@ -513,7 +537,8 @@ pub const Mover = struct {
         out_coordinates[2] += mover.liftOf(stage, room, out_coordinates);
     }
 
-    /// The helping hand that his newest frame took, as a share of his weight, in the robot's world (`dance.Clip.helps`).
+    /// The helping hand that his newest frame took, as a share of his weight, in the robot's world
+    /// (`dance.Clip.helps`).
     pub fn help(mover: *const Mover) Vec {
         return rotate(geno.y_up_to_z_up, mover.matched.controller.help);
     }
@@ -1815,6 +1840,7 @@ pub const Stream = struct {
         for (next..made.frame_count) |frame| {
             const out_pose: []f32 = laid.targets[frame * width ..][0..width];
             climber.lay(figure, ground, frame_seconds, made.pose(frame), out_pose);
+            laid.helps[frame] = made.helps[frame];
         }
     }
 
@@ -1927,6 +1953,8 @@ pub const Stream = struct {
         const kept_numbers: usize = shape.keptFrames() * slot.nq;
         const last: []const f32 = slot.targets[shape.round_frames * slot.nq ..][0..kept_numbers];
         @memmove(slot.targets[0..kept_numbers], last);
+        const kept: usize = shape.keptFrames();
+        @memmove(slot.helps[0..kept], slot.helps[shape.round_frames..][0..kept]);
     }
 
     /// A SLOT PLAYED ON FROM A BODY, to its end: at frame `now` of the slot he is where `body` is, at the frame before
@@ -1974,6 +2002,7 @@ pub const Stream = struct {
         const clip: *dance.Clip = &stream.clips[character];
         const pose: []f32 = clip.targets[frame * clip.nq ..][0..clip.nq];
         mover.step(stage, room, input, taste, pose);
+        clip.helps[frame] = mover.help();
         stream.countFrame(character, frame, asked_frames, mover.seen(stage));
     }
 
@@ -2368,6 +2397,11 @@ pub const Land = struct {
 pub const Recipe = struct {
     /// Where its takes are (`readTakeFolder`), told from the run's folder.
     folder: []const u8 = "",
+    /// Whether whoever leads keeps his balance, and how (`GenoMotions.keepBalance`).
+    balance: motion_matching.BalanceSettings = .{},
+    /// How much of the helping hand that whoever leads names at every frame (`dance.Clip.helps`) pushes who follows it
+    /// too (`track.Help.leaders_share`): in training, and where the course judges him.
+    pushes_share: f32 = 0,
     player: PlayerSettings = .{},
     body_starts: Stream.BodyStarts = .{},
     /// The land they walk on; null: a flat floor. The policy sees it with `dynaflow.InputDraw.sees_ground`.
@@ -2654,6 +2688,48 @@ test "robot_stream: he saves himself at once, and is handed the motion again onl
     try expect(together.savesHimself(true, 0.11, false));
     try expect(!together.savesHimself(true, 0.11, true));
     try expect(together.savesHimself(true, 0.13, true));
+}
+
+test "robot_stream: a leader who keeps his balance names the push he had at every frame, and his slot keeps it" {
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    try made.stage.keepBalance(.{ .is_on = true });
+    const characters: usize = 4;
+    var stream: *Stream = try .init(gpa, &made.stage, .{ .characters = characters });
+    defer stream.deinit();
+    const shape: SlotShape = stream.options.shape;
+    const kept: usize = shape.keptFrames();
+    var last_helps: [characters][16]Vec = undefined;
+    var frames: usize = 0;
+    var pushed_frames: usize = 0;
+    var hardest: f32 = 0;
+    for (0..24) |_| {
+        for (stream.clips, &last_helps) |clip, *last| {
+            @memcpy(last[0..kept], clip.helps[shape.round_frames..][0..kept]);
+        }
+        stream.playRound(&.{});
+        for (stream.clips, stream.movers, &last_helps) |clip, *mover, *last| {
+            try expectEqualSlices(Vec, last[0..kept], clip.helps[0..kept]);
+            const newest: Vec = clip.helps[clip.frame_count - 1];
+            try expectEqual(@as(f32, 0), length3(newest - mover.help()));
+            for (clip.helps[kept..]) |help| {
+                // It lies along the floor: nobody is carried.
+                try expectApproxEqAbs(0, help[2], 1.0e-6);
+                hardest = @max(hardest, length3(help));
+                pushed_frames += @intFromBool(length3(help) > 0.01);
+                frames += 1;
+            }
+        }
+    }
+    const pushed_percent: f32 = 100 * _f32(pushed_frames) / _f32(frames);
+    report.print("\n  pushed in {d:.0}% of {d} frames, by {d:.2} of his weight at most\n", .{
+        pushed_percent,
+        frames,
+        hardest,
+    });
+    try expect(pushed_percent > 5);
+    try expect(hardest > 0.05 and hardest < 1);
 }
 
 test "robot_stream: a slot's last frames are the next round's first, and he goes on from them" {

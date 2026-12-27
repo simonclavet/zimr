@@ -472,32 +472,48 @@ place lies under a foot, fine. If it lies half a metre away from both feet, no b
 /// The floor's push speeds the body up, and turns it over unless it points at the centre of mass c. So a body going
 /// at the acceleration a is pushed at one place, c - a * height / (g + a's own height). Where that is not under a
 /// foot, no body could have moved so: it would have fallen over. What its limbs' own turning adds is left out.
-fn pushOutside(reader: *const GaitReader, seconds: f32) ?f32 {
+///
+/// Read `.floor_alone_on_toes`, a foot whose toe is down pushes with all of its sole. Read `.helped_on_heels_too`,
+/// a is what the helping hand leaves for the floor to give, and a foot pushes with what of it is down, its heel,
+/// its toes or both: captured walks then read 0 to 1 % impossible, where the other reading finds 3 to 9 %.
+fn pushOutside(
+    reader: *const GaitReader,
+    seconds: f32,
+    how: enum { floor_alone_on_toes, helped_on_heels_too },
+) ?f32 {
+    const is_helped: bool = how == .helped_on_heels_too;
     const middle: GaitBodies.Places = reader.last[push_moments];
     const centre: Vec = middle.centre_of_mass;
     const change: Vec =
         reader.last[0].centre_of_mass - splat(2) * centre + reader.last[2 * push_moments].centre_of_mass;
     const span: f32 = _f32(push_moments) * seconds;
-    const acceleration: Vec = change / splat(span * span);
     const gravity: f32 = 9.81;
+    const helped: Vec = if (is_helped) middle.help * splat(gravity) else splat(0);
+    const acceleration: Vec = change / splat(span * span) - helped;
     const push: f32 = gravity + acceleration[2];
     const least_push: f32 = 0.3 * gravity;
     if (push &lt; least_push) {
         return null;
     }
     const pushed_at: Vec = centre - acceleration * splat(centre[2] / push);
-    var corners: [8]Vec = undefined;
+    var corners: [16]Vec = undefined;
     var corner_count: usize = 0;
     for (middle.feet, middle.toes, 0..) |foot, toe, side| {
-        if (!reader.isDown(side, toe)) {
-            continue;
-        }
+        const toes_are_down: bool = reader.isDown(side, toe);
+        const heel_is_down: bool = if (is_helped) reader.isOnTheHeel(side, foot) else toes_are_down;
         const sole: Vec = toe - foot;
         const along: Vec = vec(sole[0], sole[1], 0) / splat(@max(hypot(sole[0], sole[1]), 1.0e-6));
         const across: Vec = vec(-along[1], along[0], 0) * splat(half_sole_metres);
-        for ([2]Vec{ foot - along * splat(heel_metres), toe + along * splat(toe_tip_metres) }) |end| {
-            corners[corner_count..][0..2].* = .{ end - across, end + across };
-            corner_count += 2;
+        const heel: [2]Vec = .{ foot - along * splat(heel_metres), foot + along * splat(heel_metres) };
+        const toes: [2]Vec = .{ toe - along * splat(heel_metres), toe + along * splat(toe_tip_metres) };
+        for ([2][2]Vec{ heel, toes }, [2]bool{ heel_is_down, toes_are_down }) |ends, is_down| {
+            if (!is_down) {
+                continue;
+            }
+            for (ends) |end| {
+                corners[corner_count..][0..2].* = .{ end - across, end + across };
+                corner_count += 2;
+            }
         }
     }
     if (corner_count == 0) {
@@ -1873,8 +1889,11 @@ pub const Gait = struct {
     danced_moments: u32 = 0,
     still_moments: u32 = 0,
     /// COULD A BODY DO IT? How far outside of the feet on the floor its motion would have to push it, while it is up
-    /// (`GaitReader.pushOutside`). A simulated body's lie in its feet or within a few centimetres of them.
+    /// (`GaitReader.pushOutside`). A simulated body's lie in its feet or within a few centimetres of them. Twice: as it
+    /// was read until Dec 27, which takes a foot for up until its toe is down, and all of the push for the floor's; and
+    /// with the feet that stand on their heels, and without the helping hand's push.
     pushes_outside: Spread = .{},
+    pushes_left: Spread = .{},
 
     /// How far it went the way asked, of how far it was asked to go.
     pub const Going = struct {
@@ -1906,6 +1925,11 @@ pub const Gait = struct {
         return gait.pushes_outside.shareOver(most_outside_metres);
     }
 
+    /// And of those that none could have done on its heels and with the help that it had.
+    pub fn impossibleShareLeft(gait: Gait) f64 {
+        return gait.pushes_left.shareOver(most_outside_metres);
+    }
+
     fn add(gait: *Gait, other: Gait) void {
         inline for (.{
             "step_lengths",
@@ -1914,6 +1938,7 @@ pub const Gait = struct {
             "at_first",
             "going",
             "pushes_outside",
+            "pushes_left",
         }) |name| {
             @field(gait, name).add(@field(other, name));
         }
@@ -1963,8 +1988,11 @@ fn see(
                 gait.seconds_on_toes += seconds;
             }
         }
-        if (reader.pushOutside(seconds)) |metres| {
+        if (reader.pushOutside(seconds, .floor_alone_on_toes)) |metres| {
             gait.pushes_outside.see(metres);
+        }
+        if (reader.pushOutside(seconds, .helped_on_heels_too)) |metres| {
+            gait.pushes_left.see(metres);
         }
     }
     const dances: bool = asked.isToDance() and asked.isTakenUp();
