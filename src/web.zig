@@ -363,6 +363,7 @@ pub const dom = struct {
     }
     extern "dom" fn js_toggle_fullscreen() void;
     extern "dom" fn js_is_fullscreen() u32;
+    extern "dom" fn js_fullscreen_way() u32;
     extern "dom" fn js_open_url(ptr: [*]const u8, len: usize) void;
     extern "dom" fn js_take_screenshot(name_ptr: [*]const u8, name_len: usize) void;
 
@@ -380,6 +381,11 @@ pub const dom = struct {
     /// True if `document.fullscreenElement` is non-null.
     pub fn is_fullscreen() bool {
         return js_is_fullscreen() != 0;
+    }
+
+    /// How this page gets the whole screen, as `platform/contract.zig`'s `FullscreenWay` numbers it.
+    pub fn fullscreen_way() u32 {
+        return js_fullscreen_way();
     }
 
     /// `window.open(url, '_blank', 'noopener,noreferrer')`.

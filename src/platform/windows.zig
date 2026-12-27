@@ -24,6 +24,7 @@ const zm = @import("zm");
 const _f64 = zm._f64;
 const Size = contract.Size;
 const Cursor = contract.Cursor;
+const FullscreenWay = contract.FullscreenWay;
 const TextInputOptions = contract.TextInputOptions;
 const TextInputArea = contract.TextInputArea;
 const AudioFormat = contract.AudioFormat;
@@ -56,6 +57,10 @@ pub fn setTitle(title: []const u8) void {
 /// Borderless fullscreen over the window's monitor (`win32.Window.setFullscreen`).
 pub fn requestFullscreen(on: bool) void {
     native_loop.setFullscreen(on);
+}
+
+pub fn fullscreenWay() FullscreenWay {
+    return .on_request;
 }
 
 /// The system cursor shown over the window, by the contract's name for it.

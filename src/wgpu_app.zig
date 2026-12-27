@@ -1972,6 +1972,15 @@ pub fn requestFullscreen(on: bool) void {
     platform.current.requestFullscreen(on);
 }
 
+/// How an app gets the whole screen, as the platform says it (`contract.FullscreenWay`).
+pub const FullscreenWay = contract.FullscreenWay;
+
+/// What an app's own fullscreen button can offer here: to ask for it (`requestFullscreen`), nothing, for the app has
+/// the whole screen already, or a word on what to do instead. The same answer for the whole run.
+pub fn fullscreenWay() FullscreenWay {
+    return platform.current.fullscreenWay();
+}
+
 /// A monitor, as the platform reports it (`contract.Monitor`).
 pub const Monitor = contract.Monitor;
 
