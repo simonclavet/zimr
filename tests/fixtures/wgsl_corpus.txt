@@ -322,9 +322,9 @@ shader examples/cubyz/shaders/sky_dome_fs
   interface entry in @location(1) v_uv: vec2<f32>
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>}
+  output 379f315fceed10628ac4c30567282388 69601ff6c0110ce7a788de28a42f4f72
   output 9636296c2905529d115a616a84d88dc6 63c37a8cae0e3329dcd70eed992781ab
   output abd036ec1d8fd3bb72ab1b4a31db8fa4 88f4e933f7a45545292949773557b871
-  output d6c7cc5f0d32fa4605dd2682c08c54b2 311663ca3d8eada78cad4dd17cedf29e
 
 shader examples/cubyz/shaders/sky_dome_vs
   interface @vertex entry

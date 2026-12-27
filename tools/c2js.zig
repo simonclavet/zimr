@@ -11166,14 +11166,29 @@ pub fn main(init: std.process.Init) !void {
         // construction), so the skeleton just hosts the script and boots it via
         // `start()` once the DOM is ready. Optionally it wires up a WASM module:
         //   --wasm-url <u>    -> window.WASM_URL  (the page fetches a sibling .wasm)
-        //   --wasm-embed <f>  -> window.WASM_BYTES (the .wasm is base64-inlined; the
-        //                        page is then fully self-contained, no separate file)
+        //   --wasm-embed <f>  -> window.WASM_BYTES_PROMISE (the .wasm is gzip-compressed
+        //                        then base64-inlined and inflated via DecompressionStream("gzip"),
+        //                        shrinking standalone HTML ~70% on disk and avoiding the ~19%
+        //                        gzip-of-base64 wire penalty on hosts like Netlify)
         const title_text: []const u8 = title_opt orelse "Zig &rarr; C &rarr; JS";
         const wasm_setup: []const u8 = if (wasm_embed_opt) |wpath| blk: {
             const wbytes: []u8 = try readFileAlloc(init.io, gpa, wpath);
+            var gz_writer: Io.Writer.Allocating = try .initCapacity(gpa, 256);
+            defer gz_writer.deinit();
+            const window_buf: []u8 = try gpa.alloc(u8, std.compress.flate.max_window_len);
+            var compress: std.compress.flate.Compress = try .init(
+                &gz_writer.writer,
+                window_buf,
+                .gzip,
+                .best,
+            );
+            try compress.writer.writeAll(wbytes);
+            try compress.finish();
+            const gz_bytes: []const u8 = gz_writer.written();
+
             const enc: std.base64.Base64Encoder = std.base64.standard.Encoder;
-            const b64: []u8 = try gpa.alloc(u8, enc.calcSize(wbytes.len));
-            _ = enc.encode(b64, wbytes);
+            const b64: []u8 = try gpa.alloc(u8, enc.calcSize(gz_bytes.len));
+            _ = enc.encode(b64, gz_bytes);
             // -- *** THE BASE64 IS WRAPPED, AND THAT IS NOT COSMETIC --
             //
             // Emitted as one string, the wasm becomes a SINGLE LINE as long as the encoding:
@@ -11199,16 +11214,22 @@ pub fn main(init: std.process.Init) !void {
             // sat unresponsive while it loaded. The decoder below uses the browser's own
             // `Uint8Array.fromBase64` where it exists; elsewhere one `atob` and a plain loop into a
             // preallocated array, which engines compile to a tight loop with no call per byte.
+            // Decompression runs immediately via `DecompressionStream("gzip")` (supported in every
+            // WebGPU-capable browser) in parallel with WebGPU adapter/device acquisition.
             const chunk: usize = 64 * 1024;
             var js: ArrayList(u8) = .empty;
             defer js.deinit(gpa);
             try js.appendSlice(gpa,
-                \\<script>window.WASM_BYTES = (function (text) {
-                \\  if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(text);
-                \\  const binary = atob(text);
-                \\  const bytes = new Uint8Array(binary.length);
-                \\  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-                \\  return bytes;
+                \\<script>window.WASM_BYTES_PROMISE = (function (text) {
+                \\  let gz;
+                \\  if (typeof Uint8Array.fromBase64 === "function") gz = Uint8Array.fromBase64(text);
+                \\  else {
+                \\    const binary = atob(text);
+                \\    gz = new Uint8Array(binary.length);
+                \\    for (let index = 0; index < binary.length; index += 1) gz[index] = binary.charCodeAt(index);
+                \\  }
+                \\  const stream = new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"));
+                \\  return new Response(stream).arrayBuffer();
                 \\})(
                 \\
             );

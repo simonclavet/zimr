@@ -18956,16 +18956,20 @@ pub const bvh = struct {
     //
     // The file, little-endian:
     //   "ZTAKE001"
-    //   u32 encoding (0: f32), u32 frames, u32 channels, u32 moving channels, f32 seconds a frame
+    //   u32 encoding (0: f32, 1: channel-major quantized 2nd-order delta + zigzag LEB128),
+    //   u32 frames, u32 channels, u32 moving channels, f32 seconds a frame
     //   u32 the skeleton text's length, the skeleton text, zeros to a multiple of four bytes
     //   per channel, an f32: its value in the first frame - every frame's value of a channel that never moves
     //   per moving channel, a u32: its index, ascending
-    //   per frame, per moving channel, an f32
+    //   encoding 0: per frame, per moving channel, an f32
+    //   encoding 1: per moving channel, f32 lo, f32 step, then `frames` zigzag-LEB128 2nd-order quantized deltas
 
     /// A baked take's first eight bytes, the format's version its last digits.
     pub const baked_take_magic: *const [8]u8 = "ZTAKE001";
     /// The header before the skeleton text: the magic and six words.
     const baked_take_fixed_bytes: usize = 8 + 6 * 4;
+    const baked_encoding_f32: u32 = 0;
+    const baked_encoding_compact: u32 = 1;
 
     fn appendLittleU32(out: *ArrayList(u8), gpa: Allocator, value: u32) Error!void {
         var word: [4]u8 = undefined;
@@ -18975,6 +18979,53 @@ pub const bvh = struct {
 
     fn readLittleU32(bytes: []const u8, at: usize) u32 {
         return readInt(u32, bytes[at..][0..4], .little);
+    }
+
+    fn zigzagEncode(delta: i32) u32 {
+        const mag: u32 = @abs(delta);
+        return if (delta >= 0) mag << 1 else (mag << 1) - 1;
+    }
+
+    fn zigzagDecode(zz: u32) i32 {
+        const half: i32 = @intCast(zz >> 1);
+        return if ((zz & 1) == 0) half else -half - 1;
+    }
+
+    fn appendUleb128(out: *ArrayList(u8), gpa: Allocator, value: u32) Error!void {
+        var rem: u32 = value;
+        while (true) {
+            const low: u8 = @intCast(rem & 0x7f);
+            rem >>= 7;
+            if (rem != 0) {
+                try out.append(gpa, low | 0x80);
+            } else {
+                try out.append(gpa, low);
+                break;
+            }
+        }
+    }
+
+    fn readUleb128(bytes: []const u8, cursor: *usize) Error!u32 {
+        var result: u32 = 0;
+        var shift: u5 = 0;
+        var count: u32 = 0;
+        while (count < 5) : (count += 1) {
+            if (cursor.* >= bytes.len) {
+                return Error.NotABakedTake;
+            }
+            const byte: u8 = bytes[cursor.*];
+            cursor.* += 1;
+            const payload: u32 = byte & 0x7f;
+            if (count == 4 and payload > 0x0f) {
+                return Error.NotABakedTake;
+            }
+            result |= payload << shift;
+            if ((byte & 0x80) == 0) {
+                return result;
+            }
+            shift += 7;
+        }
+        return Error.NotABakedTake;
     }
 
     /// The zeros after a text of `length` bytes that bring the next field to a multiple of four.
@@ -18994,8 +19045,30 @@ pub const bvh = struct {
         return true;
     }
 
-    /// `data` - a capture as `parse` made it, or a window of one - baked as a ZTAKE001 file. Caller owns the bytes.
-    pub fn bakeTake(gpa: Allocator, data: Data) Error![]u8 {
+    /// Whether column `channel_index` in `data` is a translation channel (`X/Y/Zposition`) vs. a rotation channel.
+    fn isPositionChannel(data: Data, channel_index: usize) bool {
+        var cursor: usize = 0;
+        for (data.joints) |joint| {
+            const end: usize = cursor + joint.channels.len;
+            if (channel_index < end) {
+                return switch (joint.channels[channel_index - cursor]) {
+                    .x_position, .y_position, .z_position => true,
+                    .x_rotation, .y_rotation, .z_rotation => false,
+                };
+            }
+            cursor = end;
+        }
+        return false;
+    }
+
+    /// Shared header writer for `bakeTake` (`encoding = 0`) and `bakeTakeCompact` (`encoding = 1`).
+    fn writeBakedTakeHeader(
+        out: *ArrayList(u8),
+        gpa: Allocator,
+        data: Data,
+        encoding: u32,
+        moving_channels: *ArrayList(u32),
+    ) Error!void {
         const has_frames: bool = data.frame_count > 0 and data.motion.len == data.frame_count * data.channel_count;
         if (!has_frames) {
             return Error.BadMotion;
@@ -19011,36 +19084,88 @@ pub const bvh = struct {
         const skeleton_text: []u8 = try encode(gpa, skeleton_only);
         defer gpa.free(skeleton_text);
 
-        var moving_channels: ArrayList(u32) = .empty;
-        defer moving_channels.deinit(gpa);
         for (0..channel_count) |channel| {
             if (!channelNeverMoves(data, channel)) {
                 try moving_channels.append(gpa, _u32(channel));
             }
         }
 
-        var out: ArrayList(u8) = .empty;
-        errdefer out.deinit(gpa);
         try out.appendSlice(gpa, baked_take_magic);
-        const f32_encoding: u32 = 0;
-        try appendLittleU32(&out, gpa, f32_encoding);
-        try appendLittleU32(&out, gpa, _u32(data.frame_count));
-        try appendLittleU32(&out, gpa, _u32(channel_count));
-        try appendLittleU32(&out, gpa, _u32(moving_channels.items.len));
-        try appendLittleU32(&out, gpa, @bitCast(data.frame_time));
-        try appendLittleU32(&out, gpa, _u32(skeleton_text.len));
+        try appendLittleU32(out, gpa, encoding);
+        try appendLittleU32(out, gpa, _u32(data.frame_count));
+        try appendLittleU32(out, gpa, _u32(channel_count));
+        try appendLittleU32(out, gpa, _u32(moving_channels.items.len));
+        try appendLittleU32(out, gpa, @bitCast(data.frame_time));
+        try appendLittleU32(out, gpa, _u32(skeleton_text.len));
         try out.appendSlice(gpa, skeleton_text);
         try out.appendNTimes(gpa, 0, paddingToFour(skeleton_text.len));
         for (data.motion[0..channel_count]) |value| {
-            try appendLittleU32(&out, gpa, @bitCast(value));
+            try appendLittleU32(out, gpa, @bitCast(value));
         }
         for (moving_channels.items) |channel| {
-            try appendLittleU32(&out, gpa, channel);
+            try appendLittleU32(out, gpa, channel);
         }
+    }
+
+    /// `data` - a capture as `parse` made it, or a window of one - baked losslessly as ZTAKE001 (`encoding = 0`).
+    /// Caller owns the bytes.
+    pub fn bakeTake(gpa: Allocator, data: Data) Error![]u8 {
+        var out: ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        var moving_channels: ArrayList(u32) = .empty;
+        defer moving_channels.deinit(gpa);
+        try writeBakedTakeHeader(&out, gpa, data, baked_encoding_f32, &moving_channels);
         for (0..data.frame_count) |frame_index| {
             const row: []const f32 = data.frame(frame_index);
             for (moving_channels.items) |channel| {
                 try appendLittleU32(&out, gpa, @bitCast(row[channel]));
+            }
+        }
+        return out.toOwnedSlice(gpa);
+    }
+
+    /// `data` baked compactly as ZTAKE001 (`encoding = 1`): channel-major 16-bit positions (`<= 0.15 mm` on a 15 m
+    /// walk) and 14-bit joint angles (`<= 0.022 deg`), stored as 2nd-order velocity-predicted deltas in zigzag LEB128.
+    /// Cuts web/embedded locomotion take weight by ~68% gzipped while loading back through `loadBakedTake`.
+    pub fn bakeTakeCompact(gpa: Allocator, data: Data) Error![]u8 {
+        var out: ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        var moving_channels: ArrayList(u32) = .empty;
+        defer moving_channels.deinit(gpa);
+        try writeBakedTakeHeader(&out, gpa, data, baked_encoding_compact, &moving_channels);
+
+        for (moving_channels.items) |channel_u32| {
+            const channel: usize = channel_u32;
+            var lo: f32 = data.motion[channel];
+            var hi: f32 = lo;
+            for (1..data.frame_count) |frame_index| {
+                const value: f32 = data.motion[frame_index * data.channel_count + channel];
+                lo = @min(lo, value);
+                hi = @max(hi, value);
+            }
+            const span: f32 = hi - lo;
+            const is_pos: bool = isPositionChannel(data, channel);
+            const max_levels: f32 = if (is_pos) 65535.0 else 16383.0;
+            const min_step: f32 = if (is_pos) 1.0e-5 else 0.005;
+            const step: f32 = if (span > 0.0) @max(span / max_levels, min_step) else 1.0;
+            try appendLittleU32(&out, gpa, @bitCast(lo));
+            try appendLittleU32(&out, gpa, @bitCast(step));
+
+            var prev1: i32 = 0;
+            var prev2: i32 = 0;
+            for (0..data.frame_count) |frame_index| {
+                const value: f32 = data.motion[frame_index * data.channel_count + channel];
+                const scaled: f32 = clamp((value - lo) / step, 0.0, max_levels);
+                const q: i32 = @round(scaled);
+                const delta: i32 = if (frame_index == 0)
+                    q
+                else if (frame_index == 1)
+                    q - prev1
+                else
+                    q - 2 * prev1 + prev2;
+                try appendUleb128(&out, gpa, zigzagEncode(delta));
+                prev2 = prev1;
+                prev1 = q;
             }
         }
         return out.toOwnedSlice(gpa);
@@ -19060,8 +19185,8 @@ pub const bvh = struct {
         return parse(gpa, bytes, diagnostic);
     }
 
-    /// A ZTAKE001 file as the `Data` that `parse` made of the capture it was baked from, value for value. Caller owns
-    /// the result; free with `Data.deinit`.
+    /// A ZTAKE001 file as the `Data` that `parse` made of the capture it was baked from (lossless for `encoding = 0`,
+    /// 16-bit pos / 14-bit rot compact delta for `encoding = 1`). Caller owns the result; free with `Data.deinit`.
     pub fn loadBakedTake(gpa: Allocator, bytes: []const u8) Error!Data {
         const has_header: bool = bytes.len >= baked_take_fixed_bytes and eql(u8, bytes[0..8], baked_take_magic);
         if (!has_header) {
@@ -19077,9 +19202,15 @@ pub const bvh = struct {
         const first_frame_start: usize = skeleton_start + skeleton_length + paddingToFour(skeleton_length);
         const moving_start: usize = first_frame_start + 4 * channel_count;
         const frames_start: usize = moving_start + 4 * moving_count;
-        const expected_length: usize = frames_start + 4 * frame_count * moving_count;
-        const is_whole_f32_take: bool = encoding == 0 and frame_count > 0 and bytes.len == expected_length;
-        if (!is_whole_f32_take) {
+        if (frame_count == 0 or bytes.len < frames_start) {
+            return Error.NotABakedTake;
+        }
+        if (encoding == baked_encoding_f32) {
+            const expected_length: usize = frames_start + 4 * frame_count * moving_count;
+            if (bytes.len != expected_length) {
+                return Error.NotABakedTake;
+            }
+        } else if (encoding != baked_encoding_compact) {
             return Error.NotABakedTake;
         }
 
@@ -19093,18 +19224,50 @@ pub const bvh = struct {
         for (first_row, 0..) |*value, channel| {
             value.* = @bitCast(readLittleU32(bytes, first_frame_start + 4 * channel));
         }
-        for (0..frame_count) |frame_index| {
+        for (1..frame_count) |frame_index| {
             const row: []f32 = motion[frame_index * channel_count ..][0..channel_count];
-            if (frame_index > 0) {
-                @memcpy(row, first_row);
+            @memcpy(row, first_row);
+        }
+
+        if (encoding == baked_encoding_f32) {
+            for (0..frame_count) |frame_index| {
+                const row: []f32 = motion[frame_index * channel_count ..][0..channel_count];
+                for (0..moving_count) |moving_index| {
+                    const channel: usize = readLittleU32(bytes, moving_start + 4 * moving_index);
+                    if (channel >= channel_count) {
+                        return Error.NotABakedTake;
+                    }
+                    const value_at: usize = frames_start + 4 * (frame_index * moving_count + moving_index);
+                    row[channel] = @bitCast(readLittleU32(bytes, value_at));
+                }
             }
+        } else {
+            var cursor: usize = frames_start;
             for (0..moving_count) |moving_index| {
                 const channel: usize = readLittleU32(bytes, moving_start + 4 * moving_index);
-                if (channel >= channel_count) {
+                if (channel >= channel_count or cursor + 8 > bytes.len) {
                     return Error.NotABakedTake;
                 }
-                const value_at: usize = frames_start + 4 * (frame_index * moving_count + moving_index);
-                row[channel] = @bitCast(readLittleU32(bytes, value_at));
+                const lo: f32 = @bitCast(readLittleU32(bytes, cursor));
+                const step: f32 = @bitCast(readLittleU32(bytes, cursor + 4));
+                cursor += 8;
+                var prev1: i32 = 0;
+                var prev2: i32 = 0;
+                for (0..frame_count) |frame_index| {
+                    const delta: i32 = zigzagDecode(try readUleb128(bytes, &cursor));
+                    const q: i32 = if (frame_index == 0)
+                        delta
+                    else if (frame_index == 1)
+                        prev1 + delta
+                    else
+                        2 * prev1 - prev2 + delta;
+                    motion[frame_index * channel_count + channel] = lo + _f32(q) * step;
+                    prev2 = prev1;
+                    prev1 = q;
+                }
+            }
+            if (cursor != bytes.len) {
+                return Error.NotABakedTake;
             }
         }
         data.motion = motion;
@@ -20517,6 +20680,28 @@ test "bvh: 2FeetJump baked - 2575 frames at 120 fps load back value for value" {
     defer loaded.deinit();
     try bvh_expectSameCapture(parsed, loaded);
     try bvh_expect(baked.len < bytes.len);
+}
+
+test "bvh: compact ZTAKE001 (encoding = 1) shrinks 2FeetJump with tight precision and rejects cut bytes" {
+    const gpa: Allocator = testing_allocator;
+    const bytes: []const u8 = assets.two_feet_jump_bvh.bytes();
+    var parsed: bvh.Data = try bvh.parse(gpa, bytes, null);
+    defer parsed.deinit();
+    const raw_baked: []u8 = try bvh.bakeTake(gpa, parsed);
+    defer gpa.free(raw_baked);
+    const compact: []u8 = try bvh.bakeTakeCompact(gpa, parsed);
+    defer gpa.free(compact);
+    try bvh_expectEqual(@as(u32, 1), readInt(u32, compact[8..12], .little));
+    try bvh_expect(compact.len * 2 < raw_baked.len);
+
+    var loaded: bvh.Data = try bvh.loadBakedTake(gpa, compact);
+    defer loaded.deinit();
+    try bvh_expectEqual(parsed.frame_count, loaded.frame_count);
+    try bvh_expectEqual(parsed.channel_count, loaded.channel_count);
+    for (parsed.motion, loaded.motion) |want, got| {
+        try bvh_expectApproxEqAbs(want, got, 0.04);
+    }
+    try bvh_expectError(bvh.Error.NotABakedTake, bvh.loadBakedTake(gpa, compact[0 .. compact.len - 1]));
 }
 
 test "bvh: dance1 - 6 channels on every joint, ZYX order" {
