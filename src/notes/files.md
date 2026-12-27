@@ -2,7 +2,7 @@
 
 *Generated 2026-12-27 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1247 .zig files, 1,154,956 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1247 .zig files, 1,155,026 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -543,7 +543,7 @@ lint:alias leakwatch LeakWatch - an allocator wrapper that says WHERE a leak cam
 
 lint:alias net_core src/net.zig - the P2P session layer. This is the friendly front door to the whole multiplayer stack: you call `connect(url, room)`, then each frame you drain `poll()` for events (peers joining/leaving, messages) and use `broadcast()` / `sendTo()` to talk. Everything underneath - the WebSocket signaling handshake and the WebRTC offer/answer/ICE dance - is handled for you, for every peer in the…
 
-*L0 · 3,255 lines · 147 fns · 18 tests*  
+*L0 · 3,297 lines · 150 fns · 18 tests*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`, `src/net.zig`, `src/platform/linux.zig`, `src/platform/windows.zig`, `src/tests.zig`
 
@@ -991,7 +991,7 @@ VK_HELLO - a window that clears, through Vulkan, with no engine.
 
 The dom namespace: log/now_ms/canvas-size externs with host fallbacks, plus fetch/file-loading glue. The function-pointer sinks runtime.effects route through live here.
 
-*L1 · 2,017 lines · 141 fns*  
+*L1 · 2,027 lines · 142 fns*  
 **Deps:** `src/host.zig`, `src/page_audio.zig`, `src/web.zig`, `zm` (module)  
 **Dependents:** `src/codecs.zig`, `src/errors.zig`, `src/jobs.zig`, `src/net.zig`, `src/platform/web.zig`, `src/runtime.zig`, `src/sound.zig`, `src/tests.zig`, `src/ui.zig`, `src/web.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -1135,7 +1135,7 @@ src/raytracer.zig - Reusable host driver for `zimr`'s pure-Zig Embree-class GPU 
 
 The browser runtime for the wgpu path: WASI shim, DOM/input glue, the WebGPU bridge (integer-registry handle protocol, encoder ops incl. copyTextureToBuffer), audio, and zimrRun boot. Bundled per-example and inlined by the standalone baker.
 
-*L4 · 8,337 lines · 611 fns*  
+*L4 · 8,348 lines · 611 fns*  
 **Deps:** `src/dom_input.zig`, `src/page_audio.zig`, `wz` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -1191,7 +1191,7 @@ THE NATIVE LOOP - what the browser does for a zimr program, done by the program 
 
 lint:alias net ============================================================================ zimr networking -- peer-to-peer multiplayer for the browser, all in Zig ============================================================================
 
-*L5 · 356 lines · 7 fns*  
+*L5 · 363 lines · 7 fns*  
 **Deps:** `src/net_core.zig`, `src/net_typed.zig`, `src/platform.zig`, `src/web.zig`  
 **Dependents:** `src/zimr.zig`
 
@@ -2543,7 +2543,7 @@ Note: shaders_deferred_render port — MRT arc plan
 
 Note: What runs on Render
 
-*147 lines*  
+*140 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2631,7 +2631,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*38,044 lines*  
+*38,144 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2639,7 +2639,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*60,680 lines*  
+*60,840 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2687,7 +2687,7 @@ Note: Why the quadruped's feet slide, and what to do about it
 
 Note: From a light to an evening: the forest's lab — plan
 
-*518 lines*  
+*527 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -5672,7 +5672,7 @@ Gallery metadata (names, descriptions, stars, filters) consumed by the wgpu gall
 
 (no description yet — add a //! header or a dict entry)
 
-*1,068 lines*  
+*1,042 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -5680,7 +5680,7 @@ Gallery metadata (names, descriptions, stars, filters) consumed by the wgpu gall
 
 The dark-brutalist project landing page; README.md links here. Installed into zig-out/web and carried by dist.
 
-*1,590 lines*  
+*1,589 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -60740,17 +60740,6 @@ Note: The reward pictures
 (no description yet — add a //! header or a dict entry)
 
 *181 lines*  
-**Deps:** —  
-**Dependents:** —
-
-
-## runs
-
-### `runs/02b_live_unserved/run.zon`
-
-(no description yet — add a //! header or a dict entry)
-
-*166 lines*  
 **Deps:** —  
 **Dependents:** —
 

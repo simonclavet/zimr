@@ -1440,7 +1440,8 @@ pub const rtc = struct {
     ) i32;
     extern "dom" fn js_rtc_close(handle: Handle) void;
 
-    /// Make a new peer connection. Returns a handle (0 on native).
+    /// Make a new peer connection. Returns a handle: 0 on native, and in a
+    /// browser whose WebRTC is switched off.
     pub fn create() Handle {
         if (comptime !is_wasm) {
             return 0;
@@ -1512,6 +1513,15 @@ pub const rtc = struct {
             return;
         }
         js_rtc_close(handle);
+    }
+
+    /// The page's clock, by which the session gives up a connection that never opens. Stands still on native, where
+    /// there is none to give up.
+    pub fn milliseconds() f64 {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return dom.now_ms();
     }
 };
 

@@ -2796,6 +2796,11 @@ const ZimrWgpu = struct {
     //   kind 1 local offer SDP | 2 local answer SDP | 3 local ICE (JSON) |
     //        4 channel open | 5 data received | 6 connection state changed
     fn jsRtcCreate() f64 {
+        // A setting or a privacy add-on can switch WebRTC off: 0, as on native, and the session relays every peer.
+        const connection_constructor: Value = global().get("RTCPeerConnection");
+        if (connection_constructor.isNull()) {
+            return 0;
+        }
         // Google's public STUN lets peers behind NAT discover a route. No TURN
         // in v1, so a small fraction of restrictive networks won't connect.
         const cfg: Value = global().get("Object").new(.{});
@@ -2804,7 +2809,7 @@ const ZimrWgpu = struct {
         stun.set("urls", str("stun:stun.l.google.com:19302"));
         _ = servers.call("push", .{stun});
         cfg.set("iceServers", servers);
-        const pc: Value = global().get("RTCPeerConnection").new(.{cfg});
+        const pc: Value = connection_constructor.new(.{cfg});
 
         const holder: Value = global().get("Object").new(.{});
         holder.set("pc", pc);
@@ -2815,6 +2820,9 @@ const ZimrWgpu = struct {
         // One setup call wires the connection-level handlers and installs a
         // channel-wiring helper on the holder (h.wire), used both when WE make
         // the channels as the offerer and when they arrive via ondatachannel.
+        // A browser that hides its own address (a VPN or a privacy add-on asks
+        // it to) looks for candidates and finds none, and its state stays `new`
+        // for ever. That is a failure like any other, and is reported as one.
         const setup: Value = global().get("Function").new(.{
             str("pc"),
             str("h"),
@@ -2825,6 +2833,9 @@ const ZimrWgpu = struct {
                 "h.q.push({kind:5,ch:idx,bytes:b});};};" ++
                 "pc.onicecandidate=function(e){if(e.candidate){" ++
                 "h.q.push({kind:3,ch:0,str:JSON.stringify(e.candidate)});}};" ++
+                "pc.onicegatheringstatechange=function(){" ++
+                "if(pc.iceGatheringState==='complete'&&pc.localDescription.sdp.indexOf('a=candidate')<0){" ++
+                "h.q.push({kind:6,ch:0,str:'failed'});}};" ++
                 "pc.onconnectionstatechange=function(){" ++
                 "h.q.push({kind:6,ch:0,str:pc.connectionState});};" ++
                 "pc.ondatachannel=function(e){var ch=e.channel;" ++

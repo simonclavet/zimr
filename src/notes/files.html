@@ -10,7 +10,7 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-27 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1247 .zig files, 1,154,956 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1247 .zig files, 1,155,026 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>182 modules, 948 edges, 0 cycles</strong> (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -464,7 +464,7 @@
 <p><strong>Dependents:</strong> <code>src/memwatch.zig</code>, <code>src/tests.zig</code>, <code>src/wgpu_app.zig</code></p>
 <h3><code>src/net_core.zig</code></h3>
 <p>lint:alias net_core src/net.zig - the P2P session layer. This is the friendly front door to the whole multiplayer stack: you call <code>connect(url, room)</code>, then each frame you drain <code>poll()</code> for events (peers joining/leaving, messages) and use <code>broadcast()</code> / <code>sendTo()</code> to talk. Everything underneath - the WebSocket signaling handshake and the WebRTC offer/answer/ICE dance - is handled for you, for every peer in the…</p>
-<p><em>L0 · 3,255 lines · 147 fns · 18 tests</em></p>
+<p><em>L0 · 3,297 lines · 150 fns · 18 tests</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/net.zig</code>, <code>src/platform/linux.zig</code>, <code>src/platform/windows.zig</code>, <code>src/tests.zig</code></p>
 <h3><code>src/page_audio.zig</code></h3>
@@ -744,7 +744,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web.zig</code></h3>
 <p>The dom namespace: log/now_ms/canvas-size externs with host fallbacks, plus fetch/file-loading glue. The function-pointer sinks runtime.effects route through live here.</p>
-<p><em>L1 · 2,017 lines · 141 fns</em></p>
+<p><em>L1 · 2,027 lines · 142 fns</em></p>
 <p><strong>Deps:</strong> <code>src/host.zig</code>, <code>src/page_audio.zig</code>, <code>src/web.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/codecs.zig</code>, <code>src/errors.zig</code>, <code>src/jobs.zig</code>, <code>src/net.zig</code>, <code>src/platform/web.zig</code>, <code>src/runtime.zig</code>, <code>src/sound.zig</code>, <code>src/tests.zig</code>, <code>src/ui.zig</code>, <code>src/web.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/zimrnum.zig</code></h3>
@@ -834,7 +834,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/bridge.zig</code></h3>
 <p>The browser runtime for the wgpu path: WASI shim, DOM/input glue, the WebGPU bridge (integer-registry handle protocol, encoder ops incl. copyTextureToBuffer), audio, and zimrRun boot. Bundled per-example and inlined by the standalone baker.</p>
-<p><em>L4 · 8,337 lines · 611 fns</em></p>
+<p><em>L4 · 8,348 lines · 611 fns</em></p>
 <p><strong>Deps:</strong> <code>src/dom_input.zig</code>, <code>src/page_audio.zig</code>, <code>wz</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/native_input.zig</code></h3>
@@ -869,7 +869,7 @@
 <p><strong>Dependents:</strong> <code>src/platform/linux.zig</code>, <code>src/platform/windows.zig</code>, <code>src/wgpu_app.zig</code></p>
 <h3><code>src/net.zig</code></h3>
 <p>lint:alias net ============================================================================ zimr networking -- peer-to-peer multiplayer for the browser, all in Zig ============================================================================</p>
-<p><em>L5 · 356 lines · 7 fns</em></p>
+<p><em>L5 · 363 lines · 7 fns</em></p>
 <p><strong>Deps:</strong> <code>src/net_core.zig</code>, <code>src/net_typed.zig</code>, <code>src/platform.zig</code>, <code>src/web.zig</code></p>
 <p><strong>Dependents:</strong> <code>src/zimr.zig</code></p>
 <h3><code>src/runtime.zig</code></h3>
@@ -1714,7 +1714,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/deploy-render.md</code></h3>
 <p>Note: What runs on Render</p>
-<p><em>147 lines</em></p>
+<p><em>140 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/deprefix_plan.md</code></h3>
@@ -1769,12 +1769,12 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/files.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>38,044 lines</em></p>
+<p><em>38,144 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/files.md</code></h3>
 <p>Note: zimr file atlas</p>
-<p><em>60,680 lines</em></p>
+<p><em>60,840 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/first_run_handover.md</code></h3>
@@ -1804,7 +1804,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/forest_lab_plan.md</code></h3>
 <p>Note: From a light to an evening: the forest's lab — plan</p>
-<p><em>518 lines</em></p>
+<p><em>527 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/four_ways_plan.md</code></h3>
@@ -3667,12 +3667,12 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web/presentation.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>1,068 lines</em></p>
+<p><em>1,042 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web/readme.html</code></h3>
 <p>The dark-brutalist project landing page; README.md links here. Installed into zig-out/web and carried by dist.</p>
-<p><em>1,590 lines</em></p>
+<p><em>1,589 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web/readmev2.html</code></h3>
@@ -38080,12 +38080,6 @@
 <h3><code>assets/textures/scarfy_run.gif</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
 <p><em>181 lines</em></p>
-<p><strong>Deps:</strong> —</p>
-<p><strong>Dependents:</strong> —</p>
-<h2>runs</h2>
-<h3><code>runs/02b_live_unserved/run.zon</code></h3>
-<p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>166 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h2>template</h2>
