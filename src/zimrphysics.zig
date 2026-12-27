@@ -8921,9 +8921,9 @@ pub const World = struct {
 
         const inv_inertia_world: []Mat3 = try gpa.alloc(Mat3, capacity);
         errdefer gpa.free(inv_inertia_world);
-        // Static bodies are never re-baked (they aren't in the active set), so zero the
-        // whole array up front: their inverse inertia must read as the zero matrix
-        // wherever the solver consults it (contacts and joints alike).
+        // Static bodies are never re-baked (they aren't in the active set): their inverse
+        // inertia must read as the zero matrix wherever the solver consults it (contacts
+        // and joints alike). createBody writes it for the body that takes a slot.
         for (inv_inertia_world) |*m| {
             m.* = Mat3.zero;
         }
@@ -9121,6 +9121,12 @@ pub const World = struct {
         } else {
             world.motion[idx] = Motion.zero; // static + kinematic: infinite mass
         }
+        // The slot may have been another body's. A step bakes the inverse inertia of the awake bodies only, so a
+        // static body would keep what the last one left here, and its contacts would turn it like a loose plate.
+        world.inv_inertia_world[idx] = if (world.motion[idx].inv_mass > 0.0)
+            bakeInvInertiaWorld(def.rotation, mp.inv_inertia_diagonal, mp.inertia_rotation)
+        else
+            Mat3.zero;
 
         if (def.motion_type != .static) {
             // Seed the sleep-test spheres at the body's current points so the first
@@ -10866,6 +10872,85 @@ fn clipPolygonToPlane(
     return count;
 }
 
+/// Reduce a set of candidate contact points to the <=4 that best preserve the contact
+/// area (Jolt's PruneContactPoints): keep the deepest point, the one furthest from it,
+/// then the two that maximise the quad area to either side of their line. This keeps a
+/// stable, well-spread manifold so stacks don't wobble. Writes count + points into `out`.
+fn pruneManifoldPoints(
+    candidates: []const ManifoldPoint,
+    normal: Vec,
+    out: *Manifold,
+) void {
+    if (candidates.len <= 4) {
+        out.count = @intCast(candidates.len);
+        var i: usize = 0;
+        while (i < candidates.len) : (i += 1) out.points[i] = candidates[i];
+        return;
+    }
+
+    // 1. Deepest penetration (penetration = (p_a - p_b).normal; larger = deeper).
+    var idx0: usize = 0;
+    var best_pen: f32 = -floatMax(f32);
+    for (candidates, 0..) |c, i| {
+        const pen: f32 = dot3(c.point_on_a - c.point_on_b, normal);
+        if (pen > best_pen) {
+            best_pen = pen;
+            idx0 = i;
+        }
+    }
+    const p0: Vec = candidates[idx0].point_on_a;
+
+    // 2. Furthest from p0.
+    var idx1: usize = idx0;
+    var best_dist: f32 = -1.0;
+    for (candidates, 0..) |c, i| {
+        const d: f32 = dot3(c.point_on_a - p0, c.point_on_a - p0);
+        if (d > best_dist) {
+            best_dist = d;
+            idx1 = i;
+        }
+    }
+    const edge: Vec = candidates[idx1].point_on_a - p0;
+
+    // 3 & 4. Largest signed area to either side of the p0->p1 line.
+    var idx2: usize = idx0;
+    var idx3: usize = idx0;
+    var max_area: f32 = 0.0;
+    var min_area: f32 = 0.0;
+    for (candidates, 0..) |c, i| {
+        const area: f32 = dot3(cross(edge, c.point_on_a - p0), normal);
+        if (area > max_area) {
+            max_area = area;
+            idx2 = i;
+        }
+        if (area < min_area) {
+            min_area = area;
+            idx3 = i;
+        }
+    }
+
+    // Emit the distinct chosen points (colinear inputs can make the picks coincide).
+    const chosen: [4]usize = .{ idx0, idx1, idx2, idx3 };
+    var added: [4]usize = undefined;
+    out.count = 0;
+    for (chosen) |ci| {
+        var dup: bool = false;
+        var k: u8 = 0;
+        while (k < out.count) : (k += 1) {
+            if (added[k] == ci) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        added[out.count] = ci;
+        out.points[out.count] = candidates[ci];
+        out.count += 1;
+    }
+}
+
 /// Box vs box. SAT over 15 axes picks the contact normal; a face axis gives a
 /// clipped polygon contact, an edge axis a single point. Each output point carries
 /// the surface point on each body.
@@ -11150,35 +11235,32 @@ fn collideBoxBox(
         }
     }
 
-    var m: Manifold = .{ .normal = normal, .count = 0, .points = undefined };
-    {
-        var p: usize = 0;
-        while (p < n_in and m.count < 4) : (p += 1) {
-            const cp: Vec = src[p]; // on the incident face
-            const signed_dist: f32 = dot3(ref_normal, cp - ref_face_center);
-            if (signed_dist <= speculative_distance) {
-                const projected: Vec = cp - ref_normal * splat(signed_dist); // on the reference plane
-                const ord: u32 = @intCast(p);
-                const ref_bit: u32 = if (ref_is_a) 0 else 1;
-                const fid: u32 = (ref_face_axis << 4) | (ref_bit << 8) | ord;
-
-                // point_on_a / point_on_b labelled by which box is the reference.
-                if (ref_is_a) {
-                    m.points[m.count] = .{ .point_on_a = projected, .point_on_b = cp, .feature_id = fid };
-                } else {
-                    m.points[m.count] = .{ .point_on_a = cp, .point_on_b = projected, .feature_id = fid };
-                }
-                m.count += 1;
-            }
+    // Two boxes that are turned against each other share a face with up to eight corners. Of those, the four that
+    // span the largest area carry the upper box: any four neighbors would leave it hanging over on one side, and it
+    // would tip over by itself.
+    var candidates: [8]ManifoldPoint = undefined;
+    var candidate_count: usize = 0;
+    for (src[0..n_in], 0..) |cp, corner| { // on the incident face
+        const signed_dist: f32 = dot3(ref_normal, cp - ref_face_center);
+        if (signed_dist > speculative_distance) {
+            continue;
         }
+        const projected: Vec = cp - ref_normal * splat(signed_dist); // on the reference plane
+        const ref_bit: u32 = if (ref_is_a) 0 else 1;
+        candidates[candidate_count] = .{
+            // Labelled by which box is the reference.
+            .point_on_a = if (ref_is_a) projected else cp,
+            .point_on_b = if (ref_is_a) cp else projected,
+            .feature_id = (ref_face_axis << 4) | (ref_bit << 8) | _u32(corner),
+        };
+        candidate_count += 1;
     }
-
-    if (m.count == 0) {
+    if (candidate_count == 0) {
         return null;
     }
+    var m: Manifold = .{ .normal = normal, .count = 0, .points = undefined };
+    pruneManifoldPoints(candidates[0..candidate_count], normal, &m);
     return m;
-    // Coarse spot (flagged): if more than four points survive we keep the first
-    // four; Jolt's manifold reduction keeps the four maximising contact area.
 }
 
 /// The contact feature of a shape facing `dir` (world, pointing out of the shape):
@@ -11368,85 +11450,6 @@ fn clipSegmentToHalfspaces(
         return null;
     }
     return .{ p0 + dir * splat(t0), p0 + dir * splat(t1) };
-}
-
-/// Reduce a set of candidate contact points to the <=4 that best preserve the contact
-/// area (Jolt's PruneContactPoints): keep the deepest point, the one furthest from it,
-/// then the two that maximise the quad area to either side of their line. This keeps a
-/// stable, well-spread manifold so stacks don't wobble. Writes count + points into `out`.
-fn pruneManifoldPoints(
-    candidates: []const ManifoldPoint,
-    normal: Vec,
-    out: *Manifold,
-) void {
-    if (candidates.len <= 4) {
-        out.count = @intCast(candidates.len);
-        var i: usize = 0;
-        while (i < candidates.len) : (i += 1) out.points[i] = candidates[i];
-        return;
-    }
-
-    // 1. Deepest penetration (penetration = (p_a - p_b).normal; larger = deeper).
-    var idx0: usize = 0;
-    var best_pen: f32 = -floatMax(f32);
-    for (candidates, 0..) |c, i| {
-        const pen: f32 = dot3(c.point_on_a - c.point_on_b, normal);
-        if (pen > best_pen) {
-            best_pen = pen;
-            idx0 = i;
-        }
-    }
-    const p0: Vec = candidates[idx0].point_on_a;
-
-    // 2. Furthest from p0.
-    var idx1: usize = idx0;
-    var best_dist: f32 = -1.0;
-    for (candidates, 0..) |c, i| {
-        const d: f32 = dot3(c.point_on_a - p0, c.point_on_a - p0);
-        if (d > best_dist) {
-            best_dist = d;
-            idx1 = i;
-        }
-    }
-    const edge: Vec = candidates[idx1].point_on_a - p0;
-
-    // 3 & 4. Largest signed area to either side of the p0->p1 line.
-    var idx2: usize = idx0;
-    var idx3: usize = idx0;
-    var max_area: f32 = 0.0;
-    var min_area: f32 = 0.0;
-    for (candidates, 0..) |c, i| {
-        const area: f32 = dot3(cross(edge, c.point_on_a - p0), normal);
-        if (area > max_area) {
-            max_area = area;
-            idx2 = i;
-        }
-        if (area < min_area) {
-            min_area = area;
-            idx3 = i;
-        }
-    }
-
-    // Emit the distinct chosen points (colinear inputs can make the picks coincide).
-    const chosen: [4]usize = .{ idx0, idx1, idx2, idx3 };
-    var added: [4]usize = undefined;
-    out.count = 0;
-    for (chosen) |ci| {
-        var dup: bool = false;
-        var k: u8 = 0;
-        while (k < out.count) : (k += 1) {
-            if (added[k] == ci) {
-                dup = true;
-                break;
-            }
-        }
-        if (dup) {
-            continue;
-        }
-        added[out.count] = ci;
-        out.points[out.count] = candidates[ci];
-        out.count += 1;
-    }
 }
 
 /// Put the witnesses, where the two solids overlap most, into a manifold that has no point as deep.
@@ -19643,13 +19646,12 @@ pub fn step(world: *World, dt: f32) !void {
 //     bound work and (more importantly) drive sleeping; they do not need Jolt's
 //     deterministic island/large-island machinery. Results are physically equivalent
 //     to Jolt, not bit-identical to a specific Jolt run (see top note).
-//   * Still sketched / next pass: manifold reduction keeps the first four clipped
-//     points rather than the four maximising contact area; contact feature ids are
-//     synthesised rather than derived from edge indices (warm-start matching degrades
-//     as a contact slides); and CCD stops a fast body at the surface that it goes into but
-//     does not turn its velocity within the same step (the next step's contact does), so
-//     a very fast restitutive bounce loses one step. Two fast bodies whose ways cross can
-//     still miss each other: each is looked for where it was when the step began.
+//   * Still sketched / next pass: contact feature ids are synthesised rather than
+//     derived from edge indices (warm-start matching degrades as a contact slides); and CCD
+//     stops a fast body at the surface that it goes into but does not turn its velocity
+//     within the same step (the next step's contact does), so a very fast restitutive
+//     bounce loses one step. Two fast bodies whose ways cross can still miss each other:
+//     each is looked for where it was when the step began.
 //   * Multi-point manifolds now cover the convex path: GJK/EPA give the normal and
 //     one witness, then supporting faces are clipped (Jolt's ManifoldBetweenTwoFaces)
 //     so a side-on capsule or box-vs-capsule rests on two points and a flat hull face
@@ -20015,6 +20017,89 @@ test "stage C3: Z-up CharacterVirtual walks voxel stairs, reads surface friction
     const off_ledge: bool = try characterHasGroundAt(&world, &char, vec(3.6, 0.5, 0.90), 0.35, arena.allocator());
     try expect(on_floor);
     try expect(!off_ledge);
+}
+
+test "a stack of boxes stands, each turned against the one below it" {
+    const gpa: Allocator = testing_allocator;
+    const half: Vec = vec(0.12, 0.10, 0.07);
+    for ([_]f32{ 0.0, 10.0, 40.0, 75.0 }) |turned_deg| {
+        var world: World = try .init(gpa, 16);
+        defer world.deinit(gpa);
+        world.gravity = vec(0.0, 0.0, -20.0);
+        const floor_shape: ShapeId = try world.shapes.add(gpa, .{
+            .box = .{ .half_extent = vec(5.0, 5.0, 0.5), .convex_radius = 0.02 },
+        });
+        _ = try world.createBody(.{
+            .shape = floor_shape,
+            .position = vec(0.0, 0.0, -0.5),
+            .motion_type = .static,
+            .friction = 0.8,
+        });
+        const box_shape: ShapeId = try world.shapes.add(gpa, .{
+            .box = .{ .half_extent = half, .convex_radius = 0.015 },
+        });
+        var stack: [4]BodyHandle = undefined;
+        for (&stack, 0..) |*box, level| {
+            box.* = try world.createBody(.{
+                .shape = box_shape,
+                .position = vec(0.0, 0.0, half[2] * (1.0 + 2.0 * _f32(level))),
+                .rotation = quatFromAxisAngle(vec(0.0, 0.0, 1.0), turned_deg * _f32(level) * pi / 180.0),
+                .motion_type = .dynamic,
+                .friction = 0.8,
+            });
+        }
+        for (0..180) |_| {
+            try step(&world, 1.0 / 60.0);
+        }
+        // Bodies at rest may sink into each other a little. Where a box tips over, those above it leave their places by
+        // far more.
+        for (stack, 0..) |box, level| {
+            const place: Vec = vec(0.0, 0.0, half[2] * (1.0 + 2.0 * _f32(level)));
+            try expect(length3(getPosition(&world, box) - place) < 0.03);
+        }
+    }
+}
+
+test "a floor made in the slot of a body that is gone stands still" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 8);
+    defer world.deinit(gpa);
+    world.gravity = vec(0.0, 0.0, -20.0);
+    const box_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = splat(0.1), .convex_radius = 0.015 },
+    });
+    const gone: BodyHandle = try world.createBody(.{
+        .shape = box_shape,
+        .position = vec(0.0, 0.0, 5.0),
+        .motion_type = .dynamic,
+    });
+    // One step writes down how easily the box turns.
+    try step(&world, 1.0 / 60.0);
+    try expect(world.removeBody(gone.index()));
+
+    const ground_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(2.0, 2.0, 0.5), .convex_radius = 0.02 },
+    });
+    const ground: BodyHandle = try world.createBody(.{
+        .shape = ground_shape,
+        .position = vec(0.0, 0.0, -0.5),
+        .motion_type = .static,
+        .friction = 0.8,
+    });
+    try expectEqual(gone.index(), ground.index());
+    // Far from the middle, where its weight would tilt a floor that can turn.
+    const place: Vec = vec(1.5, 0.0, 0.1);
+    const box: BodyHandle = try world.createBody(.{
+        .shape = box_shape,
+        .position = place,
+        .motion_type = .dynamic,
+        .friction = 0.8,
+    });
+    for (0..30) |_| {
+        try step(&world, 1.0 / 60.0);
+    }
+    try expectEqual(vec_zero, world.motion[ground.index()].ang_vel);
+    try expect(length3(getPosition(&world, box) - place) < 0.001);
 }
 
 test "PathConstraint points are freed cleanly by removeBody and World.deinit" {
