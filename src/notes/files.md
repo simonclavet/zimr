@@ -2,11 +2,11 @@
 
 *Generated 2026-12-27 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1079 .zig files, 1,061,173 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1079 .zig files, 1,061,300 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
-The `src/*.zig` module import graph: **182 modules, 948 edges, 0 cycles** (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: `L0` imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the *src (core)* section.
+The `src/*.zig` module import graph: **182 modules, 949 edges, 0 cycles** (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: `L0` imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the *src (core)* section.
 - **L0** (30): `asset_pipeline`, `cli`, `frame_pacer`, `glyph_atlas`, `gpu_abi`, `host`, `jobs_abi`, `leakwatch`, `net_core`, `page_audio`, `physics_common`, `robot_geno_shapes`, `robotgpu_program`, `robotgpu_sizes`, `robotgpu_sizes_bench`, `robotgpu_sizes_page`, `robotgpu_sizes_portable`, `robotgpu_sizes_test`, `robotgpu_sizes_window`, `serialize`, `shader_codegen`, `spv2wgsl`, `spv_vulkan`, `test_report`, `test_runner`, `vk`, `wgpu_runner`, `wgsl_reflect`, `win32`, `zimrmath`
 - **L1** (37): `alsa`, `bvh_synth`, `bvtree`, `character_input`, `command_line`, `easings`, `entities`, `fastest_clock`, `fixed_clock`, `forest_light_fires`, `forest_light_land`, `frame_arena`, `jobs_worker`, `kompute`, `memwatch`, `native_os`, `net_typed`, `plot_core`, `profiler`, `raster_pixel`, `raytracer_lights`, `raytracer_view`, `robot`, `robot_bmpc`, `robot_critic`, `robot_ground`, `robot_scene`, `robotgpu`, `robotgpu_host`, `shader_builtins`, `shader_connect`, `shader_interface`, `utils`, `vk_hello`, `web`, `zimrnum`, `zimrrl`
 - **L2** (8): `forest_light_past`, `raster`, `raytracer_world`, `robotgpu_tests`, `types`, `x11`, `zimrphysics`, `zimrphysics2d`
@@ -33,7 +33,7 @@ The `src/*.zig` module import graph: **182 modules, 948 edges, 0 cycles** (289 e
 
 
 ## Dependency graph
-Transitive reduction of the src import DAG (948 direct `@import` edges reduced to 289 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.
+Transitive reduction of the src import DAG (949 direct `@import` edges reduced to 289 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.
 
 ```mermaid
 graph TD
@@ -1049,7 +1049,7 @@ The shared vocabulary: Color, Rectangle (extern — embedded in extern ABI struc
 
 *L2 · 1,673 lines · 22 fns · 34 tests*  
 **Deps:** `src/types.zig`, `shader_interface` (module), `zm` (module)  
-**Dependents:** `build.zig (wired)`, `src/canvas.zig`, `src/codecs.zig`, `src/dom_input.zig`, `src/draw2d.zig`, `src/draw3d.zig`, `src/image.zig`, `src/native_input.zig`, `src/platform/contract.zig`, `src/platform/web.zig`, `src/renderer_trait.zig`, `src/runtime.zig`, `src/shapes2d.zig`, `src/sound.zig`, `src/sprite.zig`, `src/sw_adapter.zig`, `src/test_font_render.zig`, `src/tests.zig`, `src/tests/errors_test.zig`, `src/tests/features_test.zig`, `src/tests/leak_test.zig`, `src/tests/shader_enum_test.zig`, `src/text2d.zig`, `src/types.zig`, `src/ui.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/zimr.zig`
+**Dependents:** `build.zig (wired)`, `src/canvas.zig`, `src/codecs.zig`, `src/dom_input.zig`, `src/draw2d.zig`, `src/draw3d.zig`, `src/image.zig`, `src/native_input.zig`, `src/platform/contract.zig`, `src/platform/web.zig`, `src/profiler_ui.zig`, `src/renderer_trait.zig`, `src/runtime.zig`, `src/shapes2d.zig`, `src/sound.zig`, `src/sprite.zig`, `src/sw_adapter.zig`, `src/test_font_render.zig`, `src/tests.zig`, `src/tests/errors_test.zig`, `src/tests/features_test.zig`, `src/tests/leak_test.zig`, `src/tests/shader_enum_test.zig`, `src/text2d.zig`, `src/types.zig`, `src/ui.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/zimr.zig`
 
 ### `src/x11.zig`
 
@@ -1167,7 +1167,7 @@ lint:alias plot plot.zig - a native-Zig plotting library for zimr, in the spirit
 
 THE VULKAN HOST - the native twin of `bridge.zig`: the same GPU calls, answered by Vulkan.
 
-*L4 · 6,339 lines · 231 fns*  
+*L4 · 6,342 lines · 231 fns*  
 **Deps:** `src/gpu_abi.zig`, `src/native_os.zig`, `src/native_window.zig`, `src/spv_vulkan.zig`, `src/vk.zig`, `build_options` (module), `profiler` (module), `zm` (module)  
 **Dependents:** `src/native_loop.zig`, `src/wgpu.zig`
 
@@ -1295,7 +1295,7 @@ src/audio_worklet_test_module.zig - the module the audio worklet's program is te
 
 zimr's WebGPU resource layer over raw `wgpu` (merge of pipeline_cache + descriptor_encoder + gpu_frame): PipelineCache/StateCombo, the descriptor encoders (RenderPipelineDescriptor/BindGroupEntry/...), and per-frame GpuFrame.
 
-*L7 · 1,019 lines · 25 fns · 15 tests*  
+*L7 · 1,054 lines · 26 fns · 16 tests*  
 **Deps:** `src/bind_group_cache.zig`, `src/gpu_abi.zig`, `src/shader_introspect.zig`, `src/wgpu.zig`  
 **Dependents:** `build.zig (wired)`, `src/compute_host.zig`, `src/draw3d.zig`, `src/effects2d.zig`, `src/gpu_iface.zig`, `src/material.zig`, `src/renderer_2d.zig`, `src/shader2d.zig`, `src/shader_runtime_wgpu.zig`, `src/tests.zig`, `src/wgpu_app.zig`, `src/wgpu_smoke_test.zig`, `src/wgpu_texture.zig`, `src/zimr.zig`
 
@@ -1343,7 +1343,7 @@ compute_host.zig - `z.Compute(M)`: run a kompute kernel module `M` on the CPU (a
 
 WgpuBackend — the backend handle the app/frame layer threads through draw3d, renderer_2d and friends; device/queue access plus PassState.
 
-*L8 · 1,012 lines · 29 fns · 4 tests*  
+*L8 · 1,013 lines · 29 fns · 4 tests*  
 **Deps:** `src/gpu.zig`, `src/wgpu.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `src/draw3d.zig`, `src/effects2d.zig`, `src/material.zig`, `src/renderer_2d.zig`, `src/shader_runtime_wgpu.zig`, `src/sw_runtime.zig`, `src/tests.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/wgpu_smoke_test.zig`, `src/zimr.zig`
 
@@ -1431,7 +1431,7 @@ robot_physics.zig - where `robot.zig` meets `zimrphysics.zig`.
 
 lint:alias shader_runtime
 
-*L9 · 2,166 lines · 44 fns · 24 tests*  
+*L9 · 2,158 lines · 44 fns · 24 tests*  
 **Deps:** `src/gpu.zig`, `src/gpu_iface.zig`, `src/raster.zig`, `src/raster_shader.zig`, `src/shader_connect.zig`, `src/shader_introspect.zig`, `src/spv2wgsl.zig`, `src/wave_fs_io.zig`, `src/wave_vs_io.zig`, `src/wgpu.zig`, `src/wgpu_texture.zig`, `shader_interface` (module), `zm` (module)  
 **Dependents:** `src/draw3d.zig`, `src/effects2d.zig`, `src/light_canvas.zig`, `src/material.zig`, `src/renderer_2d.zig`, `src/sw_runtime.zig`, `src/tests.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -1503,7 +1503,7 @@ lint:alias material material.zig - the public custom-pipeline API ("complete Web
 
 The 2D batch renderer: shapes batch (vertex staging, per-texture bind groups via the registry — the turn-909 aliasing fix), orthoTopLeft (the GPU-UBO [16]f32 projection), per-frame UBO updates, and pipeline setup. Embeds default_shapes_vs/fs.wgsl.
 
-*L10 · 1,194 lines · 32 fns · 6 tests*  
+*L10 · 1,187 lines · 32 fns · 6 tests*  
 **Deps:** `src/glyph_atlas.zig`, `src/gpu.zig`, `src/gpu_iface.zig`, `src/memwatch.zig`, `src/shader_runtime_wgpu.zig`, `src/shaders/default_shapes_fs_io.zig`, `src/shaders/default_shapes_vs_io.zig`, `src/wgpu.zig`, `src/wgpu_texture.zig`, `shader_interface` (module), `zm` (module)  
 **Dependents:** `src/shader2d.zig`, `src/sw_runtime.zig`, `src/tests.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/zimr.zig`
 
@@ -1591,7 +1591,7 @@ lint:alias wgpu_gl src/wgpu_gl.zig - the WebGPU `gl: anytype` adapter (the "thir
 
 lint:alias draw3d draw3d - the 3D library: immediate-mode primitives + the retained-mesh API for the WebGPU backend, AND (since GL-retirement P5) the CPU model/mesh library merged in from drawing.models: mesh generators (plane/cone/cylinder/torus/knot/poly/tangents), collision + bounds + raycast math, glTF model/animation loading, CPU pose evaluation (updateModelAnimation/Blend), and CPU material descriptors.
 
-*L12 · 9,871 lines · 219 fns · 19 tests*  
+*L12 · 9,864 lines · 219 fns · 19 tests*  
 **Deps:** `src/bvh_synth.zig`, `src/codecs.zig`, `src/compute_host.zig`, `src/dots_vs_io.zig`, `src/errors.zig`, `src/gpu.zig`, `src/gpu_iface.zig`, `src/platform.zig`, `src/runtime.zig`, `src/shader_introspect.zig`, `src/shader_runtime_wgpu.zig`, `src/shaders/compute_image_fs_io.zig`, `src/shaders/fluid_discs_vs_io.zig`, `src/shaders/pbr_common_io.zig`, `src/shaders/pbr_fs_io.zig`, `src/shaders/points_vs_io.zig`, `src/types.zig`, `src/wgpu.zig`, `src/wgpu_gl.zig`, `src/wgpu_texture.zig`, `assets` (module), `bvtree` (module), `shader_interface` (module), `zm` (module)  
 **Dependents:** `src/tests.zig`, `src/tests/leak_test.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -1639,8 +1639,8 @@ lint:alias plot_ui plot_ui.zig - the `ui.zig` adapter for `plot.zig`.
 
 lint:alias profiler_ui profiler_ui.zig - the profiler's window: one frame as a flamegraph, the last seconds as a strip of frames, and a table of what every named place costs.
 
-*L13 · 965 lines · 26 fns · 1 tests*  
-**Deps:** `src/ui.zig`, `profiler` (module), `zm` (module)  
+*L13 · 1,028 lines · 27 fns · 2 tests*  
+**Deps:** `src/types.zig`, `src/ui.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `src/zimr.zig`
 
 ### `src/robot_latent.zig`
@@ -2415,7 +2415,7 @@ Note: spv2wgsl-rewrite-changelog.md
 
 Note: ★ NAME THINGS SO THE CODE READS WITHOUT THE COMMENT
 
-*4,952 lines*  
+*4,965 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3615,7 +3615,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*7,341 lines*  
+*7,344 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -58106,7 +58106,7 @@ THE VULKAN BINDING GENERATOR - writes the generated part of `src/vk.zig` from th
 
 THE VULKAN HOST, HEADLESS - the native host driven through `wgpu.zig` exactly as the engine drives it, but without a window, on whatever Vulkan driver the machine has: a GPU, or Mesa's software driver (lavapipe) where there is none. Every run has the Khronos validation layer on, and passes only with no error and no warning from it - a run without the layer fails, since silence from a layer that is not there…
 
-*16,433 lines · 249 fns · 113 tests*  
+*16,480 lines · 250 fns · 114 tests*  
 **Deps:** `assets` (module), `constant_index` (module), `double_it` (module), `fluid` (module), `fluid_3d` (module), `life` (module), `robotgpu` (module), `robotgpu_host` (module), `robotgpu_probe` (module), `sort_min` (module), `vk_host_test_options` (module), `zimr` (module), `zm` (module), `zn` (module), `zn_binary` (module), `zn_conformance` (module), `zn_matmul` (module), `zn_mlp` (module), `zn_train` (module), `zn_unary` (module), `zrl_binary` (module)  
 **Dependents:** `build.zig (wired)`
 

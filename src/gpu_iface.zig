@@ -491,6 +491,7 @@ pub const WgpuBackend = struct {
     pub fn beginFrame(f: *GpuFrame) FrameContext {
         f.surface_view = wgpu.getCurrentTextureView(f.surface);
         f.encoder = wgpu.createCommandEncoder(f.device);
+        f.frame_number += 1;
         // Make the owned depth texture exist + match the surface size (no-op
         // when the frame has no depth_format). This is what guarantees the
         // depth attachment can never mismatch the color attachment.
