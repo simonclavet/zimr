@@ -827,6 +827,9 @@ shifts or masks to get wrong:</p>
 <pre data-src="src/wgpu_vulkan.zig" data-decl="const Handle = bitpack struct(u32) {"><code class="zig">/// A handle as the engine holds it: which slot of its pool, and which generation of that slot. The slot is stored
 /// plus one, so the all-zero handle names no object - zimr's and WebGPU's "none". Being a bitpack struct, its fields
 /// ARE the bits: the slot in the low 24, the generation in the high 8.
+///
+/// After 256 uses of its slot a handle comes back. So it tells one live object from another, and not today's object
+/// from one that is gone: two frames may have encoders of the same handle (`gpu.PerFrameCount`).
 const Handle = bitpack struct(u32) {
     slot_plus_one: u24,
     generation: u8,
@@ -6319,6 +6322,8 @@ pub const requests = [_]Request{
     .{ .name = "setTitle", .signature = fn (title: []const u8) void },
     // Fullscreen on or off; `fullscreen_changed` reports the outcome.
     .{ .name = "requestFullscreen", .signature = fn (on: bool) void },
+    // How the app gets the whole screen here: the same answer for the whole run.
+    .{ .name = "fullscreenWay", .signature = fn () FullscreenWay },
     .{ .name = "setCursor", .signature = fn (cursor: Cursor) void },
     // The pointer hidden and held, its movement still reported; `pointer_lock_changed` reports the outcome.
     .{ .name = "requestPointerLock", .signature = fn () void },

@@ -3493,10 +3493,10 @@ leaves every captured pointer aimed at the dead stack frame.
 
 **It does not crash, and that is what makes it expensive.** The abandoned frame still holds
 plausible values, so reads return whatever init left there. What it actually broke: the
-one-write-per-frame UBO guard. `noteUboWrite` uses `self.f.encoder` as its frame token,
-`beginFrame` updates that field on the REAL `GpuFrame`, and the dangling `self.f` kept reading
-the stale `.invalid` from the dead frame — so the token never changed, the counter never reset,
-and the assert fired on frame 2, then 3, then 4.
+one-write-per-frame UBO guard. `noteUboWrite` tells frames apart by a field of `self.f` (the
+encoder then, `frame_number` now), `beginFrame` updates that field on the REAL `GpuFrame`, and the
+dangling `self.f` kept reading the stale value from the dead frame — so it never changed, the
+counter never reset, and the assert fired on frame 2, then 3, then 4.
 
 ★ **A COUNTER THAT CLIMBS WITH THE FRAME NUMBER IS A RESET BUG, NOT THE THING IT COUNTS.**
 "UBO written 2x in ONE frame", then 3x, then 4x, is not a program writing more each frame — it
@@ -3509,6 +3509,19 @@ through that pointer. `zig build check` went green on this alone. Swept `example
 module-scope globals, not locals). This is the same class claude.md already recorded as fixed
 once here — it regressed, so treat "self-referential struct built as a local" as a standing grep
 after any example rewrite: `grep -rn 'state = s;' examples/`.
+
+## ★★★ A HANDLE COMES BACK: TWO FRAMES MAY HAVE ENCODERS OF THE SAME ONE (Dec 27)
+
+The game stopped on Simon's laptop: "its UBO was written 2x in ONE frame". Nothing was. The guard told frames apart by
+the encoder's handle, which its comment called "monotonic on both the bridge and the smoke mock". The native host came
+later and counts the uses of a handle's slot in eight bits, so frame n + 256 has the encoder handle of frame n. What is
+written in every frame never notices; a shadow map that is drawn only when it has moved had waited for just 256 frames.
+The rings of `Renderer2D` and `Cube3D` had the same line, and all three now count with `gpu.PerFrameCount`, which goes
+by `GpuFrame.frame_number`.
+
+★ **A handle tells LIVE objects apart and nothing else.** What is remembered from one frame to the next is compared by a
+number that only grows, or it holds its object alive: a bind group holds its views, so a cache of bind groups by view is
+safe. And a comment that says what "both hosts" do is a claim to check again the day a third one arrives.
 
 ## ★★★ `-Dmode=release` IS THE DIAGNOSTIC MODE FOR ASSERTS — DEBUG HIDES THE SECOND BUG
 

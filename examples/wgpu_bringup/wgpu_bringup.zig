@@ -151,10 +151,10 @@ pub fn main() !void {
     //
     // It does not crash, which is what makes it nasty: the abandoned stack still
     // holds plausible values, so reads return whatever init left there. Concretely
-    // it broke the one-write-per-frame UBO guard - `noteUboWrite` uses
-    // `self.f.encoder` as its frame token, `beginFrame` updates that field on the
-    // REAL GpuFrame, and the dangling `self.f` kept reading the stale `.invalid`
-    // from the dead frame. The token never changed, so the per-frame counter
+    // it broke the one-write-per-frame UBO guard - `noteUboWrite` tells frames
+    // apart by a field of `self.f` (`frame_number` today), `beginFrame` updates
+    // that field on the REAL GpuFrame, and the dangling `self.f` kept reading the
+    // stale value from the dead frame. It never changed, so the per-frame counter
     // never reset and the assert fired on frame 2, then 3, then 4 - a counter
     // climbing with the frame number is the signature of this bug, not of a
     // genuine double write.

@@ -395,6 +395,17 @@ pub const Monitor = struct {
 /// How a window is shown: where it was placed, minimized, or maximized over its monitor's work area.
 pub const WindowShow = enum { normal, minimized, maximized };
 
+/// How an app gets the whole screen here (`fullscreenWay`): what its own button or menu can offer.
+pub const FullscreenWay = enum(u8) {
+    /// `requestFullscreen` gives it, and gives the window back.
+    on_request,
+    /// It has the screen to itself from the start: a page opened from its icon on the Home Screen, or an Android app.
+    always,
+    /// There is none: Safari on iPhone, which allows it to a video alone, or a page shown inside another that forbids
+    /// it. On iPhone the page added to the Home Screen has the whole screen (`always`).
+    none,
+};
+
 /// The smallest and largest sizes a person may give the window's drawing area, in logical pixels; 0 leaves that
 /// side unlimited.
 pub const SizeLimits = struct {
@@ -520,6 +531,8 @@ pub const requests = [_]Request{
     .{ .name = "setTitle", .signature = fn (title: []const u8) void },
     // Fullscreen on or off; `fullscreen_changed` reports the outcome.
     .{ .name = "requestFullscreen", .signature = fn (on: bool) void },
+    // How the app gets the whole screen here: the same answer for the whole run.
+    .{ .name = "fullscreenWay", .signature = fn () FullscreenWay },
     .{ .name = "setCursor", .signature = fn (cursor: Cursor) void },
     // The pointer hidden and held, its movement still reported; `pointer_lock_changed` reports the outcome.
     .{ .name = "requestPointerLock", .signature = fn () void },

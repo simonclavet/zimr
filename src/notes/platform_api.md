@@ -148,6 +148,7 @@ Each is a function in `contract.zig`; each platform module provides it or declar
 | `now() u64` - monotonic nanoseconds | `performance.now()` | `QueryPerformanceCounter` |
 | `size() Size` | the canvas's CSS size, `devicePixelRatio` | the client rectangle divided by the window's scale |
 | `setTitle(text)` | `document.title` | `SetWindowTextW` |
+| `fullscreenWay()` | `fullscreenEnabled`, or a web app of its own (`display-mode: standalone`), which has it always | on request |
 | `requestFullscreen(on)` | `requestFullscreen`, from the next user gesture | borderless over the window's monitor; the previous placement restored |
 | `setCursor(Cursor)` | the canvas's CSS `cursor` | `SetCursor` with `IDC_*`, kept by `WM_SETCURSOR` |
 | `requestPointerLock()`, `releasePointerLock()` | `requestPointerLock`, from the next user gesture | the cursor hidden and confined (`ClipCursor`), movement from raw input |
