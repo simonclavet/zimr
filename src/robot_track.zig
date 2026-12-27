@@ -770,7 +770,13 @@ pub const Help = struct {
     leaders_share: f32 = 0,
 
     pub fn isOn(help: Help) bool {
-        return help.most_share > 0 or help.joints_share > 0 or help.leaders_share > 0;
+        return help.holds() or help.leaders_share > 0;
+    }
+
+    /// Whether it holds him to his leader, by the pull or by his joints. Pushed as his leader was, and no more, he
+    /// stands on his own feet.
+    pub fn holds(help: Help) bool {
+        return help.most_share > 0 or help.joints_share > 0;
     }
 
     /// `pushed`, a share of his weight along the world's axes, on every part of him alike, added to `forces`, the joint

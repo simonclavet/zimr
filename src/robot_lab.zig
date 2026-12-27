@@ -90,6 +90,7 @@ const qmul = zm.qmul;
 const quatFromAxisAngle = zm.quatFromAxisAngle;
 const length3 = zm.length3;
 const dot3 = zm.dot3;
+const splat = zm.splat;
 const clamp01 = zm.clamp01;
 const Random = std.Random;
 const report = @import("test_report.zig");
@@ -15015,6 +15016,10 @@ pub const ChunkShow = struct {
             out_before: []f32,
             out_now: []f32,
         ) void,
+        /// WHAT PUSHED IT FROM OUTSIDE into the frame that it made last, a share of its weight along the model's axes
+        /// (`dance.Clip.helps`), for a follower who is to be pushed so too (`robot_track.Help.leaders_share`). Null:
+        /// nothing did.
+        pushed: ?*const fn (context: *anyopaque) Vec = null,
     };
 
     /// HOW A CHARACTER FOLLOWS (`Episodes.follows`): its reference is THE SLOT, a short clip of its leader's newest
@@ -15327,6 +15332,7 @@ pub const ChunkShow = struct {
             .targets = try arena.alloc(f32, frame_count * width),
             .residual = try arena.alloc(f32, frame_count),
             .residual_body = try arena.alloc(u32, frame_count),
+            .helps = try arena.alloc(Vec, frame_count),
         };
         @memset(slot.residual, 0);
         @memset(slot.residual_body, 0);
@@ -15358,9 +15364,10 @@ pub const ChunkShow = struct {
     }
 
     /// THE HELPING FORCE ON A CHARACTER THAT FOLLOWS (`robot_track.Help`), SWITCHED ON, OFF (`.{}`) OR OVER TO ANOTHER
-    /// SETTING WHILE HE PLAYS, and with it the three things it does its best with.
+    /// SETTING WHILE HE PLAYS, and with it the three things it does its best with. They come with a force that holds
+    /// him to his leader (`Help.holds`); pushed only as his leader is, he goes by himself.
     ///
-    /// HELPED, he is handed his leader's motion whole; his leader goes on without ever waiting for him
+    /// HELD, he is handed his leader's motion whole; his leader goes on without ever waiting for him
     /// (`Following.goes_on`) - in the game, the player's own capsule; and no toe sticks to a step's wall
     /// (`robot_ground.Field.wall_grip`). Fallen, he is pulled up where his leader is. BY HIMSELF, all is as it was
     /// begun: he plays as his policy learned to (`followingSettings`), his leader begins again from his body, and a
@@ -15372,7 +15379,7 @@ pub const ChunkShow = struct {
     /// half, one every two hours and one every 25 minutes, 5 cm from his place.
     pub fn setHelp(show: *ChunkShow, help: robot_track.Help) void {
         const task: *robot_track.Task = &show.fleet.options.task;
-        const is_helped: bool = help.isOn();
+        const is_helped: bool = help.holds();
         task.help = help;
         if (task.ground) |*field| {
             field.wall_grip = if (is_helped) 0 else 1;
@@ -15429,6 +15436,7 @@ pub const ChunkShow = struct {
         const leader: Leader = following.leader;
         for (first_frame..slot.frame_count) |frame| {
             following.inputs[frame] = leader.step(leader.context, slot.targets[frame * slot.nq ..][0..slot.nq]);
+            slot.helps[frame] = if (leader.pushed) |pushed| pushed(leader.context) else splat(0);
         }
     }
 
@@ -15450,6 +15458,7 @@ pub const ChunkShow = struct {
         const kept_frames: usize = slot.frame_count - frames_played;
         @memmove(slot.targets[0 .. kept_frames * slot.nq], slot.targets[frames_played * slot.nq ..]);
         @memmove(following.inputs[0..kept_frames], following.inputs[frames_played..]);
+        @memmove(slot.helps[0..kept_frames], slot.helps[frames_played..]);
         show.decisions_led += 1;
         const seconds_led: f32 = _f32(show.decisions_led) * show.decision_seconds;
         const metres_away: f32 = show.metresFromItsPlace(following);
@@ -15516,6 +15525,7 @@ pub const ChunkShow = struct {
             slot.targets[(now_frame - 1) * slot.nq ..][0..slot.nq],
             slot.targets[now_frame * slot.nq ..][0..slot.nq],
         );
+        @memset(slot.helps[0 .. now_frame + 1], splat(0));
         writeLeaderFrames(following, now_frame + 1);
         show.standInSlot();
         show.fleet.noteReferenceOnBody(character);
@@ -20364,6 +20374,8 @@ const TakeLeader = struct {
     asked_action: CharacterInput.Action = .move,
     /// How high the land he walks on lies over the take's floor.
     land_height: f32 = 0,
+    /// So much of his weight pushes him into each frame, times the frame's number: 1 for the first he made.
+    pushed_by: f32 = 0,
     moved_by: Vec = vec_zero,
     roots: [1024]Vec = undefined,
     frames_made: usize = 0,
@@ -20372,7 +20384,12 @@ const TakeLeader = struct {
     times_begun_again: usize = 0,
 
     fn leader(self: *TakeLeader) ChunkShow.Leader {
-        return .{ .context = self, .step = step, .begin_from = beginFrom };
+        return .{ .context = self, .step = step, .begin_from = beginFrom, .pushed = pushed };
+    }
+
+    fn pushed(context: *anyopaque) Vec {
+        const self: *const TakeLeader = @ptrCast(@alignCast(context));
+        return vec(self.pushed_by * _f32(self.frames_made), 0, 0);
     }
 
     fn step(context: *anyopaque, out_coordinates: []f32) CharacterInput {
@@ -20705,6 +20722,39 @@ test "robot_lab: a follower handed its motion is led up from where it lies, by a
     }
     try expect(!show.is_rising);
     try expectEqual(@as(usize, 2), take_leader.times_begun_again);
+}
+
+test "robot_lab: pushed as his leader is, he goes by himself, and every frame of his slot keeps its own push" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var input_player: dynaflow_trainer.Player = made.player;
+    input_player.told = .input;
+    const settings: dynaflow_learner.ActorSettings = ChunkShow.followingSettings(&input_player);
+    const model: *rbt.Model = &made.imported.model;
+    const pushed_by: f32 = 1e-5;
+    var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .pushed_by = pushed_by };
+    var show: ChunkShow =
+        try .startFollowing(arena, model, take_leader.leader(), &made.player, made.base(), settings);
+    defer show.end();
+    show.setHelp(.{ .leaders_share = 1 });
+    try expect(!show.following.?.goes_on);
+    for (0..4) |_| {
+        show.decide();
+        const helps: []const Vec = show.following.?.slot.helps;
+        const first_number: usize = take_leader.frames_made + 1 - helps.len;
+        for (helps, first_number..) |help, number| {
+            try expectApproxEqAbs(pushed_by * _f32(number), help[0], 1e-9);
+        }
+    }
+    try expect(show.fleet.helped_shares[0] > 0);
+    // Held by the spring beside it, his leader goes on without him; and let go, waits for him again.
+    show.setHelp(.{ .most_share = 2, .joints_share = 0.5, .leaders_share = 1 });
+    try expect(show.following.?.goes_on);
+    show.setHelp(.{ .leaders_share = 1 });
+    try expect(!show.following.?.goes_on);
 }
 
 test "robot_lab: a follower who is helped is brought to where his leader is, who waits for nobody, until he is not" {

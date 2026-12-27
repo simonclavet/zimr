@@ -51,6 +51,10 @@
 //! game's cubes (`Steps`), a force helping him after it (`robot_track.Help`) as in the game. The panel lowers the steps
 //! or takes them away, takes the force away - by himself he falls there every ten seconds - and changes the policy.
 //!
+//! "KEEPS HIS BALANCE" (robotgpu_plan.md 4.33): motion matching goes only as its feet can push it. Beside them it is
+//! pushed from outside, by a share of his weight for each m/s that he still misses - the slider's; the panel says how
+//! hard. The body that follows is pushed just so.
+//!
 //! Under "more", the older ways. He tracks the dance as his run's judge played him (`robot_lab.ChunkShow`), the hand
 //! pulling as ever - and in the panel what his decisions cost on the device they run on. Or he plays free, from noise
 //! and no site, as the judge's G2 plays it ("new noise" draws another); or gets up from a limp fall, as the judge's
@@ -79,6 +83,7 @@ const dynaflow = z.robot_dynaflow;
 const dynaflow_learner = z.robot_dynaflow_learner;
 const character_input = z.character_input;
 const matched_character = z.matched_character;
+const motion_matching = z.motion_matching;
 const robot_imaginer = z.robot_imaginer;
 const robot_stream = z.robot_stream;
 const robot_ground = z.robot_ground;
@@ -1019,7 +1024,14 @@ const MotionMaker = struct {
 
     /// Himself, for the body that follows him.
     fn leader(maker: *MotionMaker) lab.ChunkShow.Leader {
-        return .{ .context = maker, .step = leadStep, .begin_from = leadFrom };
+        return .{ .context = maker, .step = leadStep, .begin_from = leadFrom, .pushed = pushedBy };
+    }
+
+    /// What pushed him from outside into his last frame, as a share of his weight: motion matching's character that
+    /// keeps its balance says it.
+    fn pushedBy(context: *anyopaque) Vec {
+        const maker: *const MotionMaker = @ptrCast(@alignCast(context));
+        return if (maker.imagined != null) splat(0) else maker.character.mover.help();
     }
 
     fn leadStep(context: *anyopaque, out_coordinates: []f32) CharacterInput {
@@ -1878,6 +1890,10 @@ const State = struct {
     step_height: StepHeight,
     /// Whether the helping force is on where he follows a motion (`game_help`).
     is_helped: bool,
+    /// Whether motion matching goes only as its feet can push it, and by how much of its weight it is pushed from
+    /// outside for each m/s that it still misses (`motion_matching.BalanceSettings`). Who follows it is pushed so too.
+    keeps_balance: bool,
+    push_per_speed: f32,
     /// The folder of the run whose policy `PolicyChoice.run` is (`pathIn`), and the round it was saved at.
     run_policy_folder: z.Str(path_capacity),
     run_policy_round: u64,
@@ -2374,6 +2390,14 @@ fn endChunkShow(s: *State) void {
     _ = s.chunk_arena.reset(.free_all);
 }
 
+/// THE FORCES ON WHO FOLLOWS, as the panel has them: held to his leader (`game_help`), and pushed as a leader is who
+/// keeps his balance.
+fn helpOf(s: *const State) track.Help {
+    var help: track.Help = if (s.is_helped) game_help else .{};
+    help.leaders_share = if (s.keeps_balance) 1 else 0;
+    return help;
+}
+
 /// THE DYNAFLOW+ SHOW BEGUN AGAIN (`lab.ChunkShow`): one Geno with the chosen policy's player, playing as the
 /// player's run's judge plays the show's mode (`ChunkMode`) - from the dance's first frame, or from a limp fall's rest
 /// (`limpFallStart`) - its noises drawn from the show's seed; the old show ended and its arena emptied first. Where
@@ -2388,13 +2412,16 @@ fn startChunkShow(s: *State) !void {
         const maker: *MotionMaker = s.motion_maker orelse return error.MotionsNotRead;
         s.steps.setHeight(if (s.chunk_mode.goesOverSteps()) s.step_height else .none);
         const field: ?robot_ground.Field = s.steps.field();
+        if (maker.motions.balance.is_on != s.keeps_balance) {
+            try maker.motions.keepBalance(.{ .is_on = s.keeps_balance });
+        }
         try maker.standAgain(s.chunk_mode.isImagined(), field);
         if (s.chunk_mode.isFollowed()) {
             const model: *rbt.Model = &s.imported.model;
             var on_the_steps: track.Fleet.Options = base;
             on_the_steps.task.ground = field;
             s.chunk_show = try .startFollowing(arena, model, maker.leader(), player, on_the_steps, chunkSettings(s));
-            s.chunk_show.?.setHelp(if (s.is_helped) game_help else .{});
+            s.chunk_show.?.setHelp(helpOf(s));
         }
         s.chunk_timing = .{};
         return;
@@ -2843,6 +2870,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.steps = try Steps.init(gpa);
     s.step_height = .cube;
     s.is_helped = true;
+    s.keeps_balance = false;
+    s.push_per_speed = (motion_matching.BalanceSettings{}).help_share_per_speed;
     s.run_policy_folder = .print("", .{});
     s.run_policy_round = 0;
     s.chunk_arena = try gpa.create(ArenaAllocator);
@@ -3233,6 +3262,26 @@ fn drawIdleMenu(s: *State, u: ui.Ui) void {
 const asked_policies = [_]PolicyChoice{ .ground, .one };
 const asked_policy_labels = [_][]const u8{ "Dec 26's (N20, for steps)", "Dec 23's (N17, flat floor)" };
 
+/// WHETHER MOTION MATCHING KEEPS ITS BALANCE, IN THE PANEL (`motion_matching.BalanceSettings`): switched, it starts
+/// again; how hard it is pushed from outside changes while it goes.
+fn drawBalance(s: *State, u: ui.Ui) void {
+    const plays_captures: bool = s.chunk_mode == .matched or s.chunk_mode == .follow;
+    if (!plays_captures) {
+        return;
+    }
+    if (u.checkbox("keeps his balance", &s.keeps_balance)) {
+        restartChunkShow(s, s.chunk_mode, s.policy, false);
+    }
+    const maker: *MotionMaker = s.motion_maker orelse return;
+    const controller: *motion_matching.Controller = &maker.character.mover.matched.controller;
+    if (!controller.settings.balance.is_on) {
+        return;
+    }
+    _ = u.slider("push per m/s", &s.push_per_speed, .{ .min = 0, .max = 0.6 });
+    controller.settings.balance.help_share_per_speed = s.push_per_speed;
+    u.text("pushed from outside: {d:.0} % of his weight", .{100 * length3(controller.help)});
+}
+
 /// WHAT HE WALKS ON, WHICH POLICY MOVES HIM AND WHETHER HE IS HELPED, IN THE PANEL: each where it says anything. The
 /// first two start him again; the force comes and goes while he walks.
 fn drawGroundAndHelp(s: *State, u: ui.Ui) void {
@@ -3259,16 +3308,17 @@ fn drawGroundAndHelp(s: *State, u: ui.Ui) void {
             restartChunkShow(s, s.chunk_mode, s.page_policy, false);
         }
     }
+    drawBalance(s, u);
     const show: *lab.ChunkShow = if (s.chunk_show) |*started| started else return;
     if (!s.chunk_mode.isFollowed()) {
         return;
     }
     if (u.checkbox("helping force", &s.is_helped)) {
-        show.setHelp(if (s.is_helped) game_help else .{});
+        show.setHelp(helpOf(s));
     }
     const character: usize = 0;
-    if (s.is_helped) {
-        u.text("it pulls {d:.0} % of his weight", .{100 * show.fleet.helped_shares[character]});
+    if (show.fleet.options.task.help.isOn()) {
+        u.text("it gives {d:.0} % of his weight", .{100 * show.fleet.helped_shares[character]});
     } else {
         u.text("by himself", .{});
     }

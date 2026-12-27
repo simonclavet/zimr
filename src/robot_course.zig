@@ -2208,7 +2208,9 @@ const Leader = struct {
             } },
         };
         @memcpy(leader.clip.targets, minute.targets[0..leader.clip.targets.len]);
-        @memcpy(leader.clip.helps, minute.helps);
+        for (leader.clip.helps, 0..) |*help, frame| {
+            help.* = minute.helpAt(frame);
+        }
         return leader;
     }
 
