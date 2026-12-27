@@ -3,8 +3,8 @@
 STATUS (Dec 24 2026, 09:50): UNDER WAY. Two networks play him since Dec 23 (D36 a: decided by Simon at 11:52 that day,
 after the step back he asked for, 4.23): THE IMAGINER makes up his motion half a second at a time (4.24), and DynaFlow+,
 THE FOLLOWER, carries it in physics (4.25). The eighteenth night trained them from nothing and ended at 09:06 (4.26).
-WHAT IS NEXT: 4.28, Christmas Eve's night: the motion written by hand instead of by a network; its i the day, hour by
-hour. All else that is open: 4.26 i, the one list.
+WHAT IS NEXT (Dec 26, 23:45): 4.31, walking first: ten ideas in their order, the first three of them the twenty-first
+night, on Simon's own takes. All else that is open: 4.26 i, the one list.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -1924,6 +1924,81 @@ THE WHOLE
      the error back through the physics. And no soft end for straying: being forgiven for it is what made him run at
      one and a half times the speed asked (4.10).
 
+4.31 WALKING FIRST: TEN IDEAS, AND THE TWENTY-FIRST NIGHT (Dec 26, 22:48 to 23:45). Simon, about 22:48: "Brainstorm the
+     next ideas in the plan for getting a state of the art walking robot. I am thinking, maybe better data with more
+     locomotion coverage, maybe procedurally changing the target motion to be more responsive and fast? [...] Find your
+     favorite 10 ideas to try next to improve quality, robustness, versatility of our walking/running ragdoll. Now lets
+     focus on navigation. Dance and getups will take a backseat for one or two days". About 23:05 he named the data: his
+     own takes in the capture suit, his right hand up as if it held a lantern, "so we can use it for holding something.
+     This will be perfect". And at 23:15: "Train it on the data I gave you. We focus on trying to learn responsive
+     strafing, and quick turns when running aligned. Timescale the anims 30% up and down, for coverage."
+  a  THE DATA, in seconds. The library is the twentieth night's, 25 minutes with its floor and dances; LAFAN1 is all 77
+     takes; his are 19, on a flat floor.
+                                                 the library   all LAFAN1   his takes
+          faster than 1.8 m/s                            128        1,385         218
+          faster than 2.8 m/s                             25          419          99
+          over 1.8 m/s and turning 30 degrees
+            or more in half a second                      21          211          50
+          the speed changing by over 4 m/s2               11          172          42
+          sideways / backwards                      not counted                82 / 41
+     So eight minutes of his hold more quick turns than all we had trained on. And LAFAN1 has 63 minutes of obstacles
+     that nobody has used, with some 640 real steps up of 15 cm and more, and 550 down.
+  b  HE HARDLY FALLS ANY MORE; HE IS SLOW. Dec 23's best behind motion matching on Simon's takes, told six points, 32
+     characters for a minute each on the flat floor (the last column: the target on the old library).
+                                      a fall every   of the way asked, in the first second
+                                                     he       the target     the old target
+          a calm stick                1,919 s        70 %     90 %           79 %
+          a wild one                    600 s        30 %     57 %           41 %
+          strafes                       799 s         7 %     54 %           41 %
+          runs turned back              789 s        -4 %     17 %           10 %
+     The twentieth night's network falls 8 to 40 times as often on the same minutes, and is as slow.
+  c  THE TARGET ASKS WHAT NO BODY CAN DO just there: behind sudden wishes motion matching's motion is pushed from more
+     than 10 cm outside its feet in 35 to 41 % of the moments, on either library; behind a calm stick in 21 to 28 %; he
+     is in 9 to 18 %. It jumps from take to take without a foot to push from, and he, who needs one, comes late.
+  d  PLAYED FASTER IT ANSWERS SOONER, and asks for no more that is impossible (the old library, 32 characters):
+                                                  in the first second, wild / strafes   impossible, the same
+          as it is                                              41 / 41 %                     35 / 37 %
+          a tenth faster                                        47 / 51 %                     34 / 38 %
+          a fifth faster                                        53 / 63 %                     35 / 39 %
+          a third faster                                        62 / 80 %                     38 / 42 %
+          a fifth faster, only while its speed changes          46 / 53 %                     35 / 36 %
+          its acceleration raised from 5.9 to 14 m/s2           42 / 46 %                     34 / 33 %
+     So Simon's idea is right, and the simplest form of it is the best: the takes themselves, faster and slower.
+  e  ON STEPS HE FALLS BECAUSE HE NEVER SAW ONE CLIMBED. A fall every 80 s on the flat floor, 31 s on steps of 8 cm, 14
+     s on 17 cm, 9.7 s on 33 cm. Slippery sides change nothing: it is no toe that catches. What he follows there is a
+     flat walk with its feet lifted.
+  f  THE TEN, in the order I would take them.
+      1 HIS LANTERN TAKES ARE THE WALKING LIBRARY, the right hand free to hold something. Tonight.
+      2 EACH TAKE AT 0.7, 1 AND 1.3 OF ITS SPEED (d). Tonight.
+      3 HE IS ASKED FOR WHAT HE IS BAD AT: strafes whose way jumps about while he faces on, a new wish every 0.4 to 2 s.
+        Tonight (`PlayerSettings.strafe_share`, `travel_seconds`).
+      4 A TARGET THAT A BODY CAN DO (c). The place and the lean of the motion are put right before he sees it, so that
+        every start, stop and turn is pushed from inside its feet: it leans first, then goes. BAR: impossible in 15 % of
+        the moments or fewer, and still 45 % of a wild wish in the first second. The first thing after tonight if he is
+        not quicker.
+      5 HE SEES THE TURN COMING. He is told where he is to be 0.13 s ahead; half a second ahead motion matching knows it
+        as well, from the take it plays, and a new wish replaces it at once, so it costs no delay. BAR, two runs of 720
+        rounds from one policy: 10 points more in the first second of a strafe.
+      6 LAFAN1'S OWN FAST TURNS, STARTS AND STOPS beside his takes, chosen by a table of speed and turn so that no cell
+        stays empty, with his right arm laid over theirs. BAR: the target makes over 60 % of a wild wish in the first
+        second.
+      7 REAL STEPS (a, e): the 63 minutes of obstacles, the ground under them built again from where the feet stood.
+        BAR: 33 cm steps, alone, a fall a minute instead of six.
+      8 ON STEPS HE GOES AS THE GROUND LETS HIM: slower where it is steep, each foot on the middle of a cube, and only
+        his hips, his feet and his way are held to the motion. It comes with 7.
+      9 HIS OWN GOOD RUNS BECOME TAKES: the minutes in which he did what was asked, on steps with the helping force
+        fading, are recorded, cleaned and added to the library. PARC went from 27 to 68 % of its courses so.
+     10 PRACTICE WHERE HE IS SLOW, NOT ONLY WHERE HE FALLS: the rows are drawn by how much of the way he misses too; and
+        a value for what comes after his window of 1.1 s, since a stumble is paid for later than that.
+     BEHIND THEM: saving himself practised as he plays it (coded, `rehearsal.saving_steps`), far from his leader his own
+     motion cleaned, stumbles from `pushAndStumble`, slippery ground and loads, slow and fast learnt apart and joined.
+  g  THE TWENTY-FIRST NIGHT (recipes/twenty_first_night/README.md): 1, 2 and 3 of f, alone, from nothing, on the flat
+     floor, to eight in the morning. Its bars were written before it ran: 25 % of a strafe in the first second and 5 %
+     of a run turned back, a fall every five minutes at most.
+  h  READ FOR IT: motion matching as the target of a parkour robot (arxiv.org/html/2602.15827), motion made for tracking
+     (2604.17335), PARC (2505.04002), footholds as a reward on stairs (2601.10365), stairs with the imitation loosened
+     (2612.11355).
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
@@ -2438,3 +2513,11 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   instead of two. Does that give him his whole steps back, and keep his one fall in 128 minutes? Rehearsed at 11:50,
   all five runs. A first rehearsal had skipped its first folder: the hours that were left had been rounded to whole
   ones. Mended.
+- Dec 26, 22:48 to 23:55: WALKING FIRST (4.31). Simon asked for ideas, named his own takes, and at 23:15 for a night on
+  them, to 08:00. In the half hour after that: his takes put onto Geno (`takes_onto_geno.py`), at three speeds; the
+  player of the training stream asks for strafes; five recipes, the flat twentieth night's with other takes. Rehearsed
+  through Explorer, all five runs, 23:41 to 23:49. STARTED AT 23:49:17, the lid open, the charger in, the screen never
+  off while it is, updates paused until Jan 6. A round takes 1.8 s, as last night. At round 60 he falls every 5.9 s,
+  where last night's fell every 4.1.
+  MET ON THE WAY: `geno-trainer-windows` never heeds `-Dtrainer-fast=true`; the fast trainer is the step `geno-trainer`,
+  which lands in `headless/bin`. The trainer's first lines say which one runs.

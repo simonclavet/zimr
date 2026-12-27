@@ -64,6 +64,7 @@ const inf = zm.inf;
 const length3 = zm.length3;
 const clamp = zm.clamp;
 const lerp = zm.lerp;
+const degFromRad = zm.degFromRad;
 const radFromDeg = zm.radFromDeg;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
@@ -741,6 +742,9 @@ pub const Character = struct {
 /// How fast a travel is asked, in m/s: a stroll, a walk, a jog, a run.
 const paces = [_][2]f32{ .{ 0.6, 1.2 }, .{ 1.2, 2.0 }, .{ 2.0, 3.2 }, .{ 3.2, 4.5 } };
 
+/// The last of them: nobody is asked to strafe at it (`PlayerSettings.strafe_share`).
+const sprint_pace: usize = paces.len - 1;
+
 /// What a travel asks of the way he goes.
 const TravelKind = enum(u32) { straight, turn, turn_back, start, stop };
 
@@ -916,6 +920,15 @@ pub const PlayerSettings = struct {
     dance_share: f32 = 0.031,
     /// Of the travels at a stroll or a walk, how many are asked to face another way than they go.
     aimed_share: f32 = 0.1,
+    /// STRAFES: of the travels that are no sprint, how many ask him to face on where he faces, whatever way he goes.
+    /// What turns is the way he goes, and it turns from the way he last went: left, then right, then back, as one plays
+    /// with the keys while the camera holds still. The other travels turn from the way he faces.
+    strafe_share: f32 = 0,
+    /// How far the camera turns from one strafe to the next, in degrees, to either side at most.
+    strafe_look_degrees: f32 = 30,
+    /// How long a travel lasts, in seconds, from the shortest to the longest: the shorter, the more often he is asked
+    /// for something else.
+    travel_seconds: [2]f32 = .{ 0.5, 3 },
     /// Of the times he asks to stand - a stop, or up from a lie and not off at once - how many are long:
     /// `long_stand_seconds` in place of 3 s at most. WHY: whoever lets go of the stick asks it for as long as he likes.
     /// Asked for 3 s at most in training, alone he stood for one and walked on (Dec 22: 0.11 m/s in the first half
@@ -1000,6 +1013,7 @@ pub const Player = struct {
         facing,
         stand,
         stand_length,
+        strafe,
     };
 
     fn uniform(player: *const Player, settings: PlayerSettings, draw: Draw) f32 {
@@ -1164,7 +1178,11 @@ pub const Player = struct {
             .start => player.between(settings, .turn, .{ 0, 120 }),
         };
         const turn_rad: f32 = radFromDeg(if (turns_left) turned_degrees else -turned_degrees);
-        const forward: Vec = seen.forward;
+        const strafes: bool = pace != sprint_pace and player.uniform(settings, .strafe) < settings.strafe_share;
+        const last_speed: f32 = length3(player.input.velocity);
+        const was_going: bool = last_speed > 0.1;
+        const last_way: Vec = if (was_going) player.input.velocity / splat(last_speed) else seen.forward;
+        const turned_from: Vec = if (strafes) last_way else seen.forward;
         const place: Vec = seen.place;
         const from_the_middle: Vec = vec(place[0], 0, place[2]);
         const distance: f32 = length3(from_the_middle);
@@ -1172,11 +1190,11 @@ pub const Player = struct {
         const ahead: Vec = if (is_far)
             rotateAboutYUp(-from_the_middle / splat(distance), 0.3 * turn_rad)
         else
-            rotateAboutYUp(forward, turn_rad);
+            rotateAboutYUp(turned_from, turn_rad);
         const velocity: Vec = ahead * splat(speed);
         const first_seconds: f32 = player.between(settings, .first_length, .{ 0.6, 1.6 });
         const first_frames: u32 = settings.wholeChunks(first_seconds);
-        const seconds: f32 = player.between(settings, .length, .{ 0.5, 3 });
+        const seconds: f32 = player.between(settings, .length, settings.travel_seconds);
         var travel: Travel = .{ .velocity = velocity, .frames = settings.wholeChunks(seconds) };
         switch (kind) {
             .straight, .turn, .turn_back => {},
@@ -1190,7 +1208,12 @@ pub const Player = struct {
         }
         const is_slow: bool = pace < 2;
         const is_aimed: bool = is_slow and player.uniform(settings, .aim) < settings.aimed_share;
-        if (is_aimed) {
+        if (strafes) {
+            const looked: Vec = player.input.aim_direction orelse seen.forward;
+            const most_degrees: f32 = settings.strafe_look_degrees;
+            const look_degrees: f32 = player.between(settings, .aim_turn, .{ -most_degrees, most_degrees });
+            travel.aim_direction = rotateAboutYUp(looked, radFromDeg(look_degrees));
+        } else if (is_aimed) {
             const aim_degrees: f32 = player.between(settings, .aim_turn, .{ -180, 180 });
             travel.aim_direction = rotateAboutYUp(ahead, radFromDeg(aim_degrees));
         }
@@ -2385,6 +2408,7 @@ pub const Recipe = struct {
         const starts: Stream.BodyStarts = recipe.body_starts;
         const shares = [_]f32{
             player.aimed_share,
+            player.strafe_share,
             player.again_share,
             player.long_stand_share,
             starts.share,
@@ -2394,12 +2418,17 @@ pub const Recipe = struct {
         };
         for (shares) |share| {
             if (!(share >= 0 and share <= 1)) {
-                return "task.stream: player's aimed_share, again_share and long_stand_share, body_starts' share, " ++
-                    "left_share and most_at_once, and imagined_share, from 0 to 1";
+                return "task.stream: player's aimed_share, strafe_share, again_share and long_stand_share, " ++
+                    "body_starts' share, left_share and most_at_once, and imagined_share, from 0 to 1";
             }
         }
         if (recipe.imagined_share > 0 and recipe.imaginer.len == 0) {
             return "task.stream.imagined_share: with an imaginer (task.stream.imaginer), who leads them";
+        }
+        const looks_about: bool = player.strafe_look_degrees >= 0 and player.strafe_look_degrees <= 180;
+        const lasts: bool = player.travel_seconds[0] > 0 and player.travel_seconds[1] >= player.travel_seconds[0];
+        if (!looks_about or !lasts) {
+            return "task.stream.player: strafe_look_degrees from 0 to 180; travel_seconds over 0, the shorter first";
         }
         if (!(player.field_radius > 0)) {
             return "task.stream.player.field_radius: in metres, over 0";
@@ -3071,6 +3100,70 @@ test "robot_stream: of the stands he asks for a share are long, and nothing else
     report.print("\n  {d} stands asked for, {d} of them long\n", .{ stands, long_stands });
     try expect(stands > 800);
     try expectApproxEqAbs(@as(f32, 0.5), _f32(long_stands) / _f32(stands), 0.06);
+}
+
+/// How far `to` is turned from `from` about y, up, in radians: from -pi to pi.
+fn angleAboutYUp(from: Vec, to: Vec) f32 {
+    return wrapAngleRad(yawOfDirectionYUpRad(to) - yawOfDirectionYUpRad(from));
+}
+
+test "robot_stream: strafing he faces on where he faced and turns from the way he last went; a sprint is no strafe" {
+    // Every travel, asked by 200 players who were just strafing: with no strafes, with half, and with all of them.
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    var mover: Mover = try .init(gpa, stage, default_settings);
+    defer mover.deinit(gpa);
+    const seen: Seen = mover.seen(stage);
+    const looked: Vec = rotateAboutYUp(seen.forward, 0.5 * pi);
+    const went: Vec = rotateAboutYUp(seen.forward, -0.75 * pi);
+    const last_input: CharacterInput = .{ .velocity = went * splat(1.7), .aim_direction = looked };
+    const shares = [3]f32{ 0, 0.5, 1 };
+    var could_strafe: u32 = 0;
+    var strafed: u32 = 0;
+    for (0..200) |world| {
+        for (0..Rows.travels) |row| {
+            var travels: [shares.len]Player.Travel = undefined;
+            for (&travels, shares) |*travel, share| {
+                const settings: PlayerSettings = .{ .strafe_share = share, .aimed_share = 0 };
+                var player: Player = .{ .world = @intCast(world), .errand_number = @intCast(row), .input = last_input };
+                player.travelErrand(settings, seen, @intCast(row));
+                travel.* = player.errand.travel;
+            }
+            const plain: Player.Travel = travels[0];
+            const strafe: Player.Travel = travels[2];
+            const half_is_plain: bool = std.meta.eql(travels[1], plain);
+            const half_strafes: bool = std.meta.eql(travels[1], strafe);
+            try expect(half_is_plain or half_strafes);
+            try expect(plain.aim_direction == null);
+            const is_a_sprint: bool = row / travel_kind_count == sprint_pace;
+            if (is_a_sprint) {
+                try expect(std.meta.eql(strafe, plain));
+                continue;
+            }
+            could_strafe += 1;
+            strafed += @intFromBool(half_strafes);
+            const kind: TravelKind = @fromBackingInt(_u32(row % travel_kind_count));
+            const turned_degrees: [2]f32 = switch (kind) {
+                .straight, .stop => .{ 0, 10 },
+                .turn => .{ 20, 90 },
+                .turn_back => .{ 120, 180 },
+                .start => .{ 0, 120 },
+            };
+            const way: Vec = if (kind == .stop) strafe.first_velocity else strafe.velocity;
+            const plain_way: Vec = if (kind == .stop) plain.first_velocity else plain.velocity;
+            const from_last_way: f32 = degFromRad(@abs(angleAboutYUp(went, way)));
+            const plain_from_facing: f32 = degFromRad(@abs(angleAboutYUp(seen.forward, plain_way)));
+            try expect(from_last_way > turned_degrees[0] - 0.01 and from_last_way < turned_degrees[1] + 0.01);
+            try expectApproxEqAbs(plain_from_facing, from_last_way, 0.01);
+            try expectApproxEqAbs(length3(plain_way), length3(way), 1.0e-5);
+            const look_degrees: f32 = degFromRad(@abs(angleAboutYUp(looked, strafe.aim_direction.?)));
+            try expect(look_degrees <= 30.01);
+        }
+    }
+    report.print("\n  of {d} travels that may be strafes {d} are\n", .{ could_strafe, strafed });
+    try expectApproxEqAbs(@as(f32, 0.5), _f32(strafed) / _f32(could_strafe), 0.04);
 }
 
 test "robot_stream: to lie or to dance he asks for no way to face, and while he asks the same nothing of it changes" {
