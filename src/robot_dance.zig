@@ -126,11 +126,20 @@ pub const Clip = struct {
     /// where the retargeted skeleton asked for it.
     residual: []f32,
     residual_body: []u32,
+    /// THE HELPING HAND THAT ITS MOTION TOOK, a frame each: a force on all of the body beside the floor's push, as a
+    /// share of its weight, in the robot's world (`motion_matching.BalanceSettings`). Empty: nobody kept it.
+    helps: []Vec = &.{},
 
     pub fn deinit(self: *Clip) void {
         self.gpa.free(self.targets);
         self.gpa.free(self.residual);
         self.gpa.free(self.residual_body);
+        self.gpa.free(self.helps);
+    }
+
+    /// The helping hand at `frame`; none, where nobody kept it.
+    pub fn helpAt(self: *const Clip, frame: usize) Vec {
+        return if (frame < self.helps.len) self.helps[frame] else splat(0);
     }
 
     /// The first bytes of a baked clip, with the format's version as its last digit.

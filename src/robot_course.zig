@@ -165,8 +165,8 @@ pub const Stick = enum {
     /// Down on his back, his front or his side, by the character, for nine seconds; then up, and six seconds later off
     /// at a walk. No other stick lets him lie so long: in the lab he then stayed there (robotgpu_plan.md, 4.18).
     lying,
-    /// A walk with his facing held: ahead, aside, aslant and back, three seconds each. It is how Outfirst Trails is
-    /// played, where he faces the way the camera looks (Simon, Dec 25).
+    /// A walk with his facing held: ahead, aside, aslant and back, three seconds each. It is how the game is played,
+    /// where he faces the way the camera looks (Simon, Dec 25).
     strafing,
 
     /// How long it asks, in seconds.
@@ -561,6 +561,7 @@ pub const Minutes = struct {
                 for (minutes.inputs[character], 0..) |input, frame| {
                     mover.step(stage, room, input, taste, clip.targets[frame * clip.nq ..][0..clip.nq]);
                     minutes.doings[character][frame] = mover.matched.doing;
+                    clip.helps[frame] = mover.help();
                 }
             }
         }
@@ -870,6 +871,8 @@ pub const GaitBodies = struct {
         toes: [2]Vec,
         hands: [2]Vec,
         centre_of_mass: Vec,
+        /// What pushes it beside the floor, as a share of its weight: a helping hand (`dance.Clip.helps`).
+        help: Vec = splat(0),
     };
 
     /// Geno's, among `body_names`.
@@ -924,7 +927,9 @@ pub const GaitBodies = struct {
     ) Places {
         @memcpy(data.joint_positions, clip.targets[frame * clip.nq ..][0..clip.nq]);
         rbt.kinematics(bodies.model, data);
-        return bodies.placesOf(data.body_positions, data.body_orientations);
+        var places: Places = bodies.placesOf(data.body_positions, data.body_orientations);
+        places.help = clip.helpAt(frame);
+        return places;
     }
 };
 
@@ -946,8 +951,11 @@ pub const Gait = struct {
     danced_moments: u32 = 0,
     still_moments: u32 = 0,
     /// COULD A BODY DO IT? How far outside of the feet on the floor its motion would have to push it, while it is up
-    /// (`GaitReader.pushOutside`). A simulated body's lie in its feet or within a few centimetres of them.
+    /// (`GaitReader.pushOutside`). A simulated body's lie in its feet or within a few centimetres of them. Twice: as it
+    /// was read until Dec 27, which takes a foot for up until its toe is down, and all of the push for the floor's; and
+    /// with the feet that stand on their heels, and without the helping hand's push.
     pushes_outside: Spread = .{},
+    pushes_left: Spread = .{},
 
     /// How far it went the way asked, of how far it was asked to go.
     pub const Going = struct {
@@ -979,6 +987,11 @@ pub const Gait = struct {
         return gait.pushes_outside.shareOver(most_outside_metres);
     }
 
+    /// And of those that none could have done on its heels and with the help that it had.
+    pub fn impossibleShareLeft(gait: Gait) f64 {
+        return gait.pushes_left.shareOver(most_outside_metres);
+    }
+
     fn add(gait: *Gait, other: Gait) void {
         inline for (.{
             "step_lengths",
@@ -987,6 +1000,7 @@ pub const Gait = struct {
             "at_first",
             "going",
             "pushes_outside",
+            "pushes_left",
         }) |name| {
             @field(gait, name).add(@field(other, name));
         }
@@ -1024,9 +1038,10 @@ const AskedFor = struct {
 
 /// A FIGURE's GAIT READ AS IT GOES, a moment after another.
 const GaitReader = struct {
-    /// As it was first seen, standing: its head's height, and its toes'.
+    /// As it was first seen, standing: its head's height, its toes', and its ankles'.
     standing_height: f32,
     resting_heights: [2]f32,
+    resting_ankles: [2]f32,
     /// Where it was at the last moments, the newest last.
     last: [2 * push_moments + 1]GaitBodies.Places,
     /// Each foot's swing so far.
@@ -1043,6 +1058,7 @@ const GaitReader = struct {
         return .{
             .standing_height = places.head[2],
             .resting_heights = .{ places.toes[0][2], places.toes[1][2] },
+            .resting_ankles = .{ places.feet[0][2], places.feet[1][2] },
             .last = @splat(places),
         };
     }
@@ -1053,6 +1069,12 @@ const GaitReader = struct {
 
     fn isDown(reader: *const GaitReader, side: usize, toe: Vec) bool {
         return toe[2] < reader.resting_heights[side] + toe_down_metres;
+    }
+
+    /// Its ankle is as low as over a heel that stands, whose toe may still point up: a walker's heel comes down 0.1 to
+    /// 0.16 s before the toe.
+    fn isOnTheHeel(reader: *const GaitReader, side: usize, foot: Vec) bool {
+        return foot[2] < reader.resting_ankles[side] + toe_down_metres;
     }
 
     /// `seconds` on, it is at `now`, having been asked `asked`.
@@ -1083,8 +1105,11 @@ const GaitReader = struct {
                     gait.seconds_on_toes += seconds;
                 }
             }
-            if (reader.pushOutside(seconds)) |metres| {
+            if (reader.pushOutside(seconds, .floor_alone_on_toes)) |metres| {
                 gait.pushes_outside.see(metres);
+            }
+            if (reader.pushOutside(seconds, .helped_on_heels_too)) |metres| {
+                gait.pushes_left.see(metres);
             }
         }
         const dances: bool = asked.isToDance() and asked.isTakenUp();
@@ -1142,32 +1167,48 @@ const GaitReader = struct {
     /// The floor's push speeds the body up, and turns it over unless it points at the centre of mass c. So a body going
     /// at the acceleration a is pushed at one place, c - a * height / (g + a's own height). Where that is not under a
     /// foot, no body could have moved so: it would have fallen over. What its limbs' own turning adds is left out.
-    fn pushOutside(reader: *const GaitReader, seconds: f32) ?f32 {
+    ///
+    /// Read `.floor_alone_on_toes`, a foot whose toe is down pushes with all of its sole. Read `.helped_on_heels_too`,
+    /// a is what the helping hand leaves for the floor to give, and a foot pushes with what of it is down, its heel,
+    /// its toes or both: captured walks then read 0 to 1 % impossible, where the other reading finds 3 to 9 %.
+    fn pushOutside(
+        reader: *const GaitReader,
+        seconds: f32,
+        how: enum { floor_alone_on_toes, helped_on_heels_too },
+    ) ?f32 {
+        const is_helped: bool = how == .helped_on_heels_too;
         const middle: GaitBodies.Places = reader.last[push_moments];
         const centre: Vec = middle.centre_of_mass;
         const change: Vec =
             reader.last[0].centre_of_mass - splat(2) * centre + reader.last[2 * push_moments].centre_of_mass;
         const span: f32 = _f32(push_moments) * seconds;
-        const acceleration: Vec = change / splat(span * span);
         const gravity: f32 = 9.81;
+        const helped: Vec = if (is_helped) middle.help * splat(gravity) else splat(0);
+        const acceleration: Vec = change / splat(span * span) - helped;
         const push: f32 = gravity + acceleration[2];
         const least_push: f32 = 0.3 * gravity;
         if (push < least_push) {
             return null;
         }
         const pushed_at: Vec = centre - acceleration * splat(centre[2] / push);
-        var corners: [8]Vec = undefined;
+        var corners: [16]Vec = undefined;
         var corner_count: usize = 0;
         for (middle.feet, middle.toes, 0..) |foot, toe, side| {
-            if (!reader.isDown(side, toe)) {
-                continue;
-            }
+            const toes_are_down: bool = reader.isDown(side, toe);
+            const heel_is_down: bool = if (is_helped) reader.isOnTheHeel(side, foot) else toes_are_down;
             const sole: Vec = toe - foot;
             const along: Vec = vec(sole[0], sole[1], 0) / splat(@max(hypot(sole[0], sole[1]), 1.0e-6));
             const across: Vec = vec(-along[1], along[0], 0) * splat(half_sole_metres);
-            for ([2]Vec{ foot - along * splat(heel_metres), toe + along * splat(toe_tip_metres) }) |end| {
-                corners[corner_count..][0..2].* = .{ end - across, end + across };
-                corner_count += 2;
+            const heel: [2]Vec = .{ foot - along * splat(heel_metres), foot + along * splat(heel_metres) };
+            const toes: [2]Vec = .{ toe - along * splat(heel_metres), toe + along * splat(toe_tip_metres) };
+            for ([2][2]Vec{ heel, toes }, [2]bool{ heel_is_down, toes_are_down }) |ends, is_down| {
+                if (!is_down) {
+                    continue;
+                }
+                for (ends) |end| {
+                    corners[corner_count..][0..2].* = .{ end - across, end + across };
+                    corner_count += 2;
+                }
             }
         }
         if (corner_count == 0) {
@@ -1570,9 +1611,12 @@ pub const Reading = struct {
             });
         }
         if (matched.pushes_outside.total() > 0) {
-            try writer.print("; moves as no body could in {d:.0}% of the moments, it in {d:.0}%", .{
+            try writer.print("; moves as no body could in {d:.0}% of the moments, it in {d:.0}% - with the heels " ++
+                "and the help counted, in {d:.0}%, it in {d:.0}%", .{
                 100 * own.impossibleShare(),
                 100 * matched.impossibleShare(),
+                100 * own.impossibleShareLeft(),
+                100 * matched.impossibleShareLeft(),
             });
         }
         const lacking: Lacks = reading.lacks();
@@ -2164,6 +2208,9 @@ const Leader = struct {
             } },
         };
         @memcpy(leader.clip.targets, minute.targets[0..leader.clip.targets.len]);
+        for (leader.clip.helps, 0..) |*help, frame| {
+            help.* = minute.helpAt(frame);
+        }
         return leader;
     }
 
@@ -2178,6 +2225,7 @@ const Leader = struct {
         seed: u64,
     ) !*Leader {
         const leader: *Leader = try .init(arena, stage, minute, &.{});
+        @memset(leader.clip.helps, splat(0));
         const present: usize = SlotShape.present;
         var crowd: Crowd = try imaginer.makeCrowd(gpa, stage, 1, seed);
         errdefer crowd.deinit();
@@ -2251,6 +2299,7 @@ const Leader = struct {
                     const pose: []f32 = leader.poseAt(leader.played_to);
                     const played: []f32 = if (matched.laid) |laid| laid.played else pose;
                     matched.mover.step(leader.stage, &matched.room, inputs[leader.played_to], .{}, played);
+                    leader.clip.helps[leader.played_to] = matched.mover.help();
                     if (matched.laid) |*laid| {
                         laid.climber.lay(leader.stage.figure(), laid.ground, frame_seconds, played, pose);
                     }
@@ -2441,7 +2490,8 @@ const Seat = struct {
             const his_leaders: track.State = seat.matched.state;
             const matched: BodyMoment = .of(his_leaders, fleet, seat.head, seat.levelUnder(his_leaders));
             const last_frame: u32 = @intCast(clip.frame_count - 1);
-            const input: CharacterInput = inputs[clock.head.clipTime(last_frame).frame];
+            const frame: u32 = clock.head.clipTime(last_frame).frame;
+            const input: CharacterInput = inputs[frame];
             if (seat.recorded) |recorded| {
                 recorded.see(seat.own.positions, seat.matched.state.positions, input);
             }
@@ -2466,7 +2516,7 @@ const Seat = struct {
                     return;
                 }
                 seat.straying.see(metres_away);
-                seat.seeGaits(input, seat.matched.state, seconds);
+                seat.seeGaits(input, seat.matched.state, clip, frame, seconds);
                 continue;
             }
             fleet.referenceOfClock(seat.minute, clock, &seat.unanswered);
@@ -2479,7 +2529,7 @@ const Seat = struct {
                     return;
                 }
             } else {
-                seat.seeGaits(input, seat.unanswered.state, seconds);
+                seat.seeGaits(input, seat.unanswered.state, seat.minute, frame, seconds);
             }
             seat.led_for += 1;
             const has_lost_it: bool =
@@ -2524,19 +2574,25 @@ const Seat = struct {
         }
     }
 
-    /// His gait beside the one `matched` is of, a decision of `seconds` on. On the land it is not read: a step and a
-    /// sliding toe are told by their heights over one floor.
+    /// His gait beside `matched`'s, who is as `matched_clip` has him at `frame`; a decision of `seconds` on. On the
+    /// land it is not read: a step and a sliding toe are told by their heights over one floor.
     fn seeGaits(
         seat: *Seat,
         input: CharacterInput,
         matched: track.State,
+        matched_clip: *const dance.Clip,
+        frame: usize,
         seconds: f32,
     ) void {
         if (seat.is_on_the_land) {
             return;
         }
-        const own_places: GaitBodies.Places = seat.gait_bodies.placesOf(seat.own.positions, seat.own.rotations);
-        const matched_places: GaitBodies.Places = seat.gait_bodies.placesOf(matched.positions, matched.rotations);
+        const fleet: *const track.Fleet = seat.judging.fleet;
+        const given_share: f32 = fleet.options.task.help.leaders_share;
+        var own_places: GaitBodies.Places = seat.gait_bodies.placesOf(seat.own.positions, seat.own.rotations);
+        own_places.help = fleet.clips[0].helpAt(frame) * splat(given_share);
+        var matched_places: GaitBodies.Places = seat.gait_bodies.placesOf(matched.positions, matched.rotations);
+        matched_places.help = matched_clip.helpAt(frame);
         const reading: *Reading = &seat.reading;
         seat.gaits.see(&reading.gait, &reading.matched_gait, own_places, matched_places, input, seconds);
     }
@@ -3240,8 +3296,13 @@ test "robot_course: a motion would have to push the floor under its centre of ma
         acceleration: Vec = splat(0),
         left_foot_ahead: f32 = 0,
         toes_up: f32 = 0,
+        help: Vec = splat(0),
 
         fn outside(stander: @This()) ?f32 {
+            return stander.read(.floor_alone_on_toes);
+        }
+
+        fn read(stander: @This(), comptime how: anytype) ?f32 {
             const seconds: f32 = 1.0 / 30.0;
             const left: Vec = vec(stander.left_foot_ahead, 0.1, 0.1);
             const right: Vec = vec(0, -0.1, 0.1);
@@ -3253,6 +3314,7 @@ test "robot_course: a motion would have to push the floor under its centre of ma
                 .toes = .{ left + toes_from_ankle, right + toes_from_ankle },
                 .hands = @splat(splat(0)),
                 .centre_of_mass = vec(stander.centre_ahead, 0, 0.9),
+                .help = stander.help,
             };
             var reader: GaitReader = .init(places);
             for (&places.toes) |*toe| {
@@ -3264,7 +3326,7 @@ test "robot_course: a motion would have to push the floor under its centre of ma
                 places.centre_of_mass = centre + stander.acceleration * splat(0.5 * since * since);
                 last.* = places;
             }
-            return reader.pushOutside(seconds);
+            return reader.pushOutside(seconds, how);
         }
     };
     const over_his_feet: Stander = .{ .centre_ahead = 0.1 };
@@ -3283,6 +3345,15 @@ test "robot_course: a motion would have to push the floor under its centre of ma
     try expectEqual(@as(?f32, null), flying.outside());
     const on_no_foot: Stander = .{ .centre_ahead = 0.1, .toes_up = 0.05 };
     try expectEqual(@as(?f32, null), on_no_foot.outside());
+    // Read with the heels, he stands on them, which end 5 cm before his ankles and 5 cm behind; and flat on his feet,
+    // on all of them.
+    try expectApproxEqAbs(@as(f32, 0.05), on_no_foot.read(.helped_on_heels_too).?, 1.0e-3);
+    try expectEqual(@as(?f32, 0), over_his_feet.read(.helped_on_heels_too));
+    try expectApproxEqAbs(@as(f32, 0.2), leaning.read(.helped_on_heels_too).?, 1.0e-3);
+    // Helped by a tenth of his weight as he starts, he has to be pushed 9 cm less far behind him.
+    const helped: Stander = .{ .centre_ahead = 0.1, .acceleration = vec(3, 0, 0), .help = vec(0.1, 0, 0) };
+    try expectApproxEqAbs(@as(f32, 0.1252), helped.read(.floor_alone_on_toes).?, 1.0e-3);
+    try expectApproxEqAbs(@as(f32, 0.1252 - 0.09), helped.read(.helped_on_heels_too).?, 1.0e-3);
 }
 
 test "robot_course: what a character lacks of motion matching's going, each lack by itself" {

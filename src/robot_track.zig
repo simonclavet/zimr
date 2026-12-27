@@ -763,9 +763,75 @@ pub const Help = struct {
     /// How far his joints aim at the reference's pose instead of at his network's: 0, he moves himself; 1, his joints
     /// play what the reference does, and of his network only how stiff his limbs are is left.
     joints_share: f32 = 0,
+    /// HIS LEADER's OWN HELPING HAND, how much of it he gets too. A character that keeps its balance
+    /// (`motion_matching.BalanceSettings`) turns round sooner than its feet could push it, by a push that it names at
+    /// every frame (`dance.Clip.helps`). At 1 he is pushed as his leader was, at 0 he has to do without. No spring and
+    /// no limit: what is given is a second gravity, a small one, that lies along the floor.
+    leaders_share: f32 = 0,
 
     pub fn isOn(help: Help) bool {
+        return help.holds() or help.leaders_share > 0;
+    }
+
+    /// Whether it holds him to his leader, by the pull or by his joints. Pushed as his leader was, and no more, he
+    /// stands on his own feet.
+    pub fn holds(help: Help) bool {
         return help.most_share > 0 or help.joints_share > 0;
+    }
+
+    /// `pushed`, a share of his weight along the world's axes, on every part of him alike, added to `forces`, the joint
+    /// forces: the mass matrix times an acceleration of his root alone, M(q) (a, 0), so that no joint bears any of it.
+    pub fn giveLeaders(
+        m: *const rbt.Model,
+        d: *const rbt.Data,
+        pushed: Vec,
+        dense: []f32,
+        forces: []f32,
+    ) void {
+        if (length3(pushed) == 0) {
+            return;
+        }
+        const acceleration: Vec = pushed * splat(length3(m.opt.gravity));
+        rbt.massMatrixDense(m, d, dense);
+        for (forces, 0..) |*joint_force, row| {
+            const inertia: []const f32 = dense[row * m.dof_count ..][0..3];
+            joint_force.* += dot3(vec(inertia[0], inertia[1], inertia[2]), acceleration);
+        }
+    }
+
+    /// THE SAME BACKWARDS: what a push that stays as it is does as he moves. Its joint forces are M(q) (a, 0): given
+    /// their cotangent `force_bar`, that of the positions is grad[force-bar' M(q) (a, 0)], added to
+    /// `out_position_bar`; of the velocities there is none. `d` is forward-current at the step's start.
+    pub fn leadersBackward(
+        m: *const rbt.Model,
+        d: *const rbt.Data,
+        pushed: Vec,
+        force_bar: []const f32,
+        scratch: *rbt.StepAdjointScratch,
+        out_position_bar: []f32,
+    ) void {
+        if (length3(pushed) == 0) {
+            return;
+        }
+        const acceleration: Vec = pushed * splat(length3(m.opt.gravity));
+        const accelerations: []f32 = scratch.mass_acceleration;
+        @memset(accelerations, 0);
+        inline for (0..3) |axis| {
+            accelerations[axis] = acceleration[axis];
+        }
+        rbt.inverseDynamicsBackward(
+            m,
+            d,
+            .mass_product,
+            accelerations,
+            force_bar,
+            &scratch.tree,
+            scratch.channel_positions,
+            scratch.channel_velocities,
+        );
+        for (out_position_bar, scratch.channel_positions) |*bar, reach| {
+            bar.* += reach;
+        }
     }
 
     /// ONE PHYSICS STEP OF IT, added to `forces`, the joint forces; returns how hard it pulls, as a share of his
@@ -2719,6 +2785,9 @@ pub const DriveScratch = struct {
     pull_jacobian: []Vec,
     /// How hard the task's helping force pulled in the last step driven, as a share of his weight (`Help`).
     helped_share: f32 = 0,
+    /// What of his leader's helping hand pushed him in it, the same measure along the world's axes
+    /// (`Help.leaders_share`).
+    pushed: Vec = vec_zero,
 
     /// Scratch for model `m`. Memory: `owned`, the fleet's.
     pub fn init(owned: Allocator, m: *const rbt.Model) !DriveScratch {
@@ -2899,8 +2968,9 @@ pub const DecisionRecord = struct {
 
     /// ONE PHYSICS STEP's START AND AIM: the body's state and Newton's warm start where it began; the physics-rate
     /// filter's state before it and the action it applied; the reference pose a step ahead its targets were made on,
-    /// and the reference's velocity the servo damps toward where the gains feed it forward; how many rows the solve
-    /// had and which of them pushed - what a difference of the decision must leave as it was.
+    /// and the reference's velocity the servo damps toward where the gains feed it forward; what pushed him from
+    /// outside, as a share of his weight (`Help.leaders_share`); how many rows the solve had and which of them pushed -
+    /// what a difference of the decision must leave as it was.
     pub const StepRecord = struct {
         positions: []f32,
         velocities: []f32,
@@ -2909,6 +2979,7 @@ pub const DecisionRecord = struct {
         applied: []f32,
         reference_pose: []f32,
         target_velocity: []f32,
+        pushed: Vec,
         row_count: u32,
         active_rows: []bool,
 
@@ -2937,6 +3008,7 @@ pub const DecisionRecord = struct {
             @memcpy(step_record.applied, applied);
             @memcpy(step_record.reference_pose, drive.reference_pose);
             @memcpy(step_record.target_velocity, drive.target_velocity);
+            step_record.pushed = drive.pushed;
             const rows: u32 = d.constraint_count;
             step_record.row_count = rows;
             @memcpy(step_record.active_rows[0..rows], d.newton_active[0..rows]);
@@ -2972,6 +3044,7 @@ pub const DecisionRecord = struct {
                 .applied = own[after_state + width ..][0..width],
                 .reference_pose = own[after_actions..][0..coordinate_count],
                 .target_velocity = own[after_actions + coordinate_count ..][0..dof_count],
+                .pushed = vec_zero,
                 .row_count = 0,
                 .active_rows = row_flags[index * row_capacity ..][0..row_capacity],
             };
@@ -6055,6 +6128,10 @@ pub const Fleet = struct {
             const speed: []const f32 = drive.target_velocity;
             drive.helped_share = help.give(self.m, d, apart, speed, hips[2] - level, weight, drive.dense, forces);
         }
+        // And his leader's own: what pushed it into the frame that this step goes toward.
+        drive.pushed = clip.helpAt(head.clipTime(last_frame).frame + 1) * splat(help.leaders_share);
+        drive.helped_share += length3(drive.pushed);
+        Help.giveLeaders(self.m, d, drive.pushed, drive.dense, d.applied_joint_forces);
         // A hand pulling the character, when someone holds one (`pulls`): its force at this state, on the servo's.
         if (pull) |held| {
             _ = rbt.addPullForce(self.m, d, held, drive.pull_jacobian, d.applied_joint_forces);
@@ -6245,6 +6322,7 @@ pub const Fleet = struct {
             moving,
             drive,
         );
+        Help.giveLeaders(self.m, d, step_record.pushed, drive.dense, d.applied_joint_forces);
         rbt.forward(self.m, d);
     }
 
@@ -6350,11 +6428,12 @@ pub const Fleet = struct {
     ) !void {
         const m: *const rbt.Model = self.m;
         const gains: Gains = self.options.task.gains;
-        const is_helped: bool = gains.assist > 0 or self.options.task.help.isOn();
-        const is_differentiable: bool = self.options.task.contacts == .robot_floor and !is_helped and
+        const help: Help = self.options.task.help;
+        const is_held: bool = gains.assist > 0 or help.most_share > 0 or help.joints_share > 0;
+        const is_differentiable: bool = self.options.task.contacts == .robot_floor and !is_held and
             self.pulls[env] == null;
         assertf(is_differentiable, @src(), "a decision backwards: on the robot's floor, no root assist ({d}), no " ++
-            "helping force, no pull", .{gains.assist});
+            "force toward his leader, no pull", .{gains.assist});
         const joint_numbers: usize = actionSize(m);
         @memcpy(scratch.after_positions, at_end.positions);
         @memcpy(scratch.after_velocities, at_end.velocities);
@@ -6378,6 +6457,7 @@ pub const Fleet = struct {
                 scratch.before_velocities,
                 scratch.torques,
             );
+            Help.leadersBackward(m, d, step_record.pushed, scratch.torques, &scratch.step, scratch.before_positions);
             // The servo: its own reach to the state, the targets' and the limbs' stiffnesses'.
             const moving: ?[]const f32 = if (gains.velocity_feedforward) step_record.target_velocity else null;
             rbt.servoTorquesBackward(

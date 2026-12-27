@@ -20,11 +20,28 @@
 //! discarded proves nothing, because the optimiser is entitled to delete it.
 
 const zm = @import("zm");
+const angle3 = zm.angle3;
 const clamp = zm.clamp;
+const cross = zm.cross;
+const distance = zm.distance;
+const distance2 = zm.distance2;
+const distance3 = zm.distance3;
+const distanceSq3 = zm.distanceSq3;
+const dot = zm.dot;
+const dot3 = zm.dot3;
+const length2 = zm.length2;
+const length3 = zm.length3;
+const lerp = zm.lerp;
+const moveTowards3 = zm.moveTowards3;
+const normalize2 = zm.normalize2;
+const normalize3 = zm.normalize3;
+const safeNormalize3 = zm.safeNormalize3;
+const sw = zm.sw;
 
 /// `zm.Vec` IS `@Vector(4, f32)` - four lanes of f32, what a fragment shader actually computes
 /// in, and the case the type-parameterized helpers used to reject.
 const Vec = zm.Vec;
+const Vec3 = zm.Vec3;
 const nan = zm.nan;
 const inf = zm.inf;
 const splat = zm.splat;
@@ -66,6 +83,14 @@ export fn zmGpuProbe(
     // through `_f32` - the cast a shader writes for a cell index - and once more with `_u32` on the integer lanes.
     acc += _f32(trunci(@Vector(4, i32), acc));
     acc += _f32(_u32(@abs(trunci(@Vector(4, i32), acc))));
+
+    // The vector functions on three lanes, and with a `Vec` beside them. For two `Vec`s every shader calls them; these
+    // are the forms written out lane by lane, which a shader is free to use and none might.
+    const way: Vec3 = sw(x, "xyz");
+    const up: Vec3 = safeNormalize3(cross(way, acc), way);
+    const goal: Vec3 = moveTowards3(way, up, distance3(way, up) * dot3(up, acc));
+    acc += splat(length3(goal) + length2(goal) + angle3(way, up) + lerp(dot(way, up), distance2(goal, acc), x[3]));
+    acc += splat(distance(normalize3(way), normalize2(goal)) + distanceSq3(goal, acc));
 
     // Folded into the output so ReleaseFast cannot delete the whole thing and call it verified.
     out.* = acc;
