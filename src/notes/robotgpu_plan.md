@@ -2521,3 +2521,13 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   where last night's fell every 4.1.
   MET ON THE WAY: `geno-trainer-windows` never heeds `-Dtrainer-fast=true`; the fast trainer is the step `geno-trainer`,
   which lands in `headless/bin`. The trainer's first lines say which one runs.
+- Dec 27, 05:11 to 05:55: THE NIGHT TURNED TO BIG STEPS. Simon asked how it went, read that strafes were learned (24 %
+  in the first second, Dec 23's best 7 %) and the steps short, and said: "Maybe stop and restart with different params.
+  We want big steps and turns. The pushes can wait. Warmstart with the net we have". The long run had ended at 05:40;
+  the third was stopped after 160 rounds; `06_big_steps` runs since 05:48, to eight o'clock, with its bars in the
+  recipes' README.
+  THE REHEARSAL MAKES THE STEPS SHORT (4.23 said it, now measured on one lineage): the long run ends at 113 cm behind
+  the wild stick and 62 behind the calm one; 160 rounds without rehearsal later, 147 and 113.
+  TWO THINGS I HAD SAID AND TAKE BACK: that his steps shrank under the harder shoves (91 cm at round 8,640, but 113 at
+  the end: the scatter of one judgement), and that he had not learned to turn back at a run (-2 % is mostly braking; a
+  body at half of gravity makes about that). NEXT TIME: no rehearsal in the long run, or little of it.
