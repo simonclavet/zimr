@@ -3953,7 +3953,7 @@ fn checkGalleryCatalog(
     }
 }
 
-/// An example's headless program as `addHeadlessRunOf` made it: the program, its install in zig-out/headless/bin/, and
+/// An app's headless program as `headlessRunOf` made it: the program, its install in zig-out/headless/bin/, and
 /// the run its `<name>-headless` step makes.
 const HeadlessRun = struct {
     exe: *Compile,
@@ -3961,11 +3961,10 @@ const HeadlessRun = struct {
     run: *Run,
 };
 
-/// `addHeadlessRun` for an app module already built - the launcher's, with every flagship imported - named `name`.
-/// Returns the program, for more runs of it, with its install and its run, for the checks that stand in for that run.
-fn addHeadlessRunOf(
+/// A headless program of `app_mod`, named `name`, with its install and its run, in no step yet. `b` is the build whose
+/// zig-out/ it goes to and from whose root it runs: zimr's, or a project's (`Project.addApp`).
+fn headlessRunOf(
     b: *std.Build,
-    steps: *StepRegistry,
     ctx: AppContext,
     app_mod: *Module,
     name: []const u8,
@@ -3985,14 +3984,29 @@ fn addHeadlessRunOf(
     if (script_path) |path| {
         run.setEnvironmentVariable("ZIMR_SCRIPT", path);
     }
+    return .{ .exe = exe, .install = install, .run = run };
+}
+
+/// `addHeadlessRun` for an app module already built - the launcher's, with every flagship imported - named `name`.
+/// Returns the program, for more runs of it, with its install and its run, for the checks that stand in for that run.
+fn addHeadlessRunOf(
+    b: *std.Build,
+    steps: *StepRegistry,
+    ctx: AppContext,
+    app_mod: *Module,
+    name: []const u8,
+    own_frame: bool,
+    script_path: ?[]const u8,
+) HeadlessRun {
+    const headless: HeadlessRun = headlessRunOf(b, ctx, app_mod, name, own_frame, script_path);
     const dash_name: []const u8 = std.mem.replaceOwned(u8, b.allocator, name, "_", "-") catch @panic("oom");
     const step: *Step = steps.part(
         b.fmt("{s}-headless", .{dash_name}),
         b.fmt("Run {s} headless (-Dscript)", .{name}),
     );
-    step.dependOn(&install.step);
-    step.dependOn(&run.step);
-    return .{ .exe = exe, .install = install, .run = run };
+    step.dependOn(&headless.install.step);
+    step.dependOn(&headless.run.step);
+    return headless;
 }
 
 /// The step `<name>-headless` (dashes for underscores): `app` built for the build's own machine with the headless host,
@@ -4375,6 +4389,10 @@ pub const AppContext = struct {
         };
         target_mod.addImport(b.fmt("{s}.wgsl", .{basename}), dep.wgsl_mod);
         target_mod.addImport(dep.io_name, dep.io_mod);
+        // The schema also under its name without `.zig` (`sky_fs_io`), for a file that is part of a build without
+        // shaders too, such as the tests of a game's rules: Zig takes a name that ends in `.zig` for a file beside the
+        // importer, and wants it there even for a branch that is not compiled.
+        target_mod.addImport(b.fmt("{s}_io", .{basename}), dep.io_mod);
         if (dep.src_mod) |sm| {
             target_mod.addImport(b.fmt("{s}.zig", .{basename}), sm);
         }
@@ -4792,8 +4810,9 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
 // That gives `zig build` (every app into zig-out/web/), `zig build serve`,
 // `zig build <name>`, `zig build run-<name>` (build it, then run it: the program,
 // its page in a browser, or with -Dplatform=android its app on the phone),
-// `zig build run` (the first app's run-<name>), `zig build <name>-standalone`,
-// `zig build test` and `zig build check`, and the `-Dmode=debug|release|ship` option.
+// `zig build run` (the first app's run-<name>), `zig build <name>-headless` (a run
+// without a window, by a script), `zig build test` and `zig build check`, and the
+// `-Dmode=debug|release|ship` option.
 //
 // A project's build.zig runs AFTER zimr's `build()` has configured the engine as a
 // dependency - every module, tool and the shader pipeline - and `Project` REUSES
@@ -4819,6 +4838,8 @@ const PublishedEngine = struct {
     ctx: AppContext,
     windows_ctx: AppContext,
     linux_ctx: AppContext,
+    /// The context of a run without a window, for the machine the build runs on: an app's `<name>-headless`.
+    headless_ctx: AppContext,
     serve_exe: *Compile,
     /// The build-log distiller, which a project installs into its own zig-out/bin (`zig build zbuild`).
     zbuild_exe: *Compile,
@@ -4866,6 +4887,7 @@ fn publishEngine(
     ctx: AppContext,
     windows_ctx: AppContext,
     linux_ctx: AppContext,
+    headless_ctx: AppContext,
     serve_exe: *Compile,
     zbuild_exe: *Compile,
     editor_configs_exe: *Compile,
@@ -4887,11 +4909,16 @@ fn publishEngine(
     published_linux.shader_pipeline = pipeline;
     published_linux.shader_cache = newShaderCache(b);
     published_linux.module_cache = newModuleCache(b);
+    var published_headless: AppContext = headless_ctx;
+    published_headless.shader_pipeline = pipeline;
+    published_headless.shader_cache = newShaderCache(b);
+    published_headless.module_cache = newModuleCache(b);
     published_engines.append(b.allocator, .{
         .package = b.package,
         .ctx = published,
         .windows_ctx = published_windows,
         .linux_ctx = published_linux,
+        .headless_ctx = published_headless,
         .serve_exe = serve_exe,
         .zbuild_exe = zbuild_exe,
         .editor_configs_exe = editor_configs_exe,
@@ -4899,6 +4926,39 @@ fn publishEngine(
         .asset_corpus_exe = asset_corpus_exe,
         .asset_bakers = asset_bakers,
     }) catch @panic("OOM");
+}
+
+/// WHAT OF ZIMR A PROGRAM WITHOUT A WINDOW IMPORTS (`Project.addHostModule`), `b` being zimr's build: the math, the
+/// numerics, `kompute`, whose kernels run on a processor too, the physics, the network's protocols, and the copy of the
+/// land that bounced light travels through. No module names a target, so each takes that of the program it is part of;
+/// and each file is in one module, however many of these a program imports.
+fn hostImports(b: *std.Build, zimrmath_mod: *Module) []const Module.Import {
+    const numerics: NumericsModules = addNumericsModules(b, null, null, zimrmath_mod);
+    const profiler_options: *Options = b.addOptions();
+    profiler_options.addOption(bool, "profile_enabled", false);
+    const robot_modules: RobotModules = addRobotModules(b, zimrmath_mod, profiler_options.createModule());
+    const physics_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/zimrphysics.zig") });
+    physics_mod.addImport("zm", zimrmath_mod);
+    physics_mod.addImport("profiler", robot_modules.profiler);
+    const light_kernels_mod: *Module = b.createModule(.{
+        .root_source_file = b.path("src/gpu/forest_light_kernels.zig"),
+    });
+    light_kernels_mod.addImport("zm", zimrmath_mod);
+    light_kernels_mod.addImport("kompute", numerics.kompute);
+    const light_land_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/forest_light_land.zig") });
+    light_land_mod.addImport("zm", zimrmath_mod);
+    light_land_mod.addImport("forest_light_kernels", light_kernels_mod);
+    const net_core_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/net_core.zig") });
+    const imports: []const Module.Import = &.{
+        .{ .name = "zm", .module = zimrmath_mod },
+        .{ .name = "zn", .module = numerics.zimrnum },
+        .{ .name = "zrl", .module = numerics.zimrrl },
+        .{ .name = "kompute", .module = numerics.kompute },
+        .{ .name = "zimrphysics", .module = physics_mod },
+        .{ .name = "net_core", .module = net_core_mod },
+        .{ .name = "forest_light_land", .module = light_land_mod },
+    };
+    return b.allocator.dupe(Module.Import, imports) catch @panic("OOM");
 }
 
 /// Every .zig file under the project-relative `dirs`, for zimrlint (which takes files).
@@ -4938,8 +4998,14 @@ pub const Project = struct {
     /// shader cache of the project's own: shader basenames are the project's choice, and its `julia_fs` must not
     /// resolve to zimr's.
     ctx: AppContext,
-    /// The web's context, whatever the platform: the host tests' numerics modules come from it.
-    web_ctx: AppContext,
+    /// The context of a run without a window on this machine, whatever the platform: every app's `<name>-headless`.
+    headless_ctx: AppContext,
+    /// What of zimr a module for this machine's processor imports (`addHostModule`).
+    host_imports: []const Module.Import,
+    /// `-Dtest-filter`: the host tests whose name holds this, or null for all.
+    test_filter: ?[]const u8,
+    /// `-Dscript`: what a run without a window plays (`native_input.Command`), or null for a second of frames.
+    script_path: ?[]const u8,
     /// The platform the apps are built for (`-Dplatform`, read as zimr's own build reads it); null on a machine
     /// zimr has no platform for, where each app's step fails naming the choices.
     platform: ?Platform,
@@ -5010,7 +5076,7 @@ pub const Project = struct {
     /// into a project with its row.
     pub const App = struct {
         /// Names the wasm, the page directory (zig-out/web/<name>/), and the steps `<name>`, `run-<name>` and
-        /// `<name>-standalone` - so not `install`, `serve`, `run`, `test`, `check` or `zbuild`.
+        /// `<name>-headless` - so not `install`, `serve`, `run`, `test`, `check` or `zbuild`.
         name: []const u8,
         /// The page's <title>.
         title: []const u8,
@@ -5045,6 +5111,15 @@ pub const Project = struct {
         /// The baked files the app embeds, by their rows' names in the project's asset table (`Config.assets`): its
         /// `assets` module declares each by that name - `@import("assets").logo`.
         assets: []const []const u8 = &.{},
+        /// What the row cannot say, given to the app's module - a build option, a module of the project's, a kernel or
+        /// a shader's file of zimr's own. It is called for each module the app is built as: the one for `-Dplatform`,
+        /// and the one of its run without a window, each with the context it is made in, whose `userModule` makes a
+        /// module that shares its engine. What is given to `AppBuild.module` instead, the second lacks.
+        configure: ?*const fn (
+            project: *Project,
+            ctx: AppContext,
+            app: *Module,
+        ) void = null,
     };
 
     pub const AppBuild = struct {
@@ -5076,6 +5151,9 @@ pub const Project = struct {
         var linux_ctx: AppContext = engine.linux_ctx;
         linux_ctx.shader_cache = newShaderCache(b);
         linux_ctx.module_cache = newModuleCache(b);
+        var headless_ctx: AppContext = engine.headless_ctx;
+        headless_ctx.shader_cache = newShaderCache(b);
+        headless_ctx.module_cache = newModuleCache(b);
         // Each native platform builds with its own engine; the web and Android (its page in an app) with the web's.
         const ctx: AppContext = switch (platform orelse .web) {
             .windows => windows_ctx,
@@ -5089,7 +5167,10 @@ pub const Project = struct {
             .b = b,
             .dep = dep,
             .ctx = ctx,
-            .web_ctx = web_ctx,
+            .headless_ctx = headless_ctx,
+            .host_imports = hostImports(ctx.b, ctx.zimrmath_mod),
+            .test_filter = b.option([]const u8, "test-filter", "Host tests: only those whose name holds this"),
+            .script_path = b.option([]const u8, "script", "<name>-headless: the script to play"),
             .platform = platform,
             .mode = mode,
             .target = ctx.target,
@@ -5287,21 +5368,15 @@ pub const Project = struct {
         }
     }
 
-    /// Add one browser app: its wasm and served page (in `zig build` and step
-    /// `<name>`), its single self-contained HTML file (`<name>-standalone`), and
-    /// `run-<name>`, which builds it and runs it.
-    pub fn addApp(p: *Project, app: Project.App) AppBuild {
-        const b: *std.Build = p.b;
-        const ctx: AppContext = p.ctx;
+    /// The app's module in `ctx`: its root, with all that its row asks for.
+    fn appModule(p: *Project, ctx: AppContext, app: Project.App) *Module {
         const root: LazyPath = app.root_source_file orelse p.defaultRoot(app.name);
-        const app_dir: LazyPath = root.dirname();
-
         const user_mod: *Module = ctx.userModule(root);
         for (app.shaders) |basename| {
             ctx.addShaderDepFrom(user_mod, basename, p.shader_dir);
         }
         if (app.compute_kernels.len > 0) {
-            ctx.wireComputeKernels(user_mod, b, app_dir, app.compute_kernels);
+            ctx.wireComputeKernels(user_mod, p.b, root.dirname(), app.compute_kernels);
         }
         if (app.engine_wgsl) {
             wireEngineShaders(ctx, user_mod);
@@ -5313,6 +5388,36 @@ pub const Project = struct {
                 });
             user_mod.addImport("assets", project_assets.module(app.name, app.assets));
         }
+        if (app.configure) |configure| {
+            configure(p, ctx, user_mod);
+        }
+        return user_mod;
+    }
+
+    /// Add one app: for the web, its wasm and served page and its single self-contained HTML file, or a program for
+    /// `-Dplatform` (in `zig build` and step `<name>`); `run-<name>`, which builds it and runs it; and
+    /// `<name>-headless`, which runs it without a window on this machine's Vulkan driver, plays `-Dscript`'s script and
+    /// leaves its pictures in zig-out/headless/<name>/.
+    pub fn addApp(p: *Project, app: Project.App) AppBuild {
+        const b: *std.Build = p.b;
+        const ctx: AppContext = p.ctx;
+        const root: LazyPath = app.root_source_file orelse p.defaultRoot(app.name);
+        const app_dir: LazyPath = root.dirname();
+        const user_mod: *Module = p.appModule(ctx, app);
+
+        const headless_mod: *Module = p.appModule(p.headless_ctx, app);
+        const headless: HeadlessRun =
+            headlessRunOf(b, p.headless_ctx, headless_mod, app.name, app.own_frame, p.script_path);
+        const headless_step: *Step = b.step(
+            b.fmt("{s}-headless", .{app.name}),
+            b.fmt("Run {s} without a window, by a script (-Dscript); its pictures: zig-out/headless/{s}/", .{
+                app.name,
+                app.name,
+            }),
+        );
+        headless_step.dependOn(&headless.install.step);
+        headless_step.dependOn(&headless.run.step);
+
         const app_step: *Step = b.step(app.name, b.fmt(
             "Build {s} for -Dplatform: zig-out/web/{s}/ and zig-out/standalone/{s}.html, zig-out/windows/{s}.exe, " ++
                 "zig-out/linux/{s} or zig-out/android/{s}.apk",
@@ -5441,20 +5546,60 @@ pub const Project = struct {
         return p.ctx.userModule(root);
     }
 
-    /// Host unit tests for pure-CPU code, run by `zig build test`. `zm` and `zn` are
-    /// importable; `zimr` is not - it only builds for the browser.
+    /// The tests of a file that needs no window, run by `zig build test`. It imports what a host module does
+    /// (`addHostModule`): `zm`, `zn`, the physics and the rest - not `zimr`, which is the engine with its window.
     pub fn addTest(p: *Project, root: LazyPath) void {
+        p.addModuleTest(p.addHostModule(root, .Debug));
+    }
+
+    /// `addTest` for a module already made, with what the project gave it.
+    pub fn addModuleTest(p: *Project, module: *Module) void {
         const b: *std.Build = p.b;
-        const test_mod: *Module = b.createModule(.{
-            .root_source_file = root,
-            .target = b.graph.host,
-            .optimize = .Debug,
-        });
-        test_mod.addImport("zm", p.web_ctx.zimrmath_mod);
-        test_mod.addImport("zn", p.web_ctx.zimrnum_mod);
-        test_mod.addImport("zrl", p.web_ctx.zimrrl_mod);
-        const test_exe: *Compile = b.addTest(.{ .root_module = test_mod });
+        const test_exe: *Compile = b.addTest(.{ .root_module = module });
+        if (p.test_filter) |filter| {
+            test_exe.filters = b.allocator.dupe([]const u8, &.{filter}) catch @panic("OOM");
+        }
         p.test_step.dependOn(&b.addRunArtifact(test_exe).step);
+    }
+
+    /// The tests of an app's `kernels.zig` (`App.job_kernels`), run by `zig build test` on this machine with the
+    /// modules a worker's program has: a job is checked as a worker runs it.
+    pub fn addJobKernelTest(p: *Project, root: LazyPath) void {
+        const zimr_b: *std.Build = p.ctx.b;
+        const modules: JobKernelModules =
+            .create(zimr_b, p.b.graph.host, .Debug, p.ctx.build_opts_kernel, p.ctx.build_opts_zm);
+        p.addModuleTest(modules.kernelsModule(p.b, root));
+    }
+
+    /// A module for this machine's processor alone: tests, or a program without a window (`addHostProgram`). It imports
+    /// what of zimr needs none: `zm`, `zn`, `zrl`, `kompute`, `zimrphysics`, `net_core` and `forest_light_land`.
+    pub fn addHostModule(
+        p: *Project,
+        root: LazyPath,
+        optimize: std.builtin.OptimizeMode,
+    ) *Module {
+        return p.b.createModule(.{
+            .root_source_file = root,
+            .target = p.b.graph.host,
+            .optimize = optimize,
+            .imports = p.host_imports,
+        });
+    }
+
+    /// A program without a window, for the machine that builds it, such as a game's server: its root is a module of
+    /// `addHostModule`'s. Step `<name>` installs it in zig-out/bin/, and `run-<name>` runs it with what follows `--`.
+    pub fn addHostProgram(p: *Project, name: []const u8, module: *Module) void {
+        const b: *std.Build = p.b;
+        const exe: *Compile = b.addExecutable(.{ .name = name, .root_module = module });
+        const program_step: *Step = b.step(name, b.fmt("Build zig-out/bin/{s}, a program without a window", .{name}));
+        program_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
+        const program_run: *Run = b.addRunArtifact(exe);
+        program_run.addPassthruArgs();
+        const run_step: *Step = b.step(
+            b.fmt("run-{s}", .{name}),
+            b.fmt("Build {s} and run it, with what follows `--`", .{name}),
+        );
+        run_step.dependOn(&program_run.step);
     }
 
     /// Bake a mesh (.glb or .obj) into a proxy module `mod` imports as `import_name`
@@ -7966,39 +8111,8 @@ pub fn build(b: *std.Build) void {
     linux_app_ctx.shader_cache = &linux_shader_cache;
     linux_app_ctx.module_cache = &linux_module_cache;
     linux_app_ctx.pdb_void_workaround = null;
-    // A project's build.zig (see `Project`) runs after this function has returned,
-    // and reaches the engine through this handle - so it is published ABOVE the
-    // phase split, the last point a dependency's build() gets to.
-    publishEngine(
-        b,
-        wgpu_app_ctx,
-        windows_app_ctx,
-        linux_app_ctx,
-        serve_exe,
-        tools.zbuild,
-        tools.editor_configs,
-        tools.android_apk,
-        asset_corpus_exe,
-        asset_bakers,
-    );
-
-    // ========================================================================
-    // PHASE SPLIT - everything above is what a CONSUMER needs: the exposed
-    // modules (zimr/zimrmath/shader_interface/shader_codegen), the pure-Zig tool
-    // artifacts, the shader pipeline, the engine-shader WGSL embedded into
-    // `zimr_mod`, and the example build context `Project` reuses. Everything
-    // BELOW is dev/demo machinery - the 137-example
-    // gallery, bridge demos, smoke tests, the c2js corpus/diff gates, the
-    // cheatsheet, dist, and serve. A project depending on zimr must not pay to
-    // construct (or risk root-relative path failures from) any of it, so bail
-    // out here when zimr is a dependency (`b.package.isRoot()` is false for deps,
-    // true for the root project).
-    // ========================================================================
-    if (!b.package.isRoot()) {
-        return;
-    }
-
     // ---- The headless apps' context: the Windows context's twin for the build's own machine (`zimr_headless_mod`).
+    // Above the phase split with the others, so a project's apps run without a window too.
     const headless_common_mod: *Module = b.createModule(.{
         .root_source_file = b.path("examples/example_common/example_common.zig"),
         .target = headless_target,
@@ -8023,6 +8137,38 @@ pub fn build(b: *std.Build) void {
     headless_app_ctx.zimrrl_mod = headless_numerics.zimrrl;
     headless_app_ctx.shader_cache = &headless_shader_cache;
     headless_app_ctx.module_cache = &headless_module_cache;
+    // A project's build.zig (see `Project`) runs after this function has returned,
+    // and reaches the engine through this handle - so it is published ABOVE the
+    // phase split, the last point a dependency's build() gets to.
+    publishEngine(
+        b,
+        wgpu_app_ctx,
+        windows_app_ctx,
+        linux_app_ctx,
+        headless_app_ctx,
+        serve_exe,
+        tools.zbuild,
+        tools.editor_configs,
+        tools.android_apk,
+        asset_corpus_exe,
+        asset_bakers,
+    );
+
+    // ========================================================================
+    // PHASE SPLIT - everything above is what a CONSUMER needs: the exposed
+    // modules (zimr/zimrmath/shader_interface/shader_codegen), the pure-Zig tool
+    // artifacts, the shader pipeline, the engine-shader WGSL embedded into
+    // `zimr_mod`, and the example build context `Project` reuses. Everything
+    // BELOW is dev/demo machinery - the 137-example
+    // gallery, bridge demos, smoke tests, the c2js corpus/diff gates, the
+    // cheatsheet, dist, and serve. A project depending on zimr must not pay to
+    // construct (or risk root-relative path failures from) any of it, so bail
+    // out here when zimr is a dependency (`b.package.isRoot()` is false for deps,
+    // true for the root project).
+    // ========================================================================
+    if (!b.package.isRoot()) {
+        return;
+    }
 
     // Build a map: example-name -> list of shader file paths owned
     // by that example.  Done in one pass so longest-prefix-wins

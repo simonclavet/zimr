@@ -94,6 +94,7 @@ zig build serve -Dplatform=web     # build for the web, then serve zig-out/web/ 
 zig build myproject1               # build just one app, for the platform
 zig build run-myproject1           # build it, then run it: the program, or with -Dplatform=web its page in a browser
 zig build run                      # run-<name> of the first app in build.zig
+zig build myproject1-headless      # run it without a window; its pictures go to zig-out/headless/myproject1/
 zig build test                     # host unit tests (see "Tests" below)
 zig build lint                     # zimr's linter over src/ (rules: `.lint` in build.zig)
 zig build check                    # lint + host tests + every app, and the editor configs current
@@ -174,17 +175,26 @@ panel along the bottom of the page.
 To add one:
 
 1. Create a pure-Zig file (e.g. `src/util.zig`) with `pub fn` declarations
-   and `test "..."` blocks at the bottom. It can import `zm` and `zn`.
+   and `test "..."` blocks at the bottom. It can import what of zimr needs no
+   window: `zm`, `zn`, `zrl`, `kompute`, the physics (`zimrphysics`) and the
+   network's protocols (`net_core`).
 2. Register it in `build.zig`:
    ```zig
    project.addTest(b.path("src/util.zig"));
    ```
-3. Run `zig build test`.
+3. Run `zig build test`, or `zig build test -Dtest-filter=<text>` for the tests
+   whose name holds that text.
 
-**Tests cannot live in a file that imports zimr**: zimr only builds for the
-browser. Put pure-CPU logic (math, state transitions, parsing) in its own
-module and test that. Rendering, input and runtime behavior you check by
-running the app.
+**Tests cannot live in a file that imports zimr**: that is the engine with its
+window. Put the logic (math, state transitions, parsing) in its own module and
+test that. Rendering, input and runtime behavior you check by running the app,
+or without a window: `zig build myproject1-headless -Dscript=<file>` plays a
+script, in which `.{ .advance = 60 }` lets a second go by and
+`.{ .capture_to = "zig-out/a.png" }` saves the picture. That needs a Vulkan
+driver.
+
+A program without a window, such as a game's server, is one line too:
+`project.addHostProgram("server", project.addHostModule(b.path("src/server.zig"), .ReleaseSafe));`
 
 ---
 

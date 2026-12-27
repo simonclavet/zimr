@@ -18,14 +18,17 @@
 //                                     a browser (a server already running reloads the tabs showing it instead), or
 //                                     with -Dplatform=android its app on the phone plugged in
 //   zig build run                  -- run-<name> of the first app added below
-//   zig build test                -- pure-CPU host unit tests (see below)
-//   zig build lint                -- zimr's linter over src/ (rules: see `.lint` below)
-//   zig build lint-fix            -- the linter's autofixes over src/, then zig fmt
-//   zig build check               -- lint + host tests + every app, and the editor configs current
-//   zig build editor-configs      -- write .vscode/ and .zed/: a debug config for every app, on the web and as a
-//                                    Windows program, each with the task that builds the app first
-//   zig build zbuild              -- install zig-out/bin/zbuild: `zig-out/bin/zbuild <step>` runs `zig build <step>`
-//                                    and, when it fails, ends with only what failed
+//   zig build <name>-headless      -- run one app without a window, for a second or by a script (-Dscript=<file>);
+//                                     its pictures go to zig-out/headless/<name>/
+//   zig build test                 -- host unit tests (see below), or with -Dtest-filter=<text> those whose name
+//                                     holds that text
+//   zig build lint                 -- zimr's linter over src/ (rules: see `.lint` below)
+//   zig build lint-fix             -- the linter's autofixes over src/, then zig fmt
+//   zig build check                -- lint + host tests + every app, and the editor configs current
+//   zig build editor-configs       -- write .vscode/ and .zed/: a debug config for every app, on the web and as a
+//                                     Windows program, each with the task that builds the app first
+//   zig build zbuild               -- install zig-out/bin/zbuild: `zig-out/bin/zbuild <step>` runs `zig build <step>`
+//                                     and, when it fails, ends with only what failed
 //
 // `zimr.Project` supplies all of those steps, the `-Dmode` option, the browser
 // runtime (zig-out/web/zimr.js), the dev server, and copies public/ into
@@ -52,6 +55,8 @@
 //   .android_icon = .{ .foreground = "art/icon.png", .background = .{ .color = "#204060" } }
 //                                     its icon: a picture, kept whole in the middle, on a color or a picture
 //                                     (`.background = .{ .picture = "art/back.png" }`), white by default
+//   .configure = configureGame        a function given the app's module, for what a row cannot say: a build option,
+//                                     a module of your own (made with `ctx.userModule`), a kernel of zimr's
 // An app with kernels gets its own directory: src/myname/myname.zig is found by name too.
 // Assets: a row each in assets/assets.zon - a file as it is, or a mesh baked into a proxy - which an app names in its
 // row and reads from its `assets` module:
@@ -60,12 +65,15 @@
 // Extra imports go on the module `addApp` returns:
 //   const game = project.addApp(.{ .name = "game", .title = "Game" });
 //   game.module.addAnonymousImport("notes.txt", .{ .root_source_file = b.path("notes.txt") });
-// and code several apps share is a module of its own: `project.addModule(b.path(...))`.
+// and code several apps share is a module of its own: `project.addModule(b.path(...))`. The module of <name>-headless
+// is another one: what that run needs too goes in `.configure`.
 //
 // Adding tests:
-//   `zig build test` runs every file passed to `project.addTest`. A test cannot live
-//   in a file that imports zimr (zimr only builds for the browser), so keep pure-CPU
-//   logic in its own module and test that. `zm` and `zn` are importable there.
+//   `zig build test` runs every file passed to `project.addTest`. A test cannot live in a file that imports zimr, the
+//   engine with its window, so keep the logic in files of its own and test those. They import what of zimr needs no
+//   window: `zm`, `zn`, `zrl`, `kompute`, the physics (`zimrphysics`) and the network's protocols (`net_core`).
+//   `project.addJobKernelTest` takes an app's kernels.zig; `project.addHostModule` makes such a module to give more
+//   to, for `project.addModuleTest`, or for a program without a window, such as a server: `project.addHostProgram`.
 
 const std = @import("std");
 const zimr = @import("zimr");
