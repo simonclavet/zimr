@@ -10,7 +10,7 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-27 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1079 .zig files, 1,058,217 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1079 .zig files, 1,058,332 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>182 modules, 948 edges, 0 cycles</strong> (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -604,7 +604,7 @@
 <p><strong>Dependents:</strong> <code>src/tests.zig</code>, <code>src/ui.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/entities.zig</code></h3>
 <p>The ECS: comptime-dispatched Entities(T) pools with unified spawn, forEach, handles and generation checks (the pool/world_stamp/ecs consolidation).</p>
-<p><em>L1 · 7,754 lines · 300 fns · 27 tests</em></p>
+<p><em>L1 · 7,784 lines · 301 fns · 28 tests</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/raster.zig</code>, <code>src/tests.zig</code>, <code>src/zimr.zig</code>, <code>src/zimrphysics.zig</code>, <code>src/zimrphysics2d.zig</code></p>
 <h3><code>src/fastest_clock.zig</code></h3>
@@ -789,7 +789,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/native_input.zig</code>, <code>src/native_window.zig</code></p>
 <h3><code>src/zimrphysics.zig</code></h3>
 <p>lint:alias zimrphysics physics.zig - a single-file, single-threaded rigid-body engine.</p>
-<p><em>L2 · 20,056 lines · 474 fns · 6 tests</em></p>
+<p><em>L2 · 20,141 lines · 474 fns · 8 tests</em></p>
 <p><strong>Deps:</strong> <code>src/entities.zig</code>, <code>src/physics_common.zig</code>, <code>profiler</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bench.zig</code>, <code>src/robot_control.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mocap_tutorial.zig</code>, <code>src/robot_physics.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_world.zig</code>, <code>src/tests.zig</code>, <code>src/tests/character_walk_test.zig</code>, <code>src/tests/zimrphysics_contact_test.zig</code>, <code>src/tests/zimrphysics_stack_test.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/zimrphysics2d.zig</code></h3>
