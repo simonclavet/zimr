@@ -469,6 +469,13 @@ fn instantiateKernelWasm(kernel_wasm_bytes: JsValue) void {
     _ = globalScope().callMethod("postMessage", .{ready_reply});
 }
 
+/// The time now, in milliseconds since 1970. A worker's `performance.now()` counts from the worker's own start, and the
+/// page's from the page's; with each one's start added, the two are on one clock.
+fn sharedClockMs() f64 {
+    const performance: JsValue = globalScope().getProperty("performance");
+    return performance.getNumberProperty("timeOrigin") + performance.callMethod("now", .{}).asNumber();
+}
+
 /// Report a failure whose name is already a JavaScript string, with the log lines the kernel wrote before it failed
 /// (an empty string when no kernel ran).
 fn replyWithFailureValue(
@@ -549,6 +556,11 @@ fn runOneJob(message_object: JsValue) void {
         return;
     }
     const kernel_exports: JsValue = .{ .handle = kernel_wasm_exports_handle };
+
+    // The page says by a number above 0 that it wants to know when this job ran.
+    const name_id: f64 = message_object.getNumberProperty("name_id");
+    const is_timed: bool = name_id >= 1;
+    const began_ms: f64 = if (is_timed) sharedClockMs() else 0;
 
     // ---- 1. find this job's kernel, by name -------------------------------------------------
     //
@@ -658,6 +670,11 @@ fn runOneJob(message_object: JsValue) void {
     done_reply.setNumberProperty("failed", 0);
     done_reply.setProperty("result", result_buffer);
     done_reply.setProperty("log", kernelLogText(kernel_exports));
+    if (is_timed) {
+        done_reply.setNumberProperty("name_id", name_id);
+        done_reply.setNumberProperty("began_ms", began_ms);
+        done_reply.setNumberProperty("ended_ms", sharedClockMs());
+    }
 
     // The second argument to postMessage is the TRANSFER LIST. Naming a buffer there moves its
     // ownership to the host instead of copying it: O(1), however many megabytes it holds. The

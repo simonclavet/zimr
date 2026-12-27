@@ -250,8 +250,7 @@ const State = struct {
     world: zp.World,
     scratch: ArenaAllocator,
     ui_host: z.UiHost,
-    profiling: bool = false, // "Profile" button: freeze the profiler + pause stepping
-    watching: bool = false, // "Watch" button: auto-freeze the profiler on a frame-time spike
+    profiler: z.ProfilerView = .{}, // while it holds a frame, by hand or at a hitch, the stepping pauses
     launch_shape: zp.ShapeId = 0,
     slider_plat: zp.BodyHandle = .nil, // .slider scene: platform body (read x to reverse motor)
     slider_idx: usize = 0, // .slider scene: index of the slider constraint in world.constraints
@@ -2768,46 +2767,9 @@ fn drawUiPanel(f: *z.Frame, state: *State) bool {
         if (u.button("Launch", btn)) {
             launchSphere(state) catch assertUnreachable(@src(), "OOM", .{});
         }
-        const plabel: []const u8 = if (state.profiling) "Resume" else "Profile";
-        if (u.button(plabel, btn)) {
-            state.profiling = !state.profiling;
-            if (state.profiling) {
-                z.profiler.freeze();
-            } else {
-                z.profiler.unfreeze();
-            }
-        }
-        u.sameLine(.{});
-        const wlabel: []const u8 = if (state.watching) "Watching" else "Watch";
-        if (u.button(wlabel, btn)) {
-            state.watching = !state.watching;
-            if (state.watching) {
-                z.profiler.armAutoFreeze(2.0, 4.0); // freeze on a frame > 2x baseline (and > 4ms)
-            } else {
-                z.profiler.disarmAutoFreeze();
-                if (state.profiling and z.profiler.autoFroze()) {
-                    state.profiling = false;
-                    z.profiler.unfreeze();
-                }
-            }
-        }
+        state.profiler.button(u);
     }
-    // A watched spike auto-freezes the profiler; mirror that into the app's pause so
-    // the panel pops up on the captured hitch without the user timing anything.
-    if (state.watching and z.profiler.isFrozen() and !state.profiling) {
-        state.profiling = true;
-    }
-    // When profiling, pause the sim and show the flamegraph of the worst frame
-    // in the 2s before freezing. App-owned: the profiler imposes no input.
-    if (state.profiling) {
-        if (u.window("profiler - worst frame", .{
-            .initial_pos = .{ 10, 184 },
-            .initial_size = .{ 600, 380 },
-        })) |w| {
-            defer w.close();
-            z.profiler_ui.panel(u);
-        }
-    }
+    state.profiler.window(u, .{ .place = .{ 10, 184 }, .size = .{ 640, 400 } });
     return u.wantCaptureMouse();
 }
 
@@ -2912,8 +2874,8 @@ fn update(f: *z.Frame, state: *State) void {
     }
 
     const fixed_dt: f32 = 1.0 / 60.0;
-    if (state.profiling) {
-        state.phys_accum = 0; // paused for inspection; profiler is frozen
+    if (z.profiler.isFrozen()) {
+        state.phys_accum = 0; // a held frame is being read
     } else {
         var sub: u32 = 0;
         while (state.phys_accum >= fixed_dt and sub < 4) : (sub += 1) {

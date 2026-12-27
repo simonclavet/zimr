@@ -3,12 +3,12 @@
 //! Every frame pretends to be a game frame: it simulates (broadphase, narrowphase, solve), thinks
 //! (pathfind) and culls, and each step "works" by spinning on the clock for a fixed number of
 //! milliseconds inside a profiler zone. Once a second one frame also loads a level - a long hitch - and
-//! the panel, which always shows the WORST frame of the last two seconds, lands on that frame.
+//! the window, which shows the WORST frame of the last two seconds, lands on that frame.
 //!
-//! The whole integration is three things: a zone at the top of each function (`z.profiler.zone(@src())`,
-//! named after the function it sits in), a ui window, and `z.profiler_ui.panel(u)` inside it. The engine
-//! marks the frames itself. The profiler records in `debug` and `release` builds and is compiled out of
-//! `ship`.
+//! The whole integration is two things: a zone at the top of each function (`z.profiler.zone(@src())`,
+//! named after the function it sits in), and a `z.ProfilerView` in the state, drawn among the other windows.
+//! The engine marks the frames itself, and times the graphics card's passes and the workers' jobs. The profiler
+//! records in `debug` and `release` builds and is compiled out of `ship`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -37,6 +37,7 @@ const State = struct {
     solve_ms: f32 = 1.5,
     level_load_ms: f32 = 20.0,
     seconds_since_level_load: f32 = 0,
+    profiler: z.ProfilerView = .{ .is_open = true },
 };
 
 fn deinit(gpa: Allocator, s: *State) void {
@@ -112,9 +113,9 @@ fn loadLevel(level_load_ms: f32) void {
     spinMs(level_load_ms);
 }
 
-/// The window holding the controls and the profiler's panel. Zoned like the work, so the cost of drawing
-/// the profiler shows in the profiler.
-fn drawPanel(f: *z.Frame, s: *State) void {
+/// The controls, and the profiler's window under them. Zoned like the work, so that what it costs to look at the
+/// profile is in the profile.
+fn drawWindows(f: *z.Frame, s: *State) void {
     const zone: Zone = z.profiler.zone(@src());
     defer zone.end();
     const u: Ui = s.ui_host.begin(f);
@@ -123,32 +124,27 @@ fn drawPanel(f: *z.Frame, s: *State) void {
     const viewport_w: f32 = f.window.widthf();
     const viewport_h: f32 = f.window.heightf();
     const narrow: bool = Ui.isNarrow(viewport_w);
-    const panel_w: f32 = @min(900.0, viewport_w - 16);
-    const panel_h: f32 = @min(480.0, viewport_h - 16);
-    _ = u.scaleToViewport(panel_w, if (narrow) 30.0 else 48.0);
+    const window_w: f32 = @min(900.0, viewport_w - 16);
+    const font_size: f32 = u.scaleToViewport(window_w, if (narrow) 30.0 else 56.0);
+    const controls_h: f32 = font_size * 9;
 
-    if (u.window("profiler", .{
+    if (u.window("a pretend game", .{
         .initial_pos = .{ 8, 8 },
-        .initial_size = .{ panel_w, panel_h },
+        .initial_size = .{ window_w, controls_h },
     })) |w| {
         defer w.close();
-        u.text("once a second a frame loads a level; the panel shows the worst frame of the last 2 s", .{});
+        u.text("once a second a frame loads a level: the worst frame of the last 2 s", .{});
         _ = u.slider("solve ms", &s.solve_ms, .{ .min = 0, .max = 8 });
         _ = u.slider("level load ms", &s.level_load_ms, .{ .min = 0, .max = 40 });
-        const frozen: bool = z.profiler.isFrozen();
-        if (u.button(if (frozen) "Live" else "Freeze", .{})) {
-            if (frozen) {
-                z.profiler.unfreeze();
-            } else {
-                z.profiler.freeze();
-            }
-        }
-        u.separator();
         if (!z.profiler.enabled) {
             u.text("the profiler is compiled out of ship builds: build with -Dmode=release", .{});
         }
-        z.profiler_ui.panel(u);
+        s.profiler.button(u);
     }
+    s.profiler.window(u, .{
+        .place = .{ 8, 16 + controls_h },
+        .size = .{ window_w, @max(viewport_h - controls_h - 24, 200) },
+    });
 }
 
 fn update(f: *z.Frame, s: *State) void {
@@ -164,7 +160,7 @@ fn update(f: *z.Frame, s: *State) void {
         s.seconds_since_level_load = 0;
     }
 
-    drawPanel(f, s);
+    drawWindows(f, s);
 }
 
 pub const app: z.AppSpec(State) = .{

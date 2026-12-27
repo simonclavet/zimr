@@ -16296,9 +16296,7 @@ fn beginTooltipImpl(ctx: *UiContext) void {
     // submission every frame. The draw list arena was just reset
     // in endFrame, so `cmds =.empty` is the right cleanup.
     tw.draw_list.clear();
-    tw.layout.cursor_pos = .{ tw.pos[0] + padding[0], tw.pos[1] + padding[1] };
-    tw.layout.cursor_max = tw.layout.cursor_pos;
-    tw.layout.line_height = 0;
+    resetContentLayout(tw, .{ tw.pos[0] + padding[0], tw.pos[1] + padding[1] });
 
     // Save the current window context so endTooltip can pop. We
     // stash them on the tooltip window itself for the duration of
@@ -48347,6 +48345,22 @@ test "what one carries is seen at the pointer, and without a word about what lie
         bag.frame();
         bag.frame();
         try expectEqual(@as(?usize, null), bag.carried);
+    }
+}
+
+test "every line of a tooltip begins under its first, beside the mouse" {
+    var ctx: UiContext = .init(testing_allocator);
+    defer ctx.deinit();
+    ctx.canvas_w = 800;
+    ctx.canvas_h = 600;
+    ctx.style.frame_padding = .{ 5, 3 };
+    ctx.input.mouse_pos = .{ 300, 200 };
+    const u: Ui = .{ .ctx = &ctx };
+    u.beginTooltip();
+    defer u.endTooltip();
+    for (0..3) |_| {
+        try expectEqual(@as(f32, 300 + 16 + 5), u.getCursorScreenPos()[0]); // the mouse, the gap to it, the padding
+        u.dummy(.{ 40, 10 });
     }
 }
 
