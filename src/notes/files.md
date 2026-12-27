@@ -2,7 +2,7 @@
 
 *Generated 2026-12-27 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1079 .zig files, 1,064,182 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1079 .zig files, 1,064,196 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -1615,7 +1615,7 @@ robot_track.zig - TRACKING ON THE CPU: what a tracker sees and how a predicted s
 
 The immediate-mode UI — the Dear ImGui port, and the largest file in the tree. UiContext + Ui frame handles, the full widget set (windows, docking, tables, plots, drag-drop, text editing, multiselect, style editor), the DrawList replay over a generic `gl: anytype` renderer trait, layout, persistence (typed state storage + disk), and the raster-based screenshot/snapshot pipeline (renderToBytes/renderToPng/snapshotPng). The Gl selector picks WgpuGl in wasm builds and the inert TestGlStub (alias of shapes2d.TestGl) in host-test builds.
 
-*L12 · 48,381 lines · 815 fns · 719 tests*  
+*L12 · 48,395 lines · 816 fns · 719 tests*  
 **Deps:** `src/codecs.zig`, `src/draw2d.zig`, `src/easings.zig`, `src/frame_arena.zig`, `src/host.zig`, `src/platform.zig`, `src/raster.zig`, `src/runtime.zig`, `src/shapes2d.zig`, `src/sprite.zig`, `src/text2d.zig`, `src/types.zig`, `src/utils.zig`, `src/web.zig`, `src/wgpu_gl.zig`, `build_options` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `src/plot3d.zig`, `src/plot_ui.zig`, `src/profiler_ui.zig`, `src/tests.zig`, `src/tests/snapshot_regression_test.zig`, `src/tests/ui_dock_builder_test.zig`, `src/tests/ui_dock_screenshot_test.zig`, `src/tests/ui_screenshot_test.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -2599,7 +2599,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,148 lines*  
+*37,173 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2607,7 +2607,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,245 lines*  
+*59,285 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
