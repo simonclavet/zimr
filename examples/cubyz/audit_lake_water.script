@@ -1,0 +1,114 @@
+// Phase W1 local 2D toroidal SWE lake water visual audit (examples/cubyz/audit_lake_water.script):
+//   1. lake_01_shore_clarity.png  - Clear noon (/waterfall lake): Beer-Lambert shore clarity, lacy beach foam & wind ripples
+//   2. lake_02_wading_rings.png   - Wading into shallows: crisp expanding concentric ripple rings, shore bounce & foam
+//   3. lake_03_rain_rings.png     - Mountain rain (/weather rain): overlapping GPU raindrop rings across the lake
+//   4. lake_04_cove_delta.png     - Waterfall cove (/waterfall falls): 3D waterfall -> 2D lake wave surge & foam delta
+//   5. lake_05_sunset_glints.png  - Golden hour (/time 16900): warm sunset specular glints dancing on ripples
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 140 }
+// Clear noon baseline.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 6000" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather clear" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+// 1. Alpine lake shoreline clarity, Beer-Lambert turquoise-to-sapphire gradient, lacy beach foam & wind ripples.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/waterfall lake" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 65 }
+.{ .capture_to = "lake_01_shore_clarity.png" }
+// 2. Wade forward into clear shallows then backstep onto the shore so expanding concentric rings & lacy wake foam
+//    sit dead center 2-6 m in front of the camera.
+.{ .key_down = .w }
+.{ .advance = 44 }
+.{ .key_up = .w }
+.{ .key_down = .s }
+.{ .advance = 26 }
+.{ .key_up = .s }
+.{ .advance = 10 }
+.{ .capture_to = "lake_02_wading_rings.png" }
+// 3. Mountain rainstorm: overlapping procedural GPU raindrop rings across the 32x32 m lake bubble.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather rain" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 85 }
+.{ .capture_to = "lake_03_rain_rings.png" }
+// 4. Waterfall rapids cove delta: 3D rapids particles handing off into 2D SWE lake surges & lacy foam.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/weather clear" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/waterfall rapids" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 85 }
+.{ .capture_to = "lake_04_cove_delta.png" }
+// 5. Golden-hour sunset lake view with warm specular glints over wading ripples & directional wind chop.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/time 16900" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 2 }
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/waterfall lake" }
+.{ .advance = 2 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 30 }
+.{ .key_down = .w }
+.{ .advance = 40 }
+.{ .key_up = .w }
+.{ .key_down = .s }
+.{ .advance = 24 }
+.{ .key_up = .s }
+.{ .advance = 10 }
+.{ .capture_to = "lake_05_sunset_glints.png" }

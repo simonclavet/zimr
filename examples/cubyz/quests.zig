@@ -9,7 +9,7 @@
 //!   actions disabled and a single 3D->2D objective marker guiding through the trees into the clearing -> Mountain
 //!   Reveal + "OUTFIRST TRAILS" title splash. Subsequent stages quietly activate pickups, recipes, world objects,
 //!   and widen the playable zone until Stage 4 opens the entire world.
-//! - D5=A (Host-Synced Co-op): compact P2P sync payload (`encodeP2pSync` / `applyP2pSync`) for Channel 1 (`0x66`).
+//! - D5=A (Host-Synced Co-op): compact P2P sync payload (`encodeP2pSync` / `applyP2pSync`) for Channel 1 (`0x6D`).
 //! - D6=A (Decoupled `GoalAnchor`): resolves to a far distant mountain peak persisted in `quests.bin` (`OFTQ` v1).
 //!
 //! Part of the Cubyz example, licensed under GNU GPLv3 (see `examples/cubyz/LICENSE`).
@@ -1113,7 +1113,7 @@ pub const QuestState = struct {
         return state;
     }
 
-    /// Compact host -> guest P2P sync wire payload (D5=A, Channel 1 `quest_sync = 0x66`).
+    /// Compact host -> guest P2P sync wire payload (D5=A, Channel 1 `quest_sync = 0x6D`).
     pub fn encodeP2pSync(
         self: *const QuestState,
         pending_event: SpecialEventId,

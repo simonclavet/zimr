@@ -57,26 +57,26 @@ pub fn shaderMain(io_in: Io) Out {
     const foam: f32 = io_in.color_foam[3];
     const base_rgb: Vec = .{ io_in.color_foam[0], io_in.color_foam[1], io_in.color_foam[2], 0 };
 
-    // Alpine outdoor lighting: sun/moon diffuse + hemisphere sky bounce + bright turquoise subsurface scatter.
+    // Linear Rec.709 alpine outdoor lighting: sun/moon diffuse + hemisphere sky bounce + subtle aqua subsurface.
     const ndotl: f32 = clamp01(0.68 * dot3(normal, sun_dir) + 0.32);
     const up_lit: f32 = clamp01(normal[1] * 0.5 + 0.5);
-    const sss: f32 = (1.0 - foam * 0.65) * 0.34 * clamp01(0.65 - dot3(normal, sun_dir) * 0.35) * day_bright;
-    const direct: Vec = sun_rgb * splat(0.92 * ndotl * day_bright);
-    const ambient: Vec = sky_rgb * splat(0.32 + 0.38 * up_lit) + Vec{ 0.03 * sss, 0.24 * sss, 0.34 * sss, 0 } +
-        splat(0.10 * day_bright);
+    const sss: f32 = (1.0 - foam * 0.65) * 0.24 * clamp01(0.65 - dot3(normal, sun_dir) * 0.35) * day_bright;
+    const direct: Vec = sun_rgb * splat(0.76 * ndotl * day_bright);
+    const ambient: Vec = sky_rgb * splat(0.24 + 0.34 * up_lit) +
+        Vec{ 0.004 * sss, 0.055 * sss, 0.088 * sss, 0 } + splat(0.012 * day_bright);
     var lit: Vec = base_rgb * (direct + ambient);
 
-    // Glossy Fresnel sky reflection & sparkling sun glints over liquid surfaces.
+    // Glossy Fresnel sky reflection & sparkling sun glints over liquid surfaces (linear HDR calibrated).
     const skin_gate: f32 = 0.28 + 0.72 * skin;
     const ndotv: f32 = clamp01(normal[2]);
-    const fresnel: f32 = (0.10 + 0.82 * pow(1.0 - ndotv, 3.0)) * (1.0 - foam * 0.72) * skin_gate;
-    const env_col: Vec = sky_rgb * splat(0.78 + 0.68 * up_lit);
-    lit = lit * splat(1.0 - fresnel * 0.58) + env_col * splat(fresnel * 0.95);
+    const fresnel: f32 = (0.06 + 0.78 * pow(1.0 - ndotv, 3.2)) * (1.0 - foam * 0.72) * skin_gate;
+    const env_col: Vec = sky_rgb * splat(0.42 + 0.38 * up_lit);
+    lit = lit * splat(1.0 - fresnel * 0.56) + env_col * splat(fresnel * 0.78);
 
     const halfway: Vec = sun_dir + Vec{ 0, 0, 1, 0 };
     const ndoth: f32 = clamp01(dot3(normal, halfway) / @max(length3(halfway), 1.0e-3));
     const shininess: f32 = 48.0 + 56.0 * skin;
-    const spec: f32 = pow(ndoth, shininess) * spec_mult * 1.85 * (1.0 - foam * 0.58) * skin_gate;
+    const spec: f32 = pow(ndoth, shininess) * spec_mult * 1.45 * (1.0 - foam * 0.64) * skin_gate;
     lit += sun_rgb * splat(spec);
 
     // Add nearby campfire warmth sparkle at night.

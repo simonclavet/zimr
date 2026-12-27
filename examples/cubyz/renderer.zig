@@ -51,6 +51,7 @@ const flora_overlay = @import("flora_overlay.zig");
 const quality_scaler = @import("quality_scaler.zig");
 const stream_chute = @import("stream_chute.zig");
 const stream_fluid = @import("stream_fluid.zig");
+const water_surface = @import("water_surface.zig");
 const things = @import("things.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 const film_look = @import("shaders/film_look.zig");
@@ -2848,6 +2849,7 @@ pub const WorldRenderer = struct {
     weather: weather_fx.WeatherRenderer,
     flora: flora_overlay.FloraOverlayRenderer,
     stream_fluid: stream_fluid.StreamFluidRenderer,
+    water_surface: water_surface.WaterSurfaceRenderer,
     video_overlay: VideoOverlayPass = .{},
 
     slots: []GpuChunkSlot,
@@ -3117,15 +3119,21 @@ pub const WorldRenderer = struct {
         });
         errdefer chunk_trans_vs_res.deinit();
 
+        var water_surface_renderer: water_surface.WaterSurfaceRenderer = try .init(allocator, frame.gpu);
+        errdefer water_surface_renderer.deinit();
+        const ws_surface_f: z.DeviceField = water_surface_renderer.surfaceDeviceField();
+
         var chunk_trans_dual_fs_res: z.shader.Resources(chunk_trans_dual_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
             .block_atlas = block_atlas.ground_tex,
+            .water_surface = .{ .handle = ws_surface_f.buffer, .offset = 0, .size = ws_surface_f.bytes },
         });
         errdefer chunk_trans_dual_fs_res.deinit();
 
         var chunk_trans_alpha_fs_res: z.shader.Resources(chunk_trans_alpha_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
             .block_atlas = block_atlas.ground_tex,
+            .water_surface = .{ .handle = ws_surface_f.buffer, .offset = 0, .size = ws_surface_f.bytes },
         });
         errdefer chunk_trans_alpha_fs_res.deinit();
 
@@ -3471,6 +3479,7 @@ pub const WorldRenderer = struct {
             .weather = weather_renderer,
             .flora = flora_renderer,
             .stream_fluid = stream_fluid.StreamFluidRenderer.init(allocator),
+            .water_surface = water_surface_renderer,
             .slots = slots,
             .staging_origins = staging_origins,
             .staging_aabb_min = staging_aabb_min,
@@ -3692,6 +3701,7 @@ pub const WorldRenderer = struct {
         self.chunk_trans_dual_pipe.deinit();
         self.chunk_trans_alpha_fs_res.deinit();
         self.chunk_trans_dual_fs_res.deinit();
+        self.water_surface.deinit();
         self.chunk_trans_vs_res.deinit();
         self.chunk_pipeline.deinit();
         self.chunk_fs_res.deinit();
@@ -3758,6 +3768,7 @@ pub const WorldRenderer = struct {
         self.descriptors_dirty = true;
         self.last_stats = .{};
         self.stream_fluid.resetWorld();
+        self.water_surface.resetWorld();
     }
 
     fn dropBouncedPicture(self: *WorldRenderer) void {
@@ -4159,6 +4170,8 @@ pub const WorldRenderer = struct {
         allow_auto_adapt: bool = true,
         whole_frame_ms: f32 = 16.67,
         obstacles: []const stream_chute.WaterObstacle = &.{},
+        player_vel: Vec3 = .{ 0.0, 0.0, 0.0 },
+        splash_bodies: []const water_surface.DynamicSplashBody = &.{},
     };
 
     /// Called once per frame by `ClientApp.updateFrame` (`cubyz.zig`) whenever a 3D world is active.
@@ -4777,6 +4790,39 @@ pub const WorldRenderer = struct {
             self.chunk_fs_res.writeUbo(land_settings);
         }
 
+        // 4e. Local active 3D GPU waterfall/stream & 2D toroidal lake SWE ripples (outside HDR pass,
+        // right before transparent water UBOs so grid origin, wrap offsets, and surface SSBO match 1:1).
+        const player_world_f64: [3]f64 = phys_world.worldPositionF64();
+        const player_world_f32: Vec3 = .{
+            @floatCast(player_world_f64[0]),
+            @floatCast(player_world_f64[1]),
+            @floatCast(player_world_f64[2]),
+        };
+        self.stream_fluid.step(frame.gpu, .{
+            .world = world,
+            .player_world_pos = player_world_f32,
+            .cam_forward = look_forward3,
+            .detail = stream_opts.detail,
+            .is_phone = stream_opts.is_phone,
+            .allow_auto_adapt = stream_opts.allow_auto_adapt,
+            .whole_frame_ms = stream_opts.whole_frame_ms,
+            .time_sec = frame.time.time,
+            .dt = frame.time.delta_time,
+            .obstacles = stream_opts.obstacles,
+        });
+        self.water_surface.step(.{
+            .world = world,
+            .player_world_pos = player_world_f32,
+            .player_vel = stream_opts.player_vel,
+            .floating_origin = floating_origin,
+            .weather = weather_snap,
+            .quality_notch = self.stream_fluid.currentNotch(),
+            .stream_source = self.stream_fluid.activeSource(),
+            .dynamic_bodies = stream_opts.splash_bodies,
+            .time_sec = frame.time.time,
+            .dt = frame.time.delta_time,
+        });
+
         const use_dual_source: bool = self.caps.flags.dual_source_blend and
             self.chunk_trans_dual_pipe.handle != .invalid;
         if (trans_draw_count > 0) {
@@ -4795,6 +4841,11 @@ pub const WorldRenderer = struct {
                 weather_snap.wetness,
                 weather_snap.overcast_amount,
             );
+            const ws_u: water_surface.ShaderUniforms = self.water_surface.shaderUniforms(
+                floating_origin,
+                weather_snap,
+                eye_in_water,
+            );
             if (use_dual_source) {
                 self.chunk_trans_dual_fs_res.writeUbo(.{
                     .sun_dir = active_sun_dir,
@@ -4805,6 +4856,9 @@ pub const WorldRenderer = struct {
                     .view_axis = view_axis,
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = water_state,
+                    .water_grid = ws_u.water_grid,
+                    .water_env = ws_u.water_env,
+                    .water_weather = ws_u.water_weather,
                     .fire_pos_rad = fire_pos_rad,
                     .fire_col_int = fire_col_int,
                 });
@@ -4818,6 +4872,9 @@ pub const WorldRenderer = struct {
                     .view_axis = view_axis,
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = water_state,
+                    .water_grid = ws_u.water_grid,
+                    .water_env = ws_u.water_env,
+                    .water_weather = ws_u.water_weather,
                     .fire_pos_rad = fire_pos_rad,
                     .fire_col_int = fire_col_int,
                 });
@@ -4913,25 +4970,6 @@ pub const WorldRenderer = struct {
                     vec4(0.042, 0.08, frame.time.time, 0.0),
             });
         }
-
-        // 4e. Local active 3D GPU waterfall & rocky stream (compute substeps + depth sort run outside HDR pass).
-        const player_world_f64: [3]f64 = phys_world.worldPositionF64();
-        self.stream_fluid.step(frame.gpu, .{
-            .world = world,
-            .player_world_pos = .{
-                @floatCast(player_world_f64[0]),
-                @floatCast(player_world_f64[1]),
-                @floatCast(player_world_f64[2]),
-            },
-            .cam_forward = look_forward3,
-            .detail = stream_opts.detail,
-            .is_phone = stream_opts.is_phone,
-            .allow_auto_adapt = stream_opts.allow_auto_adapt,
-            .whole_frame_ms = stream_opts.whole_frame_ms,
-            .time_sec = frame.time.time,
-            .dt = frame.time.delta_time,
-            .obstacles = stream_opts.obstacles,
-        });
 
         // 5. Render the entire 3D scene into the full-res `.rgba16_float` + `.depth24_plus` HDR target.
         // Alpha starts at 0 so only Early-Z-passing sky pixels write sky transmittance (`10..12`) for god rays.

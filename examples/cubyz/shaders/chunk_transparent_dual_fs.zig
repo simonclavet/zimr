@@ -1,7 +1,8 @@
 //! examples/cubyz/shaders/chunk_transparent_dual_fs.zig - dual-source Beer-Lambert water & glass FS.
 //!
-//! Computes animated water ripples, Schlick Fresnel sky reflection, crisp solar specular glints,
-//! warm flickering campfire water reflections, and multiplicative Beer-Lambert transmittance.
+//! Computes zero-copy 2D toroidal SWE lake ripples + wind capillary micro-ripples, true Beer-Lambert
+//! depth absorption, lacy procedural shoreline & wake foam, Schlick Fresnel sky reflection, crisp solar
+//! + lunar specular glints, and warm flickering campfire water reflections in a single pass.
 
 const zm = @import("zm");
 const Vec = zm.Vec;
@@ -19,6 +20,7 @@ const vec4 = zm.vec4;
 const crisp_texels = @import("crisp_texels.zig");
 const distance_fog = @import("distance_fog.zig");
 const water_fx = @import("water_fx.zig");
+const water_shade = @import("water_surface_shading.zig");
 const shader_io = @import("chunk_transparent_dual_fs_io.zig");
 const shader_externs = @import("chunk_transparent_dual_fs_externs");
 
@@ -74,8 +76,8 @@ pub fn shaderMain(io_in: Io) Out {
     const overcast: f32 = io_in.u.water_state[3];
 
     // Branchless animated UV wave ripple for water surfaces (zero offset for glass panes).
-    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.04 * water_mask;
-    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.04 * water_mask;
+    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.035 * water_mask;
+    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.035 * water_mask;
     const world_pos: Vec3 = vec3(wp_ao[0], wp_ao[1], wp_ao[2]);
     const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
     // From the eye to this point, in metres.
@@ -90,19 +92,68 @@ pub fn shaderMain(io_in: Io) Out {
         texels_per_pixel,
     );
 
-    // Sample unconditionally at uniform top-level control flow.
+    // Sample texture unconditionally in strictly uniform top-level control flow (before any branch or `and`).
     const tex_col: Vec = io_in.block_atlas(sample_uv, uv_lt[2]);
 
     const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
     const view_dir: Vec3 = vec3(-eye_ray[0] * inv_dist, -eye_ray[1] * inv_dist, -eye_ray[2] * inv_dist);
+
+    // Sample the local 128x128 toroidal 2D shallow-water SSBO branchlessly (storage buffers are uniformity-exempt).
+    const w_grid: Vec = io_in.u.water_grid;
+    const w_env: Vec = io_in.u.water_env;
+    const w_weather: Vec = io_in.u.water_weather;
+    const horiz_mask: f32 = water_mask * clamp01((@abs(normal[2]) - 0.5) * 4.0);
+    const rel_x: f32 = (wp_ao[0] - w_grid[0]) * 4.0 - 0.5;
+    const rel_y: f32 = (wp_ao[1] - w_grid[1]) * 4.0 - 0.5;
+    const swe_w: f32 = water_shade.sweWindowWeight(rel_x, rel_y, wp_ao[2], w_env[0], w_env[1]) * horiz_mask;
+
+    const cx: f32 = clamp(rel_x, 0.0, 126.999);
+    const cy: f32 = clamp(rel_y, 0.0, 126.999);
+    const x0_f: f32 = @floor(cx);
+    const y0_f: f32 = @floor(cy);
+    const tx: f32 = cx - x0_f;
+    const ty: f32 = cy - y0_f;
+    const x0: u32 = @trunc(x0_f);
+    const y0: u32 = @trunc(y0_f);
+    const wrap_x: u32 = @trunc(@max(w_grid[2], 0.0));
+    const wrap_y: u32 = @trunc(@max(w_grid[3], 0.0));
+    const bx0: u32 = (x0 + wrap_x) & 127;
+    const bx1: u32 = (x0 + 1 + wrap_x) & 127;
+    const by0: u32 = (y0 + wrap_y) & 127;
+    const by1: u32 = (y0 + 1 + wrap_y) & 127;
+
+    const s00: Vec = io_in.water_surface((by0 << 7) | bx0);
+    const s10: Vec = io_in.water_surface((by0 << 7) | bx1);
+    const s01: Vec = io_in.water_surface((by1 << 7) | bx0);
+    const s11: Vec = io_in.water_surface((by1 << 7) | bx1);
+    const swe_sample: Vec = lerp(lerp(s00, s10, tx), lerp(s01, s11, tx), ty);
+    const swe_dh_dx: f32 = swe_sample[0];
+    const swe_dh_dy: f32 = swe_sample[1];
+    const swe_depth: f32 = swe_sample[2];
+    const swe_foam: f32 = swe_sample[3];
+
+    const is_horiz_water: bool = is_water and @abs(normal[2]) > 0.5;
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
 
-    // Multi-octave wind-coupled water ripple normal + raindrop splash rings (glass keeps flat normal).
-    const rn: Vec3 = if (is_water)
-        water_fx.rippleNormal(world_pos, normal, time_sec, wetness)
+    // Fuse wind-coupled ripple normals (seamless to horizon) with real-time 2D SWE wading, boat, cove,
+    // and GPU raindrop crater slopes inside the 32x32 m active lake bubble.
+    const far_rain_wet: f32 = wetness * (1.0 - swe_w * 0.85);
+    const base_rn: Vec3 = if (is_water)
+        water_fx.rippleNormal(world_pos, normal, time_sec, far_rain_wet)
     else
         normal;
+
+    var rip_nx: f32 = base_rn[0];
+    var rip_ny: f32 = base_rn[1];
+    const rip_nz: f32 = base_rn[2];
+    if (is_horiz_water and swe_w > 0.001) {
+        const slope_sign: f32 = if (normal[2] >= 0.0) 1.0 else -1.0;
+        rip_nx = base_rn[0] - swe_dh_dx * 1.65 * swe_w * slope_sign;
+        rip_ny = base_rn[1] - swe_dh_dy * 1.65 * swe_w * slope_sign;
+    }
+    const rip_inv: f32 = 1.0 / @max(sqrt(rip_nx * rip_nx + rip_ny * rip_ny + rip_nz * rip_nz), 1.0e-5);
+    const rn: Vec3 = vec3(rip_nx * rip_inv, rip_ny * rip_inv, rip_nz * rip_inv);
 
     const ndotv: f32 = clamp01(@abs(rn[0] * view_dir[0] + rn[1] * view_dir[1] + rn[2] * view_dir[2]));
     const fresnel: f32 = 0.05 + 0.90 * pow(1.0 - ndotv, 4.2);
@@ -125,7 +176,7 @@ pub fn shaderMain(io_in: Io) Out {
     const moon_up_water: f32 = clamp01((-sun_dir[2] + 0.04) * 5.0) * clamp01(io_in.u.sun_dir[3] * 10.0);
     const moon_spec: f32 = (pow(m_ndoth, 80.0) * 2.20 + pow(m_ndoth, 16.0) * 0.12) * moon_up_water;
 
-    // Dynamic shimmering campfire reflections dancing across mountain creek ripples at night!
+    // Dynamic shimmering campfire reflections dancing across mountain lake ripples at night!
     var fire_refl_r: f32 = 0.0;
     var fire_refl_g: f32 = 0.0;
     var fire_refl_b: f32 = 0.0;
@@ -170,8 +221,14 @@ pub fn shaderMain(io_in: Io) Out {
     var trans_b: f32 = 0.92;
 
     if (is_water) {
-        // Smooth shoreline & shallow-bed proximity encoded in `wp_ao[3]` (`0.42` bank .. `1.0` deep open lake).
+        // Combine distant shoreline proximity (`wp_ao[3]`) with live voxel column `swe_depth` inside 32x32 m.
         const shore_prox: f32 = if (normal[2] > 0.5) clamp01((1.0 - wp_ao[3]) / 0.58) else 0.0;
+        const far_depth: f32 = lerp(@as(f32, 3.6), @as(f32, 0.32), shore_prox);
+        const eff_depth: f32 = lerp(far_depth, @max(swe_depth, 0.02), swe_w);
+        const beer: Vec3 = water_shade.beerLambertTransmittance(eff_depth);
+        const vol_col: Vec3 = water_shade.waterVolumeScatter(eff_depth, sky_light, day_bright, tex_col[0]);
+
+        // Live SWE ripples bend full linear sky, sunset alpenglow, cumulus clouds, pine ridges & Aurora!
         const mirror: Vec3 = water_fx.skyMirrorReflection(
             view_dir,
             rn,
@@ -184,40 +241,58 @@ pub fn shaderMain(io_in: Io) Out {
             time_sec,
         );
 
-        const ripple_hi: f32 = 0.86 + 0.14 * tex_col[0];
-        const refl_r: f32 = mirror[0] * fresnel + io_in.u.sun_color[0] * spec + moon_spec * 0.36 + fire_refl_r;
-        const refl_g: f32 = mirror[1] * fresnel + io_in.u.sun_color[1] * spec + moon_spec * 0.56 + fire_refl_g;
-        const refl_b: f32 = mirror[2] * fresnel + io_in.u.sun_color[2] * spec + moon_spec * 1.05 + fire_refl_b;
+        // Combine distant shoreline foam collar with dynamic SWE wading/boat/cove cellular lacy foam.
+        const swe_lace: f32 = if (is_horiz_water)
+            water_shade.evaluateLakeFoam(
+                wp_ao[0],
+                wp_ao[1],
+                time_sec,
+                w_env[2],
+                w_env[3],
+                w_weather[0],
+                eff_depth,
+                swe_foam,
+                swe_w,
+            )
+        else
+            0.0;
+        const shore_far: f32 = water_fx.shoreFoam(world_pos, shore_prox, time_sec) * (1.0 - swe_w * 0.55);
+        const foam: f32 = clamp01(@max(swe_lace, shore_far) + @min(swe_lace, shore_far) * 0.25);
 
-        // Shallow turquoise glacier shallows transitioning smoothly into deep alpine sapphire-indigo (linear Rec.709).
-        const scatter: f32 = (0.14 + 0.62 * sky_light) * day_bright * ripple_hi;
-        const body_r: f32 = lerp(@as(f32, 0.004), @as(f32, 0.022), shore_prox);
-        const body_g: f32 = lerp(@as(f32, 0.052), @as(f32, 0.220), shore_prox);
-        const body_b: f32 = lerp(@as(f32, 0.155), @as(f32, 0.265), shore_prox);
+        const edge_refl_mask: f32 = lerp(@as(f32, 1.0), clamp01(eff_depth * 5.0), swe_w) * (1.0 - foam * 0.72);
+        const refl_f: f32 = fresnel * edge_refl_mask;
 
-        add_r = body_r * scatter + refl_r;
-        add_g = body_g * scatter + refl_g;
-        add_b = body_b * scatter + refl_b;
+        const refl_r: f32 = mirror[0] * refl_f +
+            (io_in.u.sun_color[0] * spec + moon_spec * 0.36 + fire_refl_r) * (1.0 - foam * 0.65);
+        const refl_g: f32 = mirror[1] * refl_f +
+            (io_in.u.sun_color[1] * spec + moon_spec * 0.56 + fire_refl_g) * (1.0 - foam * 0.65);
+        const refl_b: f32 = mirror[2] * refl_f +
+            (io_in.u.sun_color[2] * spec + moon_spec * 1.05 + fire_refl_b) * (1.0 - foam * 0.65);
 
-        // Clearer Beer-Lambert transmittance in shallow banks so pebbles & caustics gleam through!
-        const one_minus_f: f32 = clamp01(1.0 - fresnel * 0.80);
-        trans_r = lerp(@as(f32, 0.20), @as(f32, 0.68), shore_prox) * one_minus_f;
-        trans_g = lerp(@as(f32, 0.54), @as(f32, 0.86), shore_prox) * one_minus_f;
-        trans_b = lerp(@as(f32, 0.72), @as(f32, 0.90), shore_prox) * one_minus_f;
+        add_r = vol_col[0] + refl_r;
+        add_g = vol_col[1] + refl_g;
+        add_b = vol_col[2] + refl_b;
 
-        // Animated white shoreline foam & gentle lapping ripples along sand, stones, and shoreline reeds.
-        const foam: f32 = water_fx.shoreFoam(world_pos, shore_prox, time_sec);
+        // True depth-based linear Beer-Lambert transmittance so shallows gleam with pebbles & caustics!
+        const one_minus_f: f32 = clamp01(1.0 - refl_f * 0.80);
+        trans_r = beer[0] * one_minus_f;
+        trans_g = beer[1] * one_minus_f;
+        trans_b = beer[2] * one_minus_f;
+
         if (foam > 0.005) {
             const foam_lit: f32 = (0.30 + 0.70 * sky_light) * (0.14 + 0.86 * day_bright);
-            const fm_r: f32 = (io_in.u.sky_ambient[0] * 0.52 + io_in.u.sun_color[0] * 0.56 + 0.015) * foam_lit;
-            const fm_g: f32 = (io_in.u.sky_ambient[1] * 0.54 + io_in.u.sun_color[1] * 0.56 + 0.018) * foam_lit;
-            const fm_b: f32 = (io_in.u.sky_ambient[2] * 0.58 + io_in.u.sun_color[2] * 0.54 + 0.025) * foam_lit;
+            const fm_r: f32 = (io_in.u.sky_ambient[0] * 0.52 + io_in.u.sun_color[0] * 0.56 + 0.015) * foam_lit +
+                fire_refl_r * 0.28;
+            const fm_g: f32 = (io_in.u.sky_ambient[1] * 0.54 + io_in.u.sun_color[1] * 0.56 + 0.018) * foam_lit +
+                fire_refl_g * 0.28;
+            const fm_b: f32 = (io_in.u.sky_ambient[2] * 0.58 + io_in.u.sun_color[2] * 0.54 + 0.025) * foam_lit +
+                fire_refl_b * 0.28;
             add_r = lerp(add_r, fm_r, foam);
             add_g = lerp(add_g, fm_g, foam);
             add_b = lerp(add_b, fm_b, foam);
-            trans_r *= 1.0 - foam * 0.82;
-            trans_g *= 1.0 - foam * 0.82;
-            trans_b *= 1.0 - foam * 0.82;
+            trans_r *= 1.0 - foam * 0.84;
+            trans_g *= 1.0 - foam * 0.84;
+            trans_b *= 1.0 - foam * 0.84;
         }
     } else {
         // Tinted glass: sharp bright frame/glint pixels are nearly opaque; pane interior filters light.

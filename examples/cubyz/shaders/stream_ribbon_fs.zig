@@ -30,10 +30,13 @@ pub fn shaderMain(io_in: Io) Out {
     const streaks: f32 = w1 * 0.62 + w2 * 0.38;
     const foam: f32 = clamp01(foam_base * (0.55 + 0.65 * streaks) + streaks * 0.25);
 
-    const foam_bright: f32 = 0.28 + 0.92 * day;
-    const r: f32 = lerp(io_in.water_day[0], 0.96 * foam_bright, foam);
-    const g: f32 = lerp(io_in.water_day[1], 0.99 * foam_bright, foam);
-    const b: f32 = lerp(io_in.water_day[2], 1.02 * foam_bright, foam);
+    const foam_bright: f32 = 0.08 + 0.56 * day;
+    const fm_r: f32 = lerp(0.58 * foam_bright, io_in.fog_spec[0] * 1.05, 0.35);
+    const fm_g: f32 = lerp(0.62 * foam_bright, io_in.fog_spec[1] * 1.05, 0.35);
+    const fm_b: f32 = lerp(0.66 * foam_bright, io_in.fog_spec[2] * 1.05, 0.35);
+    const r: f32 = lerp(io_in.water_day[0], fm_r, foam);
+    const g: f32 = lerp(io_in.water_day[1], fm_g, foam);
+    const b: f32 = lerp(io_in.water_day[2], fm_b, foam);
 
     const fr: f32 = clamp(lerp(r, io_in.fog_spec[0], fog_amt), 0.0, 8.0);
     const fg: f32 = clamp(lerp(g, io_in.fog_spec[1], fog_amt), 0.0, 8.0);

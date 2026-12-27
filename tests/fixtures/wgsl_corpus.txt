@@ -137,10 +137,11 @@ shader examples/cubyz/shaders/chunk_transparent_alpha_fs
   interface entry out @location(0) out_color: vec4<f32>
   interface @group(1) @binding(0) var block_atlas: texture_2d_array<f32>
   interface @group(1) @binding(1) var block_atlas_sampler: sampler
-  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  interface @group(2) @binding(1) var<storage, read> water_surface: {array<vec4<f32>>}
+  output cfa2630836e913d254a55d5487417cc0 e30b62f6674e808381c8b3846ebb11f4
   output 931c3f65bdafafa72844fcf0b18af720 7707437820d2632ae6fe520b2538ab81
   output 3e2b69aabb997c0e56486dad0efda7fb adccfea348c3792e599045affdf4e407
-  output edaf0f6214d0e50ca93b9a9240967262 aee273d2879e58230393556b5bb30fe9
 
 shader examples/cubyz/shaders/chunk_transparent_dual_fs
   interface @fragment entry
@@ -152,10 +153,11 @@ shader examples/cubyz/shaders/chunk_transparent_dual_fs
   interface entry out @location(0) @blend_src(1) blend_src_1: vec4<f32>
   interface @group(1) @binding(0) var block_atlas: texture_2d_array<f32>
   interface @group(1) @binding(1) var block_atlas_sampler: sampler
-  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  interface @group(2) @binding(0) var<uniform> u: {vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 8>, array<vec4<f32>, 8>}
+  interface @group(2) @binding(1) var<storage, read> water_surface: {array<vec4<f32>>}
+  output 025e0b3f503d1ff27b3b8285004ddebf 60d66761ee15896205695595d0bbb808
   output f3475399f67472c69b236e669d3979fb acae8b11a682763c32c196a85da0e812
   output a4f9d6b36253c0fdb9256723d0a67f0d 191ec2e6132843e9cbdfaa107802458a
-  output e65d2bf24fb7b89345cd004758e544f6 f8a29970e548735baadd9b6eeab55142
 
 shader examples/cubyz/shaders/entity_bounced_fs
   interface @fragment entry
@@ -348,6 +350,7 @@ shader examples/cubyz/shaders/stream_drop_fs
   interface entry in @location(8) fire_stretch: vec4<f32>
   interface entry in @location(9) pixels: f32
   interface entry out @location(0) out_color: vec4<f32>
+  output 6d60d3f8c9ab400711b0ddd047c7fd4b 8214ffcf5febf4a5de03fdfabab9525b
   output 4771b40a6786ed82737cd4fbbacc40e1 ed049b71e992aaa08a897273de241c98
 
 shader examples/cubyz/shaders/stream_drop_vs
@@ -371,6 +374,7 @@ shader examples/cubyz/shaders/stream_drop_vs
   interface @group(0) @binding(3) var<storage, read> ahead: {array<vec4<f32>>}
   interface @group(0) @binding(4) var<storage, read> density: {array<vec4<f32>>}
   interface @group(0) @binding(5) var<storage, read> places: {array<u32>}
+  output eadf4da625f2865f728fbef465eeaced 95ced8f807514112adcfe49d433797f6
   output 029481ffe44ac925147544ce1a7556d8 055dd8728604398263ddf615f54cc460
 
 shader examples/cubyz/shaders/stream_ribbon_fs
@@ -380,6 +384,7 @@ shader examples/cubyz/shaders/stream_ribbon_fs
   interface entry in @location(2) water_day: vec4<f32>
   interface entry in @location(3) fog_spec: vec4<f32>
   interface entry out @location(0) out_color: vec4<f32>
+  output eecdd144e6870b6d0e3c0c9ea5ac09de 1d936ce4b293a95335a0fa4c9c06e39a
   output 282eb1068a16f93bed2bbefa9ccecbac 5658213f8825f6eef2a0def23f992e0d
 
 shader examples/cubyz/shaders/stream_ribbon_vs
@@ -391,6 +396,7 @@ shader examples/cubyz/shaders/stream_ribbon_vs
   interface entry out @location(2) water_day: vec4<f32>
   interface entry out @location(3) fog_spec: vec4<f32>
   interface @group(0) @binding(0) var<uniform> u: {array<vec4<f32>, 4>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, vec4<f32>, array<vec4<f32>, 17>, array<vec4<f32>, 17>}
+  output 297133c80863c208750c4f030250c93c 7f7de91871828652fcd3786cd59afc00
   output 19f3918a975d40caa911a6fba5ec611b 64f54774980fbc8993eed46cd507556c
 
 shader examples/cubyz/shaders/sun_shadow_fs

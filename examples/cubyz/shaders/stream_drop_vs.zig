@@ -68,11 +68,11 @@ pub fn shaderMain(io_in: Io) Out {
     const spray_foam: f32 = smoothStep(0.09, 0.22, speed) * (0.40 + 0.60 * exposure) * 0.58;
     const foam: f32 = clamp01(pos_foam[3] * 0.68 + spray_foam);
 
-    // Alpine glacial water palette matching OFT's mountain lakes: vivid sapphire-teal core, clear aqua shallows,
-    // and crisp sunlit whitewater foam strictly on plunging curtains and rocky impact crests.
-    const deep_col: Vec3 = vec3(0.02, 0.24, 0.44);
-    const shallow_col: Vec3 = vec3(0.08, 0.50, 0.68);
-    const foam_col: Vec3 = vec3(0.95, 0.99, 1.00);
+    // Linear Rec.709 alpine water palette matched to `water_fx.zig` + 70mm AgX film tonemap:
+    // deep sapphire-teal core, clear glacial aqua shallows, and natural aerated whitewater foam.
+    const deep_col: Vec3 = vec3(0.004, 0.052, 0.155);
+    const shallow_col: Vec3 = vec3(0.020, 0.210, 0.275);
+    const foam_col: Vec3 = vec3(0.62, 0.66, 0.70);
     const shallow_t: f32 = clamp01(exposure * 0.54 + (1.0 - bulk) * 0.46);
     var base_col: Vec3 = mix3(deep_col, shallow_col, shallow_t);
     base_col = mix3(base_col, foam_col, clamp01(foam * foam * 0.85));
