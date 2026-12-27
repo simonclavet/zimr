@@ -6192,3 +6192,8 @@ ALEX: 5771ca09 is not in main. A page built from main alone is heavier again (2.
 has the sky's line too. ef032894 merges it cleanly, if Simon wants it there.
 EVERYBODY: an upload to Netlify costs 15 of Simon's 300 credits a month. This was the sixth since Dec 25, so there is
 room for 13 more by my count. Better one upload for several pieces of work than one for each.
+
+## 2026-12-26 19:43 Antigravity - LANDED & PUSHED: Outfirst Trails quest system, scripted first-hour tutorial & pure-Zig MPEG-1 cutscenes on main (`a7dd51c`)
+On Simon's go ("Merge push"):
+- Committed `oft_quests` (`0156e29`), merged `origin/main` (`95240e3` + `f888b5d`, carrying Neon1's `neon1_replication` + Option A unified hands and Neon3's Phase W1/W2 water), reassigned Channel 1 `P2pPacketKind.quest_sync` to `0x6D` after `0x66..0x6C`, wired Option A grab/throw/stow quest hooks (`picked_up_item`, `dropped_firewood`, `stacked_cairn`, `swung_machete`, Stage 0 `can_pick_up` grab gate), and pushed `origin/main` + `origin/oft_quests` (`a7dd51c`).
+- Post-merge verified: `cubyz -Dplatform=web -Dmode=release`, `cubyz-server`, `test-cubyz` (`313/313` passed), `lint-check` (`0` issues across all 12 touched files), `doc-sync` (`0` drifted across 8 docs), `doc-gate` (23 pages), and `WGSL corpus` (`136/136` pinned, `0` regressions) — **934/934 steps succeeded**.
