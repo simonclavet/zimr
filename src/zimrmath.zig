@@ -732,9 +732,9 @@ fn ScalarBeside(comptime T: type) type {
     return if (FloatScalar(T) == f64) f64 else f32;
 }
 
-/// Refuses the distance between a place in the world, which is f64 here, and something in f32. That one is measured
-/// from another origin, as everything drawn is, so the number would mean nothing - and Zig alone would widen it
-/// without a word. Whole numbers and literals go with either.
+/// Refuses a distance, or a way, between a place in the world, which is f64 here, and something in f32. That one is
+/// measured from another origin, as everything drawn is, so the number would mean nothing - and Zig alone would widen
+/// it without a word. Whole numbers and literals go with either.
 fn requireSameSpace(comptime V0: type, comptime V1: type) void {
     const v0: V0 = undefined;
     const v1: V1 = undefined;
@@ -3522,7 +3522,8 @@ pub const Vec3 = @Vector(3, f32);
 ///
 /// THE FUNCTIONS ARE THOSE OF `Vec`, under the same names: `dot`, `length`, `distance`, `normalize`, `cross`, `lerp`,
 /// `clamp`, `floor`; along the ground, where z is up, `distance2`, `length2`, `moveTowards2`; `sw`. Their answer is an
-/// f64. `distance` and its kind refuse a place beside something in f32, which is measured from somewhere else.
+/// f64. `distance` and its kind, `moveTowards2` and `lerp` refuse a place beside something in f32, which is measured
+/// from somewhere else.
 ///
 /// It takes 32 bytes, 8 more than a `[3]f64`. Where the layout counts - a message, a save, an `extern struct` - and
 /// where a loop needs `place[axis]`, which vectors no longer have, a `[3]f64` stays the right one.
@@ -5683,7 +5684,8 @@ pub fn sqrt(v: anytype) @TypeOf(v) {
 }
 
 /// `v0 + (v1 - v0) * t`: scalars, or vectors of any width with one `t` for all lanes (`lerpV` takes one per lane).
-/// `t` is an f32, and an f64 between two doubles.
+/// `t` is an f32, and an f64 between two doubles. Between a place in the world and a vector of f32 there is no way, as
+/// there is no distance: that does not compile.
 pub fn lerp(
     v0: anytype,
     v1: anytype,
@@ -5692,7 +5694,10 @@ pub fn lerp(
     const T = @TypeOf(v0, v1);
     return switch (@typeInfo(T)) {
         // Vec / Vec2 / F32x8 / F32x16: broadcast t and multiply by vector.
-        .vector => v0 + (v1 - v0) * @as(T, @splat(t)),
+        .vector => {
+            comptime requireSameSpace(@TypeOf(v0), @TypeOf(v1));
+            return v0 + (v1 - v0) * @as(T, @splat(t));
+        },
         // f32 / comptime_float / etc: plain scalar arithmetic.
         else => v0 + (v1 - v0) * t,
     };

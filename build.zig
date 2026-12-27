@@ -11945,9 +11945,9 @@ pub fn build(b: *std.Build) void {
     zm_gpu_step.dependOn(&zm_gpu_probe.step);
     tripwires_step.dependOn(&zm_gpu_probe.step);
 
-    // WHAT MUST NOT COMPILE, and what the person reads who writes it. A shader has no f64, and a place in the world
-    // (`zm.VecDouble`) has no distance to a point in f32: Zig alone would say nothing about the second, and about the
-    // first a sentence on the SPIR-V feature set. Each source here has to fail, with these words.
+    // WHAT MUST NOT COMPILE, and what the person reads who writes it. A shader has no f64, and from a place in the
+    // world (`zm.VecDouble`) there is no distance and no way to a point in f32: Zig alone would say nothing about the
+    // second, and about the first a sentence on the SPIR-V feature set. Each source here has to fail, with these words.
     const Refusal = struct {
         name: []const u8,
         target: []const []const u8,
@@ -11992,6 +11992,17 @@ pub fn build(b: *std.Build) void {
             \\const zm = @import("zm");
             \\export fn main(place: *const zm.VecDouble, drawn: *const zm.Vec3) f64 {
             \\    return zm.distance(place.*, drawn.*);
+            \\}
+            ,
+            .expected = "zm: one of these two is a place in the world (f64), and the other is in f32",
+        },
+        .{
+            .name = "zm-gpu (the way from a place in the world to a point in f32)",
+            .target = &.{},
+            .source =
+            \\const zm = @import("zm");
+            \\export fn main(place: *const zm.VecDouble, drawn: *const zm.Vec3, out: *zm.VecDouble) void {
+            \\    out.* = zm.lerp(place.*, drawn.*, 0.5);
             \\}
             ,
             .expected = "zm: one of these two is a place in the world (f64), and the other is in f32",

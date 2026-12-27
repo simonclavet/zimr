@@ -154,7 +154,7 @@ What goes wrong with doubles does not compile:
 | Written | The compiler says |
 |---|---|
 | `const way: Vec3 = place - eye;` | expected type 'f32', found 'f64' (`_f32` around it) |
-| `distance(place, drawn_point)` | zm: one of these two is a place in the world (f64), and the other is in f32 |
+| `distance(place, drawn_point)`, `lerp`, `moveTowards2` | zm: one of these two is a place in the world (f64), and the other is in f32 |
 | `place + v`, `v` a `Vec` | vector length mismatch (`sw(v, "xyz")`) |
 | `VecDouble` or `_f64` in a shader | zm: a shader has no f64, because WGSL has none |
 | `place[axis]`, `axis` known only at run time | vector index must be comptime-known |

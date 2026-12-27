@@ -50,9 +50,9 @@ whatever has that many, and the answer is in the widest of the lanes:
         return dx * dx + dy * dy;
     }
 
-**`requireSameSpace`** is what `anytype` alone would not have: a place in the world beside something in f32 does not
-compile, because what is in f32 is counted from another origin, as everything drawn is. Zig alone widens it and gives a
-number that means nothing.
+**`requireSameSpace`** is what `anytype` alone would not have. `distance` and its kind, `moveTowards2` and `lerp` go
+from one point to another, and from a place in the world to something in f32 they do not compile, because what is in f32
+is counted from another origin, as everything drawn is. Zig alone widens it and gives a number that means nothing.
 
 **Three lanes, not four.** Beside its places the game has about 122 mentions of `Vec3` or `[3]f32`, 113 of whole-number
 origins (`[3]i32`) and 72 of `Vec`. Three lanes go together with the first two as they are, and have no w to get into a
@@ -110,3 +110,10 @@ body has `v[0]` in it, a shader gets a copy of the whole argument.
 3. `_f32(place - origin)` on the way to what is drawn, `_f64(local) + origin` on the way back.
 4. Where every machine has to get the same numbers, keep the order of the steps, and where they are in f32 and where in
    f64. Compare a hash of the run before and after.
+5. `sw`, zimrmath's lanes by name, is a name of the file then: a local variable that is called so needs another one.
+
+The first file went over on Dec 27: animals that run on closed paths through the world. Its 3,462 lines became 3,334, and
+its own distance function (16 calls) and its way to the drawn origin (5 calls) are gone. A run of it before and after
+gave the same 7.5 million numbers to the last bit: 369 paths near the middle of the world and 7,000 km out, the animals
+on them at five frame rates, all that is drawn, sent and saved. One ray test went to f32 with it, after the subtraction
+of its two places, and finds the same target for each of 12,000 rays.
