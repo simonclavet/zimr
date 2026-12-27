@@ -9,6 +9,7 @@ const zm = @import("zm");
 const vec4 = zm.vec4;
 const shader_io = @import("trivial_fs_io.zig");
 const shader_externs = @import("trivial_fs_externs");
+const tint = @import("tint.zig");
 
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
@@ -22,7 +23,7 @@ pub fn shaderMain(io_in: Io) Out {
     out.out_color = vec4(
         io_in.frag_tex_coord[0] * pulse, // R = U x pulse
         io_in.frag_tex_coord[1] * pulse, // G = V x pulse
-        0.5 * pulse, // B = 0.5 x pulse
+        tint.most_blue * pulse, // B = the shared tint x pulse
         1.0, // A
     );
     return out;

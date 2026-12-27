@@ -26,7 +26,6 @@ const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
 const indexOfPos = std.mem.indexOfPos;
 const indexOfScalarPos = std.mem.indexOfScalarPos;
-const dirname = std.fs.path.dirname;
 const Io = std.Io;
 
 // Local aliases for the std.Build types this file works with so the
@@ -125,10 +124,22 @@ fn optimizeSpirv(
     return optimize_run.addOutputFileArg(output_name);
 }
 
-/// Pipeline context.  Stores the shared subbuild dependency and the
-/// known paths to the three vendored tool binaries (built once by
-/// `tools/build.zig`).  Construct once at the top of `pub fn build`,
-/// pass around to every `addShader` / `addShaderImport` call.
+/// A source file as it can be read while the build is laid out: the package it is in - zimr, or a project built on
+/// zimr - and its path from that package's root.
+const SourceFile = struct {
+    package: *Build.Package,
+    path: []const u8,
+
+    /// Null for a file that a step of the build makes, which is not there yet.
+    fn of(file: LazyPath) ?SourceFile {
+        return switch (file) {
+            .src_path => |source| .{ .package = source.owner.package, .path = source.sub_path },
+            .dependency => |source| .{ .package = source.dependency.package, .path = source.sub_path },
+            else => null,
+        };
+    }
+};
+
 /// The files one source file imports by path (`@import("....zig")`, relative to the file's own directory) that exist.
 /// Imports of modules (`std`, `zm`) carry no `.zig` and are left out; a path that names no file is skipped - the text
 /// `@import("` can sit inside a string as well as begin an import, and an input that does not exist would fail a step.
@@ -136,15 +147,16 @@ fn optimizeSpirv(
 fn directPathImports(
     b: *Build,
     scratch: Allocator,
-    importer: []const u8,
-) []const []const u8 {
+    importer: LazyPath,
+) []const LazyPath {
+    const source: SourceFile = SourceFile.of(importer) orelse return &.{};
     const io: Io = b.graph.io;
-    const root_directory: Io.Dir = b.package.root.root_dir.handle;
-    const text: []u8 = root_directory.readFileAlloc(io, importer, scratch, .limited(64 << 20)) catch return &.{};
+    const root_directory: Io.Dir = source.package.root.root_dir.handle;
+    const text: []u8 = root_directory.readFileAlloc(io, source.path, scratch, .limited(64 << 20)) catch return &.{};
     defer scratch.free(text);
-    const directory: []const u8 = dirname(importer) orelse "";
+    const directory: LazyPath = importer.dirname();
     const opening: []const u8 = "@import(\"";
-    var imports: ArrayList([]const u8) = .empty;
+    var imports: ArrayList(LazyPath) = .empty;
     var at: usize = 0;
     while (indexOfPos(u8, text, at, opening)) |found| {
         const name_start: usize = found + opening.len;
@@ -154,16 +166,21 @@ fn directPathImports(
         if (!endsWith(u8, imported, ".zig")) {
             continue;
         }
-        const path: []const u8 = b.pathJoin(&.{ directory, imported });
-        root_directory.access(io, path, .{}) catch continue;
-        imports.append(b.allocator, path) catch @panic("out of memory");
+        const file: LazyPath = directory.path(b, imported);
+        root_directory.access(io, SourceFile.of(file).?.path, .{}) catch continue;
+        imports.append(b.allocator, file) catch @panic("out of memory");
     }
     return imports.items;
 }
 
-/// Every source file's own path imports, by the file's path from the build root (`directPathImports`).
-const PathImports = std.StringHashMapUnmanaged([]const []const u8);
+/// Every source file's own path imports (`directPathImports`), by its package and its path in it
+/// (`ShaderPipeline.pathImportsOf`).
+const PathImports = std.StringHashMapUnmanaged([]const LazyPath);
 
+/// Pipeline context.  Stores the shared subbuild dependency and the
+/// known paths to the three vendored tool binaries (built once by
+/// `tools/build.zig`).  Construct once at the top of `pub fn build`,
+/// pass around to every `addShader` / `addShaderImport` call.
 pub const ShaderPipeline = struct {
     /// Each source file's own path imports, read once for the whole build (`directPathImports`): a build makes
     /// hundreds of kernel compiles, most of them over the same few large roots. Behind a pointer, made once at `init`,
@@ -765,6 +782,10 @@ pub const ShaderPipeline = struct {
     /// running old code while the CPU twin runs the new, which no check of entry points can see. So every root's path
     /// imports are found, followed to theirs, and declared. A generated root needs none of this: the step that makes
     /// it is already an input.
+    ///
+    /// EACH FILE IS LOOKED FOR IN ITS OWN PACKAGE (`SourceFile`). Until Dec 27 all were looked for in zimr's: those of
+    /// a project built on zimr were not found, and an edit of a file that its shaders share - the one with the color
+    /// of daylight, say - changed nothing on the screen.
     fn addModuleRoot(
         self: *const ShaderPipeline,
         compile: *Run,
@@ -772,12 +793,8 @@ pub const ShaderPipeline = struct {
         root: LazyPath,
     ) void {
         compile.addPrefixedFileArg(flag, root);
-        const root_path: []const u8 = switch (root) {
-            .src_path => |source| source.sub_path,
-            else => return,
-        };
         var seen: ArrayList([]const u8) = .empty;
-        self.declarePathImports(compile, root_path, &seen);
+        self.declarePathImports(compile, root, &seen);
     }
 
     /// Every file `importer` imports by path declared an input of `compile`, and followed in turn; `seen` holds the
@@ -785,10 +802,11 @@ pub const ShaderPipeline = struct {
     fn declarePathImports(
         self: *const ShaderPipeline,
         compile: *Run,
-        importer: []const u8,
+        importer: LazyPath,
         seen: *ArrayList([]const u8),
     ) void {
-        for (self.pathImportsOf(importer)) |path| {
+        for (self.pathImportsOf(importer)) |file| {
+            const path: []const u8 = SourceFile.of(file).?.path;
             const already_seen: bool = for (seen.items) |known| {
                 if (eql(u8, known, path)) {
                     break true;
@@ -798,18 +816,21 @@ pub const ShaderPipeline = struct {
                 continue;
             }
             seen.append(self.b.allocator, path) catch @panic("out of memory");
-            compile.addFileInput(self.b.path(path));
-            self.declarePathImports(compile, path, seen);
+            compile.addFileInput(file);
+            self.declarePathImports(compile, file, seen);
         }
     }
 
     /// `file`'s own path imports, read on the first asking and remembered for the rest of the build.
-    fn pathImportsOf(self: *const ShaderPipeline, file: []const u8) []const []const u8 {
-        if (self.path_imports.get(file)) |known| {
+    fn pathImportsOf(self: *const ShaderPipeline, file: LazyPath) []const LazyPath {
+        const source: SourceFile = SourceFile.of(file) orelse return &.{};
+        // Two packages may each have a file of one path: zimr and a project, each its own `src/shaders/sky.zig`.
+        const key: []const u8 = self.b.fmt("{x}:{s}", .{ @intFromPtr(source.package), source.path });
+        if (self.path_imports.get(key)) |known| {
             return known;
         }
-        const imports: []const []const u8 = directPathImports(self.b, std.heap.page_allocator, file);
-        self.path_imports.put(self.b.allocator, file, imports) catch @panic("out of memory");
+        const imports: []const LazyPath = directPathImports(self.b, std.heap.page_allocator, file);
+        self.path_imports.put(self.b.allocator, key, imports) catch @panic("out of memory");
         return imports;
     }
 
