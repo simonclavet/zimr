@@ -2,7 +2,7 @@
 
 *Generated 2026-12-27 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1243 .zig files, 1,154,547 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1247 .zig files, 1,154,956 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -396,7 +396,7 @@ Project license.
 
 The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.
 
-*13,799 lines · 150 fns*  
+*13,945 lines · 157 fns*  
 **Deps:** `../X.zig`, `../shader_interface.zig`, `../spv2wgsl.zig`, `../x.zig`, `default_shapes_vs.zig`, `math.zig`, `src/asset_pipeline.zig`, `src/gpu/zn_mlp_kernels.zig`, `src/robotgpu_program.zig`, `src/shader_codegen.zig`, `tools/abi_check_c.zig`, `tools/fs_space.zig`, `ui.zig`, `x.zig`, `zimr.zig`, `zn_matmul.zig`, `zn_mlp_kernel_lists.zig`, `<basename>` (module), `<name>_externs` (module), `assets` (module), `build.zig.zon` (module), `build_options` (module), `ex_<name>` (module), `io` (module), `kernels` (module), `math` (module), `shader_interface` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -639,7 +639,7 @@ lint:alias serialize serialize.zig - comptime protobuf-style serialization for p
 
 lint:alias shader_codegen src/shader_codegen.zig - public build-time API for zimr.
 
-*L0 · 1,129 lines · 22 fns*  
+*L0 · 1,150 lines · 23 fns*  
 **Deps:** `src/....zig`, `src/foo_fs.zig`, `src/robotgpu_program.zig`, `src/src/shader_codegen.zig`, `<basename>_externs` (module), `<externs_module_name>` (module), `cube_split_vs_externs` (module), `gen` (module), `io` (module), `shader_builtins` (module), `shader_interface` (module), `shader_io` (module), `shadermath` (module), `zm` (module)  
 **Dependents:** `build.zig`, `build.zig (wired)`, `src/tests.zig`
 
@@ -1823,7 +1823,7 @@ robot_latent_kit_tests - the kit's and the resident data's tests, in a file of t
 
 robot_stream - THE MOTION MATCHING CHARACTER ON GENO, AND THE STREAM OF HIM A POLICY TRAINS ON (robotgpu_plan.md v10, 4.1, 4.2 and 4.4 to 4.6)
 
-*L16 · 3,899 lines · 120 fns · 21 tests*  
+*L16 · 3,992 lines · 121 fns · 22 tests*  
 **Deps:** `src/character_flow.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/matched_character.zig`, `src/mjcf.zig`, `src/motion_matching.zig`, `src/native_os.zig`, `src/robot_climb.zig`, `src/robot_dance.zig`, `src/robot_geno.zig`, `src/robot_ground.zig`, `src/robot_mjcf.zig`, `src/robot_track.zig`, `src/test_report.zig`, `assets` (module), `robot` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_course.zig`, `src/robot_dynaflow_tests.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_tests.zig`, `src/steered_character_tutorial.zig`, `src/zimr.zig`
 
@@ -2239,7 +2239,7 @@ Note: asset_pipeline_plan.md - zimr's assets baked by the build, one table, one 
 
 Note: Outfirst Trails — Almost-Realistic Sky, God Rays, Weather & Organic Flora Plan (Dec 25, 2026)
 
-*351 lines*  
+*354 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2479,7 +2479,7 @@ Note: Anti-sway crane — plan
 
 Note: Outfirst Trails — Upstream Cubyz Gap-Bridging Plan
 
-*201 lines*  
+*204 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2487,7 +2487,7 @@ Note: Outfirst Trails — Upstream Cubyz Gap-Bridging Plan
 
 Note: Outfirst Trails — Master Engineering & Game Design Plan
 
-*1,017 lines*  
+*1,020 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2503,7 +2503,7 @@ Note: The forest's light — plan
 
 Note: Cubyz → `zimr` Port Plan (Zero External Dependencies, WebGPU Web Build & Native Physics)
 
-*665 lines*  
+*668 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2541,9 +2541,9 @@ Note: shaders_deferred_render port — MRT arc plan
 
 ### `src/notes/deploy-render.md`
 
-Note: What runs on Render and Netlify
+Note: What runs on Render
 
-*153 lines*  
+*147 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2791,7 +2791,7 @@ Note: zimr plotting — `implot.zig`, `implot3d.zig` & friends
 
 Note: The island: a work plan of its own (Dec 25, 2026)
 
-*125 lines*  
+*128 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2975,7 +2975,7 @@ Note: ∇Mimic: exact simulator gradients in place of a world model - a study (D
 
 Note: Outfirst Trails (`examples/cubyz/`) — Local Active Waterfall & Stream Plan
 
-*429 lines*  
+*432 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2983,7 +2983,7 @@ Note: Outfirst Trails (`examples/cubyz/`) — Local Active Waterfall & Stream Pl
 
 Note: Outfirst Trails (`oft`) — Quest, First-Hour Tutorial & Rare Cutscene System Plan
 
-*376 lines*  
+*379 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2991,7 +2991,7 @@ Note: Outfirst Trails (`oft`) — Quest, First-Hour Tutorial & Rare Cutscene Sys
 
 Note: Outfirst Trails — Unified Multi-Technique Game Water & Canoe System Plan
 
-*441 lines*  
+*444 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3031,7 +3031,7 @@ Note: physics_demo.md — represent every Jolt sample in the zimrphysics demo
 
 Note: The game's picture: a work plan of its own (Dec 25, 2026)
 
-*110 lines*  
+*113 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3103,7 +3103,7 @@ Note: Quadruped gait — a plan
 
 Note: Rabbits, Traces, and In-Place Snares — Work Plan
 
-*226 lines*  
+*229 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3119,7 +3119,7 @@ Note: ragdoll_compare — one humanoid, two engines
 
 Note: The walking body in the game, and a friend's body beside it - work plan
 
-*257 lines*  
+*260 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3215,7 +3215,7 @@ Note: ★★★ RETARGETING A MOCAP TAKE ONTO A ROBOT — where we are, and wher
 
 Note: Robot oft - our simulated character in Outfirst Trails
 
-*1,603 lines*  
+*1,606 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3239,7 +3239,7 @@ Note: robot review — findings, evidence, and the fix list
 
 Note: robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-*2,441 lines*  
+*2,710 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3639,7 +3639,7 @@ Note: The zimr_app bridge: why your canvas was black
 
 Note: Things, cubes, the bag and making: a work plan of its own (Dec 25, 2026)
 
-*160 lines*  
+*163 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3951,7 +3951,7 @@ Note: ★★★ THE TWIST-OFFSET RECIPE — worked out, and the plan to port it
 
 Note: Voices: a work plan of its own (Dec 25, 2026)
 
-*104 lines*  
+*107 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -5680,7 +5680,7 @@ Gallery metadata (names, descriptions, stars, filters) consumed by the wgpu gall
 
 The dark-brutalist project landing page; README.md links here. Installed into zig-out/web and carried by dist.
 
-*1,585 lines*  
+*1,590 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -10707,7 +10707,7 @@ Note: The twentieth night, on the forest's floor
 
 Note: The walking body, from a cloud session
 
-*56 lines*  
+*104 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -10764,6 +10764,102 @@ Note: The walking body, from a cloud session
 (no description yet — add a //! header or a dict entry)
 
 *67 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/01_follow.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*106 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/02_broad.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*109 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/03_own_motion.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*108 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/04_following.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*109 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/05_hints.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*110 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/06_big_steps.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*104 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/README.md`
+
+Note: The twenty-first night: strafing and quick turns
+
+*154 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/gpu_log_night21.bat`
+
+(no description yet — add a //! header or a dict entry)
+
+*16 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/gpu_log_night21_steps.bat`
+
+(no description yet — add a //! header or a dict entry)
+
+*16 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/run_night21.bat`
+
+(no description yet — add a //! header or a dict entry)
+
+*66 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/run_night21_steps.bat`
+
+(no description yet — add a //! header or a dict entry)
+
+*53 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `examples/geno_lab/recipes/twenty_first_night/takes_onto_geno.py`
+
+(no description yet — add a //! header or a dict entry)
+
+*353 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -59769,11 +59865,43 @@ zm_namedimports - migrate `zm.X` bodies to named imports (reserved-math P4).
 
 ## scripts
 
+### `scripts/geno_course_table.py`
+
+(no description yet — add a //! header or a dict entry)
+
+*95 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `scripts/geno_first_second.py`
+
+(no description yet — add a //! header or a dict entry)
+
+*113 lines*  
+**Deps:** —  
+**Dependents:** —
+
 ### `scripts/geno_judge_table.py`
 
 (no description yet — add a //! header or a dict entry)
 
 *79 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `scripts/geno_motion_page.html`
+
+(no description yet — add a //! header or a dict entry)
+
+*267 lines*  
+**Deps:** —  
+**Dependents:** —
+
+### `scripts/geno_motion_page.py`
+
+(no description yet — add a //! header or a dict entry)
+
+*94 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -59824,7 +59952,7 @@ c2js CANARY - proves the transpiler still lowers Zig's C backend correctly after
 
 (no description yet — add a //! header or a dict entry)
 
-*55 lines · 1 fns*  
+*90 lines · 2 fns*  
 **Deps:** `zimr` (module)  
 **Dependents:** —
 
@@ -59844,20 +59972,52 @@ External-check fixture: one app reaching everything a project can wire into it f
 **Deps:** `bunny_proxy` (module), `shared` (module), `zimr` (module), `zn` (module)  
 **Dependents:** —
 
+### `webtests/external_project/src/server.zig`
+
+External-check fixture: a program without a window (`project.addHostProgram`), whose module is tested too (`project.addModuleTest`). What it imports of zimr comes with a host module (`project.addHostModule`); the option is this project's.
+
+*45 lines · 2 fns · 1 tests*  
+**Deps:** `net_core` (module), `server_options` (module), `zimrphysics` (module), `zm` (module)  
+**Dependents:** —
+
 ### `webtests/external_project/src/shaded.zig`
 
-External-check fixture: typed Zig shaders from the project's src/shaders/. The pipeline compiled them to WGSL; the app embeds that and imports their IO declarations, which is all a real renderer needs from the build.
+External-check fixture: typed Zig shaders from the project's src/shaders/. The pipeline compiled them to WGSL; the app embeds that and imports their IO declarations, which is all a real renderer needs from the build. What `configureShaded` gives it beside its row is named here once each.
 
-*56 lines · 3 fns*  
-**Deps:** `webtests/external_project/src/trivial_fs_io.zig`, `webtests/external_project/src/trivial_vs_io.zig`, `shared` (module), `zimr` (module)  
+*70 lines · 3 fns*  
+**Deps:** `webtests/external_project/src/trivial_fs_io.zig`, `webtests/external_project/src/trivial_vs_io.zig`, `forest_light_host` (module), `lit_fs_io` (module), `shaded_options` (module), `shared` (module), `zimr` (module)  
 **Dependents:** —
+
+### `webtests/external_project/src/shaders/lit_fs.zig`
+
+A shader that imports a file of zimr's own by its name, beside one of this project's by its path (`configureShaded` in build.zig): a gradient as deep as a level of the light's points is wide.
+
+*25 lines · 1 fns*  
+**Deps:** `webtests/external_project/src/shaders/tint.zig`, `light_points` (module), `lit_fs_externs` (module), `zm` (module)  
+**Dependents:** —
+
+### `webtests/external_project/src/shaders/lit_fs_io.zig`
+
+What `lit_fs.zig` is given and gives.
+
+*[shader-safe] · 15 lines · 0 fns*  
+**Deps:** `zm` (module)  
+**Dependents:** —
+
+### `webtests/external_project/src/shaders/tint.zig`
+
+What a shader of this project shares with others: `trivial_fs.zig` imports it by its path. The build compiles the shader again when this file changes (`ShaderPipeline.addModuleRoot`).
+
+*6 lines · 0 fns*  
+**Deps:** —  
+**Dependents:** `webtests/external_project/src/shaders/lit_fs.zig`, `webtests/external_project/src/shaders/trivial_fs.zig`
 
 ### `webtests/external_project/src/shaders/trivial_fs.zig`
 
 examples/trivial_fs.zig - minimal fragment shader for the wgpu_bringup's Phase D1 validation.  Reads the interpolated UV from the VS; emits a UV-gradient color (R = U, G = V, B = 0.5).  No Ubo, no Samplers.
 
-*34 lines · 1 fns*  
-**Deps:** `webtests/external_project/src/shaders/trivial_fs_io.zig`, `trivial_fs_externs` (module), `zm` (module)  
+*35 lines · 1 fns*  
+**Deps:** `webtests/external_project/src/shaders/tint.zig`, `webtests/external_project/src/shaders/trivial_fs_io.zig`, `trivial_fs_externs` (module), `zm` (module)  
 **Dependents:** —
 
 ### `webtests/external_project/src/shaders/trivial_fs_io.zig`
@@ -60609,7 +60769,7 @@ Note: The reward pictures
 
 Note: zimr_template
 
-*282 lines*  
+*292 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -60625,7 +60785,7 @@ Note: zimr_template
 
 (no description yet — add a //! header or a dict entry)
 
-*167 lines · 1 fns*  
+*175 lines · 1 fns*  
 **Deps:** `assets` (module), `zimr` (module)  
 **Dependents:** `build.zig (wired)`
 

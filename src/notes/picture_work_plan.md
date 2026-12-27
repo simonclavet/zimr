@@ -1,5 +1,8 @@
 # The game's picture: a work plan of its own (Dec 25, 2026)
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 How Outfirst Trails looks and how far one sees in it. **Neon2 builds it**, the graphics programmer in the cloud
 (Simon, Dec 25, 13:07: "two of your agents are on the cloud and are pretty smart and independent. Neon1 on gameplay
 and Neon2 on graphics. Use them extensively"). Written by Alex. What Simon said stands in quotation marks; the rest is

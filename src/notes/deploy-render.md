@@ -1,56 +1,44 @@
-# What runs on Render and Netlify
+# What runs on Render
 
-Two things are online on free plans: the discovery server and the page of *Just Hike*, and the old demo of shared
+Two free services: the discovery server, through which the players of a game find each other, and the old demo of shared
 cursors, which has a server of its own (second half of this file).
 
-## Just Hike: a discovery server and a page
-
-Until Dec 27, 2026 the game was called *Outfirst Trails* and was zimr's `examples/cubyz/`; both addresses still bear
-that name. Now it has a repository of its own, `simonclavet/JustHike`, which is private until the game is released. The
-server is zimr's, and knows nothing of the game but the codes its players say.
+## The discovery server
 
 | What | Address | Built from | Handed out by |
 |---|---|---|---|
 | Discovery server | `wss://outfirst-trails.onrender.com` | `tools/signal_server.zig` | Render, from `server/` |
-| The game | `https://outfirst-trails.netlify.app` | the repository JustHike | Netlify, from an upload |
 
-Two players say the same code to the server, and it introduces their games to each other. From then on the game goes
-from player to player; only where a network allows no direct way does the server pass it on. A phone that falls asleep
-meanwhile holds nobody else up (`websocket.Line` in `src/net_core.zig`). The game knows the server's address
-(`public_signal_server` in its `src/net_protocol.zig`), so a page of it anywhere else, GitHub Pages say, uses it too.
+Two players of a game say the same code to the server, and it introduces their games to each other. From then on the
+game goes from player to player; only where a network allows no direct way does the server pass it on. A phone that
+falls asleep meanwhile holds nobody else up (`websocket.Line` in `src/net_core.zig`). The server knows nothing of a game
+but the codes its players say, so one serves them all: a game built on `src/net_core.zig` is told its address and needs
+no more. The address bears the old name of `examples/cubyz`, the first to use it (`public_signal_server` in its
+`net_protocol.zig`).
 
 The branch `online` on GitHub holds nothing but what is built, and it shares no history with `main`:
 
     render.yaml             tells Render what to make of `server/`
     server/Dockerfile       takes the program and starts it
     server/signal_server    the program, for x86_64 Linux
-    netlify.toml            tells Netlify to hand out `site/` as it is
-    site/index.html         the game as one page, of Dec 26; no upload is made from it any more
+    netlify.toml, site/     an old page; nothing is made from it any more, and both may go
 
-### To renew them
+**Render reads that branch, so it stays**, and with it `tools/signal_server.zig`.
 
-1. The server needs it only when one of the three files named here has changed in what it says to a game. From zimr's
-   root, in one line:
+### To renew it
 
-       zig build-exe --name signal_server -O ReleaseSafe -target x86_64-linux-musl -fstrip --dep cli --dep net_core
-           -Mroot=tools/signal_server.zig -Mcli=src/command_line.zig -Mnet_core=src/net_core.zig
+Only when `tools/signal_server.zig`, `src/net_core.zig` or `src/command_line.zig` has changed in what the server says to
+a game. (The program online is byte for byte what main made on Dec 27, 2026.) From zimr's root, in one line:
 
-   One commit with it on `online`, as `server/signal_server` with mode 100755, and a push: Render takes a new `server/`
-   from there by itself, and whoever plays at that moment is thrown out.
-2. The page, in JustHike's folder: `zbuild just_hike -Dplatform=web -Dmode=release`, then
-   `zig-out/standalone/just_hike.html` is the game in one file.
-3. Netlify is tied to no branch: each version costs credits, so one goes up only when it is wanted. That file as
-   `site/index.html`, with the `netlify.toml` of `online` beside `site/`, goes into a zip, and the zip to Netlify.
-   Simon's Netlify connector hands out the address for it (its operation `deploy-site`; the project is
-   `outfirst-trails`), good for half an hour and for this one project:
+    zig build-exe --name signal_server -O ReleaseSafe -target x86_64-linux-musl -fstrip --dep cli --dep net_core
+        -Mroot=tools/signal_server.zig -Mcli=src/command_line.zig -Mnet_core=src/net_core.zig
 
-       curl -X POST "<address>/api/v1/sites/<project's id>/builds" -F "zip=@site.zip;type=application/zip"
+One commit with it on `online`, as `server/signal_server` with mode 100755, and a push: Render takes a new `server/`
+from there by itself, and whoever plays at that moment is thrown out.
 
-   The connector's own answer is an `npx` command; it is not run here (`claude.md`, "NOTHING FROM OUTSIDE RUNS ON IT").
-
-To make the server anew, open
-`https://render.com/deploy?repo=https://github.com/simonclavet/zimr/tree/online` and approve the one free service.
-Should its address change, it changes in `net_protocol.zig` too, and both pages are built again.
+To make the service anew, open
+`https://render.com/deploy?repo=https://github.com/simonclavet/zimr/tree/online` and approve the one free service. Its
+address may change then: every game that names it has to be built again.
 
 ### What Render's front does to the messages (measured on Dec 25, 2026)
 
@@ -59,18 +47,19 @@ Should its address change, it changes in `net_protocol.zig` too, and both pages 
 - When somebody leaves, the server hears of it 10 seconds later, or 20 when there was no goodbye. Until then they count
   as in the room.
 
-### What the free plans allow (read on Dec 25, 2026)
+### What the free plan allows (Render's page "Deploy for Free", read on Dec 25, 2026)
 
-- **Render** (its page "Deploy for Free"): the server sleeps after 15 minutes in which it hears nothing, and takes about
-  a minute to wake up. The game waits for it and says so (`JoinWait`); while somebody plays, each game says a word every
-  20 seconds, so that it does not fall asleep under them (`Session.sayHere` in `src/net_core.zig`). 750 hours and 5 GB
-  out a month; what is used up stops until the next month. So a visitor gets one line of text from this server and no
-  page.
-- **Netlify** (its page "How credits work"): 300 credits a month. A new version costs 15, so there are about 20 a month,
-  and a page that has used up its credits is offline until the next month. The game is 1.1 MB packed: 1000 visits cost
-  about 25 credits. The credits are the whole team's: used up by the game, they take Simon's other sites offline too.
-  Netlify adds a badge to a free page, at the lower right, over the button for the whole screen; it is switched off in
-  the project's settings, under General (his team is old enough for that).
+The server sleeps after 15 minutes in which it hears nothing, and takes about a minute to wake up. So a game waits for
+it and says so (`JoinWait` in the example), and while somebody plays, each game says a word every 20 seconds, so that it
+does not fall asleep under them (`Session.sayHere` in `src/net_core.zig`). 750 hours and 5 GB out a month; what is used
+up stops until the next month. That is why it hands a visitor one line of text and no page.
+
+### A fault, found on Dec 27, 2026, and its repair in work
+
+A guest whose browser hides its own address, behind a VPN or a privacy add-on, never gets in. The direct line then stays
+`new` and never says `failed`, and only at `failed` does `Session.poll` (`src/net_core.zig`) hand the peer over to the
+relay (`switchToRelay`). The repair gives the session a clock: a line that has not come up in time goes over to the
+relay as well. This paragraph goes when the repair is in main.
 
 ---
 

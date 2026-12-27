@@ -1,5 +1,8 @@
 # Outfirst Trails — Almost-Realistic Sky, God Rays, Weather & Organic Flora Plan (Dec 25, 2026)
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 Companion to `src/notes/picture_work_plan.md` (owned by **Neon2**). Captures the five visual-direction
 decisions locked in with Simon on Dec 25, 2026, and lays out the three clean, reviewable waves that
 separate Outfirst Trails from Minecraft clones while keeping physics 100% pure 33 cm cubes and staying

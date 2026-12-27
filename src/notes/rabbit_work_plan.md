@@ -1,5 +1,8 @@
 # Rabbits, Traces, and In-Place Snares — Work Plan
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 **Status:** Approved by Simon (Dec 26, 2026); Step 1 (`examples/cubyz/rabbits.zig` core + unit tests) implemented.
 **Owner:** Neon1 (gameplay / `things_work_plan.md` & `robot_oft_plan.md` card B3).
 **Date:** Dec 25, 2026.

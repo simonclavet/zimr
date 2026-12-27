@@ -1,5 +1,8 @@
 # The walking body in the game, and a friend's body beside it - work plan
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 **Written on Dec 25, 17:30, by Alex. Part one is for Neon1, now, behind a switch that is off. Part two is a proposal
 until Simon has said what he likes of it; its first two steps change nothing in the game and can begin.** It makes the
 cards A1, A2 and C2 of `robot_oft_plan.md` precise, and where they differ this file is the newer one.

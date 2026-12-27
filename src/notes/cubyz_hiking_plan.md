@@ -1,5 +1,8 @@
 # Outfirst Trails — Master Engineering & Game Design Plan
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 **Status:** v12 (Dec 24) — B1–B5, most of **B6**, the small cubes (B6.15) and the first half of **B10, the clearing**, are **shipped** (last: **B11, the valley** — a body that fits the woods, slim trunks, woods one can walk in, and a start beside a lake, a forest, a clearing and a mountain). **Built: B8.7**, worlds that come back. Next: B8.8, B10.6, then the backlog of §8.
 **Reading order:** §1–§6 are the locked design (unchanged since v9 but for D8 and D9, which came on Dec 23, D10 to D13, which came on Dec 24, and D14 and a new D5, which came on Dec 25); §7 is the shipped roadmap; §8 the backlog; §9 decided/parked; §10 the journal; §11 the open decisions.
 **Game Title:** **Outfirst Trails**
@@ -974,8 +977,8 @@ Simon's words are in §1. A day's work, in this order; each item has its own che
   press, move and let go as a page does, several times in a row. (2) What works the first time wants a second time:
   one look at one drag, and the thing was called done. (3) A test that did more than was asked, a second press in the
   very next frame, found a sixth fault.
-- **Dec 25, afternoon: friends come in.** The page is at outfirst-trails.netlify.app and the discovery server on Render,
-  and two browsers play through them. Simon: *"The session names should be just one word and a number like witty-5
+- **Dec 25, afternoon: friends come in.** The page and the discovery server are online, and two browsers play through
+  them. Simon: *"The session names should be just one word and a number like witty-5
   instead of two words. We should give default names to players so they dont have to type one. They should be able to
   change it live. Give superhero or god or videogame names from a 200 items list."* A code is now one of 170 easy words
   and a number up to 99, understood however it is typed ("Witty 5", "witty5"). About 17,000 codes are few enough for two

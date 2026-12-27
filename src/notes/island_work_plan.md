@@ -1,5 +1,8 @@
 # The island: a work plan of its own (Dec 25, 2026)
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 Card C1 of `robot_oft_plan.md` (sections 5.11 and 7.5), laid out so that an agent who knows nothing of our talk can do
 it alone, in the cloud too. Written by Alex. **Nothing of it starts before Simon has said yes to it.** What he decided
 stands in quotation marks or is marked (S); the rest is a proposal, and numbers marked (A) are guesses to be tried.

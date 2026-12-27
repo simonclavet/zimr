@@ -1,5 +1,8 @@
 # Things, cubes, the bag and making: a work plan of its own (Dec 25, 2026)
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 Everything one takes in the hand in Outfirst Trails: row B of `robot_oft_plan.md` (7.2, and the cards B1 and B2), laid
 out step by step. **Neon1 builds it**, the game's main gameplay programmer (Simon, Dec 25, 12:47: "Your main gameplay
 programmer is Neon1. You can give him tasks and sync with him using the message board"). Written by Alex. What Simon

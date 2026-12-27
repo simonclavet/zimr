@@ -1,11 +1,12 @@
 # robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-STATUS (Dec 24 2026, 09:50): UNDER WAY. Two networks play him since Dec 23 (D36 a: decided by Simon at 11:52 that day,
-after the step back he asked for, 4.23): THE IMAGINER makes up his motion half a second at a time (4.24), and DynaFlow+,
-THE FOLLOWER, carries it in physics (4.25). The eighteenth night trained them from nothing and ended at 09:06 (4.26).
-WHAT IS NEXT (Dec 27, 08:30): 4.31 f 4, a target that a body can do, which begins its turns at once. The first three of
-the ten ideas ran in the twenty-first night: big steps and speed came, the first second after a new wish did not (4.31
-i). All else that is open: 4.26 i, the one list.
+STATUS (Dec 27 2026, 12:50): HANDED OVER to Simon's project in the cloud. READ 4.32 FIRST: which network does what, what
+helped, what comes next, how a night is made and judged, where everything lies, what waits for Simon.
+ONE NETWORK CARRIES HIM IN PHYSICS, DynaFlow+, THE FOLLOWER (4.25), behind motion matching; THE IMAGINER, which makes up
+motion by itself (4.24), has led nobody in training since Dec 25. The twenty-first night (4.31) gave him big steps and
+speed; the first second after a new wish did not come.
+WHAT IS NEXT: 4.31 f 4, a target that a body can do, which begins its turns at once and leans into them (4.32 c). All
+else that is open: 4.26 i, the one list.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -31,6 +32,7 @@ HOW TO READ THIS FILE
   4  the design, then each day's work, in order  10  who does what
   5  Dec 22, hour by hour                        11  what stays from v9
   6  the recipe of its night, the seventeenth    12  the journal
+  4.32, the last part of 4, is the handover of Dec 27: read it before all others.
 
 NAMES. THE MOTION MATCHING CHARACTER is a kinematic Geno played by Bob's `motion_matching.zig`. THE SIMULATED CHARACTER
 is Geno in physics, driven by the policy. A ROUND is one step of training: 33 decisions, 1.1 s of motion, of 256
@@ -2007,9 +2009,159 @@ THE WHOLE
      WHY 4 IS NEXT. The rule written before the night says so, and the first second was then looked at by the tenth. In
      a run turned back motion matching itself waits a quarter of a second, and then changes its speed by 12 m/s2, which
      no feet can push; he begins when it does and gets 6 to 8. In a strafe he begins a tenth of a second after it. So 4
-     has two halves: the target BEGINS AT ONCE, and asks for no more than about 6 m/s2, leaning into it. A body that
-     did so would make 63 % of a strafe's first second and 32 % of a 2 m/s run's. The tenth of a second in a strafe is
-     for 5.
+     has two halves: the target BEGINS AT ONCE, and asks for no more than about 6 m/s2, leaning into it. A body that did
+     so would make 63 % of a strafe's first second and 32 % of a 2 m/s run's. (TOO MUCH, said on the same day: it has no
+     foot there yet to push from. 33 to 40 % and 5 at most: 4.32 c.) The tenth of a second in a strafe is for 5.
+
+4.32 THE HANDOVER (Dec 27, 12:50). Simon, about 11:45: "The zimr project will take over from you. Make a clean handover
+     by updating the plan with what we did, what we think we should do, push everything including weights." From here on
+     this plan is his cloud project's. Where this part and an older one differ, this one counts.
+  a  WHAT HE CAN DO TODAY. No one network does it all: each was taught something else, and EACH HAS ITS OWN WAY TO BE
+     LED. Either the whole motion is handed to him (`answered` to the judge), or he is told only where six points of him
+     will be in 0.13 s, and makes up the rest from noise (`from_noise`).
+       night21_steps/06_big_steps  THE WALKER, Dec 27. Walks, runs and strafes with big steps, his right hand up. He
+                                   sees no ground, was not shoved in his last two hours, and where he falls he lies.
+                                   ALWAYS TOLD SIX POINTS: handed the whole motion, a step falls from 134 cm to 48.
+       n42_follower/01_from_own    THE STEADY ONE, Dec 23. Falls least, takes a shove, gets up, dances; slower. Told six
+                                   points he hardly falls (1.20 m a step), handed the motion he steps out (1.55 m) and
+                                   falls every six minutes.
+       night20_land_end/05_hints   THE GAME'S, Dec 26, in the tree as `assets/policies/geno_policy_ground.znet`. Sees
+                                   the ground. On cubes of 33 cm with the helping force, which then carries 60 to 74 %
+                                   of his weight, and the motion handed to him: of 64 nobody fell in a minute behind a
+                                   calm stick, one every 21 minutes behind a wild one. Without the force one every ten
+                                   seconds there; on a flat floor one every two to three minutes behind a calm stick,
+                                   every half minute behind a wild one.
+       night19_first/imaginer      makes up motion by itself (4.24, 4.28); none has led him in training since Dec 25.
+     The lab's page opens on the game's, on steps and with the helping force; its panel has the seventeenth night's too
+     (`geno_policy_input`, a flat floor). The walker and the steady one are on no page: the lab as a program plays them
+     from their runs' folders.
+     THE NUMBERS TO COMPARE WITH, on takes that the walker had never seen (the game's seven, of LAFAN1), told six
+     points, 64 characters on the flat floor. The target is motion matching itself:
+          the stick                          a fall every      1st second   after it   a step   no body could
+          calm         the steady one        none in 3,838 s        65 %       81 %   1.20 m            10 %
+                       the walker            3,833 s                68 %       85 %   1.34 m            10 %
+                       the target                                   83 %       99 %   1.58 m            26 %
+          wild         the steady one        728 s                  28 %       62 %   1.25 m            12 %
+                       the walker            522 s                  32 %       72 %   1.44 m            12 %
+                       the target                                   39 %       74 %   1.57 m            38 %
+          a run        the steady one        none in 1,598 s        -3 %       59 %   1.27 m            14 %
+          turned back  the walker            307 s                  -4 %       70 %   1.52 m            15 %
+                       the target                                    5 %       76 %   1.64 m            41 %
+          strafes      the steady one        1,580 s                 8 %       53 %   0.49 m            10 %
+                       the walker            none in 1,598 s        17 %       77 %   0.81 m             9 %
+                       the target                                   38 %       88 %   1.12 m            30 %
+     (1st second, after it: how much of the way asked. No body could: the moments in which the motion is pushed from
+     more than 10 cm outside its feet.) The command that prints them is in e; run twice today, it gave the same lines.
+  b  WHAT HELPED, and what did not. Each was measured once, on one lineage; none of it is a law.
+        + his leader begins again from his body every 1.1 s (D32)
+        + at play, told six points instead of handed the motion: one fall in 128 minutes where there were 22 (the steady
+          one, Dec 25)
+        + NO REHEARSAL: a step behind the calm stick grew from 62 to 113 cm in 160 rounds without it
+        + a learning rate that falls to a tenth over the last 40 minutes: 1.74 falls a round became 0.94
+        + Simon's own takes at 0.7, 1 and 1.3 of their speed: the target makes 53 % of a strafe's first second, where it
+          made 41
+        + the motion judged before the falls, for who hardly moves never falls: steps, speed and first second, then the
+          toes, then the falls
+        - more practice of what he is bad at: 22 % of a strafe's first second, where 25 was the bar
+        - a target that accelerates harder (14 m/s2 for 5.9): hardly quicker, for it jumps from take to take
+        - more hours of the same lesson on steps: it had stopped getting better long before its end
+  c  WHAT I WOULD DO NEXT: IDEA 4, A TARGET THAT A BODY CAN DO (4.31 f, i). All of it by day, on the processor; a night
+     only when the target itself has met its bar.
+     WHAT TO EXPECT OF IT, reckoned today, and more sober than 4.31 i. A body is pushed only from where a foot stands:
+     with his middle 0.95 m up, a foot 57 cm behind it gives him 5.9 m/s2, one 15 cm behind it 1.5. Until the next foot
+     has landed, 0 to 0.35 s after the wish, he can only let himself fall the right way. The first second, in the mean
+     over that:
+                                                   pushed at once,   from a foot   he, today
+                                                   as in 4.31 i      that stands
+          a strafe at 1.4 m/s turned by 135 degrees        63 %      33 to 40 %       23 %
+          a run at 2 m/s turned back                       33 %      -3 to 5 %        -3 %
+     So a run turned back has little left to win, and a strafe about half as much again as he has.
+     FIRST HALF: HE BEGINS AT ONCE. It is there already, `SteeringSettings` in `motion_matching.zig`. With
+     `velocity_share` at 1 the character goes as the virtual control does, which chases a new wish from the very frame
+     the stick moves, by 5.92 m/s2 at most; his feet stride further by as much (`steeredFurther`), and one left behind
+     steps after him. It stands at 0. THE FIRST TEST IS ONE LINE, for the stream and the judge both play
+     `robot_stream.default_settings`:
+          pub const default_settings: matched_character.Settings = .{
+              .controller = .{ .steering = .{ .velocity_share = 1 } },
+          };
+     and then 0.5. Read the target alone (e): the first second, "no body could", how its toes slide. No field of a run's
+     file names it yet; if it is good, `robot_stream.Recipe` gets one, so that a night and its judge say what they play.
+     SECOND HALF: HE LEANS INTO IT. Steering moves him and does not lean him, so it asks for that push from 57 cm behind
+     him. The simplest form I know: his middle goes as an inverted pendulum goes, c'' = (g / 0.95 m) (c - p), where p,
+     the place he is pushed from, stays inside the feet that stand. On a new wish p goes to their far edge at once, and
+     the next foot is set as far behind his middle as the wish needs, half a metre at most. By how much that middle is
+     off the take's own, the whole body is shifted and leaned over the foot that stands; the leg IK keeps the feet.
+     `GaitReader.pushOutside` in `robot_course.zig` measures by the same formula whether it came out right.
+     THE BAR, for the target alone, behind the wild stick and the strafes: impossible in 15 % of the moments or fewer
+     (now 38 and 30), and still 35 % of the first second. (4.31 said 45 %; by the table above that is more than feet
+     give.)
+     THEN A NIGHT ON IT, from nothing: no rehearsal in the long run, the rate falling over its last 40 minutes, a new
+     wish every 0.6 to 3 s, half of the travels strafes, told six points in eight chunks of ten. ITS BARS: 30 % of a
+     strafe's first second, steps as long as the walker's, a fall every five minutes at most behind every stick.
+     AFTER IT, in this order: he sees the turn coming (5); LAFAN1's fast turns beside Simon's takes (6); REAL STEPS (7,
+     8). With 7 the walker learns the game's land, and one network does both. That is what the game waits for.
+  d  HOW A NIGHT IS MADE. It needs Simon's laptop (RTX 5060, 8 GB; LAFAN1; his takes): a session there, or he himself
+     with a double click.
+      1 Everything is merged into main and pulled there.
+      2 THE FAST TRAINER: `zbuild --complete geno-trainer -Dtrainer-fast=true -p <folder> -j7` leaves
+        `<folder>/headless/bin/geno_trainer.exe`. Never the step `geno-trainer-windows`: it does not heed the flag, and
+        a third of the rounds is lost. The trainer's first lines say which one runs. It is copied to
+        `zig-out/windows/ninth/geno_trainer_<night>.exe`.
+      3 The runs: `examples/geno_lab/recipes/<night>/*.zon`, each copied to
+        `zig-out/windows/ninth/<night>_*/<run>/run.zon`. The batch file: the last night's,
+        `recipes/twenty_first_night/run_night21.bat`, with its names changed. It works out its end, sees that every file
+        is there, logs the card, and plays one folder after the other.
+      4 The night's README: what it is for, and THE BARS, written before it runs.
+      5 A rehearsal of all its runs with a few rounds each, started as the night is; then every `console.txt` is read. A
+        round takes 1.8 s. If it takes longer something is wrong: the slow trainer, a dark screen, another program on
+        the card.
+      6 The machine: charger in, lid open, the screen never off (with a dark screen the card gets 24 W instead of 65),
+        Windows' updates paused (they are, until Jan 6, 2027), the lab closed. A trainer holds 4.1 of the card's 8 GB.
+      7 ONLY ON SIMON'S GO: his double click, or `explorer.exe <batch file>`. Started from Git Bash its logger does not
+        start, and nothing says so. Then nobody touches the machine or the batch file until it has ended: no build, no
+        test, no page. A run ends early, and saved, when a file named `stop` lies in its folder; the next one then
+        begins.
+      8 In the morning the last network and the best one are judged beside the steady one and the walker (e), read by
+        the bars, and written into the README and this plan.
+  e  HOW TO JUDGE WITHOUT A CARD. The branch `networks` has the trainer's folders with the weights, and a README with
+     the commands and what they should print: a minute and a half for 64 characters behind four sticks, led in two ways.
+     The judge needs LAFAN1's takes, which are Ubisoft's to give; the README says how the game's seven are cut from
+     them.
+        geno_trainer --run=game_judge/night20 --judge-course --policy=<chunk_policy.znet> --course-ground=0
+            --course-ways=answered,from_noise --course-sticks=gentle,wild,turning,strafing --course-characters=64
+            > one.log
+        the target alone: the way `answered` with --course-strayed=inf --course-apart=inf, its rows "motion matching"
+        python3 scripts/geno_course_table.py one.log two.log ...                   several networks side by side
+        python3 scripts/geno_first_second.py "he=motions.json"                     the second after a wish, by the tenth
+        python3 scripts/geno_motion_page.py page.html "Title" "he=motions.json"    a page that plays them, for a phone
+     The last two read what the judge writes with `--course-motions=motions.json`; 8 characters are enough for them. FEW
+     FALLS ARE FEW FACTS: a fall every 522 s is seven falls in the whole judgement, and known to a third at best.
+  f  WHERE EVERYTHING LIES.
+       the code       `motion_matching.zig` and `matched_character.zig` (who leads), `robot_stream.zig` (the stick, and
+                      the motion he learns from), `robot_track.zig` (his body, the falls, the helping force),
+                      `robot_ground.zig` (steps), `robot_dynaflow*.zig` (the policy, its lesson, its file for play),
+                      `robot_course.zig` (the judge), `robot_lab.zig` (`ChunkShow`: whoever plays him),
+                      `tools/geno_trainer.zig`
+       the nights     `examples/geno_lab/recipes/<night>/`, each with its README
+       the weights    the branch `networks`; those that a page or a game plays: `assets/policies/`
+       the laptop     `zig-out/windows/ninth`, 59 GB: the runs since Dec 6 with their checkpoints; LAFAN1; and
+                      `lantern_nav`, Simon's takes on Geno, which stay there until he says otherwise. How they were
+                      made: `recipes/twenty_first_night/takes_onto_geno.py`
+  g  WHAT WAITS FOR SIMON.
+      1 His go for each night.
+      2 When dances, get-ups and shoves come back: he set them aside on Dec 26 "for one or two days".
+      3 Whether the walker goes onto the lab's public page. He is good to look at there, but he lies where he falls.
+      4 What becomes of `examples/cubyz`, frozen since Dec 27. Many files name it: `build.zig`, the doc tools, the
+        shader corpus, two tutorials. The discovery server and its branch `online` stay (`deploy-render.md`).
+      5 `src/notes/claude.md`: "THE LEADER" and "Current plan" speak of a leader and a plan that are gone. Its new text
+        on files as structs is ready (`file_struct_plan.md`, section 5).
+      6 Two small finished repairs of the fps_playground session, held since Dec 22 for his yes there: the closed
+        corners of outlines (`src/shapes2d.zig`, `src/wgpu_gl.zig`), and a list tool that leaves out what git ignores.
+        They lie on the laptop, `zig-out/lines_wip/landing3`; the first still applies as it is.
+      7 The old branch `messageboard`: it may go once everybody posts on the new board.
+  h  SMALL THINGS LEFT OPEN: `tools/physics_audit.zig` does not compile; robot_3d's change since autumn is not bisected;
+     an iPhone gives its motion sensors only after a tap that asks for them (`src/bridge.zig`); `--judge-course` prints
+     its lines and writes no `course.csv`, which training alone does; and the rest of 4.26 i.
 
 ## 5. The day
 
@@ -2255,18 +2407,16 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
 
 ## 10. Who does what
 
-  ALEX (leader)       this plan, the input, the motion matching character, the stream, the trainer, the judge, the
-                      night; alone runs git in main.
-  BOB                 `motion_matching.zig`, 4.8's first row, in its order. Its own page's builds after
-                      Firstpersonphysics.
-  CHARLIE2            at the go: `character_input.zig`, 4.7's measures over poses, the judge's course as data, then the
-                      lab's menu against the single character of `robot_stream.zig`.
-  FIRSTPERSONPHYSICS  its two commits are in main since 11:27 (6d00bb57, 9861db08): the excluded pairs of a robot built
-                      into a scene, the contacts. The night needs neither: he trains on robot.zig's own floor
-                      (`.robot_floor`), and no training step calls zimrphysics.
-  CHARLIE ASSETS      in main since 11:10 (9394035e). The robot family's fixtures move to the asset table once the night
-                      has been read, not today: they are in files that this plan changes.
-  THE MACHINE: the day tests (15:00, 17:30) and the trial (20:00) hold the GPU; no large build beside them.
+Since Dec 27. (Until then: git.)
+
+  SIMON'S PROJECT IN THE CLOUD leads: this plan, the code, the reviews. Its sessions sign the board with their work and
+                "(cloud)". They have no graphics card for a night, and see of the laptop only what is pushed.
+  THE LAPTOP    the nights, whatever needs LAFAN1 or Simon's takes, and every time that has to be measured: a session
+                there on his word, or he himself. One at a time runs git in main's folder.
+  THE NEONS     Neon1 the game's play, Neon2 its picture, Neon3 what goes over the net. Offline for a few days since
+                Dec 26.
+  NAMES IN OLDER PARTS: Alex, leader until Dec 27 and author of this plan ("I"); Bob, motion matching; Charlie2, the lab
+  and the judge; Charlie3, the forest game's page; bob3, the light that bounces. Their work is in main.
 
 ## 11. What stays from v9
 
@@ -2550,3 +2700,10 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   MET ON THE WAY: a curve of motion matching read from the way `from_noise` holds jumps, for it is set back beside him
   every 1.1 s; without them it makes 51 to 57 % of a strafe's first second, as the judge says, and not the 36 % first
   read.
+- Dec 27, 11:45 to 12:50: THE HANDOVER (4.32). Pushed for it: last night's two networks onto the branch `networks`, with
+  a README that says which is for what and what the judge should print; three scripts that read the judge
+  (`geno_course_table.py`, `geno_first_second.py`, `geno_motion_page.py`).
+  FOUND ON THE WAY: (1) one judge's folder, `game_judge/night20`, serves every network: whether he sees the ground is
+  read from the policy. (2) Half of idea 4 is built, the steering, and stands at 0. (3) 4.31 i promised too much of it:
+  a body has to have a foot behind it before it can push. Reckoned with one: 33 to 40 % of a strafe's first second, not
+  63.

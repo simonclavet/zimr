@@ -1,5 +1,8 @@
 # Outfirst Trails (`oft`) — Quest, First-Hour Tutorial & Rare Cutscene System Plan
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 **Status:** **FINAL / APPROVED** (Simon, Dec 26, 2026: *"Merge than proceed"*) — all 6 decisions (`D1–D6`) confirmed; implementing on branch `oft_quests` off `origin/main` (`6942be1`).
 
 **Scope:** Architecture, pacing, HUD presentation, progressive capability/zone/object gating, save persistence, co-op rules, far-peak goal seam, and pluggable rare cutscene/video playback for `examples/cubyz/` (Outfirst Trails).

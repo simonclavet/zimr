@@ -1,5 +1,8 @@
 # Outfirst Trails — Unified Multi-Technique Game Water & Canoe System Plan
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 **Author:** Neon3 (fluid simulation programmer)
 **Date:** 2026-12-26
 **Status:** ALL 5 DECISIONS CONFIRMED — awaiting Simon's explicit "Go" to begin Phase W1.
