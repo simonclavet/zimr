@@ -404,6 +404,7 @@ const PromptKey = struct { key: []const u8, button: []const u8 };
 const prompt_keys = [_]PromptKey{
     .{ .key = "[E]", .button = "TAKE:" },
     .{ .key = "[RMB]", .button = "USE:" },
+    .{ .key = "[LMB]", .button = "HIT:" },
     .{ .key = "[LMB/RMB]", .button = "HIT:" },
     .{ .key = "[Hold LMB]", .button = "Hold HIT:" },
     .{ .key = "[Hold RMB]", .button = "Hold USE:" },

@@ -288,6 +288,9 @@ pub fn iconSlotForStack(
             if (id == bi.machete) {
                 break :blk .machete;
             }
+            if (id == bi.bark_cord) {
+                break :blk .plant_fiber;
+            }
             break :blk .stone;
         },
     };

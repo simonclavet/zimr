@@ -224,6 +224,7 @@ pub const BuiltInItems = struct {
     rabbit_snare: ItemId = 0,
     fish_trap: ItemId = 0,
     machete: ItemId = 0,
+    bark_cord: ItemId = 0,
 };
 
 /// Explicit owner of every item definition and its heap-duplicated string names.
@@ -551,6 +552,11 @@ pub const ItemRegistry = struct {
             .id = "cubyz:machete",
             .display_name = "Machete",
             .max_stack_size = 1,
+        });
+        self.built_ins.bark_cord = try self.registerItem(.{
+            .id = "cubyz:bark_cord",
+            .display_name = "Bark Cord",
+            .max_stack_size = 16,
         });
     }
 };

@@ -8997,6 +8997,29 @@ pub fn buildHeldItemInstances(
                     .{ 0.76, 0.66, 0.42 },
                     -1.0,
                 ));
+            } else if (item_id == bi.bark_cord) {
+                appendRotatedLocalBox(
+                    out_boxes,
+                    &amp;box_count,
+                    .{ base_x, base_y, base_z + 0.01 },
+                    base_yaw,
+                    base_pitch + 0.14,
+                    .{ 0.0, 0.0, 0.0 },
+                    .{ 0.095, 0.048, 0.032 },
+                    .{ 0.74, 0.60, 0.36 },
+                    -1.0,
+                );
+                appendRotatedLocalBox(
+                    out_boxes,
+                    &amp;box_count,
+                    .{ base_x, base_y, base_z + 0.01 },
+                    base_yaw,
+                    base_pitch + 0.14,
+                    .{ 0.0, 0.0, 0.014 },
+                    .{ 0.048, 0.095, 0.028 },
+                    .{ 0.62, 0.49, 0.28 },
+                    -1.0,
+                );
             } else if (item_id == bi.raw_rabbit or item_id == bi.cooked_rabbit or item_id == bi.charred_meat) {
                 const meat_col: [3]f32 = if (item_id == bi.raw_rabbit)
                     .{ 0.84, 0.44, 0.42 }
@@ -13709,17 +13732,35 @@ pub fn packDepth(depth: f32) Vec {
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>hold_distance_m</code></td><td>Distance in front of the chest where <code>Hold</code> pulls a carried thing (meters).</td></tr>
+<tr><td><code>min_hold_distance_m</code></td><td>Minimum scroll-adjusted carry distance (meters).</td></tr>
+<tr><td><code>max_hold_distance_m</code></td><td>Maximum scroll-adjusted carry distance (meters).</td></tr>
 <tr><td><code>hold_gain_per_sec</code></td><td>Proportional velocity gain (1/s) pulling a carried body toward the hold target.</td></tr>
 <tr><td><code>hold_max_speed_mps</code></td><td>Maximum pull speed (m/s) representing a hiker's arm strength.</td></tr>
 <tr><td><code>drop_lag_distance_m</code></td><td>Distance threshold (m) past which a snagged carried thing begins to slip from the hands.</td></tr>
 <tr><td><code>drop_lag_duration_sec</code></td><td>Duration (s) a carried thing may hang past <code>drop_lag_distance_m</code> before being let go.</td></tr>
+<tr><td><code>throw_tap_threshold_s</code></td><td>Hold time threshold (s) separating a gentle tap-drop from a charged throw on <code>RMB</code> / <code>Q</code>.</td></tr>
+<tr><td><code>throw_full_charge_s</code></td><td>Extra hold time (s) past <code>throw_tap_threshold_s</code> to reach <code>100%</code> throw charge.</td></tr>
+<tr><td><code>ThrowGesture</code></td><td>Pure tap-drop vs hold-to-charge-throw gesture tracker shared across mouse (<code>RMB</code>/<code>Q</code>) and touch (<code>USE</code>).</td></tr>
+<tr><td><code>throwSpeedForMass</code></td><td>Launch speed (m/s) for a thrown object of <code>weight_kg</code> at charge <code>charge</code> (<code>0..1</code>), tuned for <code>physics.gravity_z = -24 m/s^2</code> so twigs/tools throw crisply while 25 kg rock cubes heave short.</td></tr>
+<tr><td><code>throwVelocity</code></td><td>Compute 3D launch velocity along unit <code>aim_dir</code> with a natural upward loft scaled by <code>charge</code>.</td></tr>
+<tr><td><code>ThrowOutcome</code></td><td>Summary returned by <code>Hold.throwHeld</code> so callers can play audio and replicate P2P throws.</td></tr>
 <tr><td><code>PlacementTarget</code></td><td>Validated grid cell where a held building cube can weld into standing terrain.</td></tr>
-<tr><td><code>Hold</code></td><td>Single-thing physical carry handle (<code>things_work_plan.md</code> section 3).</td></tr>
+<tr><td><code>Hold</code></td><td>Single-object physical carry handle (<code>things_work_plan.md</code> section 3).</td></tr>
 <tr><td><code>validatePlacementCell</code></td><td>Validate a candidate placement cell (<code>target_block</code>, placed against <code>normal</code>) for welding a carried building cube.</td></tr>
 <tr><td><code>resolvedBlockType</code></td><td>Resolve the standing <code>Block.typ</code> represented by a building cube <code>thing</code>, falling back to a canonical material block for its <code>ThingKind</code> if <code>state.block_type</code> is unset (<code>0</code>).</td></tr>
 <tr><td><code>heldWeightKg</code></td><td>Total mass in kg currently carried in <code>hold</code> (<code>0.0</code> when hands are empty).</td></tr>
 <tr><td><code>heldCubeBlockType</code></td><td>If <code>hold</code> currently carries a weldable building cube, return its standing <code>Block.typ</code>.</td></tr>
 <tr><td><code>displayNameForThing</code></td><td>Clean short display name shown under the crosshair for any physical <code>Thing</code> (procedural, zero allocations).</td></tr>
+<tr><td><code>itemStackForThing</code></td><td>Map a stowable physical <code>Thing</code> to its 2D backpack <code>ItemStack</code>, or <code>null</code> for physical-only objects (<code>cube_*</code>, <code>pack_bag</code>, or kinds without a 2D item equivalent).</td></tr>
+<tr><td><code>thingKindForDroppedItem</code></td><td>Map a 2D inventory item ID to the <code>ThingKind</code> spawned when dropped or thrown physically as a unified <code>Thing</code>.</td></tr>
+<tr><td><code>isThingStowable</code></td><td>Return true if <code>thing</code> can be stowed into the 2D backpack (<code>E</code> / <code>BAG</code>).</td></tr>
+<tr><td><code>StowOutcome</code></td><td>—</td></tr>
+<tr><td><code>stowThingIntoInventory</code></td><td>Move a loose or hand-held physical <code>Thing</code> into <code>player_inventory</code>, removing it from <code>store</code> (and recording a P2P tombstone) if inserted cleanly.</td></tr>
+<tr><td><code>heldStriker</code></td><td>Return the active <code>hands.Striker</code> if <code>hold</code> physically carries a usable tool (a grabbed <code>ThingKind.machete</code>, <code>stone_axe</code>, <code>stone_knife</code>, <code>river_stone</code>, <code>hearth_stone</code>, or a grabbed player-dropped Forged Pickaxe <code>.item_drop</code>), or <code>null</code> if it is not a striking tool.</td></tr>
+<tr><td><code>isDroppableHotbarItem</code></td><td>Return true if <code>stack</code> in the active hotbar slot uses <code>RMB</code> tap-drop / hold-throw in free space (tools like Forged Pickaxe and Machete, firewood, stones, bark cord, raw meat).</td></tr>
+<tr><td><code>hotbarItemWeightKg</code></td><td>Realistic physical weight (kg) used when throwing an item directly from the active hotbar slot.</td></tr>
+<tr><td><code>weightForDynamicBodyKind</code></td><td>Nominal physical weight (kg) for grabbing a non-<code>ThingStore</code> dynamic body into <code>Hold</code>.</td></tr>
+<tr><td><code>displayNameForHeld</code></td><td>Short display name for whatever <code>hold</code> currently carries (a <code>ThingStore</code> <code>Thing</code> or grabbed dynamic body such as firewood, cooking food, river stone, or dropped Forged Pickaxe).</td></tr>
 <tr><td><code>spawnLoosenedCube</code></td><td>Spawn a loose <code>31 cm</code> building cube into <code>store</code> at the center of <code>block_pos</code> (normalizing grass/flowers to dirt) and immediately hydrate its live physics rigid body with <code>initial_vel</code> when under the live body cap so it pops smoothly out of the dug cavity on the exact frame it breaks.</td></tr>
 <tr><td><code>loosenStandingBlock</code></td><td>Strike a standing terrain block loose: removes it from <code>world</code>, wakes nearby physics bodies, and spawns a loose <code>31 cm</code> building cube in <code>store</code> remembering its normalized <code>block.typ</code>.</td></tr>
 <tr><td><code>finishWeldHeldCube</code></td><td>Consume the currently held cube after the terrain <code>.put</code> edit has succeeded (shared by <code>weldHeldCube</code> and <code>cubyz.zig</code>'s <code>applyEdit</code> + <code>sendEdit</code> path).</td></tr>
