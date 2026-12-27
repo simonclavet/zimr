@@ -396,6 +396,8 @@ const web_host = struct {
     pub const surfaceGetCssSize = js_surface_get_css_size;
     pub const nowMs = js_now_ms;
     pub const gpuMsLast = js_gpu_ms_last;
+    pub const gpuTag = js_gpu_tag;
+    pub const gpuRowsTake = js_gpu_rows_take;
     pub const deviceCreateBuffer = js_device_create_buffer;
     pub const bufferDestroy = js_buffer_destroy;
     pub const queueWriteBuffer = js_queue_write_buffer;
@@ -2922,6 +2924,7 @@ fn submitBatch(
         .signal_semaphore_info_count = signal_count,
         .p_signal_semaphore_infos = &amp;signal_infos,
     };
+    noteSubmission(self, commands);
     try vk.check(self.device_dispatch.queueSubmit2(self.queue, 1, @ptrCast(&amp;submit_info), .null_handle));
     self.submitted = serial;
     try retireWithBatch(self, serial, command_infos[0..command_count]);
@@ -3113,6 +3116,7 @@ fn presentImage(self: *Host) BringUpError!void {
     } else {
         try vk.check(presented);
     }
+    closeTimedFrame(self, serial);
     // The next acquire for this frame slot waits for this present's batch.
     self.present_serials[self.frame_slot] = serial;
     self.frame_slot = (self.frame_slot + 1) % frames_in_flight;
@@ -4603,6 +4607,7 @@ fn beginRenderPass(self: *Host, request: RenderPassRequest) BringUpError!u32 {
     }
     const first_color: TextureViewSlot = self.texture_views.get(request.color_views[0], "texture view").*;
     fullBarrier(self, command_buffer);
+    const timing: ?PassTiming = try beginTiming(self, command_buffer);
     var color_attachments: [gpu_abi.max_color_targets]vk.RenderingAttachmentInfo = undefined;
     for (request.color_views, 0..) |view_handle, target| {
         const color: TextureViewSlot = self.texture_views.get(view_handle, "texture view").*;
@@ -4660,7 +4665,9 @@ fn beginRenderPass(self: *Host, request: RenderPassRequest) BringUpError!u32 {
     self.device_dispatch.cmdSetViewport(command_buffer, 0, 1, @ptrCast(&amp;viewport));
     const scissor: vk.Rect2D = .{ .extent = first_color.extent };
     self.device_dispatch.cmdSetScissor(command_buffer, 0, 1, @ptrCast(&amp;scissor));
-    return self.render_passes.add(self.gpa, .{ .command_buffer = command_buffer });
+    const pass: u32 = try self.render_passes.add(self.gpa, .{ .command_buffer = command_buffer, .timing = timing });
+    self.pass_times.open_render_pass = pass;
+    return pass;
 }</code></pre></details>
 
 <p>A pass may draw into several color targets at once. The fragment shader then writes one color per target - its
@@ -4711,6 +4718,8 @@ const PassSlot = struct {
     dirty_groups: GroupSet = .empty,
     /// A compute pass: whether a dispatch is recorded already. Each later one waits for the writes before it.
     has_dispatched: bool = false,
+    /// Where the pass's time is kept; null when it is not timed (`PassTimes`).
+    timing: ?PassTiming = null,
 };</code></pre></details>
 
 <p>Setting a pipeline marks every slot as needing a bind; setting a group records it and marks its slot:</p>
@@ -4760,7 +4769,13 @@ pub fn renderPassSetBindGroup(
 /// 2D renderer's groups stay bound in them - since no shader can read an empty set. Vulkan requires a bound set to
 /// match the pipeline's set layout, and needs nothing bound where the shaders read nothing; so the host binds nothing
 /// there.
+///
+/// Every draw comes through here right before it is recorded, so this is also where a part of a render pass learns that
+/// it has something in it (`PassTiming.has_drawn`).
 fn bindDirtyGroups(self: *Host, pass: *PassSlot) void {
+    if (pass.timing) |*timing| {
+        timing.has_drawn = true;
+    }
     const no_dynamic_offsets = [_]u32{};
     for (0..pass.pipeline_set_count) |index| {
         const set: vk.DescriptorSet = pass.groups[index];
@@ -4890,6 +4905,10 @@ pub fn renderPassEnd(
     const self: *Host = theHost();
     const slot: PassSlot = self.render_passes.remove(self.gpa, pass, "render pass") catch outOfMemory();
     self.device_dispatch.cmdEndRendering(slot.command_buffer);
+    if (slot.timing) |timing| {
+        endTiming(self, slot.command_buffer, timing);
+    }
+    self.pass_times.open_render_pass = 0;
 }</code></pre>
 
 <h3 id="oneframe">10.6 A complete frame</h3>

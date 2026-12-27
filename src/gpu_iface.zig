@@ -63,6 +63,7 @@ const zm = @import("zm");
 const assert = zm.assert;
 const assertf = zm.assertf;
 const wgpu = @import("wgpu.zig");
+const profiler = @import("profiler");
 
 // ===========================================================================
 // The 2D batch data layer (moved from renderer_2d.zig, structure-plan S0):
@@ -509,8 +510,11 @@ pub const WgpuBackend = struct {
     /// left open - we don't pre-check here because the validation
     /// message is more diagnostic than a Zig panic would be.
     pub fn endFrame(f: *GpuFrame) void {
+        var part: profiler.Parts = .begin(@src(), "submit");
+        defer part.end();
         const cmd: wgpu.CommandBufferHandle = wgpu.finishCommandEncoder(f.encoder);
         wgpu.queueSubmit(f.queue, cmd);
+        part.next(@src(), "present");
         wgpu.surfacePresent(f.surface);
     }
 

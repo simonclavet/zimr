@@ -45,6 +45,7 @@ const assertf = zm.assertf;
 const assert = zm.assert;
 const gpu_abi = @import("gpu_abi.zig");
 const host = @import("host.zig");
+const profiler = @import("profiler");
 /// The native GPU host. Imports are lazy: web and test builds only ever take its functions' types (the check below).
 /// The native host, for a program that starts it itself: `vulkan_host.startHeadless()` before `initDevice` gives a
 /// host without a window (the host's tests), and `messageCounts` / `isValidating` report the validation layer.
@@ -139,6 +140,8 @@ extern "wgpu" fn js_surface_get_size(surface: u32) u32;
 extern "wgpu" fn js_surface_get_css_size(surface: u32) u32;
 extern "wgpu" fn js_now_ms() f64;
 extern "wgpu" fn js_gpu_ms_last() f64;
+extern "wgpu" fn js_gpu_tag(tag: u32) void;
+extern "wgpu" fn js_gpu_rows_take(rows: [*]f64, capacity: u32) u32;
 
 // --- Buffer ---
 extern "wgpu" fn js_device_create_buffer(
@@ -514,6 +517,8 @@ const web_host = struct {
     pub const surfaceGetCssSize = js_surface_get_css_size;
     pub const nowMs = js_now_ms;
     pub const gpuMsLast = js_gpu_ms_last;
+    pub const gpuTag = js_gpu_tag;
+    pub const gpuRowsTake = js_gpu_rows_take;
     pub const deviceCreateBuffer = js_device_create_buffer;
     pub const bufferDestroy = js_buffer_destroy;
     pub const queueWriteBuffer = js_queue_write_buffer;
@@ -725,12 +730,47 @@ pub fn nowMs() f64 {
     return gpu_host.nowMs();
 }
 
-/// Most recent GPU pass time (ms) from timestamp-query, or 0 when unsupported.
+/// How long the graphics card was busy with the passes of the last frame it has finished, in milliseconds; 0 when the
+/// device keeps no time (a browser without timestamp queries).
 pub fn gpuMs() f64 {
     if (comptime !host.has_gpu) {
         return 0;
     }
     return gpu_host.gpuMsLast();
+}
+
+/// The time of each pass the card has finished since the last call, for the profiler (`profiler.recordGpuSpans`): `out`
+/// filled as far as there are any. Only passes begun while the profiler recorded are among them.
+pub fn takeGpuRows(out: []profiler.GpuRow) []const profiler.GpuRow {
+    if (comptime !host.has_gpu) {
+        return out[0..0];
+    }
+    const count: u32 = gpu_host.gpuRowsTake(@ptrCast(out.ptr), @intCast(out.len));
+    return out[0..count];
+}
+
+/// Hands the card's host a name for its times: of the pass that is about to begin, or of what is drawn next in the one
+/// that is open.
+fn tagGpuWork(tag: u32) void {
+    if (comptime !host.has_gpu) {
+        return;
+    }
+    gpu_host.gpuTag(tag);
+}
+
+/// NAMES THE PASS THAT IS ABOUT TO BEGIN for the profiler: the zone that is open on the app's thread (`openTag`).
+fn namePass() void {
+    if (profiler.enabled) {
+        tagGpuWork(profiler.openTag());
+    }
+}
+
+/// While a render pass is open, the zones opened in it name the parts of it (`wgpu_vulkan.nameWork`). Natively only: a
+/// page can have the card's clock written at a pass's ends and nowhere else.
+fn nameParts(is_pass_open: bool) void {
+    if (comptime !host.is_browser and host.has_gpu) {
+        profiler.setTagListener(if (is_pass_open) &tagGpuWork else null);
+    }
 }
 
 pub fn getCurrentTextureView(surface: SurfaceHandle) TextureViewHandle {
@@ -1646,6 +1686,8 @@ pub const render_pass = struct {
     };
 
     pub fn begin(desc: BeginDesc) RenderPassEncoderHandle {
+        namePass();
+        defer nameParts(true);
         // If a clear color is set, override load_op to .clear.
         const load_op: LoadOp = if (desc.clear != null) LoadOp.clear else desc.load_op;
         const clear = desc.clear orelse ColorF32{ .r = 0, .g = 0, .b = 0, .a = 1 };
@@ -1685,6 +1727,7 @@ pub const render_pass = struct {
     }
 
     pub fn end(pass: RenderPassEncoderHandle) void {
+        nameParts(false);
         wgpu_js.renderPassEnd(@backingInt(pass));
     }
 
@@ -1703,6 +1746,8 @@ pub const render_pass = struct {
     };
 
     pub fn beginMrt(desc: BeginMrtDesc) RenderPassEncoderHandle {
+        namePass();
+        defer nameParts(true);
         const load_op: LoadOp = if (desc.clear != null) LoadOp.clear else desc.load_op;
         const clear = desc.clear orelse ColorF32{ .r = 0, .g = 0, .b = 0, .a = 1 };
         // Handles are enum(u32) - reinterpret the slice as the raw u32 array
@@ -2161,6 +2206,7 @@ pub const compute_pass = struct {
         if (comptime !host.has_gpu) {
             return .invalid;
         }
+        namePass();
         return @fromBackingInt(@intCast(gpu_host.encoderBeginComputePass(@backingInt(encoder))));
     }
 

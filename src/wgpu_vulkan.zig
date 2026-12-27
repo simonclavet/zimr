@@ -78,10 +78,14 @@ const native_os = @import("native_os.zig");
 const native_window = @import("native_window.zig");
 const gpu_abi = @import("gpu_abi.zig");
 const spv_vulkan = @import("spv_vulkan.zig");
+const profiler = @import("profiler");
 const zm = @import("zm");
 const clamp = zm.clamp;
 const maxInt = zm.maxInt;
 const _u64 = zm._u64;
+const _f64 = zm._f64;
+const inf = zm.inf;
+const _u32 = zm._u32;
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -381,6 +385,18 @@ const PipelineSlot = struct {
     empty_sets: GroupSet,
 };
 
+/// What a pass being recorded knows of its own time (`PassTimes`).
+const PassTiming = struct {
+    /// The pass's place among the frame's intervals.
+    interval: u32,
+    /// The part that is open inside it, if one is (`nameWork`).
+    part: ?u32 = null,
+    /// The last stamp written into the command stream: the pass's first one, or the one its last part ended at.
+    last_stamp: u32,
+    /// Whether anything was drawn since that stamp.
+    has_drawn: bool = false,
+};
+
 /// A render or compute pass being recorded into its encoder's command buffer. Bind groups are recorded as they are
 /// set and bound at the next draw or dispatch, against the layout of the pipeline bound then - WebGPU lets a group be
 /// set before the pipeline it will be used with.
@@ -399,6 +415,90 @@ const PassSlot = struct {
     dirty_groups: GroupSet = .empty,
     /// A compute pass: whether a dispatch is recorded already. Each later one waits for the writes before it.
     has_dispatched: bool = false,
+    /// Where the pass's time is kept; null when it is not timed (`PassTimes`).
+    timing: ?PassTiming = null,
+};
+
+/// HOW LONG THE CARD TAKES FOR EACH PASS OF A FRAME: the card's clock, written down by the card itself before each pass
+/// and after it (a TIMESTAMP, or stamp here - the section "Timestamps" says how one is written), and read once the
+/// frame is done, without ever waiting for it.
+///
+/// The stamps of one frame lie together in a slice of the pool, and the slices take turns:
+///
+///     frame n         its passes write into slice 0 ... present
+///     frame n + 1     into slice 1 ... present            the card is still working on frame n
+///     frame n + 2     into slice 2; and the timeline has passed frame n's present: slice 0 is read, and free again
+///
+/// A program that never presents - a trainer, a test - fills one slice and is timed no further.
+///
+/// A PASS'S FIRST STAMP comes after the full barrier that begins every pass, at the bottom of the pipeline: the moment
+/// the card had finished everything before the pass. The last one, at the bottom as well, is the moment it had finished
+/// the pass. So the passes' times do not overlap, and what lies between them is the card waiting for work.
+///
+/// THE NAMES come from the profiler as numbers (`gpuTag`), and go back to it with the times (`gpuRowsTake`). The
+/// host itself only adds them up: `gpuMsLast`.
+const PassTimes = struct {
+    /// The stamps of one frame: two for each pass, and one for each part of a render pass, which may take at most half
+    /// of them, so that a frame that draws a thousand small things under as many names still has its passes timed.
+    const stamps_per_frame: u32 = 1024;
+    const part_stamps_per_frame: u32 = stamps_per_frame / 2;
+    /// The frames the card may be working on, the one being recorded, and one to spare.
+    const slice_count: u32 = frames_in_flight + 2;
+    /// The most rows kept for a profiler that does not come for them.
+    const kept_row_count: usize = 4 * stamps_per_frame;
+
+    /// A stretch of the card's time between two stamps: a pass, or a part of one.
+    const Interval = struct {
+        tag: u32,
+        is_part: bool = false,
+        from_stamp: u32,
+        to_stamp: u32,
+        /// The commands it is in, and when they were handed to the card; 0 until they are.
+        command_buffer: vk.CommandBuffer,
+        submitted_ms: f64 = 0,
+    };
+
+    /// One frame's stamps and what lies between them.
+    const Slice = struct {
+        /// The submission that presented the frame: once the timeline has passed it, every stamp is written.
+        serial: u64 = 0,
+        stamp_count: u32 = 0,
+        part_stamp_count: u32 = 0,
+        interval_count: u32 = 0,
+        /// How many intervals are in commands that have not been handed to the card yet, and the first that may be.
+        unsubmitted_count: u32 = 0,
+        first_unsubmitted: u32 = 0,
+        intervals: [stamps_per_frame]Interval = undefined,
+    };
+
+    pool: vk.QueryPool = .null_handle,
+    /// The device keeps no time, or refused the pool: nothing is timed.
+    is_off: bool = false,
+    slices: [slice_count]Slice = @splat(.{}),
+    /// How many slices have been begun, and how many of them read: the slice of number n is `slices[n % slice_count]`.
+    begun_count: u64 = 0,
+    read_count: u64 = 0,
+    /// Whether the last slice begun is the frame's in progress, still being written into.
+    is_open: bool = false,
+    /// The name of what is recorded from now on (`gpuTag`), and the render pass that is open, 0 for none.
+    tag: u32 = 0,
+    open_render_pass: u32 = 0,
+    /// The card's clock at the first stamp ever read: every other one is counted from it, so that a number of
+    /// milliseconds keeps its small digits.
+    first_ticks: ?u64 = null,
+    /// The times that have been read and not yet taken (`gpuRowsTake`).
+    rows: ArrayList(profiler.GpuRow) = .empty,
+    /// How long the card was busy with the last frame that has been read (`gpuMsLast`).
+    last_ms: f64 = 0,
+
+    fn openSlice(self: *PassTimes) *Slice {
+        return &self.slices[@intCast((self.begun_count - 1) % slice_count)];
+    }
+
+    /// The first query of the slice that is open.
+    fn openBase(self: *const PassTimes) u32 {
+        return _u32((self.begun_count - 1) % slice_count) * stamps_per_frame;
+    }
 };
 
 // ---- The host ----
@@ -747,6 +847,7 @@ const Host = struct {
     compute_pipelines: Pool(PipelineSlot) = .{},
     query_pools: Pool(QueryPoolSlot) = .{},
     compute_passes: Pool(PassSlot) = .{},
+    pass_times: PassTimes = .{},
     reads: Pool(ReadSlot) = .{},
     /// Descriptor pool pages, oldest first. A bind group's set comes from the newest page with room; a new page is
     /// added only when every page is full, so sets freed in older pages are used again.
@@ -2145,6 +2246,241 @@ fn retireWithBatch(
     }
 }
 
+// ---- How long each pass takes (`PassTimes`) ----
+
+/// The slice the frame in progress writes its stamps into, begun with the frame's first pass; null when nothing is
+/// timed: a device that keeps no time, or every slice still waiting for the card.
+fn timedFrame(self: *Host) BringUpError!?*PassTimes.Slice {
+    const times: *PassTimes = &self.pass_times;
+    if (times.is_open) {
+        return times.openSlice();
+    }
+    if (times.is_off) {
+        return null;
+    }
+    const pool_stamp_count: u32 = PassTimes.slice_count * PassTimes.stamps_per_frame;
+    const is_first: bool = times.pool == .null_handle;
+    if (is_first) {
+        const create_info: vk.QueryPoolCreateInfo = .{ .query_type = .timestamp, .query_count = pool_stamp_count };
+        const keeps_time: bool = self.gpu.compute.timestamp_valid_bits > 0 and
+            self.device_dispatch.createQueryPool(self.device, &create_info, null, &times.pool) == .success;
+        if (!keeps_time) {
+            times.is_off = true;
+            return null;
+        }
+    }
+    // lint:off decl-order: what the card has finished is read here so that its slice is free, and at each frame's start
+    collectPassTimes(self);
+    if (times.begun_count - times.read_count >= PassTimes.slice_count) {
+        return null;
+    }
+    times.begun_count += 1;
+    times.is_open = true;
+    const slice: *PassTimes.Slice = times.openSlice();
+    // A stamp is reset before it is written again. The pending writes run ahead of every command recorded from here on,
+    // so the reset goes there: the first time for the whole pool, and then for the stamps the slice's last frame wrote.
+    const uploads: vk.CommandBuffer = try uploadsCommandBuffer(self);
+    const first_reset: u32 = if (is_first) 0 else times.openBase();
+    const reset_count: u32 = if (is_first) pool_stamp_count else slice.stamp_count;
+    if (reset_count > 0) {
+        self.device_dispatch.cmdResetQueryPool(uploads, times.pool, first_reset, reset_count);
+    }
+    slice.serial = 0;
+    slice.stamp_count = 0;
+    slice.part_stamp_count = 0;
+    slice.interval_count = 0;
+    slice.unsubmitted_count = 0;
+    slice.first_unsubmitted = 0;
+    return slice;
+}
+
+/// Has the card write its clock into the open slice's stamp number `stamp`, once it has finished all that was recorded
+/// before.
+fn writeStamp(self: *Host, command_buffer: vk.CommandBuffer, stamp: u32) void {
+    const times: *const PassTimes = &self.pass_times;
+    const bottom: vk.PipelineStageFlags = .{ .bottom_of_pipe = true };
+    self.device_dispatch.cmdWriteTimestamp(command_buffer, bottom, times.pool, times.openBase() + stamp);
+}
+
+fn addInterval(slice: *PassTimes.Slice, interval: PassTimes.Interval) u32 {
+    const index: u32 = slice.interval_count;
+    slice.intervals[index] = interval;
+    slice.interval_count += 1;
+    slice.unsubmitted_count += 1;
+    return index;
+}
+
+/// Begins to time a pass, right after the barrier that begins it. Both of its stamps are taken here, so that a pass
+/// that is begun can always be ended. Null when the frame has no stamps left, or nothing is timed.
+fn beginTiming(self: *Host, command_buffer: vk.CommandBuffer) BringUpError!?PassTiming {
+    const slice: *PassTimes.Slice = try timedFrame(self) orelse return null;
+    if (slice.stamp_count + 2 > PassTimes.stamps_per_frame) {
+        return null;
+    }
+    const from_stamp: u32 = slice.stamp_count;
+    slice.stamp_count += 2;
+    writeStamp(self, command_buffer, from_stamp);
+    const interval: u32 = addInterval(slice, .{
+        .tag = self.pass_times.tag,
+        .from_stamp = from_stamp,
+        .to_stamp = from_stamp + 1,
+        .command_buffer = command_buffer,
+    });
+    return .{ .interval = interval, .last_stamp = from_stamp };
+}
+
+/// Ends a pass's time, once the pass itself is ended, and that of the part open in it - which stays without length when
+/// nothing was drawn in it: what the card does at a pass's end is the pass's.
+fn endTiming(self: *Host, command_buffer: vk.CommandBuffer, timing: PassTiming) void {
+    const slice: *PassTimes.Slice = self.pass_times.openSlice();
+    const to_stamp: u32 = slice.intervals[timing.interval].to_stamp;
+    writeStamp(self, command_buffer, to_stamp);
+    if (timing.part) |part| {
+        if (timing.has_drawn) {
+            slice.intervals[part].to_stamp = to_stamp;
+        }
+    }
+}
+
+/// THE PARTS OF A RENDER PASS: what is drawn from here on is called `tag`, and the part before ends here. Where the
+/// pass's own name comes back, no part is open. One stamp parts two of them, and none is spent on a name under which
+/// nothing was drawn. A pass that runs out of stamps keeps its last part to its end.
+///
+/// The card draws ahead: it may have begun a part before the one before it is done. A part's time is from the end of
+/// all that was drawn before it to its own end - the time the frame would be shorter without it.
+fn nameWork(self: *Host, slot: *PassSlot, tag: u32) void {
+    if (slot.timing == null) {
+        return;
+    }
+    const timing: *PassTiming = &slot.timing.?;
+    const slice: *PassTimes.Slice = self.pass_times.openSlice();
+    if (timing.has_drawn) {
+        const has_room: bool = slice.part_stamp_count < PassTimes.part_stamps_per_frame and
+            slice.stamp_count < PassTimes.stamps_per_frame;
+        if (!has_room) {
+            return;
+        }
+        const stamp: u32 = slice.stamp_count;
+        slice.stamp_count += 1;
+        slice.part_stamp_count += 1;
+        writeStamp(self, slot.command_buffer, stamp);
+        if (timing.part) |part| {
+            slice.intervals[part].to_stamp = stamp;
+        }
+        timing.last_stamp = stamp;
+        timing.has_drawn = false;
+        timing.part = null;
+    }
+    if (timing.part) |part| {
+        // Nothing was drawn in it, so it takes the new name, whatever that is.
+        slice.intervals[part].tag = tag;
+        return;
+    }
+    const is_the_pass_itself: bool = tag == slice.intervals[timing.interval].tag;
+    if (is_the_pass_itself) {
+        return;
+    }
+    timing.part = addInterval(slice, .{
+        .tag = tag,
+        .is_part = true,
+        .from_stamp = timing.last_stamp,
+        .to_stamp = timing.last_stamp,
+        .command_buffer = slot.command_buffer,
+    });
+}
+
+/// The moment `commands` are handed to the card, kept with each interval they hold: no pass begins before it, which is
+/// what the profiler finds the card's clock by.
+fn noteSubmission(self: *Host, commands: vk.CommandBuffer) void {
+    const times: *PassTimes = &self.pass_times;
+    if (!times.is_open) {
+        return;
+    }
+    const slice: *PassTimes.Slice = times.openSlice();
+    const now: f64 = native_os.monotonicMilliseconds();
+    for (slice.intervals[slice.first_unsubmitted..slice.interval_count]) |*interval| {
+        const is_handed_over: bool = interval.submitted_ms == 0 and interval.command_buffer == commands;
+        if (is_handed_over) {
+            interval.submitted_ms = now;
+            slice.unsubmitted_count -= 1;
+        }
+    }
+    if (slice.unsubmitted_count == 0) {
+        slice.first_unsubmitted = slice.interval_count;
+    }
+}
+
+/// The frame is presented, by submission number `serial`: its slice can be read once the timeline has passed that. A
+/// frame with a pass whose commands are still being recorded stays open, and the next present closes it.
+fn closeTimedFrame(self: *Host, serial: u64) void {
+    const times: *PassTimes = &self.pass_times;
+    if (!times.is_open) {
+        return;
+    }
+    const slice: *PassTimes.Slice = times.openSlice();
+    if (slice.unsubmitted_count == 0) {
+        slice.serial = serial;
+        times.is_open = false;
+    }
+}
+
+/// Reads the stamps of the frames the card has finished, oldest first, without waiting for any: the timeline has passed
+/// their present.
+fn collectPassTimes(self: *Host) void {
+    const times: *PassTimes = &self.pass_times;
+    const closed_count: u64 = times.begun_count - @intFromBool(times.is_open);
+    while (times.read_count < closed_count) : (times.read_count += 1) {
+        const slice_index: u32 = @intCast(times.read_count % PassTimes.slice_count);
+        const slice: *const PassTimes.Slice = &times.slices[slice_index];
+        if (slice.serial > self.completed) {
+            return;
+        }
+        var ticks: [PassTimes.stamps_per_frame]u64 = undefined;
+        const result: vk.Result = self.device_dispatch.getQueryPoolResults(
+            self.device,
+            times.pool,
+            slice_index * PassTimes.stamps_per_frame,
+            slice.stamp_count,
+            slice.stamp_count * @sizeOf(u64),
+            &ticks,
+            @sizeOf(u64),
+            .{ .@"64" = true },
+        );
+        if (result != .success) {
+            continue; // a stamp is missing: a pass in commands that were never submitted
+        }
+        // Ticks to milliseconds. A clock of fewer than 64 bits wraps: the difference is taken within its bits.
+        const valid_bits: u32 = self.gpu.compute.timestamp_valid_bits;
+        const valid_mask: u64 = if (valid_bits >= 64) zm.maxInt(u64) else (@as(u64, 1) << @intCast(valid_bits)) - 1;
+        const ms_per_tick: f64 = _f64(self.gpu.compute.timestamp_period_ns) * 1.0e-6;
+        const first_ticks: u64 = times.first_ticks orelse ticks[0];
+        times.first_ticks = first_ticks;
+        var busy_ms: f64 = 0;
+        var busy_until: f64 = -inf(f64);
+        for (slice.intervals[0..slice.interval_count]) |interval| {
+            const begin_ms: f64 = _f64((ticks[interval.from_stamp] -% first_ticks) & valid_mask) * ms_per_tick;
+            const end_ms: f64 = _f64((ticks[interval.to_stamp] -% first_ticks) & valid_mask) * ms_per_tick;
+            if (!interval.is_part) {
+                busy_ms += @max(0, end_ms - @max(begin_ms, busy_until));
+                busy_until = @max(busy_until, end_ms);
+            }
+            const has_length: bool = interval.from_stamp != interval.to_stamp;
+            const has_room: bool = times.rows.items.len < PassTimes.kept_row_count;
+            const is_wanted: bool = interval.tag != 0 and has_length and has_room;
+            if (is_wanted) {
+                times.rows.append(self.gpa, .{
+                    .tag = _f64(interval.tag),
+                    .depth = if (interval.is_part) 1 else 0,
+                    .submitted_ms = interval.submitted_ms,
+                    .begin_ms = begin_ms,
+                    .end_ms = end_ms,
+                }) catch outOfMemory();
+            }
+        }
+        times.last_ms = busy_ms;
+    }
+}
+
 /// Submits one batch - the pending writes (`uploads`, closed by a full barrier), then `commands` (already ended) -
 /// numbered on the timeline. The batch waits for the acquired swapchain image if no earlier batch has, and signals
 /// the timeline with its number, and `present_semaphore` when it is the batch the present waits for. Everything it
@@ -2206,6 +2542,7 @@ fn submitBatch(
         .signal_semaphore_info_count = signal_count,
         .p_signal_semaphore_infos = &signal_infos,
     };
+    noteSubmission(self, commands);
     try vk.check(self.device_dispatch.queueSubmit2(self.queue, 1, @ptrCast(&submit_info), .null_handle));
     self.submitted = serial;
     try retireWithBatch(self, serial, command_infos[0..command_count]);
@@ -2577,6 +2914,7 @@ fn presentImage(self: *Host) BringUpError!void {
     } else {
         try vk.check(presented);
     }
+    closeTimedFrame(self, serial);
     // The next acquire for this frame slot waits for this present's batch.
     self.present_serials[self.frame_slot] = serial;
     self.frame_slot = (self.frame_slot + 1) % frames_in_flight;
@@ -3060,6 +3398,7 @@ fn endScreenFrame(self: *Host, screen: *Screen) BringUpError!void {
     const command_buffer: vk.CommandBuffer = try beginCommandBuffer(self);
     try vk.check(self.device_dispatch.endCommandBuffer(command_buffer));
     const serial: u64 = try submitBatch(self, command_buffer, .null_handle);
+    closeTimedFrame(self, serial);
     self.present_serials[self.frame_slot] = serial;
     self.frame_slot = (self.frame_slot + 1) % frames_in_flight;
     screen.is_frame_begun = false;
@@ -3947,6 +4286,7 @@ fn beginRenderPass(self: *Host, request: RenderPassRequest) BringUpError!u32 {
     }
     const first_color: TextureViewSlot = self.texture_views.get(request.color_views[0], "texture view").*;
     fullBarrier(self, command_buffer);
+    const timing: ?PassTiming = try beginTiming(self, command_buffer);
     var color_attachments: [gpu_abi.max_color_targets]vk.RenderingAttachmentInfo = undefined;
     for (request.color_views, 0..) |view_handle, target| {
         const color: TextureViewSlot = self.texture_views.get(view_handle, "texture view").*;
@@ -4004,7 +4344,9 @@ fn beginRenderPass(self: *Host, request: RenderPassRequest) BringUpError!u32 {
     self.device_dispatch.cmdSetViewport(command_buffer, 0, 1, @ptrCast(&viewport));
     const scissor: vk.Rect2D = .{ .extent = first_color.extent };
     self.device_dispatch.cmdSetScissor(command_buffer, 0, 1, @ptrCast(&scissor));
-    return self.render_passes.add(self.gpa, .{ .command_buffer = command_buffer });
+    const pass: u32 = try self.render_passes.add(self.gpa, .{ .command_buffer = command_buffer, .timing = timing });
+    self.pass_times.open_render_pass = pass;
+    return pass;
 }
 
 /// Binds every group set since the last draw or dispatch (or since the pipeline changed) against the bound pipeline's
@@ -4015,7 +4357,13 @@ fn beginRenderPass(self: *Host, request: RenderPassRequest) BringUpError!u32 {
 /// 2D renderer's groups stay bound in them - since no shader can read an empty set. Vulkan requires a bound set to
 /// match the pipeline's set layout, and needs nothing bound where the shaders read nothing; so the host binds nothing
 /// there.
+///
+/// Every draw comes through here right before it is recorded, so this is also where a part of a render pass learns that
+/// it has something in it (`PassTiming.has_drawn`).
 fn bindDirtyGroups(self: *Host, pass: *PassSlot) void {
+    if (pass.timing) |*timing| {
+        timing.has_drawn = true;
+    }
     const no_dynamic_offsets = [_]u32{};
     for (0..pass.pipeline_set_count) |index| {
         const set: vk.DescriptorSet = pass.groups[index];
@@ -4171,6 +4519,9 @@ pub fn shutdown() MessageCounts {
         if (self.empty_set_layout != .null_handle) {
             self.device_dispatch.destroyDescriptorSetLayout(self.device, self.empty_set_layout, null);
         }
+        if (self.pass_times.pool != .null_handle) {
+            self.device_dispatch.destroyQueryPool(self.device, self.pass_times.pool, null);
+        }
         // The swapchain's semaphores, views and swapchain; then the frame's semaphores, the timeline and the pool.
         for (self.swapchain.present_semaphores.items) |semaphore| {
             self.device_dispatch.destroySemaphore(self.device, semaphore, null);
@@ -4214,6 +4565,7 @@ pub fn shutdown() MessageCounts {
     }
     // The host's own lists, on the CPU side.
     const counts: MessageCounts = self.counts;
+    self.pass_times.rows.deinit(self.gpa);
     self.swapchain.present_semaphores.deinit(self.gpa);
     self.gpa.free(self.swapchain.images);
     self.swapchain.view_handles.deinit(self.gpa);
@@ -4454,9 +4806,36 @@ pub fn nowMs() f64 {
     return native_os.monotonicMilliseconds();
 }
 
-/// The last frame's GPU time in milliseconds; 0 means "not measured", as on a browser without timestamp queries.
+/// How long the card was busy with the passes of the last frame it has finished, in milliseconds (`PassTimes`); 0 means
+/// "not measured", as on a browser without timestamp queries.
 pub fn gpuMsLast() f64 {
-    return 0;
+    const self: *Host = theHost();
+    collectPassTimes(self);
+    return self.pass_times.last_ms;
+}
+
+/// The name of what is recorded from here on, as a number the host only keeps (`profiler.openTag`; 0 for no name): of
+/// the passes begun after it, and, in a render pass that is open, of what is drawn after it (`nameWork`).
+pub fn gpuTag(tag: u32) void {
+    const self: *Host = theHost();
+    const times: *PassTimes = &self.pass_times;
+    times.tag = tag;
+    if (times.open_render_pass != 0) {
+        nameWork(self, self.render_passes.get(times.open_render_pass, "render pass"), tag);
+    }
+}
+
+/// Hands over the times read since the last call, of the passes that have a name: at most `capacity` rows
+/// (`profiler.GpuRow`), and the number of them.
+pub fn gpuRowsTake(rows: [*]f64, capacity: u32) u32 {
+    const self: *Host = theHost();
+    collectPassTimes(self);
+    const times: *PassTimes = &self.pass_times;
+    const count: usize = @min(times.rows.items.len, capacity);
+    const out: [*]profiler.GpuRow = @ptrCast(rows);
+    @memcpy(out[0..count], times.rows.items[0..count]);
+    times.rows.clearRetainingCapacity();
+    return @intCast(count);
 }
 
 // ---- The calls: encoders, submits, buffers ----
@@ -5382,6 +5761,10 @@ pub fn renderPassEnd(
     const self: *Host = theHost();
     const slot: PassSlot = self.render_passes.remove(self.gpa, pass, "render pass") catch outOfMemory();
     self.device_dispatch.cmdEndRendering(slot.command_buffer);
+    if (slot.timing) |timing| {
+        endTiming(self, slot.command_buffer, timing);
+    }
+    self.pass_times.open_render_pass = 0;
 }
 
 // ---- The calls: compute ----
@@ -5430,9 +5813,13 @@ pub fn encoderBeginComputePass(
     const self: *Host = theHost();
     const command_buffer: vk.CommandBuffer = self.encoders.get(encoder, "command encoder").command_buffer;
     fullBarrier(self, command_buffer);
+    const timing: ?PassTiming = beginTiming(self, command_buffer) catch |err| {
+        panic("vulkan host: timing a compute pass failed: {s}", .{@errorName(err)});
+    };
     return self.compute_passes.add(self.gpa, .{
         .command_buffer = command_buffer,
         .bind_point = .compute,
+        .timing = timing,
     }) catch outOfMemory();
 }
 
@@ -5462,8 +5849,9 @@ pub fn computePassSetPipeline(
 //     [ reset slots 0, 1 ] [ write slot 0 at the top ] [ dispatch ] [ write slot 1 at the bottom ]
 //                                                                  ->  (ticks[1] - ticks[0]) x period
 //
-// A slot is reset before it is written again. Native only: WebGPU's timestamps cover render passes alone, and the web's
-// host declares none of these calls.
+// A slot is reset before it is written again. Native only: a page's timestamps are written at a pass's ends and
+// nowhere else, and the web's host declares none of these calls. The passes of a frame are timed without them, on both
+// hosts (`PassTimes`).
 
 /// A pool of `count` timestamp queries, its handle.
 pub fn createTimestampPool(
@@ -5642,12 +6030,15 @@ pub fn computePassDispatchWorkgroups(
     self.device_dispatch.cmdDispatch(slot.command_buffer, x, y, z);
 }
 
-/// Ends the compute pass. Nothing is recorded: the next pass's full barrier orders what follows after it.
+/// Ends the compute pass. Nothing is recorded but its time: the next pass's full barrier orders what follows after it.
 pub fn computePassEnd(
     pass: u32,
 ) void {
     const self: *Host = theHost();
-    _ = self.compute_passes.remove(self.gpa, pass, "compute pass") catch outOfMemory();
+    const slot: PassSlot = self.compute_passes.remove(self.gpa, pass, "compute pass") catch outOfMemory();
+    if (slot.timing) |timing| {
+        endTiming(self, slot.command_buffer, timing);
+    }
 }
 
 /// A view of `mip_count` mip levels from `base_mip`: what a mipmap generator renders into, one level at a time.

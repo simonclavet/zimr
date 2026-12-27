@@ -56,6 +56,7 @@
 //!             that color in every texel; the next frame's texture, before anything draws, reads back as zeros
 
 const std = @import("std");
+const Io = std.Io;
 const sortSlice = std.mem.sort;
 const double_it = @import("double_it");
 const constant_index = @import("constant_index");
@@ -93,6 +94,7 @@ const test_options = @import("vk_host_test_options");
 const test_root = @import("root");
 const writeInt = std.mem.writeInt;
 const Allocator = std.mem.Allocator;
+const Writer = Io.Writer;
 const asBytes = std.mem.asBytes;
 const testing = std.testing;
 const expect = std.testing.expect;
@@ -121,6 +123,7 @@ const sort = sortSlice;
 
 const wgpu = z.wgpu;
 const vulkan_host = wgpu.vulkan_host;
+const profiler = z.profiler;
 const clamp = zm.clamp;
 const dot3 = zm.dot3;
 
@@ -11389,6 +11392,162 @@ fn drawOnScreen(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) bool {
     return is_cleared;
 }
 
+/// HOW LONG THE PASSES OF A FRAME TAKE, measured by the card and read by the profiler: `frame_count` frames on the
+/// screen, each with a pass that clears a few texels, one that clears sixteen million, and a compute pass with nothing
+/// in it, every one inside a zone. Each frame must get its own three passes back, under the zones' names and in the
+/// order they were recorded; none begun before it was submitted or ended after the program saw the queue idle; the
+/// large one longer than the small one by far; and the frame's time on the card their sum. The expected numbers are the
+/// program's own clock and the sizes of the textures, neither of which the timing knows.
+fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
+    const frame_count: usize = 6;
+    const large_side: u32 = 4096;
+    const large_texture: wgpu.TextureHandle = wgpu.createTexture(device, .{
+        .width = large_side,
+        .height = large_side,
+        .format = .rgba8_unorm,
+        .usage = .{ .render_attachment = true },
+        .label = "large target",
+    });
+    defer wgpu.destroyTexture(large_texture);
+    const large_view: wgpu.TextureViewHandle = wgpu.createTextureView(large_texture);
+    defer wgpu.destroyTextureView(large_view);
+    const surface: wgpu.SurfaceHandle = wgpu.getSurface();
+    const names = [_][]const u8{ "small clear", "large clear", "empty compute" };
+
+    profiler.setClock(&z.native_os.monotonicMilliseconds);
+    profiler.reset();
+    // A frame of the tests before this one may have been left without a present: this one closes it.
+    _ = wgpu.getCurrentTextureView(surface);
+    wgpu.surfacePresent(surface);
+    profiler.frameMark();
+    for (0..frame_count) |_| {
+        const small_view: wgpu.TextureViewHandle = wgpu.getCurrentTextureView(surface);
+        const encoder: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(device);
+        for (names, 0..) |name, pass_index| {
+            const zone: profiler.Zone = profiler.zoneNamed(@src(), name);
+            defer zone.end();
+            if (pass_index == 2) {
+                wgpu.compute_pass.end(wgpu.compute_pass.begin(encoder));
+                continue;
+            }
+            wgpu.render_pass.end(wgpu.render_pass.begin(.{
+                .encoder = encoder,
+                .color_view = if (pass_index == 0) small_view else large_view,
+                .clear = .{ .r = 0.2, .g = 0.4, .b = 0.8, .a = 1.0 },
+            }));
+        }
+        wgpu.queueSubmit(queue, wgpu.finishCommandEncoder(encoder));
+        wgpu.surfacePresent(surface);
+        profiler.frameMark();
+    }
+    wgpu.queueWaitIdle(queue);
+    const idle_ms: f64 = z.native_os.monotonicMilliseconds();
+    var rows: [64]profiler.GpuRow = undefined;
+    const taken: []const profiler.GpuRow = wgpu.takeGpuRows(&rows);
+    try expectEqual(frame_count * names.len, taken.len);
+    try expectEqual(@as(usize, 0), wgpu.takeGpuRows(&rows).len); // taken once, they are gone
+    profiler.recordGpuSpans(rows[0 .. frame_count * names.len]);
+
+    var shortest: [names.len]f64 = @splat(inf(f64));
+    for (0..frame_count) |frame_index| {
+        const frame: profiler.Frame = profiler.frameAt(frame_count - 1 - frame_index) orelse return error.FrameMissing;
+        var spans: profiler.SpanIter = profiler.spansFrom(frame, inf(f64));
+        var lengths: [names.len]f64 = undefined;
+        var last_end: f64 = frame.t0;
+        var pass_index: usize = 0;
+        while (spans.next()) |pass| {
+            if (pass.frame != frame.index) {
+                continue;
+            }
+            try testing.expectEqualStrings(names[pass_index], profiler.srcOf(pass.src).name);
+            try expect(pass.t0 >= last_end - 1e-6);
+            try expect(pass.t1 >= pass.t0);
+            try expect(pass.t1 <= idle_ms);
+            lengths[pass_index] = pass.t1 - pass.t0;
+            shortest[pass_index] = @min(shortest[pass_index], lengths[pass_index]);
+            last_end = pass.t1;
+            pass_index += 1;
+        }
+        try expectEqual(names.len, pass_index);
+        try expectApproxEqAbs(lengths[0] + lengths[1] + lengths[2], frame.gpu_ms, 1e-6);
+        print("vk-host-test: frame {d}: the card was busy for {d:.3} ms, {d:.3} of them the large clear\n", .{
+            frame_index, frame.gpu_ms, lengths[1],
+        });
+    }
+    // The shortest of the frames: a software card's first clears also start its threads.
+    try expect(shortest[1] > 20 * shortest[0]);
+    const last: profiler.Frame = profiler.frameAt(0) orelse return error.FrameMissing;
+    try expectApproxEqAbs(last.gpu_ms, wgpu.gpuMs(), 1e-6);
+}
+
+/// A job that does nothing, for so many milliseconds.
+fn spinKernel(
+    gpa: Allocator,
+    header: extern struct { milliseconds: f32 },
+    payload: []const u8,
+    out: *Writer,
+) !void {
+    _ = gpa;
+    _ = payload;
+    const until_ms: f64 = z.native_os.monotonicMilliseconds() + header.milliseconds;
+    while (z.native_os.monotonicMilliseconds() < until_ms) {}
+    try out.writeByte(1);
+}
+
+/// WHEN THE JOBS RAN, by the profiler, against this thread's own clock: each as long as its kernel spins at least, none
+/// begun before it was handed out or ended after its result was seen, all under the kernel's name, and no two at the
+/// same time in the same worker's row.
+fn jobTimesHold() !void {
+    const SpinJobs: type = z.jobs.Registry(.{.{ "spin", spinKernel }}, .{ .max_input = 64, .max_output = 64 });
+    const lengths_ms = [_]f32{ 12, 6, 9, 7, 5 };
+    profiler.setClock(&z.native_os.monotonicMilliseconds);
+    profiler.reset();
+    profiler.frameMark();
+    profiler.frameMark();
+    const handed_out_ms: f64 = z.native_os.monotonicMilliseconds();
+    var spinning: [lengths_ms.len]z.jobs.Job = undefined;
+    for (&spinning, lengths_ms) |*job, milliseconds| {
+        job.* = try SpinJobs.submit(testing.allocator, spinKernel, .{ .milliseconds = milliseconds }, &.{});
+    }
+    for (&spinning) |*job| {
+        while (try job.poll() == null) {
+            try std.Thread.yield();
+        }
+        job.deinit();
+    }
+    const all_seen_ms: f64 = z.native_os.monotonicMilliseconds();
+    profiler.frameMark();
+
+    const frame: profiler.Frame = profiler.frameAt(0) orelse return error.FrameMissing;
+    var ran: [lengths_ms.len]profiler.Span = undefined;
+    var ran_count: usize = 0;
+    var ran_ms: f64 = 0;
+    var spans: profiler.SpanIter = profiler.spansFrom(frame, inf(f64));
+    while (spans.next()) |job| {
+        try expect(ran_count < ran.len);
+        try testing.expectEqualStrings("spin", profiler.srcOf(job.src).name);
+        try expect(job.t0 >= handed_out_ms);
+        try expect(job.t1 <= all_seen_ms);
+        for (ran[0..ran_count]) |other| {
+            const at_the_same_time: bool = job.t0 < other.t1 and other.t0 < job.t1;
+            try expect(!at_the_same_time or job.lane != other.lane);
+        }
+        ran[ran_count] = job;
+        ran_count += 1;
+        ran_ms += job.t1 - job.t0;
+    }
+    try expectEqual(lengths_ms.len, ran_count);
+    try expect(ran_ms >= 12 + 6 + 9 + 7 + 5);
+    print("vk-host-test: {d} jobs spun for 39 ms, timed {d:.2} ms, in {d:.2} ms\n", .{
+        ran_count, ran_ms, all_seen_ms - handed_out_ms,
+    });
+    for (ran) |job| {
+        print("vk-host-test: worker {d}: {d:.2} to {d:.2} ms\n", .{
+            job.lane, job.t0 - handed_out_ms, job.t1 - handed_out_ms,
+        });
+    }
+}
+
 /// THE DEVICE's COVERAGE ACROSS THE TESTS: every robotgpu dispatch any test sends to the GPU, added up here. The one
 /// piece of state the tests share - tests can share nothing else - and Zig runs a file's tests in the order they are
 /// declared, so the last test, the report, sees the whole run.
@@ -15289,6 +15448,20 @@ test "a draw lands on the headless screen as expected" {
     const opened: TestDevice = try .open();
     try expect(drawOnScreen(opened.device, opened.queue));
     try opened.expectNoNewValidationErrors();
+}
+
+test "a frame's passes are timed by the card: each its zone's, in order, inside the time the program saw pass" {
+    const timer: TestTimer = .start("the passes' times");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try passTimesHold(opened.device, opened.queue);
+    try opened.expectNoNewValidationErrors();
+}
+
+test "a native program's jobs are timed by their threads, each in a row of its own while others run" {
+    const timer: TestTimer = .start("the jobs' times");
+    defer timer.report();
+    try jobTimesHold();
 }
 
 test "mip levels and array layers are viewed without a validation error" {

@@ -1043,7 +1043,9 @@ pub const jobs = struct {
         header_len: u32,
         payload_ptr: [*]const u8,
         payload_len: u32,
+        name_id: u32,
     ) u32;
+    extern "jobs" fn js_jobs_times_take(rows: [*]JobTime, cap: u32) u32;
     extern "jobs" fn js_jobs_poll(handle: u32) i32;
     extern "jobs" fn js_jobs_error_name(handle: u32, dst: [*]u8, cap: u32) u32;
     extern "jobs" fn js_jobs_take(handle: u32, dst: [*]u8, cap: u32) u32;
@@ -1080,7 +1082,14 @@ pub const jobs = struct {
         return js_jobs_error_name(handle, dst.ptr, @intCast(dst.len));
     }
 
-    pub fn submit(name: []const u8, header: []const u8, payload: []const u8) u32 {
+    /// `name_id` is the name's number for the profiler, which comes back with the job's time (`takeTimes`); with 0 the
+    /// job is not timed.
+    pub fn submit(
+        name: []const u8,
+        header: []const u8,
+        payload: []const u8,
+        name_id: u32,
+    ) u32 {
         if (comptime !in_browser) {
             return 0;
         }
@@ -1091,7 +1100,25 @@ pub const jobs = struct {
             @intCast(header.len),
             payload.ptr,
             @intCast(payload.len),
+            name_id,
         );
+    }
+
+    /// When a worker ran a job, on the page's clock (`performance.now`). Four numbers of one kind, so that the page
+    /// writes them into the program's memory as they are.
+    pub const JobTime = extern struct {
+        name_id: f64 = 0,
+        worker: f64 = 0, // from 1
+        began_ms: f64 = 0,
+        ended_ms: f64 = 0,
+    };
+
+    /// The times of the jobs that ended since the last call, written into `rows`: as many as there were, or as fit.
+    pub fn takeTimes(rows: []JobTime) []const JobTime {
+        if (comptime !in_browser) {
+            return &.{};
+        }
+        return rows[0..js_jobs_times_take(rows.ptr, @intCast(rows.len))];
     }
 
     /// `pending` while it runs, a byte length when done, < -1 on kernel failure.

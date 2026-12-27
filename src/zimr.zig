@@ -613,9 +613,10 @@ pub const utils = @import("utils.zig");
 /// `-Dmode` - live for debug/release, stripped in ship. See src/profiler.zig.
 pub const profiler = @import("profiler");
 
-/// App-callable profiler views (flamegraph, etc.) built on ui.zig. The app
-/// owns its own button/pause and calls these inside its UI. See profiler_ui.zig.
+/// The profiler's window: the flamegraph of a frame - main thread, graphics card, workers - and a table of what every
+/// named place costs. A program keeps a `ProfilerView` in its state and draws it among its other windows.
 pub const profiler_ui = @import("profiler_ui.zig");
+pub const ProfilerView = profiler_ui.ProfilerView;
 
 // Internals for advanced users (typically not needed).
 // `spv2wgsl.zig` is BUILD-TIME ONLY (Phase D1 of the wgpu plan);

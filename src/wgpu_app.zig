@@ -957,7 +957,17 @@ pub const App = struct {
         // frame ran out of room (it cannot happen mid-frame: quads already
         // recorded this frame still point into the atlas).
         self.renderer_2d.?.glyph_cache.beginFrame();
-        _ = Backend.beginFrame(&self.gpu_frame);
+        {
+            // Natively the frame may have to wait here, for the card to be done with an older one or for the display to
+            // give an image back. A page never does: its frames are only called when there is an image.
+            const zone_name: []const u8 = "take the screen's image";
+            const image: profiler.Zone = if (comptime host.is_browser)
+                profiler.zoneNamed(@src(), zone_name)
+            else
+                profiler.zoneWait(@src(), zone_name);
+            defer image.end();
+            _ = Backend.beginFrame(&self.gpu_frame);
+        }
         self.frame_begun = true;
     }
 
@@ -5428,6 +5438,27 @@ fn readGamepads(app: *App) void {
     }
 }
 
+/// Hands the profiler the times of the passes the graphics card has finished since the last frame.
+fn takeGpuTimes() void {
+    if (profiler.isRecording()) {
+        var rows: [1024]profiler.GpuRow = undefined;
+        profiler.recordGpuSpans(wgpu.takeGpuRows(&rows));
+    }
+}
+
+/// Hands the profiler the times of the jobs that a page's workers have ended since the last frame. The threads of a
+/// native program hand theirs over with the result (`jobs.zig`).
+fn takeJobTimes() void {
+    if (profiler.isRecording()) {
+        var rows: [128]web.jobs.JobTime = undefined;
+        for (web.jobs.takeTimes(&rows)) |row| {
+            const worker: u16 = @trunc(row.worker);
+            const name_id: u32 = @trunc(row.name_id);
+            profiler.recordWorkerSpan(worker, name_id, row.began_ms, row.ended_ms);
+        }
+    }
+}
+
 /// The frame driver's call, once per frame - the browser's frame tick, the native window's loop, a headless run's
 /// script - with `frame_ms`, the frame's time in milliseconds on the driver's clock. Frame time is given, not read:
 /// the engine's own clock (`wgpu.nowMs`) measures work, and a headless run's frames happen at the times its script
@@ -5447,7 +5478,8 @@ pub export fn update(frame_ms: f64) void {
 
     // Close the previous frame / open this one, then wrap the whole tick.
     profiler.frameMark();
-    profiler.recordGpuMs(wgpu.gpuMs()); // GPU pass time from the last readback
+    takeGpuTimes();
+    takeJobTimes();
     const zframe: profiler.Zone = profiler.zoneNamed(@src(), "frame");
     defer zframe.end();
 
@@ -5466,7 +5498,11 @@ pub export fn update(frame_ms: f64) void {
         defer zu.end();
         thunk(&frame, app.state);
     }
-    app.mixer.mixFrame();
+    {
+        const mixing: profiler.Zone = profiler.zoneNamed(@src(), "mix the sound");
+        defer mixing.end();
+        app.mixer.mixFrame();
+    }
     sound.audio_device.reportToDiagnostics(&app.audio_device);
     showWantedCursor(app);
     applyTextInputWish(app);
