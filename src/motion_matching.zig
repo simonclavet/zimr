@@ -366,11 +366,13 @@ pub const SkeletonPose = struct {
 };
 
 /// WHAT THE LEG IK DID with the line from the thigh joint to the ankle: the reach its clamp allowed it at most, the
-/// reach it gave, and how far that leaves the toe from its target.
+/// reach it gave, how far that leaves the toe from its target, and by how much the heel was lifted about the toe, in
+/// radians.
 pub const LegIkReach = struct {
     allowed: f32,
     given: f32,
     short_by: f32,
+    heel_lift: f32 = 0,
 };
 
 /// THE SHORTEST TURN CARRYING DIRECTION `from` ONTO DIRECTION `to` (`zm.quatFromTo`), with the one case it has no
@@ -517,6 +519,46 @@ const folded_from_degrees: f32 = 163;
 ///
 /// The leg's local rotations are rewritten and every global transform refreshed (`character_flow.forwardKinematics`).
 pub fn solveLegIk(pose: SkeletonPose, leg: LegJoints, toe_target: Vec) LegIkReach {
+    return solveLegIkWithin(pose, leg, toe_target, .{});
+}
+
+/// HOW FAR A LEG MAY GO to reach its toe's place (`solveLegIkWithin`).
+const LegStretch = struct {
+    /// The share of the slack left to a straight leg that it may use: flomo's.
+    slack_share: f32 = 0.5,
+    /// A foot that pushes the body goes over onto its toe before its leg is too short, as at the end of every step.
+    rolls_over_its_toe: bool = false,
+    /// How far its heel is lifted about the toe whatever the leg needs, in radians: what is left of a roll.
+    least_heel_lift: f32 = 0,
+};
+
+/// BY HOW MUCH THE HEEL HAS TO GO UP ABOUT THE TOE, in radians, for the ankle to be within `reach` of the thigh joint:
+/// `to_ankle` and `to_thigh` lead there from the toe, and `pitch_axis`, level and across the foot, is what it turns about.
+fn heelLiftToReach(to_ankle: Vec, to_thigh: Vec, pitch_axis: Vec, reach: f32) f32 {
+    const aside: f32 = dot3(to_thigh - to_ankle, pitch_axis);
+    const ankle: Vec = to_ankle - pitch_axis * splat(dot3(to_ankle, pitch_axis));
+    const thigh: Vec = to_thigh - pitch_axis * splat(dot3(to_thigh, pitch_axis));
+    const foot_length: f32 = length3(ankle);
+    const thigh_distance: f32 = length3(thigh);
+    const angle_between: f32 = atan2Rad(dot3(cross(ankle, thigh), pitch_axis), dot3(ankle, thigh));
+    const thigh_is_behind: bool = angle_between <= 0;
+    if (thigh_is_behind) {
+        return 0;
+    }
+    // the law of cosines, for the angle that the foot may keep from the line to the thigh joint
+    const reach_in_the_plane: f32 = sqrt(@max(reach * reach - aside * aside, 0));
+    const cos_angle_kept: f32 = (thigh_distance * thigh_distance + foot_length * foot_length -
+        reach_in_the_plane * reach_in_the_plane) / @max(2 * foot_length * thigh_distance, 1.0e-6);
+    return @max(angle_between - acosRad(clamp(cos_angle_kept, -1, 1)), 0);
+}
+
+/// `solveLegIk` for a leg that may go as far as `stretch` says.
+fn solveLegIkWithin(
+    pose: SkeletonPose,
+    leg: LegJoints,
+    toe_target: Vec,
+    stretch: LegStretch,
+) LegIkReach {
     const is_one_chain: bool = pose.parents[leg.thigh] == leg.hips and pose.parents[leg.shin] == leg.thigh and
         pose.parents[leg.foot] == leg.shin and pose.parents[leg.toe] == leg.foot;
     assertf(is_one_chain, @src(), "solveLegIk: joints {d} {d} {d} {d} {d} are not one chain", .{
@@ -542,19 +584,31 @@ pub fn solveLegIk(pose: SkeletonPose, leg: LegJoints, toe_target: Vec) LegIkReac
 
     // 1. the ankle's target from the thigh joint, in the hips' frame, the foot's global rotation kept
     const thigh_joint: Vec = hips_position + rotate(hips_rotation, thigh_offset);
-    const foot_global: Quat = qmul(qmul(qmul(hips_rotation, thigh_rotation), shin_rotation), foot_rotation);
-    const hip_to_ankle: Vec = toe_target - rotate(foot_global, toe_offset) - thigh_joint;
-    const ankle_wanted: Vec = rotate(into_hips_frame, hip_to_ankle);
-
-    // 2. the soft clamp, from the pose's own extension (the thigh joint to the ankle)
+    const foot_in_pose: Quat = qmul(qmul(qmul(hips_rotation, thigh_rotation), shin_rotation), foot_rotation);
     const straight_leg: f32 = thigh_length + shin_length;
     const knee_now: Vec = rotate(thigh_rotation, knee_offset);
     const knee_to_ankle_now: Vec = rotate(qmul(thigh_rotation, shin_rotation), ankle_offset);
     const ankle_now: Vec = knee_now + knee_to_ankle_now;
     const extension_now: f32 = length3(ankle_now);
-    const slack: f32 = (straight_leg - extension_now) * 0.5;
+    const slack: f32 = (straight_leg - extension_now) * stretch.slack_share;
     const allowed: f32 = extension_now + slack;
-    const soft_start: f32 = extension_now + 0.25 * slack;
+    const soft_start: f32 = extension_now + 0.5 * stretch.slack_share * slack;
+    var foot_global: Quat = foot_in_pose;
+    var heel_lift: f32 = stretch.least_heel_lift;
+    if (stretch.rolls_over_its_toe or heel_lift > 0) {
+        const to_ankle: Vec = -rotate(foot_in_pose, toe_offset);
+        // about it the ankle goes up and over the toe
+        const across: Vec = vec(-to_ankle[2], 0, to_ankle[0]);
+        const pitch_axis: Vec = safeNormalize3(across, vec(1, 0, 0));
+        if (stretch.rolls_over_its_toe) {
+            heel_lift = @max(heel_lift, heelLiftToReach(to_ankle, thigh_joint - toe_target, pitch_axis, soft_start));
+        }
+        foot_global = qmul(quatFromNormAxisAngle(pitch_axis, heel_lift), foot_in_pose);
+    }
+    const hip_to_ankle: Vec = toe_target - rotate(foot_global, toe_offset) - thigh_joint;
+    const ankle_wanted: Vec = rotate(into_hips_frame, hip_to_ankle);
+
+    // 2. the soft clamp, from the pose's own extension (the thigh joint to the ankle)
     const reach_wanted: f32 = length3(ankle_wanted);
     var reach_given: f32 = reach_wanted;
     const reaches_into_the_clamp: bool = reach_wanted > soft_start and straight_leg > soft_start + 0.001;
@@ -601,7 +655,12 @@ pub fn solveLegIk(pose: SkeletonPose, leg: LegJoints, toe_target: Vec) LegIkReac
         pose.global_rotations,
     );
     const left_short: Vec = ankle_wanted - target_ankle;
-    return .{ .allowed = allowed, .given = length3(target_ankle), .short_by = length3(left_short) };
+    return .{
+        .allowed = allowed,
+        .given = length3(target_ankle),
+        .short_by = length3(left_short),
+        .heel_lift = heel_lift,
+    };
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -899,6 +958,20 @@ pub const BodyPose = struct {
     fn root(pose: BodyPose) Pose {
         return .{ .pos = pose.root_position, .rot = normalizeQuat(pose.local_rotations[0]) };
     }
+
+    /// Its centre of mass in the world (`partsOfBody`).
+    fn centre(
+        pose: BodyPose,
+        skeleton: character_flow.Skeleton,
+        parts: [body_part_count]BodyPart,
+    ) Vec {
+        var sum: Vec = splat(0);
+        for (parts) |part| {
+            const place: Pose = pose.jointPlace(skeleton, part.joint);
+            sum += (place.pos + rotate(place.rot, part.middle)) * splat(part.share);
+        }
+        return sum;
+    }
 };
 
 /// Where a body's root was, and how it was turned, in the world.
@@ -919,6 +992,32 @@ pub const Body = struct {
     /// Its root's velocity over the floor.
     fn floorVelocity(body: Body) Vec {
         return overTheFloor(body.now.root_position - body.before.root_position) / splat(body.seconds_between);
+    }
+
+    /// Whether the foot of `leg` stands: its toe or its heel is on the floor, and goes no faster than in a foot that rolls
+    /// over the floor. `prepared` says how high they are on it.
+    fn standsOn(
+        body: Body,
+        leg: LegJoints,
+        skeleton: character_flow.Skeleton,
+        prepared: PreparedTake,
+    ) bool {
+        const highest_toe: f32 = prepared.standing_toe_height + toe_off_metres;
+        const highest_ankle: f32 = prepared.standing_ankle_height + heel_off_metres;
+        const joints: [2]usize = .{ leg.toe, leg.foot };
+        for (joints, [2]f32{ highest_toe, highest_ankle }, [2]f32{ stepping_toe_speed, rolling_ankle_speed }) |
+            joint,
+            highest,
+            fastest,
+        | {
+            const place: Vec = body.now.jointPlace(skeleton, joint).pos;
+            const way: Vec = overTheFloor(place - body.before.jointPlace(skeleton, joint).pos);
+            const is_on_the_floor: bool = place[1] < highest and length3(way) <= fastest * body.seconds_between;
+            if (is_on_the_floor) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// Joint `joint`'s rotation `seconds_between` from now, if it goes on turning as it did.
@@ -1407,6 +1506,262 @@ pub fn anchorMotionOfTake(
 }
 
 // ------------------------------------------------------------------------------------------------------------------
+// WHERE A BODY's WEIGHT IS, AND WHERE ITS FEET STAND (4.32 c of `robotgpu_plan.md`)
+// ------------------------------------------------------------------------------------------------------------------
+
+/// Gravity, in m/s^2.
+const gravity: f32 = 9.81;
+
+/// A PART OF A BODY (`partsOfBody`): the joint it hangs from, its share of the whole weight, and where its middle is,
+/// in that joint's own frame.
+pub const BodyPart = struct {
+    joint: usize,
+    share: f32,
+    middle: Vec,
+};
+
+/// The pelvis, the belly, the chest and the head, then two legs and two arms of three parts each.
+const body_part_count: usize = 16;
+
+/// THE PARTS THAT THE WEIGHT OF A BODY ON `skeleton` IS IN, each with the share it has of a grown body's and its middle
+/// as far along it (Winter, Biomechanics and Motor Control of Human Movement, table 4.1). An arm with no hand has its
+/// weight in the chest.
+fn partsOfBody(skeleton: character_flow.Skeleton, roles: TakeRoles) [body_part_count]BodyPart {
+    const offsets: []const Vec = skeleton.offsets;
+    var above_the_chest: usize = roles.head;
+    while (skeleton.parents[above_the_chest] >= 0 and _usize(skeleton.parents[above_the_chest]) != roles.chest) {
+        above_the_chest = _usize(skeleton.parents[above_the_chest]);
+    }
+    const chest_is_under_the_head: bool = skeleton.parents[above_the_chest] >= 0;
+    var parts: [body_part_count]BodyPart = undefined;
+    parts[0..4].* = .{
+        .{ .joint = roles.hips, .share = 0.142, .middle = splat(0) },
+        .{ .joint = roles.spine, .share = 0.139, .middle = splat(0) },
+        .{
+            .joint = roles.chest,
+            .share = 0.216,
+            .middle = if (chest_is_under_the_head) offsets[above_the_chest] else splat(0),
+        },
+        .{ .joint = roles.head, .share = 0.081, .middle = splat(0) },
+    };
+    const shares_of_a_leg = [3]f32{ 0.1, 0.0465, 0.0145 };
+    const shares_of_an_arm = [3]f32{ 0.028, 0.016, 0.006 };
+    const middle_along: f32 = 0.433;
+    for (roles.legs, roles.hands, 0..) |leg, hand, side| {
+        const of_the_leg: []BodyPart = parts[4 + 6 * side ..][0..3];
+        of_the_leg[0..3].* = .{
+            .{ .joint = leg.thigh, .share = shares_of_a_leg[0], .middle = offsets[leg.shin] * splat(middle_along) },
+            .{ .joint = leg.shin, .share = shares_of_a_leg[1], .middle = offsets[leg.foot] * splat(middle_along) },
+            .{ .joint = leg.foot, .share = shares_of_a_leg[2], .middle = offsets[leg.toe] * splat(0.5) },
+        };
+        const of_the_arm: []BodyPart = parts[7 + 6 * side ..][0..3];
+        const arm: [3]usize = armOf(skeleton, hand) orelse {
+            of_the_arm[0..3].* = @splat(.{ .joint = roles.chest, .share = 0, .middle = splat(0) });
+            for (shares_of_an_arm) |share| {
+                parts[2].share += share;
+            }
+            continue;
+        };
+        const upper_arm: usize, const forearm: usize, const the_hand: usize = arm;
+        of_the_arm[0..3].* = .{
+            .{ .joint = upper_arm, .share = shares_of_an_arm[0], .middle = offsets[forearm] * splat(middle_along) },
+            .{ .joint = forearm, .share = shares_of_an_arm[1], .middle = offsets[the_hand] * splat(middle_along) },
+            .{ .joint = the_hand, .share = shares_of_an_arm[2], .middle = splat(0) },
+        };
+    }
+    return parts;
+}
+
+/// The upper arm, the forearm and the hand of an arm whose hand is joint `hand`; null where it has none.
+fn armOf(skeleton: character_flow.Skeleton, hand: ?usize) ?[3]usize {
+    const the_hand: usize = hand orelse return null;
+    const forearm: i32 = skeleton.parents[the_hand];
+    const upper_arm: i32 = if (forearm >= 0) skeleton.parents[_usize(forearm)] else -1;
+    return if (upper_arm >= 0) .{ _usize(upper_arm), _usize(forearm), the_hand } else null;
+}
+
+/// THE CENTRE OF MASS of a body whose every joint has been placed: the middles of its parts, each by its share.
+fn centreOfMass(
+    parts: [body_part_count]BodyPart,
+    global_positions: []const Vec,
+    global_rotations: []const Quat,
+) Vec {
+    var centre: Vec = splat(0);
+    for (parts) |part| {
+        const middle: Vec = global_positions[part.joint] + rotate(global_rotations[part.joint], part.middle);
+        centre += middle * splat(part.share);
+    }
+    return centre;
+}
+
+/// THE CENTRE OF MASS OVER A TAKE (`centreOfTake`), in the world, frame by frame.
+pub const CentreTrack = struct {
+    positions: []Vec,
+    velocities: []Vec,
+    /// HOW MUCH A PUSH FROM ASIDE SPEEDS IT UP. The floor's push goes through it, or the body would turn over; so
+    /// pushed from the place p of the floor, the centre c speeds up over the floor by stiffness times c - p, where the
+    /// stiffness is g, and how fast it speeds up upward, over its height. About 10 a second squared; 0 in the air.
+    stiffnesses: []f32,
+    /// Whether the body runs, 0 to 1: it does where it flies for a tenth of the time around a frame, and more.
+    runs: []f32,
+
+    pub fn deinit(centre: *CentreTrack, gpa: Allocator) void {
+        gpa.free(centre.positions);
+        gpa.free(centre.velocities);
+        gpa.free(centre.stiffnesses);
+        gpa.free(centre.runs);
+        centre.* = undefined;
+    }
+};
+
+/// The centre's places are smoothed over this long, for its speeds and what pushes it to be read from them.
+const centre_smoothing_seconds: f32 = 0.12;
+
+/// THE CENTRE OF MASS OVER A TAKE, from its poses. The track is the caller's (`CentreTrack.deinit`).
+fn centreOfTake(
+    gpa: Allocator,
+    poses: TakePoses,
+    parts: [body_part_count]BodyPart,
+    frame_seconds: f32,
+) Allocator.Error!CentreTrack {
+    const frame_count: usize = poses.frame_count;
+    const joint_count: usize = poses.joint_count;
+    const raw: []Vec = try gpa.alloc(Vec, frame_count);
+    defer gpa.free(raw);
+    for (raw, 0..) |*centre, frame| {
+        const first: usize = poses.at(frame, 0);
+        centre.* = centreOfMass(
+            parts,
+            poses.global_positions[first..][0..joint_count],
+            poses.global_rotations[first..][0..joint_count],
+        );
+    }
+    const positions: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(positions);
+    const velocities: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(velocities);
+    const stiffnesses: []f32 = try gpa.alloc(f32, frame_count);
+    gaussianSmooth(raw, frame_seconds, centre_smoothing_seconds, positions);
+    for (velocities, stiffnesses, positions, 0..) |*velocity, *stiffness, position, frame| {
+        const before: Vec = positions[frame -| 1];
+        const after: Vec = positions[@min(frame + 1, frame_count - 1)];
+        const frames_between: usize = @min(frame + 1, frame_count - 1) - (frame -| 1);
+        velocity.* = (after - before) / splat(_f32(@max(frames_between, 1)) * frame_seconds);
+        const has_both_neighbours: bool = frames_between == 2;
+        const bend: f32 = after[1] - 2 * position[1] + before[1];
+        const speeding_up: f32 = if (has_both_neighbours) bend / (frame_seconds * frame_seconds) else 0;
+        const least_height: f32 = 0.3;
+        stiffness.* = clamp(gravity + speeding_up, 0, 3 * gravity) / @max(position[1], least_height);
+    }
+    errdefer gpa.free(stiffnesses);
+    const runs: []f32 = try gpa.alloc(f32, frame_count);
+    const seconds_around: f32 = 0.35;
+    const frames_around: usize = @round(seconds_around / frame_seconds);
+    for (runs, 0..) |*run, frame| {
+        const around: []const f32 = stiffnesses[frame -| frames_around..@min(frame + frames_around + 1, frame_count)];
+        var frames_in_the_air: usize = 0;
+        for (around) |stiffness| {
+            frames_in_the_air += if (stiffness < least_stiffness) 1 else 0;
+        }
+        const a_runners_share: f32 = 0.1;
+        run.* = clamp01(_f32(frames_in_the_air) / _f32(around.len) / a_runners_share);
+    }
+    return .{ .positions = positions, .velocities = velocities, .stiffnesses = stiffnesses, .runs = runs };
+}
+
+/// A FOOTHOLD OF A TAKE (`footholdsOfToe`, `beginOnTheHeel`): where a toe stands in the world, and in which frames its foot
+/// is on the floor, on its heel, its toe or both.
+pub const Foothold = struct {
+    first_frame: u32,
+    last_frame: u32,
+    place: Vec,
+};
+
+/// A toe that goes faster than this over the floor, in m/s, is in the middle of a step: its foot is in the air.
+const stepping_toe_speed: f32 = 0.4;
+/// And an ankle faster than this, as a foot turns about its heel on the floor.
+const rolling_ankle_speed: f32 = 0.7;
+
+/// THE FOOTHOLDS OF ONE TOE, whose places over a take are `toes` and its velocities `toe_velocities`: the frames in
+/// which it hardly moves, low, one stand after another. A stand that a twist of the foot breaks in two is one. The
+/// footholds are the caller's.
+fn footholdsOfToe(
+    gpa: Allocator,
+    toes: []const Vec,
+    toe_velocities: []const Vec,
+) Allocator.Error![]Foothold {
+    var lowest: f32 = floatMax(f32);
+    for (toes) |toe| {
+        lowest = @min(lowest, toe[1]);
+    }
+    const low_metres: f32 = 0.07;
+    const least_frames: u32 = 2;
+    const twist_frames: u32 = 3;
+    const twist_metres: f32 = 0.08;
+    var footholds: ArrayList(Foothold) = .empty;
+    errdefer footholds.deinit(gpa);
+    var frame: usize = 0;
+    while (frame < toes.len) {
+        const first: usize = frame;
+        var sum: Vec = splat(0);
+        while (frame < toes.len) : (frame += 1) {
+            const speed: f32 = length3(vec(toe_velocities[frame][0], 0, toe_velocities[frame][2]));
+            const stands: bool = speed <= stepping_toe_speed and toes[frame][1] < lowest + low_metres;
+            if (!stands) {
+                break;
+            }
+            sum += toes[frame];
+        }
+        const frame_count: u32 = _u32(frame - first);
+        frame += 1;
+        if (frame_count < least_frames) {
+            continue;
+        }
+        const foothold: Foothold = .{
+            .first_frame = _u32(first),
+            .last_frame = _u32(first) + frame_count - 1,
+            .place = sum / splat(_f32(frame_count)),
+        };
+        if (footholds.items.len > 0) {
+            const last: *Foothold = &footholds.items[footholds.items.len - 1];
+            const is_the_same: bool = foothold.first_frame - last.last_frame <= twist_frames + 1 and
+                length3(overTheFloor(foothold.place - last.place)) < twist_metres;
+            if (is_the_same) {
+                last.last_frame = foothold.last_frame;
+                continue;
+            }
+        }
+        try footholds.append(gpa, foothold);
+    }
+    return footholds.toOwnedSlice(gpa);
+}
+
+/// EACH OF `footholds` BEGINS AS THE HEEL COMES DOWN: in a walk that is about a tenth of a second before the toe does, and
+/// from then on the floor pushes that foot. The heel is down where the ankle, in `ankles`, is about as low as in a foot
+/// that stands flat, and goes no faster than the foot turns about its heel.
+fn beginOnTheHeel(
+    footholds: []Foothold,
+    ankles: []const Vec,
+    standing_ankle_height: f32,
+    frame_seconds: f32,
+) void {
+    var earliest: u32 = 0;
+    for (footholds) |*foothold| {
+        while (foothold.first_frame > earliest) {
+            const ankle: Vec = ankles[foothold.first_frame - 1];
+            const way: Vec = overTheFloor(ankles[foothold.first_frame] - ankle);
+            const heel_is_down: bool = ankle[1] < standing_ankle_height + heel_off_metres and
+                length3(way) < rolling_ankle_speed * frame_seconds;
+            if (!heel_is_down) {
+                break;
+            }
+            foothold.first_frame -= 1;
+        }
+        earliest = foothold.last_frame + 1;
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------------
 // THE PREPARED TAKE (MM2; the plan's 7.2)
 // ------------------------------------------------------------------------------------------------------------------
 
@@ -1487,6 +1842,13 @@ pub const PreparedTake = struct {
     head_positions: []Vec,
     /// The toes' velocities in the anchor's frame (`toeVelocitiesAtFrame`, D9), the left then the right.
     toe_velocities: [2][]Vec,
+    /// The parts its body's weight is in, its centre of mass, and where its feet stand, the left then the right.
+    parts: [body_part_count]BodyPart,
+    centre: CentreTrack,
+    footholds: [2][]Foothold,
+    /// How high a toe joint is over the floor on a foot that stands, and an ankle over one that stands flat.
+    standing_toe_height: f32,
+    standing_ankle_height: f32,
     /// Each frame's segment row (`segmentRowsOfTake`), `segmentRowWidth(skeleton.jointCount())` numbers each.
     segment_rows: []f32,
     /// The take without the binding pose it may open or close on (`framesOfMotion`; F19).
@@ -1501,6 +1863,9 @@ pub const PreparedTake = struct {
         gpa.free(prepared.head_positions);
         gpa.free(prepared.toe_velocities[0]);
         gpa.free(prepared.toe_velocities[1]);
+        prepared.centre.deinit(gpa);
+        gpa.free(prepared.footholds[0]);
+        gpa.free(prepared.footholds[1]);
         gpa.free(prepared.segment_rows);
         if (prepared.row_mirror) |*mirror| {
             mirror.deinit(gpa);
@@ -1513,7 +1878,9 @@ pub const PreparedTake = struct {
 // THE FEATURES (MM2; the plan's 2.2 and 7.1)
 // ------------------------------------------------------------------------------------------------------------------
 
-/// THE TWELVE KINDS OF FEATURE, in flomo's order (`FeatureType`, definitions.h:112) - the order of a feature row.
+/// THE KINDS OF FEATURE: twelve in flomo's order (`FeatureType`, definitions.h:112) and one of our own - the order of a
+/// feature row. THE SUPPORT is what a body moves on: which feet stand, where they are from its centre of mass, and how
+/// fast that goes (`Support`).
 pub const FeatureKind = enum(u8) {
     toe_position,
     toe_velocity,
@@ -1527,21 +1894,24 @@ pub const FeatureKind = enum(u8) {
     head_to_slowest_toe,
     head_to_toe_average,
     future_acceleration_clamped,
+    support,
 };
 
 pub const feature_kind_count: usize = @typeInfo(FeatureKind).@"enum".field_names.len;
+/// How many of them flomo has.
+const flomo_kind_count: usize = 12;
 
 /// The most future times a row looks at.
 pub const max_future_points: usize = 4;
 
 /// The widest a feature row can be: every kind, every future point.
-pub const max_row_width: usize = 16 + 10 * max_future_points;
+pub const max_row_width: usize = 16 + 10 * max_future_points + support_width;
 
 /// WHAT A FEATURE ROW HOLDS (the plan's 2.2): each kind's weight - a kind weighted 0 is left out of the row, as flomo's
 /// `IsFeatureEnabled` leaves it - the future times the trajectory kinds look at, and how far back the past position
 /// is. The defaults are Simon's tuning (`flomo_config.json`): 34 numbers.
 pub const FeatureSettings = struct {
-    weights: [feature_kind_count]f32 = .{ 0, 1.3, 1.3, 0, 0.8, 0.2, 0.1, 0.6, 0.1, 0, 0.1, 0.6 },
+    weights: [feature_kind_count]f32 = .{ 0, 1.3, 1.3, 0, 0.8, 0.2, 0.1, 0.6, 0.1, 0, 0.1, 0.6, 0 },
     future_seconds: [max_future_points]f32 = .{ 0.2, 0.4, 0.8, 0 },
     future_count: usize = 3,
     past_seconds: f32 = 0.1,
@@ -1556,6 +1926,7 @@ pub const FeatureSettings = struct {
         return switch (kind) {
             .toe_position, .toe_velocity => 4,
             .toe_position_difference, .past_position, .head_to_slowest_toe, .head_to_toe_average => 2,
+            .support => support_width,
             .future_velocity,
             .future_velocity_clamped,
             .future_aim_direction,
@@ -1608,6 +1979,7 @@ fn inTheMirror(vector: Vec) Vec {
 pub const FeatureInputs = struct {
     /// The left toe, then the right.
     toe_positions: [2]Vec,
+    support: Support,
     /// Their velocities: one central difference in the anchor's frame (D9).
     toe_velocities: [2]Vec,
     head_position: Vec,
@@ -1628,6 +2000,12 @@ pub const FeatureInputs = struct {
             image.toe_positions[side] = inTheMirror(inputs.toe_positions[1 - side]);
             image.toe_velocities[side] = inTheMirror(inputs.toe_velocities[1 - side]);
         }
+        image.support = .{
+            .stands = .{ inputs.support.stands[1], inputs.support.stands[0] },
+            .places = .{ inTheMirror(inputs.support.places[1]), inTheMirror(inputs.support.places[0]) },
+            .velocity = inTheMirror(inputs.support.velocity),
+            .runs = inputs.support.runs,
+        };
         image.head_position = inTheMirror(inputs.head_position);
         image.past_anchor_position = inTheMirror(inputs.past_anchor_position);
         for (0..max_future_points) |point| {
@@ -1639,6 +2017,37 @@ pub const FeatureInputs = struct {
         return image;
     }
 };
+
+/// WHAT A BODY MOVES ON (`FeatureKind.support`), in its anchor's frame: whether each foot stands, the left then the
+/// right, where its toe then is over the floor from the centre of mass, and how fast that goes, up and down too - which
+/// tells a body that has just jumped from one that is about to land.
+pub const Support = struct {
+    stands: [2]bool,
+    places: [2]Vec,
+    velocity: Vec,
+    /// Whether it runs, 0 to 1 (`CentreTrack.runs`).
+    runs: f32,
+
+    /// As the numbers of a feature row, all of them metres: a foot that stands where the other's is in the air counts
+    /// half a metre, and so does a run where the other walks; a speed counts what a body at that speed goes on for before
+    /// a foot under it has stopped it.
+    fn write(support: Support, out_numbers: []f32) void {
+        const metres_for_a_foot: f32 = 0.5;
+        const seconds_to_stop: f32 = 0.31;
+        for (support.stands, support.places, 0..) |stands, place, side| {
+            const numbers: *[3]f32 = out_numbers[3 * side ..][0..3];
+            numbers.* = if (stands) .{ metres_for_a_foot, place[0], place[2] } else @splat(0);
+        }
+        const way: Vec = support.velocity * splat(seconds_to_stop);
+        out_numbers[6..][0..4].* = .{ way[0], way[1], way[2], support.runs * metres_for_a_foot };
+    }
+};
+const support_width: usize = 10;
+
+/// How much a body runs that goes at `speed`, in m/s, or is asked to: people walk up to about 2 m/s, and run from there.
+fn runsAt(speed: f32) f32 {
+    return smootherStep01((speed - 1.9) / 0.5);
+}
 
 /// The fastest a clamped future velocity may be, in m/s (flomo's `MaxFutureVelClampedMag`).
 const clamped_velocity_limit: f32 = 1;
@@ -1683,6 +2092,10 @@ pub fn writeFeatureRow(
             continue;
         }
         switch (kind) {
+            .support => {
+                inputs.support.write(out_row[column..][0..support_width]);
+                column += support_width;
+            },
             .toe_position => {
                 for ([_]Vec{ left, right }) |toe| {
                     out_row[column] = toe[0];
@@ -1837,6 +2250,7 @@ pub fn featureInputsOfFrame(
     var inputs: FeatureInputs = undefined;
     inputs.toe_positions = .{ motion.toe_positions[0][frame], motion.toe_positions[1][frame] };
     inputs.toe_velocities = .{ prepared.toe_velocities[0][frame], prepared.toe_velocities[1][frame] };
+    inputs.support = supportOfFrame(prepared, frame);
     inputs.head_position = prepared.head_positions[frame];
     const past_frame: usize = frameAtSeconds(frame, -settings.past_seconds, frame_seconds, frame_count);
     inputs.past_anchor_position = rotateAboutYUp(anchor.positions[past_frame] - anchor_position, -yaw);
@@ -1852,6 +2266,24 @@ pub fn featureInputsOfFrame(
         inputs.future_aim_rates[point] = motion.aim_yaw_rates[future_frame];
     }
     return inputs;
+}
+
+/// What the body of a take moves on at `frame`.
+fn supportOfFrame(prepared: PreparedTake, frame: usize) Support {
+    const yaw: f32 = prepared.anchor.yaws[frame];
+    const centre: Vec = overTheFloor(prepared.centre.positions[frame]);
+    var support: Support = .{
+        .stands = @splat(false),
+        .places = @splat(splat(0)),
+        .velocity = rotateAboutYUp(prepared.centre.velocities[frame], -yaw),
+        .runs = prepared.centre.runs[frame],
+    };
+    for (&support.stands, &support.places, prepared.footholds) |*stands, *place, footholds| {
+        const foothold: Foothold = firstFoothold(footholds, .last_frame, _f32(frame)) orelse continue;
+        stands.* = foothold.first_frame <= frame;
+        place.* = rotateAboutYUp(overTheFloor(foothold.place) - centre, -yaw);
+    }
+    return support;
 }
 
 /// EVERY FRAME's FEATURE ROW of a prepared take, row after row (`settings.rowWidth()` numbers each), into
@@ -1998,15 +2430,22 @@ fn isSearchable(prepared: PreparedTake, features: FeatureSettings, frame: usize)
 // THE SEGMENT ROWS (MM2; the plan's 7.2 - flomo's PoseFeatures)
 // ------------------------------------------------------------------------------------------------------------------
 
-/// HOW MANY NUMBERS A SEGMENT ROW HOLDS (`segmentRowsOfTake`) for a skeleton of `joint_count` joints: flomo's
-/// `PoseFeatures` (definitions.h:354), 6 j + 21 - 231 for Geno without fingers.
+/// HOW MANY NUMBERS A SEGMENT ROW HOLDS (`segmentRowsOfTake`) for a skeleton of `joint_count` joints: those of flomo's
+/// (`flomoRowWidth`), and three of the centre of mass.
 pub fn segmentRowWidth(joint_count: usize) usize {
+    return flomoRowWidth(joint_count) + 3;
+}
+
+/// How many of them are flomo's `PoseFeatures` (definitions.h:354), 6 j + 21 - 231 for Geno without fingers.
+fn flomoRowWidth(joint_count: usize) usize {
     return 6 * joint_count + 21;
 }
 
 /// Where each part of a segment row begins, after its 6 j numbers of rotations (`segmentRowsOfTake`): the root's
 /// position, its velocity on the floor (x then z), the yaw rate, the toes' places, their velocities, the way on the
-/// floor from the right toe to the left one (x then z), and the difference of their speeds.
+/// floor from the right toe to the left one (x then z), the difference of their speeds, how much faster than the root the
+/// centre of mass goes over the floor as it sways from foot to foot (x then z), and how much a push from aside speeds it
+/// up (`CentreTrack.stiffnesses`).
 const segment_root_position_column: usize = 0;
 const segment_root_velocity_column: usize = 3;
 const segment_yaw_rate_column: usize = 5;
@@ -2014,6 +2453,8 @@ const segment_toe_positions_column: usize = 6;
 const segment_toe_velocities_column: usize = 12;
 const segment_way_between_toes_column: usize = 18;
 const segment_toe_speed_difference_column: usize = 20;
+const segment_sway_column: usize = 21;
+const segment_stiffness_column: usize = 23;
 
 /// Six numbers of two axes (`zm.twoAxis`) made orthonormal again, as flomo's `Rot6dNormalize` makes them after mixing:
 /// the first axis made unit length, the second straightened against it and made unit length - exactly, where flomo
@@ -2040,7 +2481,9 @@ fn lookaheadOf(current: Vec, next: Vec, lookahead_frames: f32) Vec {
 ///   * the root velocity on the floor carried ahead, and the yaw rate as it is;
 ///   * each toe's position from the anchor, carried ahead - each frame's in its own anchor's frame;
 ///   * each toe's velocity (`toeVelocitiesAtFrame`, D9), the toes' difference on the floor, and the difference of their
-///     speeds on the floor.
+///     speeds on the floor;
+///   * not flomo's: the velocity on the floor of the centre of mass, and how much a push from aside speeds it up
+///     (`centreOfTake`), as they are.
 /// A take's last frame has nothing ahead and carries nothing. The rows are the caller's.
 pub fn segmentRowsOfTake(
     gpa: Allocator,
@@ -2049,6 +2492,7 @@ pub fn segmentRowsOfTake(
     roles: TakeRoles,
     anchor: AnchorTrack,
     motion: AnchorMotion,
+    centre: CentreTrack,
     lookahead_seconds: f32,
 ) ![]f32 {
     assertf(roles.hips == 0, @src(), "segmentRowsOfTake: the hips are joint {d}, not the root", .{roles.hips});
@@ -2107,6 +2551,11 @@ pub fn segmentRowsOfTake(
         const left_speed: f32 = length3(vec(toe_velocities[0][0], 0, toe_velocities[0][2]));
         const right_speed: f32 = length3(vec(toe_velocities[1][0], 0, toe_velocities[1][2]));
         row[column + 2] = @abs(left_speed - right_speed);
+        column += 3;
+        const sway: Vec = rotateAboutYUp(centre.velocities[frame] - motion.velocities[frame], -anchor.yaws[frame]);
+        row[column] = sway[0];
+        row[column + 1] = sway[2];
+        row[column + 2] = centre.stiffnesses[frame];
         column += 3;
         assertf(column == width, @src(), "segmentRowsOfTake: wrote {d} of {d}", .{ column, width });
     }
@@ -2283,6 +2732,7 @@ fn rowMirrorOf(
     signs[motion_column + segment_yaw_rate_column] = -1;
     // from the right toe to the left one: the two exchanged turn it round, and the mirror turns its x round again
     signs[motion_column + segment_way_between_toes_column + 1] = -1;
+    signs[motion_column + segment_sway_column] = -1;
     return .{ .columns = columns, .signs = signs };
 }
 
@@ -2390,11 +2840,49 @@ pub fn prepareTake(
         left_toe_velocities[frame] = toe_velocities[0];
         right_toe_velocities[frame] = toe_velocities[1];
     }
+    const parts: [body_part_count]BodyPart = partsOfBody(take.skeleton, roles);
+    var centre: CentreTrack = try centreOfTake(gpa, poses, parts, frame_seconds);
+    errdefer centre.deinit(gpa);
+    const toe_places: []Vec = try gpa.alloc(Vec, frame_count);
+    defer gpa.free(toe_places);
+    for (toe_places, 0..) |*toe_place, frame| {
+        toe_place.* = poses.global_positions[poses.at(frame, roles.legs[0].toe)];
+    }
+    const left_footholds: []Foothold = try footholdsOfToe(gpa, toe_places, left_toe_velocities);
+    errdefer gpa.free(left_footholds);
+    for (toe_places, 0..) |*toe_place, frame| {
+        toe_place.* = poses.global_positions[poses.at(frame, roles.legs[1].toe)];
+    }
+    const right_footholds: []Foothold = try footholdsOfToe(gpa, toe_places, right_toe_velocities);
+    errdefer gpa.free(right_footholds);
+    var standing_toe_height: f32 = 0;
+    var standing_ankle_height: f32 = floatMax(f32);
+    for ([_][]const Foothold{ left_footholds, right_footholds }, roles.legs) |footholds, leg| {
+        for (footholds) |foothold| {
+            standing_toe_height += foothold.place[1];
+            for (foothold.first_frame..foothold.last_frame + 1) |frame| {
+                const ankle: Vec = poses.global_positions[poses.at(frame, leg.foot)];
+                standing_ankle_height = @min(standing_ankle_height, ankle[1]);
+            }
+        }
+    }
+    const foothold_count: usize = left_footholds.len + right_footholds.len;
+    const stands_somewhere: bool = foothold_count > 0;
+    standing_toe_height = if (stands_somewhere) standing_toe_height / _f32(foothold_count) else 0;
+    standing_ankle_height = if (stands_somewhere) standing_ankle_height else 0;
+    for ([_][]Foothold{ left_footholds, right_footholds }, roles.legs) |footholds, leg| {
+        const ankle_places: []Vec = toe_places;
+        for (ankle_places, 0..) |*ankle_place, frame| {
+            ankle_place.* = poses.global_positions[poses.at(frame, leg.foot)];
+        }
+        beginOnTheHeel(footholds, ankle_places, standing_ankle_height, frame_seconds);
+    }
     const seconds_ahead_in_rows: f32 = switch (preparation.look_ahead) {
         .at_the_step => 0,
         .in_the_rows => preparation.lookahead_seconds,
     };
-    const segment_rows: []f32 = try segmentRowsOfTake(gpa, take, poses, roles, anchor, motion, seconds_ahead_in_rows);
+    const segment_rows: []f32 =
+        try segmentRowsOfTake(gpa, take, poses, roles, anchor, motion, centre, seconds_ahead_in_rows);
     errdefer gpa.free(segment_rows);
     var row_mirror: ?RowMirror = try rowMirrorOf(gpa, take.skeleton, roles, preparation);
     errdefer {
@@ -2413,6 +2901,11 @@ pub fn prepareTake(
         .motion = motion,
         .head_positions = head_positions,
         .toe_velocities = .{ left_toe_velocities, right_toe_velocities },
+        .parts = parts,
+        .centre = centre,
+        .footholds = .{ left_footholds, right_footholds },
+        .standing_toe_height = standing_toe_height,
+        .standing_ankle_height = standing_ankle_height,
         .segment_rows = segment_rows,
         .motion_frames = framesOfMotion(poses, roles, motion.velocities, frame_seconds),
         .row_mirror = row_mirror,
@@ -3210,7 +3703,7 @@ pub fn readDrop(gpa: Allocator, bytes: []const u8, choices: DropChoices) !DropRe
 
 /// The bytes of a drop's reading begin with these (`writeDropReading`): bytes of another kind, or of a layout this
 /// reader does not know, are refused rather than read as a take. Its digit is the layout's version.
-const drop_reading_magic: []const u8 = "zimr motion matching drop 5\n";
+const drop_reading_magic: []const u8 = "zimr motion matching drop 6\n";
 
 /// The bytes of a search tree begin with these (`writeSearchTree`), for the same reasons.
 const search_tree_magic: []const u8 = "zimr motion matching tree 1\n";
@@ -3651,6 +4144,41 @@ pub const SteeringSettings = struct {
     facing_seconds: f32 = 0.25,
 };
 
+/// HOW A CONTROLLER KEEPS ITS CHARACTER TO WHAT A BODY CAN DO (4.32 c of `robotgpu_plan.md`).
+///
+/// A body speeds up only as something pushes it, and the floor pushes it through the feet that stand. Its push goes
+/// through the centre of mass c, or the body would turn over; so, pushed from the place p under those feet, it speeds
+/// up over the floor by
+///
+///     stiffness (c - p),    stiffness = (g + how fast it speeds up upward) / its height,   about 10 a second squared
+///
+/// TWO RULES THEN MOVE THE CHARACTER, in place of the takes' own root motion and the steering's:
+///   * its centre of mass speeds up as it is asked, as far as a place under its standing feet can push it so
+///     (`Controller.moveCentre`), and its anchor is wherever its pose then has its centre there;
+///   * a foot in the air lands where the next push is needed (`Controller.landingShift`).
+/// They hold in `ControlMode.motion_matching`, while no stretch plays.
+pub const BalanceSettings = struct {
+    is_on: bool = false,
+    /// THE HELPING HAND: a force on all of the body beside the floor's, as a share of its weight: at most so much, and so
+    /// much more for each m/s that the body does not go as it is asked to. A hundredth of the weight does what the floor
+    /// would do from a centimetre further out than the feet.
+    help_share: f32 = 0.05,
+    help_share_per_speed: f32 = 0,
+    /// About how long it takes to go as it is asked, where its feet let it.
+    answer_seconds: f32 = 0.2,
+    /// A foot lands no further than this from under the centre of mass, over the floor - or as far as in the take.
+    reach_metres: f32 = 0.5,
+    /// The search plans from how fast the body goes, and not from the virtual control, which is ahead of it; and that
+    /// it speeds up by so much, in m/s^2.
+    plans_from_the_body: bool = true,
+    planned_acceleration: f32 = 5.92,
+
+    /// The most that the helping hand gives a body whose velocity is `missing` as much, in m/s.
+    fn helpShare(balance: BalanceSettings, missing: Vec) f32 {
+        return balance.help_share + balance.help_share_per_speed * length3(missing);
+    }
+};
+
 /// WHAT A CONTROLLER PLAYS (flomo's `AnimationMode`, without the networks').
 pub const ControlMode = enum {
     /// The query searched every `search_period_seconds` - sooner after a big change of the stick - and blended to.
@@ -3668,6 +4196,7 @@ pub const ControllerSettings = struct {
     blend: BlendSettings = .{},
     feet: FeetSettings = .{},
     steering: SteeringSettings = .{},
+    balance: BalanceSettings = .{},
     /// Seconds between searches (flomo's `mmSearchPeriod`).
     search_period_seconds: f32 = 0.23,
     /// THE MIRROR IMAGES of the captures are searched and played too, which every take must then have
@@ -3996,9 +4525,6 @@ const AnchorHistory = struct {
     }
 };
 
-/// A toe that goes faster than this over the floor, in m/s, is in the middle of a step: its foot is in the air.
-const stepping_toe_speed: f32 = 0.4;
-
 /// How high a step lifts a toe for each metre that it is left behind (`VirtualToe.stepOff`).
 const step_height_a_metre: f32 = 0.2;
 
@@ -4017,6 +4543,9 @@ pub const VirtualToe = struct {
     /// frame, and in the world.
     free_from_anchor: Vec = splat(0),
     free_position: Vec = splat(0),
+    /// Where the pose alone has the toe, in the world: its free place is further on by what the steering, or the
+    /// balance, takes it further.
+    pose_position: Vec = splat(0),
     /// Catching up: how many seconds of it are left - none when the toe is not - and how far behind it began.
     unlock_seconds_left: f32 = 0,
     unlock_start_distance: f32 = 0,
@@ -4025,6 +4554,14 @@ pub const VirtualToe = struct {
     lift: f32 = 0,
     /// By how much its leg fell short of it at the last step, in metres.
     leg_short_by: f32 = 0,
+    /// How far its heel is lifted about it so that the leg reaches it, in radians, and what is left at least of what that
+    /// was a step ago (`LegStretch`).
+    heel_lift: f32 = 0,
+    least_heel_lift: f32 = 0,
+    /// Its foot stands on the floor and can push (`BalanceSettings`).
+    stands: bool = false,
+    /// How fast it went over the floor in the last step, in the world.
+    velocity: Vec = splat(0),
 
     /// THE TOE LET GO, wherever it is, to slide: from here on it may be no further behind its free place than a
     /// distance that shrinks to nothing within `unlock_seconds`, slowly at both ends (`catchUp`). One that was in the
@@ -4187,6 +4724,332 @@ fn moveVirtualToes(
     }
 }
 
+/// HOW THE FEET OF A CHARACTER THAT KEEPS ITS BALANCE ARE TO MOVE (`moveBalancingToes`).
+const FeetToMove = struct {
+    /// What the take that leads has each foot do next, whether its body flies now - and this one goes up, so that it can -
+    /// for how long no foot has stood, and how much it runs (`runsAt`).
+    steps: [2]NextStep,
+    take_flies: bool,
+    air_seconds: f32,
+    runs: f32,
+    /// How high each toe is over the floor when its foot, turned as in the pose, just touches it: with the toe itself, or,
+    /// where the toe points up, with the heel.
+    floor_heights: [2]f32,
+    /// How far outside of its feet the place is that would stop the body, and that place.
+    falls_by: f32,
+    stops_at: Vec,
+    /// Where the pose alone had the toes a step ago.
+    pose_places_before: [2]Vec,
+    /// Which of them the body needs: over the other one alone it would fall.
+    are_needed: [2]bool,
+};
+
+/// THE FEET OF A CHARACTER THAT KEEPS ITS BALANCE (`BalanceSettings`), MOVED FOR A STEP of `dt` seconds. The take that
+/// leads says which of them should stand, and what pushes the body has the last word: a foot that stands is lifted only
+/// once the other one stands and the body does not need it more, or as the captured body flies too. In the air it goes as in the pose, and the way that it is
+/// aside from there turns, by the time that it lands, into the way that it is to land aside (`Controller.landingShift`);
+/// and it stands once it has come down there, on its heel or its toe.
+///
+/// A foot steps by itself, whatever the take does, once its leg no longer reaches it - a leg at its full length pushes
+/// nothing - and so does the further one when the body goes over feet that both stand, in the take as here.
+fn moveBalancingToes(
+    toes: *[2]VirtualToe,
+    feet: FeetToMove,
+    settings: FeetSettings,
+    dt: f32,
+) void {
+    const own_step_seconds: f32 = 0.3;
+    const own_step_height: f32 = 0.08;
+    const most_speed: f32 = 8;
+    const most_climbing: f32 = 2.5;
+    const least_landing_seconds: f32 = 0.1;
+    const gives_way_metres: f32 = 0.03;
+    const longest_reach: f32 = 0.08;
+    const longest_flight: f32 = 0.3;
+    const first_to_land: usize = if (feet.steps[0].seconds <= feet.steps[1].seconds) 0 else 1;
+    const both_stand: bool = toes[0].stands and toes[1].stands;
+    const take_stands: bool = feet.steps[0].seconds == 0 and feet.steps[1].seconds == 0;
+    const further_side: usize = if (length3(overTheFloor(toes[0].position - feet.stops_at)) >
+        length3(overTheFloor(toes[1].position - feet.stops_at))) 0 else 1;
+    for (toes, feet.steps, feet.floor_heights, 0..) |*toe, step, floor_height, side| {
+        const other_stands: bool = toes[1 - side].stands;
+        const stood: bool = toe.stands;
+        if (stood) {
+            const can_go: bool = other_stands and !feet.are_needed[side];
+            const is_lifted_in_the_take: bool = step.seconds > 0 and (can_go or feet.take_flies);
+            const saves_the_body: bool = both_stand and take_stands and feet.falls_by > gives_way_metres and
+                side == further_side;
+            const is_a_little_far: bool = toe.leg_short_by > out_of_reach_from and step.seconds == 0 and other_stands;
+            const is_too_far: bool = toe.leg_short_by > longest_reach;
+            const steps_by_itself: bool = saves_the_body or is_a_little_far or is_too_far;
+            toe.stands = !(is_lifted_in_the_take or steps_by_itself);
+            toe.unlock_seconds_left = if (steps_by_itself and !is_lifted_in_the_take) own_step_seconds else 0;
+        } else {
+            toe.unlock_seconds_left = @max(toe.unlock_seconds_left - dt, 0);
+        }
+        if (toe.stands) {
+            toe.position[1] = floor_height;
+            continue;
+        }
+        const is_its_own_step: bool = toe.unlock_seconds_left > 0;
+        const planned_seconds: f32 = if (is_its_own_step) toe.unlock_seconds_left else step.seconds;
+        const lands_first: bool = !other_stands and side == first_to_land;
+        const flight_left: f32 = @max(longest_flight * feet.runs - feet.air_seconds, 0);
+        const landing_seconds: f32 = if (lands_first) @min(planned_seconds, flight_left) else planned_seconds;
+        const is_to_stand: bool = landing_seconds == 0;
+        const share_left: f32 = 1 - dt / @max(landing_seconds + dt, least_landing_seconds);
+        const aside_now: Vec = toe.position - feet.pose_places_before[side];
+        const aside_at_landing: Vec = toe.free_position - toe.pose_position;
+        const aside: Vec = lerp(aside_at_landing, aside_now, share_left * share_left);
+        const way: Vec = overTheFloor(toe.pose_position + aside - toe.position);
+        const way_length: f32 = length3(way);
+        toe.position += way * splat(if (way_length > most_speed * dt) most_speed * dt / way_length else 1);
+        const step_time: f32 = toe.unlock_seconds_left / own_step_seconds;
+        const own_height: f32 = own_step_height * smootherStep01(2 * @min(step_time, 1 - step_time));
+        const height_in_the_air: f32 = @max(toe.free_position[1], floor_height + own_height);
+        const climb: f32 = (if (is_to_stand) floor_height else height_in_the_air) - toe.position[1];
+        toe.position[1] += clamp(climb, -most_climbing * dt, most_climbing * dt);
+        const has_come_down: bool = toe.position[1] <= floor_height + 0.005;
+        toe.stands = is_to_stand and has_come_down;
+    }
+    _ = settings;
+}
+
+/// THE NEXT STAND OF A FOOT IN A TAKE (`NextStep.of`), seen from where its centre of mass is now, in its anchor's frame.
+const NextStep = struct {
+    /// In how many seconds the foot lands: none for one that stands.
+    seconds: f32,
+    /// How long it stands from then on; for one that stands, from now.
+    stand_seconds: f32,
+    /// How fast the centre of mass goes over the floor when it lands, and where the toe stands from there.
+    centre_velocity: Vec,
+    place: Vec,
+    /// How long it then is until the other foot lands, how fast the root goes by then, and how much a push from aside
+    /// speeds the body up in that time, while it stands (`CentreTrack.stiffnesses`).
+    step_seconds: f32,
+    velocity_after: Vec,
+    stiffness: f32,
+
+    /// `of`, or, where the take ends before the foot has landed, as if it stood there under the body for good.
+    fn orStanding(prepared: PreparedTake, cursor: Cursor, side: usize) NextStep {
+        return NextStep.of(prepared, cursor, side) orelse .{
+            .seconds = 0,
+            .stand_seconds = 1,
+            .centre_velocity = splat(0),
+            .place = splat(0),
+            .step_seconds = 1,
+            .velocity_after = splat(0),
+            .stiffness = gravity,
+        };
+    }
+
+    /// Of the character's foot `side`, where `cursor` stands in its take `prepared`; null where the take ends first.
+    fn of(prepared: PreparedTake, cursor: Cursor, side: usize) ?NextStep {
+        const own_side: usize = if (cursor.mirrored) 1 - side else side;
+        const frame_seconds: f32 = prepared.frame_seconds;
+        const last_frame: usize = prepared.frame_count - 1;
+        const frame_position: f32 = @min(
+            _f32(cursor.first_frame) + _f32(cursor.seconds / prepared.frame_seconds),
+            _f32(last_frame),
+        );
+        const foothold: Foothold = firstFoothold(prepared.footholds[own_side], .last_frame, frame_position) orelse
+            return null;
+        const landing: f32 = @max(_f32(foothold.first_frame), frame_position);
+        const after: ?Foothold = firstFoothold(prepared.footholds[1 - own_side], .first_frame, landing + 0.5);
+        const least_step_seconds: f32 = 0.2;
+        const most_step_seconds: f32 = 1;
+        const step_seconds: f32 = if (after) |next|
+            clamp((_f32(next.first_frame) - landing) * frame_seconds, least_step_seconds, most_step_seconds)
+        else
+            most_step_seconds;
+        const yaw: f32 = yawAt(prepared.anchor.yaws, frame_position);
+        const centres: []const Vec = prepared.centre.positions;
+        const centre_then: Vec = placeAt(centres, landing);
+        const end: f32 = @min(landing + step_seconds / frame_seconds, _f32(last_frame));
+        const mirror: Vec = vec(if (cursor.mirrored) -1 else 1, 1, 1);
+        const end_frame: usize = @trunc(end);
+        const landing_frame: usize = @trunc(landing);
+        const lift_off: usize = @min(foothold.last_frame, end_frame);
+        const first_standing: usize = @min(landing_frame, lift_off);
+        var stiffness_sum: f32 = 0;
+        for (prepared.centre.stiffnesses[first_standing .. lift_off + 1]) |stiffness| {
+            stiffness_sum += stiffness;
+        }
+        return .{
+            .seconds = (landing - frame_position) * frame_seconds,
+            .stand_seconds = @max(_f32(foothold.last_frame) - landing, 1) * frame_seconds,
+            .centre_velocity =
+                intoAnchorFrame(overTheFloor(placeAt(prepared.centre.velocities, landing)), yaw) * mirror,
+            .place = intoAnchorFrame(overTheFloor(foothold.place - centre_then), yaw) * mirror,
+            .step_seconds = step_seconds,
+            .velocity_after = intoAnchorFrame(overTheFloor(placeAt(prepared.motion.velocities, end)), yaw) * mirror,
+            .stiffness = @max(stiffness_sum / _f32(lift_off + 1 - first_standing), least_stiffness),
+        };
+    }
+};
+
+/// A take's track between two of its frames.
+fn placeAt(places: []const Vec, frame_position: f32) Vec {
+    const frame: usize = @trunc(frame_position);
+    const next: usize = @min(frame + 1, places.len - 1);
+    return lerp(places[frame], places[next], frame_position - _f32(frame));
+}
+
+fn yawAt(yaws: []const f32, frame_position: f32) f32 {
+    const frame: usize = @trunc(frame_position);
+    const next: usize = @min(frame + 1, yaws.len - 1);
+    return lerpAngleRad(yaws[frame], yaws[next], frame_position - _f32(frame));
+}
+
+/// The first of `footholds`, which come one after another, whose `edge` is at `frame_position` or after it.
+fn firstFoothold(
+    footholds: []const Foothold,
+    comptime edge: enum { first_frame, last_frame },
+    frame_position: f32,
+) ?Foothold {
+    var first: usize = 0;
+    var end: usize = footholds.len;
+    while (first < end) {
+        const middle: usize = (first + end) / 2;
+        const is_before: bool = _f32(@field(footholds[middle], @tagName(edge))) < frame_position;
+        if (is_before) {
+            first = middle + 1;
+        } else {
+            end = middle;
+        }
+    }
+    return if (first < footholds.len) footholds[first] else null;
+}
+
+/// THE PLACE NEAREST TO `wanted` UNDER THE FEET: in the shape around `corners`, all of them on the floor as it is.
+fn nearestUnderFeet(corners: []const Vec, wanted: Vec) Vec {
+    // the edges of the shape are among the lines from corner to corner, and none of those leaves it
+    var nearest: Vec = corners[0];
+    var least_distance: f32 = floatMax(f32);
+    for (corners, 1..) |from, others| {
+        for (corners[others..]) |to| {
+            const line: Vec = to - from;
+            const along: f32 = clamp01(dot3(wanted - from, line) / @max(dot3(line, line), 1.0e-12));
+            const place: Vec = from + line * splat(along);
+            const distance: f32 = length3(wanted - place);
+            const is_nearer: bool = distance < least_distance;
+            if (is_nearer) {
+                nearest = place;
+                least_distance = distance;
+            }
+        }
+    }
+    // seen from outside, all of it lies on the nearest place's side
+    const way: Vec = nearest - wanted;
+    for (corners) |corner| {
+        const lies_the_other_way: bool = dot3(corner - wanted, way) <= 0;
+        if (lies_the_other_way) {
+            return wanted;
+        }
+    }
+    return nearest;
+}
+
+/// THE PUSH ON A BODY (`Push.toward`).
+const Push = struct {
+    /// How much it speeds the centre of mass up over the floor, in m/s^2.
+    acceleration: Vec = splat(0),
+    /// What of it is help: a force from outside, as a share of the body's weight.
+    help: Vec = splat(0),
+
+    /// THE PUSH THAT COMES NEAREST TO SPEEDING A BODY UP BY `wanted`, in m/s^2, no more than `max_acceleration`. The floor
+    /// speeds a body up away from the place that it pushes, by `stiffness` for each metre that its `centre` of mass is
+    /// from there, and it pushes under the feet, whose soles have the `corners`. What is missing then is the helping
+    /// hand's, up to `help_share` of the body's weight.
+    fn toward(
+        wanted: Vec,
+        centre: Vec,
+        stiffness: f32,
+        corners: []const Vec,
+        help_share: f32,
+        max_acceleration: f32,
+    ) Push {
+        const asked: Vec = noLongerThan(wanted, max_acceleration);
+        var from_the_floor: Vec = splat(0);
+        const the_floor_pushes: bool = corners.len > 0 and stiffness > least_stiffness;
+        if (the_floor_pushes) {
+            const asked_place: Vec = centre - asked / splat(stiffness);
+            from_the_floor = (centre - nearestUnderFeet(corners, asked_place)) * splat(stiffness);
+        }
+        const helped: Vec = noLongerThan(asked - from_the_floor, help_share * gravity);
+        return .{ .acceleration = from_the_floor + helped, .help = helped / splat(gravity) };
+    }
+};
+
+/// `v`, or as much of it as is `longest` long.
+fn noLongerThan(v: Vec, longest: f32) Vec {
+    const length: f32 = length3(v);
+    return if (length > longest) v * splat(longest / length) else v;
+}
+
+/// HOW THE CENTRE OF MASS SWAYS IN THE TAKES over a step, in the anchor's frame as the step begins.
+const Sway = struct {
+    /// How much faster than the root it goes over the floor at the step's end, and by how much that changed: a walker is
+    /// fastest as one foot takes over from the other, and goes a little toward the one it stands on.
+    velocity: Vec = splat(0),
+    change: Vec = splat(0),
+    /// How much a push from aside speeds it up (`CentreTrack.stiffnesses`).
+    stiffness: f32 = 0,
+
+    /// Over the move of a cursor that turned at `yaw_rate`, from the place `before` in its take to `now`.
+    fn of(before: RowPlace, now: RowPlace, motion_column: usize, yaw_rate: f32, dt: f32) Sway {
+        const column: usize = motion_column + segment_sway_column;
+        const velocity_before: Vec = vec(before.number(column), 0, before.number(column + 1));
+        const velocity_now: Vec = vec(now.number(column), 0, now.number(column + 1));
+        const velocity: Vec = rotateAboutYUp(velocity_now, yaw_rate * dt);
+        return .{
+            .velocity = velocity,
+            .change = velocity - velocity_before,
+            .stiffness = now.number(motion_column + segment_stiffness_column),
+        };
+    }
+
+    fn add(sum: *Sway, other: Sway, weight: f32) void {
+        sum.velocity += other.velocity * splat(weight);
+        sum.change += other.change * splat(weight);
+        sum.stiffness += other.stiffness * weight;
+    }
+
+    /// In a take a while after where `cursor` stands in it, seen from where its anchor stands now; no change of it.
+    fn ahead(prepared: PreparedTake, cursor: Cursor, seconds_ahead: f32) Sway {
+        const last_frame: f32 = _f32(prepared.frame_count - 1);
+        const frame_now: f32 = @min(_f32(cursor.first_frame) + _f32(cursor.seconds / prepared.frame_seconds), last_frame);
+        const frame_then: f32 = @min(frame_now + seconds_ahead / prepared.frame_seconds, last_frame);
+        const yaw: f32 = yawAt(prepared.anchor.yaws, frame_now);
+        const velocity: Vec =
+            placeAt(prepared.centre.velocities, frame_then) - placeAt(prepared.motion.velocities, frame_then);
+        const frame: usize = @trunc(frame_then);
+        return .{
+            .velocity = intoAnchorFrame(overTheFloor(velocity), yaw) * vec(if (cursor.mirrored) -1 else 1, 1, 1),
+            .stiffness = prepared.centre.stiffnesses[frame],
+        };
+    }
+};
+
+/// Pushed up by less than about a third of its weight, a body is as good as in the air.
+const least_stiffness: f32 = 3;
+
+/// How far behind the ankle and beyond the toe joint the floor can push a foot, and how far to each side, in metres.
+const heel_metres: f32 = 0.05;
+const toe_tip_metres: f32 = 0.07;
+const half_sole_metres: f32 = 0.04;
+/// An ankle higher than this over where it is on a flat foot has its heel off the floor, in metres.
+const heel_off_metres: f32 = 0.04;
+/// A toe higher than this over where it stands is in the air, in metres.
+const toe_off_metres: f32 = 0.025;
+
+/// No fall is reckoned further ahead than this, in seconds: small errors grow with it.
+const most_foreseen_seconds: f32 = 0.6;
+
+/// Asked to go nowhere, a character slower than this, in m/s, is at rest if its feet can hold it.
+const resting_speed: f32 = 0.25;
+const resting_metres: f32 = 0.05;
+
 /// WHAT THE VIRTUAL TOES DO when the anchor is pulled.
 pub const PulledToes = enum {
     /// They stay where they are in the world: a planted foot does not slide, its leg takes the pull up. For small
@@ -4316,6 +5179,31 @@ pub const BodyStart = union(enum) {
     frame: TakeFrame,
     stretch: Stretch,
 };
+
+/// What `body` moves on, asked to go at `asked_speed`, seen from an anchor turned by `yaw`.
+fn supportOfBody(
+    body: Body,
+    skeleton: character_flow.Skeleton,
+    prepared: PreparedTake,
+    yaw: f32,
+    asked_speed: f32,
+) Support {
+    const centre: Vec = body.now.centre(skeleton, prepared.parts);
+    const centre_before: Vec = body.before.centre(skeleton, prepared.parts);
+    const velocity: Vec = (centre - centre_before) / splat(body.seconds_between);
+    var support: Support = .{
+        .stands = undefined,
+        .places = undefined,
+        .velocity = rotateAboutYUp(velocity, -yaw),
+        .runs = runsAt(@max(length3(overTheFloor(velocity)), asked_speed)),
+    };
+    for (&support.stands, &support.places, prepared.roles.legs) |*stands, *place, leg| {
+        stands.* = body.standsOn(leg, skeleton, prepared);
+        const toe: Vec = body.now.jointPlace(skeleton, leg.toe).pos;
+        place.* = rotateAboutYUp(overTheFloor(toe - centre), -yaw);
+    }
+    return support;
+}
 
 /// ONE GAP between what is shown and what is played, as a character is put on a body: how wide it was - a rotation
 /// vector, or metres - and how fast it was widening, a second.
@@ -4487,6 +5375,34 @@ pub const Controller = struct {
     /// and a yaw rate.
     steering_velocity: Vec = splat(0),
     steering_yaw_rate: DoubleSpring(f32) = .atRest(0),
+    /// ITS CENTRE OF MASS (`BalanceSettings`), as the last step left it: where it is over the floor, in the world, how
+    /// fast it goes, and how much it was sped up by what pushed it, in m/s^2.
+    centre_position: Vec = splat(0),
+    centre_velocity: Vec = splat(0),
+    centre_push: Vec = splat(0),
+    /// Whether these are its own: not before a step has posed it, or it was put on a body.
+    has_a_centre: bool = false,
+    /// THE HELPING HAND in the last step: its force over the floor, in the world, as a share of the body's weight.
+    help: Vec = splat(0),
+    /// It is asked to go nowhere, and its feet hold it where it is.
+    is_at_rest: bool = false,
+    /// THE PLACE THAT WOULD STOP IT, pushed from there: as far ahead of its centre of mass as it goes in about 0.31 s;
+    /// and how far outside of the feet that stand that is. No foot stands: as far as can be.
+    stops_at: Vec = splat(0),
+    falls_by: f32 = 0,
+    /// How fast its centre of mass goes up, and for how long no foot has stood.
+    centre_rise: f32 = 0,
+    air_seconds: f32 = 0,
+    /// Which feet that body needs (`FeetToMove.are_needed`).
+    needed_feet: [2]bool = @splat(false),
+    /// In how many seconds each foot lands, as the take that leads has it: none for one that is to stand.
+    landing_seconds: [2]f32 = @splat(0),
+    /// In the anchor's frame: by how much the leg IK moved its centre of mass from where the pose has it; and from
+    /// where, half way between its toes, the pose has it.
+    centre_moved_by_ik: Vec = splat(0),
+    centre_from_toes: Vec = splat(0),
+    /// How high it is.
+    centre_height: f32 = 1,
     /// The searches' timer, the early search's cooldown, and the wanted input as sampled every 15 ms.
     search_timer_seconds: f32 = 0,
     early_search_cooldown_seconds: f32 = 0,
@@ -4604,6 +5520,7 @@ pub const Controller = struct {
         controller.anchor_velocity = splat(0);
         controller.steering_velocity = splat(0);
         controller.steering_yaw_rate = .atRest(0);
+        controller.has_a_centre = false;
         controller.history = .{};
         controller.history.sample(controller.anchor_position, controller.clock_seconds);
         controller.spawnCursor(database, .{ .take = _u32(take), .frame = _u32(frame) }, true);
@@ -4674,6 +5591,7 @@ pub const Controller = struct {
             toe_position.* = rotateAboutYUp(toe - anchor.position, -anchor.yaw);
             toe_velocity.* = rotateAboutYUp((toe - toe_before) / splat(body.seconds_between), -anchor.yaw);
         }
+        inputs.support = supportOfBody(body, skeleton, prepared, anchor.yaw, length3(input.velocity));
         inputs.head_position = rotateAboutYUp(places.head.pos - anchor.position, -anchor.yaw);
         const anchor_before: Vec = body.anchorBefore(anchor.position, features.past_seconds);
         inputs.past_anchor_position = rotateAboutYUp(anchor_before - anchor.position, -anchor.yaw);
@@ -4792,10 +5710,19 @@ pub const Controller = struct {
         const toe_moves: [2]Vec = controller.poseFromAnchor(skeleton, legs, 0);
         controller.closing.lowest_at_first = lowestJoint(controller.global_positions);
 
-        // 4. THE TOES, put down where the body has them, and their speeds.
+        // 4. THE CENTRE OF MASS, the body's own; and THE TOES, put down where the body has them, and their speeds.
+        const keeps_its_balance: bool = controller.settings.balance.is_on;
+        if (keeps_its_balance) {
+            const centre: Vec = body.now.centre(skeleton, prepared.parts);
+            const centre_before: Vec = body.before.centre(skeleton, prepared.parts);
+            controller.centre_position = overTheFloor(centre);
+            controller.centre_velocity = overTheFloor(centre - centre_before) * splat(per_second);
+            controller.has_a_centre = true;
+        }
         for (&controller.virtual_toes, toe_moves, legs, 0..) |*toe, toe_move, leg, side| {
             toe.free_from_anchor = row.vector(motion_column + segment_toe_positions_column + 3 * side);
             toe.free_position = anchor.position + rotateAboutYUp(toe.free_from_anchor + toe_move, anchor.yaw);
+            toe.pose_position = toe.free_position;
             toe.position = toe.free_position;
             const place: Vec = body.now.jointPlace(skeleton, leg.toe).pos;
             const place_before: Vec = body.before.jointPlace(skeleton, leg.toe).pos;
@@ -4804,7 +5731,8 @@ pub const Controller = struct {
             controller.toe_velocities[side] = row.vector(motion_column + segment_toe_velocities_column + 3 * side);
             const is_stepping: bool = toe_speed > stepping_toe_speed;
             toe.unlock_start_distance = 0;
-            toe.unlock_seconds_left = if (is_stepping) controller.closing.speedSeconds() else 0;
+            toe.unlock_seconds_left = if (is_stepping and !keeps_its_balance) controller.closing.speedSeconds() else 0;
+            toe.stands = body.standsOn(leg, skeleton, prepared);
         }
 
         // 5. THE LEGS: what the leg IK makes of the body's own, and how far theirs are from it.
@@ -4931,6 +5859,7 @@ pub const Controller = struct {
         const turn: Quat = quatFromYawYUp(turned);
         controller.anchor_position = new_position;
         controller.anchor_yaw = wrapAngleRad(controller.anchor_yaw + turned);
+        controller.centre_position = new_position + rotateAboutYUp(controller.centre_position - old_position, turned);
         for (controller.global_positions, controller.global_rotations) |*position, *rotation| {
             position.* = new_position + rotateAboutYUp(position.* - old_position, turned);
             rotation.* = qmul(turn, rotation.*);
@@ -4943,6 +5872,7 @@ pub const Controller = struct {
             for (&controller.virtual_toes) |*toe| {
                 toe.position = new_position + rotateAboutYUp(toe.position - old_position, turned);
                 toe.free_position = new_position + rotateAboutYUp(toe.free_position - old_position, turned);
+                toe.pose_position = new_position + rotateAboutYUp(toe.pose_position - old_position, turned);
             }
         }
     }
@@ -5155,6 +6085,221 @@ pub const Controller = struct {
         controller.steering_yaw_rate.step(wanted_yaw_rate, settings.blend.yaw_spring_seconds, dt);
     }
 
+    /// Whether it keeps its balance in this step (`BalanceSettings`).
+    fn keepsItsBalance(controller: *const Controller) bool {
+        const settings: ControllerSettings = controller.settings;
+        const matches_motion: bool = settings.mode == .motion_matching and controller.playing_stretch == null;
+        return settings.balance.is_on and matches_motion and controller.has_a_centre;
+    }
+
+    /// THE CORNERS OF THE SOLE of the foot `side`, on the floor, as the last step left it: of what of it is on the floor and
+    /// can be pushed - from its heel to its toe's tip, or about the heel alone as it lands, or about the toe joint as it
+    /// leaves.
+    fn soleOf(controller: *const Controller, prepared: PreparedTake, side: usize) [4]Vec {
+        const leg: LegJoints = prepared.roles.legs[side];
+        const ankle: Vec = controller.global_positions[leg.foot];
+        const toe: Vec = controller.global_positions[leg.toe];
+        const heel_is_off: bool = ankle[1] > prepared.standing_ankle_height + heel_off_metres;
+        const toe_is_off: bool = toe[1] > prepared.standing_toe_height + toe_off_metres and !heel_is_off;
+        const along: Vec = safeNormalize3(overTheFloor(toe - ankle), vec(0, 0, 1));
+        const across: Vec = vec(along[2], 0, -along[0]) * splat(half_sole_metres);
+        const back: Vec = overTheFloor(if (heel_is_off) toe else ankle) - along * splat(heel_metres);
+        const tip: Vec = overTheFloor(if (toe_is_off) ankle else toe) +
+            along * splat(if (toe_is_off) heel_metres else toe_tip_metres);
+        return .{ back - across, back + across, tip - across, tip + across };
+    }
+
+    /// THE CORNERS OF THE SOLES THAT STAND: four a foot.
+    fn standingSoles(
+        controller: *const Controller,
+        prepared: PreparedTake,
+        out_corners: *[8]Vec,
+    ) []const Vec {
+        var corner_count: usize = 0;
+        for (controller.virtual_toes, 0..) |virtual_toe, side| {
+            if (virtual_toe.stands) {
+                out_corners[corner_count..][0..4].* = controller.soleOf(prepared, side);
+                corner_count += 4;
+            }
+        }
+        return out_corners[0..corner_count];
+    }
+
+    /// THE CENTRE OF MASS MOVED ON BY A STEP of `dt` seconds (`BalanceSettings`), asked to go at `asked_velocity`, in the
+    /// world. In the takes that play it sways as `takes` says.
+    ///
+    /// ASKED, it would sway as in the takes, and beside that speed up toward the velocity it should have, the one asked and
+    /// the sway of this moment. That asks for a push from one place on the floor. PUSHED IT IS from the place nearest to
+    /// that one under the feet that stand, and by the helping hand (`Push.toward`), which is all there is in the air.
+    ///
+    /// AT REST it is brought to where the takes have it over its feet, or it would stay leaning.
+    fn moveCentre(
+        controller: *Controller,
+        prepared: PreparedTake,
+        takes: Sway,
+        asked_velocity: Vec,
+        input: ControlInput,
+        dt: f32,
+    ) void {
+        const settings: ControllerSettings = controller.settings;
+        const balance: BalanceSettings = settings.balance;
+        const yaw: f32 = controller.anchor_yaw;
+        const centre: Vec = controller.centre_position;
+        var corner_places: [8]Vec = undefined;
+        const corners: []const Vec = controller.standingSoles(prepared, &corner_places);
+        const stands: bool = corners.len > 0;
+
+        var wanted_velocity: Vec = asked_velocity + rotateAboutYUp(takes.velocity, yaw);
+        const catches_itself_at: Vec = centre + controller.centre_velocity / splat(controller.pendulumRate());
+        const falls_by: f32 = if (stands)
+            length3(catches_itself_at - nearestUnderFeet(corners, catches_itself_at))
+        else
+            floatMax(f32);
+        controller.stops_at = catches_itself_at;
+        controller.falls_by = falls_by;
+        const both_stand: bool = controller.virtual_toes[0].stands and controller.virtual_toes[1].stands;
+        controller.is_at_rest = both_stand and length3(input.velocity) < resting_speed and
+            length3(controller.centre_velocity) < resting_speed and falls_by < resting_metres;
+        if (controller.is_at_rest) {
+            const toes: [2]VirtualToe = controller.virtual_toes;
+            const between_the_toes: Vec = overTheFloor(toes[0].position + toes[1].position) * splat(0.5);
+            const own_place: Vec = between_the_toes + rotateAboutYUp(controller.centre_from_toes, yaw);
+            const seconds_back: f32 = 0.5;
+            wanted_velocity += (own_place - centre) / splat(seconds_back);
+        }
+        const wanted_change: Vec = (wanted_velocity - controller.centre_velocity) / splat(balance.answer_seconds);
+        const wanted: Vec = rotateAboutYUp(takes.change, yaw) / splat(dt) + wanted_change;
+        const help_share: f32 = balance.helpShare(wanted_velocity - controller.centre_velocity);
+        const push: Push = .toward(wanted, centre, takes.stiffness, corners, help_share, settings.max_acceleration);
+        controller.centre_push = push.acceleration;
+        controller.help = push.help;
+        // Over one foot alone it goes on falling away from that foot, the faster the further outside of its sole the place is
+        // that would stop it. The foot that it would fall away from less is needed, unless the other holds it too.
+        const holds_it_within: f32 = 0.12;
+        for (&controller.needed_feet, 0..) |*is_needed, side| {
+            const own_sole: [4]Vec = controller.soleOf(prepared, side);
+            const other_sole: [4]Vec = controller.soleOf(prepared, 1 - side);
+            const falls_from_it: f32 = length3(catches_itself_at - nearestUnderFeet(&own_sole, catches_itself_at));
+            const falls_from_other: f32 = length3(catches_itself_at - nearestUnderFeet(&other_sole, catches_itself_at));
+            is_needed.* = falls_from_other > holds_it_within and falls_from_other > falls_from_it;
+        }
+        controller.centre_velocity += push.acceleration * splat(dt);
+        controller.centre_position += controller.centre_velocity * splat(dt);
+    }
+
+    /// How fast its body falls away from the place it is pushed from: by e^(rate t) in t seconds, about 3.2 a second.
+    fn pendulumRate(controller: *const Controller) f32 {
+        const least_height: f32 = 0.3;
+        return sqrt(gravity / @max(controller.centre_height, least_height));
+    }
+
+    /// HOW FAST ITS CENTRE OF MASS WILL GO `seconds` FROM NOW, in the world, if the foot whose sole is `sole` goes on
+    /// pushing it as `moveCentre` asks, and the take that leads goes on. The same rule, some steps ahead: what the foot can
+    /// still set right by then is set right, and what is out of its reach grows as the body falls.
+    fn velocityAhead(
+        controller: *const Controller,
+        prepared: PreparedTake,
+        sole: []const Vec,
+        seconds: f32,
+        asked_velocity: Vec,
+    ) Vec {
+        const balance: BalanceSettings = controller.settings.balance;
+        const most_acceleration: f32 = controller.settings.max_acceleration;
+        const cursor: Cursor = controller.cursors[controller.leading_cursor];
+        const yaw: f32 = controller.anchor_yaw;
+        const longest_step: f32 = 0.04;
+        const step_count: usize = @ceil(@min(seconds, most_foreseen_seconds) / longest_step);
+        const dt: f32 = @min(seconds, most_foreseen_seconds) / _f32(@max(step_count, 1));
+        var position: Vec = controller.centre_position;
+        var velocity: Vec = controller.centre_velocity;
+        var takes: Sway = .ahead(prepared, cursor, 0);
+        for (0..step_count) |step_index| {
+            const next: Sway = .ahead(prepared, cursor, _f32(step_index + 1) * dt);
+            const change: Vec = rotateAboutYUp(next.velocity - takes.velocity, yaw) / splat(dt);
+            const wanted_velocity: Vec = asked_velocity + rotateAboutYUp(next.velocity, yaw);
+            const missing: Vec = wanted_velocity - velocity;
+            const wanted: Vec = change + missing / splat(balance.answer_seconds);
+            const help_share: f32 = balance.helpShare(missing);
+            const push: Push = .toward(wanted, position, takes.stiffness, sole, help_share, most_acceleration);
+            velocity += push.acceleration * splat(dt);
+            position += velocity * splat(dt);
+            takes = next;
+        }
+        return velocity;
+    }
+
+    /// HOW MUCH FURTHER FROM UNDER THE BODY THAN IN ITS TAKE A FOOT IS TO LAND (`BalanceSettings`), in the world: where the
+    /// body, which arrives at `arriving` (`velocityAhead`), goes on over it as fast as it is asked to, at `asked`.
+    ///
+    /// Over a foot set down f ahead of it, a body slows and speeds up again: pushed away from its foot by r^2 for each metre
+    /// that it is from it - g over its height in a walk, twice that in a run - one that goes at v as the foot lands goes at
+    /// v cosh(r T) - f r sinh(r T) as the next one does, T seconds later. The captured body did so over its own foothold. So one that arrives faster than it
+    /// by V, and is to go on faster than it by W, sets its foot down further ahead by
+    ///
+    ///     (V cosh(r T) - W) / (r sinh(r T)),    0.34 V - 0.13 W for a step of half a second:
+    ///
+    /// one that is to stop or turn back plants it ahead and is pushed back by it, and one that is to speed up leaves it
+    /// behind. No further from under it, though, than a leg takes it.
+    fn landingShift(controller: *const Controller, next: NextStep, arriving: Vec, asked: Vec) Vec {
+        const yaw: f32 = controller.anchor_yaw;
+        const rate: f32 = sqrt(next.stiffness);
+        const growth: f32 = exp(rate * @min(next.step_seconds, next.stand_seconds));
+        const step_cosh: f32 = (growth + 1 / growth) / 2;
+        const step_sinh: f32 = (growth - 1 / growth) / 2;
+        const arrives_faster: Vec = arriving - rotateAboutYUp(next.centre_velocity, yaw);
+        const goes_on_faster: Vec = asked - rotateAboutYUp(next.velocity_after, yaw);
+        const further: Vec = (arrives_faster * splat(step_cosh) - goes_on_faster) / splat(rate * step_sinh);
+        const own_place: Vec = rotateAboutYUp(next.place, yaw);
+        const furthest: f32 = @max(controller.settings.balance.reach_metres, length3(own_place));
+        const place: Vec = own_place + further;
+        const distance: f32 = length3(place);
+        const reached: Vec = if (distance > furthest) place * splat(furthest / distance) else place;
+        return reached - own_place;
+    }
+
+    /// THE LEGS REACH FOR THE VIRTUAL TOES, in the anchor's frame, from the pose's own: `own_legs`, the thigh, the shin
+    /// and the foot of each. `ik_share` of the way (`FeetSettings.leg_ik`), and turned by what is left of the gap to a
+    /// body that the character was put on (`ClosingGap.legs`).
+    fn reachForToes(
+        controller: *Controller,
+        skeleton: character_flow.Skeleton,
+        legs: [2]LegJoints,
+        own_legs: [2][3]Quat,
+        ik_share: f32,
+    ) void {
+        const pose: SkeletonPose = controller.poseToReachWith(skeleton);
+        const leg_gap_share: f32 = controller.closing.widthShare();
+        const is_the_reaching_leg: bool = ik_share == 1 and leg_gap_share == 0;
+        for (legs, &controller.virtual_toes, controller.closing.legs, own_legs) |leg, *toe, leg_gaps, own_rotations| {
+            const leg_joints: [3]usize = .{ leg.thigh, leg.shin, leg.foot };
+            for (own_rotations, leg_joints) |own_rotation, joint| {
+                controller.local_rotations[joint] = own_rotation;
+            }
+            const toe_from_anchor: Vec =
+                rotateAboutYUp(toe.position - controller.anchor_position, -controller.anchor_yaw);
+            const pushes: bool = toe.stands and controller.keepsItsBalance();
+            const stretch: LegStretch = .{
+                .slack_share = if (pushes) 0.95 else 0.5,
+                .rolls_over_its_toe = pushes,
+                .least_heel_lift = toe.least_heel_lift,
+            };
+            const reach: LegIkReach = solveLegIkWithin(pose, leg, toe_from_anchor, stretch);
+            toe.leg_short_by = reach.short_by;
+            toe.heel_lift = reach.heel_lift;
+            if (is_the_reaching_leg) {
+                continue;
+            }
+            for (own_rotations, leg_joints, leg_gaps) |own_rotation, joint, leg_gap| {
+                const rotation: *Quat = &controller.local_rotations[joint];
+                const reaching: Quat = turnedBy(leg_gap * splat(leg_gap_share), rotation.*);
+                rotation.* = slerp(own_rotation, reaching, ik_share);
+            }
+        }
+        if (!is_the_reaching_leg) {
+            controller.placeJoints(skeleton);
+        }
+    }
+
     /// THE QUERY's INPUTS, GATHERED FROM THE CONTROLLER (flomo's `ComputeMotionFeatures`; the plan's 7.1 - the
     /// database gathers the same from a take, `featureInputsOfFrame`), all in the anchor's frame:
     ///   * the toes and the head from the last step's pose, before the leg IK, which does not move the head;
@@ -5175,6 +6320,23 @@ pub const Controller = struct {
         var inputs: FeatureInputs = undefined;
         inputs.toe_positions = controller.toes_before_ik;
         inputs.toe_velocities = controller.toe_velocities;
+        if (controller.keepsItsBalance()) {
+            // its feet push it, so that they count where they stand, and not where the pose would have them
+            for (&inputs.toe_positions, &inputs.toe_velocities, controller.virtual_toes) |*place, *velocity, toe| {
+                place.* = rotateAboutYUp(toe.position - anchor_position, -yaw);
+                velocity.* = rotateAboutYUp(toe.velocity, -yaw);
+            }
+        }
+        inputs.support = .{
+            .stands = undefined,
+            .places = undefined,
+            .velocity = rotateAboutYUp(controller.centre_velocity + vec(0, controller.centre_rise, 0), -yaw),
+            .runs = runsAt(@max(length3(controller.centre_velocity), length3(input.velocity))),
+        };
+        for (&inputs.support.stands, &inputs.support.places, controller.virtual_toes) |*stands, *place, toe| {
+            stands.* = toe.stands;
+            place.* = rotateAboutYUp(overTheFloor(toe.position) - controller.centre_position, -yaw);
+        }
         inputs.head_position = rotateAboutYUp(controller.global_positions[roles.head] - anchor_position, -yaw);
         const past_seconds: f64 = controller.clock_seconds - features.past_seconds;
         const past_position: ?Vec = controller.history.nearest(past_seconds);
@@ -5183,7 +6345,10 @@ pub const Controller = struct {
         else
             splat(0);
         const pose_aim: Vec = controller.poseAim(database);
-        const settings: ControllerSettings = controller.settings;
+        var settings: ControllerSettings = controller.settings;
+        if (controller.keepsItsBalance()) {
+            settings.max_acceleration = settings.balance.planned_acceleration;
+        }
         planTrajectory(settings, features, controller.control_velocity, pose_aim, input, yaw, &inputs);
         return inputs;
     }
@@ -5401,7 +6566,9 @@ pub const Controller = struct {
         var target_toe_positions: [2]Vec = @splat(splat(0));
         var blended_toe_velocities: [2]Vec = @splat(splat(0));
         var blended_toe_speed_difference: f32 = 0;
-        for (controller.cursors) |cursor| {
+        var sway: Sway = .{};
+        var stiffness_in_leading_take: f32 = 0;
+        for (controller.cursors, 0..) |cursor, cursor_index| {
             if (!cursor.active) {
                 continue;
             }
@@ -5431,6 +6598,11 @@ pub const Controller = struct {
             target_root.velocity += root_velocity * splat(weight);
             const yaw_rate: f32 = lerp(cursor.root_before.yaw_rate, root.yaw_rate, yaw_rate_pull.reach);
             target_root.yaw_rate += yaw_rate * cursor.fast_normalised_weight;
+            const own_sway: Sway = .of(before, now, motion_column, root.yaw_rate, dt);
+            sway.add(own_sway, weight);
+            if (cursor_index == controller.leading_cursor) {
+                stiffness_in_leading_take = own_sway.stiffness;
+            }
         }
         controller.toe_velocities = blended_toe_velocities;
 
@@ -5449,12 +6621,23 @@ pub const Controller = struct {
 
         // 8. THE ROOT's MOTION: the anchor moved by the root's velocity, turned into the world by its yaw before it
         // turns, then turned by the yaw rate - and by what is left of a body's speeds (`ClosingGap`), and by the
-        // steering (`steer`). Then the pose in the anchor's frame.
+        // steering (`steer`). Then the pose in the anchor's frame. A character that keeps its balance (`BalanceSettings`)
+        // has its centre of mass moved instead, and its anchor is where the pose then has its centre there.
+        const parts: [body_part_count]BodyPart = takes[0].parts;
+        const is_balanced: bool = controller.keepsItsBalance();
+        const anchor_before: Vec = controller.anchor_position;
+        const yaw_before: f32 = controller.anchor_yaw;
         const body_speed_share: f32 = controller.closing.speedShare();
         const body_velocity: Vec = controller.closing.velocity * splat(body_speed_share);
         const own_velocity: Vec = rotateAboutYUp(controller.root_velocity, controller.anchor_yaw) + body_velocity;
         const own_yaw_rate: f32 = controller.yaw_rate + controller.closing.yaw_rate * body_speed_share;
         controller.steer(database, input, own_velocity, own_yaw_rate, dt);
+        const asked_velocity: Vec = lerp(own_velocity, input.velocity, settings.steering.velocity_share);
+        if (is_balanced) {
+            controller.moveCentre(takes[0], sway, asked_velocity, input, dt);
+            controller.steering_velocity =
+                controller.centre_velocity - own_velocity - rotateAboutYUp(sway.velocity, yaw_before);
+        }
         const steering_velocity: Vec = controller.steering_velocity;
         controller.anchor_velocity = own_velocity + steering_velocity;
         controller.anchor_position += controller.anchor_velocity * splat(dt);
@@ -5463,7 +6646,25 @@ pub const Controller = struct {
         controller.closing.seconds += dt;
         const legs: [2]LegJoints = takes[0].roles.legs;
         const toe_moves: [2]Vec = controller.poseFromAnchor(skeleton, legs, dt);
+        const pose_centre: Vec = centreOfMass(parts, controller.global_positions, controller.global_rotations);
+        const pose_toes: Vec = (controller.toes_before_ik[0] + controller.toes_before_ik[1]) * splat(0.5);
+        controller.centre_from_toes = overTheFloor(pose_centre - pose_toes);
+        controller.centre_rise = if (controller.has_a_centre) (pose_centre[1] - controller.centre_height) / dt else 0;
+        controller.centre_height = pose_centre[1];
+        var floor_heights: [2]f32 = undefined;
+        for (&floor_heights, legs) |*floor_height, leg| {
+            const toe_over_ankle: f32 = controller.global_positions[leg.toe][1] - controller.global_positions[leg.foot][1];
+            const on_the_heel: f32 = takes[0].standing_ankle_height + toe_over_ankle;
+            floor_height.* = @max(takes[0].standing_toe_height, on_the_heel);
+        }
+        if (is_balanced) {
+            const from_anchor: Vec = rotateAboutYUp(pose_centre + controller.centre_moved_by_ik, controller.anchor_yaw);
+            controller.anchor_position = overTheFloor(controller.centre_position - from_anchor);
+        }
 
+        const toes_before: [2]Vec = .{ controller.virtual_toes[0].position, controller.virtual_toes[1].position };
+        const pose_places_before: [2]Vec =
+            .{ controller.virtual_toes[0].pose_position, controller.virtual_toes[1].pose_position };
         // 9 to 11. THE VIRTUAL TOES, in the world: put down at first where the blend has the toes, then moved after
         // them (`moveVirtualToes`) - or, in a stretch, on their way to their free places (`playStretch`). Those of a
         // steered character are further on, by as much as it goes further than its takes (`steeredFurther`).
@@ -5473,10 +6674,30 @@ pub const Controller = struct {
         var toes_of_takes: ToesOfTakes = undefined;
         toes_of_takes.pace = steeredPace(own_velocity, steering_velocity);
         var speeds_in_takes: [2]f32 = undefined;
+        const leading: Cursor = controller.cursors[controller.leading_cursor];
+        const next_steps: [2]NextStep = if (is_balanced)
+            .{ .orStanding(takes[leading.take], leading, 0), .orStanding(takes[leading.take], leading, 1) }
+        else
+            undefined;
         for (&controller.virtual_toes, toe_moves, 0..) |*toe, toe_move, side| {
             const from_anchor: Vec = rotateAboutYUp(toe.free_from_anchor + toe_move, anchor_yaw);
-            toe.free_position =
-                anchor_position + from_anchor + steeredFurther(from_anchor, own_velocity, steering_velocity);
+            const shift: Vec = if (is_balanced) lands: {
+                const next: NextStep = next_steps[side];
+                const steps_by_itself: bool = toe.unlock_seconds_left > 0;
+                const seconds: f32 = if (steps_by_itself) toe.unlock_seconds_left else next.seconds;
+                const stands_well: bool = toe.stands and seconds == 0;
+                if (stands_well) {
+                    break :lands splat(0);
+                }
+                const other: usize = 1 - side;
+                const other_pushes: bool = controller.virtual_toes[other].stands;
+                const sole: [4]Vec = controller.soleOf(takes[0], other);
+                const pushed: []const Vec = if (other_pushes) &sole else &.{};
+                const arriving: Vec = controller.velocityAhead(takes[leading.take], pushed, seconds, asked_velocity);
+                break :lands controller.landingShift(next, arriving, asked_velocity);
+            } else steeredFurther(from_anchor, own_velocity, steering_velocity);
+            toe.pose_position = anchor_position + from_anchor;
+            toe.free_position = toe.pose_position + shift;
             // on from there by the way that its pull has left
             const way_left: Vec = rotateAboutYUp(target_toe_positions[side] - toe.free_from_anchor, anchor_yaw);
             toes_of_takes.places_ahead[side] = toe.free_position + way_left;
@@ -5488,17 +6709,42 @@ pub const Controller = struct {
         const body_difference: f32 = body_toe_speeds[0] - body_toe_speeds[1];
         toes_of_takes.speed_difference = lerp(signed_difference, body_difference, body_speed_share);
         if (!controller.virtual_toes_are_down) {
-            for (&controller.virtual_toes) |*toe| {
+            for (&controller.virtual_toes, 0..) |*toe, side| {
                 toe.position = toe.free_position;
                 toe.unlock_seconds_left = 0;
+                toe.stands = NextStep.orStanding(takes[leading.take], leading, side).seconds == 0;
             }
             controller.virtual_toes_are_down = true;
         } else if (plays_a_stretch) {
             for (&controller.virtual_toes) |*toe| {
                 toe.catchUp(settings.feet.unlock_seconds, dt);
             }
+        } else if (is_balanced and !controller.is_at_rest) {
+            const feet: FeetToMove = .{
+                .steps = next_steps,
+                .take_flies = stiffness_in_leading_take < least_stiffness and controller.centre_rise > 0 and
+                    runsAt(length3(controller.centre_velocity)) > 0,
+                .air_seconds = controller.air_seconds,
+                .runs = runsAt(length3(controller.centre_velocity)),
+                .floor_heights = floor_heights,
+                .falls_by = controller.falls_by,
+                .stops_at = controller.stops_at,
+                .pose_places_before = pose_places_before,
+                .are_needed = controller.needed_feet,
+            };
+            controller.landing_seconds = .{ next_steps[0].seconds, next_steps[1].seconds };
+            moveBalancingToes(&controller.virtual_toes, feet, settings.feet, dt);
+            const stands: bool = controller.virtual_toes[0].stands or controller.virtual_toes[1].stands;
+            controller.air_seconds = if (stands) 0 else controller.air_seconds + dt;
         } else {
             moveVirtualToes(&controller.virtual_toes, toes_of_takes, settings.feet, dt);
+            for (&controller.virtual_toes, toes_of_takes.speeds) |*toe, speed_in_takes| {
+                toe.stands = speed_in_takes <= stepping_toe_speed and toe.unlock_seconds_left == 0;
+            }
+        }
+
+        for (&controller.virtual_toes, toes_before) |*toe, toe_before| {
+            toe.velocity = overTheFloor(toe.position - toe_before) / splat(dt);
         }
 
         // 13. THE LEG IK (before 12, which reads nothing of it): each leg reaches for its virtual toe, still in the
@@ -5511,38 +6757,60 @@ pub const Controller = struct {
         const share_change: f32 = if (plays_a_stretch) -share_step else share_step;
         controller.leg_ik_share = clamp(controller.leg_ik_share + share_change, 0, 1);
         const ik_share: f32 = if (settings.feet.leg_ik) smootherStep01(controller.leg_ik_share) else 0;
-        const leg_gap_share: f32 = controller.closing.widthShare();
         if (ik_share > 0) {
-            const pose: SkeletonPose = controller.poseToReachWith(skeleton);
-            const is_the_reaching_leg: bool = ik_share == 1 and leg_gap_share == 0;
-            for (legs, &controller.virtual_toes, controller.closing.legs) |leg, *toe, leg_gaps| {
-                const leg_joints: [3]usize = .{ leg.thigh, leg.shin, leg.foot };
-                var own_rotations: [3]Quat = undefined;
-                for (&own_rotations, leg_joints) |*own_rotation, joint| {
+            var own_legs: [2][3]Quat = undefined;
+            for (&own_legs, legs) |*own_rotations, leg| {
+                for (own_rotations, [3]usize{ leg.thigh, leg.shin, leg.foot }) |*own_rotation, joint| {
                     own_rotation.* = controller.local_rotations[joint];
                 }
-                const toe_from_anchor: Vec = rotateAboutYUp(toe.position - anchor_position, -anchor_yaw);
-                toe.leg_short_by = solveLegIk(pose, leg, toe_from_anchor).short_by;
-                if (is_the_reaching_leg) {
-                    continue;
-                }
-                for (own_rotations, leg_joints, leg_gaps) |own_rotation, joint, leg_gap| {
-                    const rotation: *Quat = &controller.local_rotations[joint];
-                    const reaching: Quat = turnedBy(leg_gap * splat(leg_gap_share), rotation.*);
-                    rotation.* = slerp(own_rotation, reaching, ik_share);
-                }
             }
-            if (!is_the_reaching_leg) {
-                controller.placeJoints(skeleton);
+            for (&controller.virtual_toes) |*toe| {
+                const heel_comes_down_at: f32 = 8;
+                toe.least_heel_lift = @max(toe.heel_lift - heel_comes_down_at * dt, 0);
+            }
+            controller.reachForToes(skeleton, legs, own_legs, ik_share);
+            if (is_balanced) {
+                // THE LEGS WEIGH A THIRD OF HIM, so that reaching has moved his centre: by nearly as much as in the last
+                // step, which the anchor was set by, and it is set right by the rest. The feet stay, and an eighth of
+                // his weight with them. The legs then reach again.
+                const reached: Vec = centreOfMass(parts, controller.global_positions, controller.global_rotations);
+                const centre_now: Vec = anchor_position + rotateAboutYUp(reached, anchor_yaw);
+                const weight_that_follows: f32 = 0.875;
+                const missed: Vec = overTheFloor(controller.centre_position - centre_now);
+                controller.anchor_position += missed / splat(weight_that_follows);
+                controller.reachForToes(skeleton, legs, own_legs, ik_share);
             }
         }
+        const centre_from_anchor: Vec = centreOfMass(parts, controller.global_positions, controller.global_rotations);
+        controller.centre_moved_by_ik = overTheFloor(centre_from_anchor - pose_centre);
         controller.putPoseInWorld();
+        if (is_balanced) {
+            controller.anchor_velocity = (controller.anchor_position - anchor_before) / splat(dt);
+            controller.steering_velocity = controller.anchor_velocity - own_velocity;
+            if (settings.balance.plans_from_the_body) {
+                const swings_by: Vec = rotateAboutYUp(sway.velocity, yaw_before);
+                const goes_nowhere: bool = controller.is_at_rest;
+                controller.control_velocity = if (goes_nowhere) splat(0) else controller.centre_velocity - swings_by;
+            }
+        } else if (settings.balance.is_on) {
+            const centre: Vec = controller.anchor_position + rotateAboutYUp(centre_from_anchor, controller.anchor_yaw);
+            controller.centre_position = overTheFloor(centre);
+            controller.centre_velocity = controller.anchor_velocity + rotateAboutYUp(sway.velocity, yaw_before);
+            controller.centre_push = splat(0);
+            controller.help = splat(0);
+            controller.has_a_centre = true;
+        }
 
         // 12. THE HISTORY: the anchor's place on the controller's own clock (F1), every 10 ms, the last half second.
         controller.clock_seconds += dt;
         controller.history.sample(controller.anchor_position, controller.clock_seconds);
     }
 };
+
+/// Where the centre of mass of `controller`'s pose is, in the world: read from the pose alone.
+pub fn centreOfController(controller: *const Controller, database: *const Database) Vec {
+    return centreOfMass(database.takes.items[0].parts, controller.global_positions, controller.global_rotations);
+}
 
 // ------------------------------------------------------------------------------------------------------------------
 // TESTS
@@ -6457,8 +7725,8 @@ test "the walk's feature rows are flomo's, column by column - but the toe veloci
     const width: usize = settings.rowWidth();
     try expectEqual(_usize(try dump.integer("feature_dim")), width);
     // the settings are the dump's
-    const weights: FlomoDump.FloatTable = try dump.floatsShaped("config_feature_type_weights", 1, feature_kind_count);
-    for (settings.weights, 0..) |weight, kind_index| {
+    const weights: FlomoDump.FloatTable = try dump.floatsShaped("config_feature_type_weights", 1, flomo_kind_count);
+    for (settings.weights[0..flomo_kind_count], 0..) |weight, kind_index| {
         try expectEqual(weights.at(0, kind_index), weight);
     }
     const future_seconds: FlomoDump.FloatTable = try dump.floatsShaped("config_future_times", 1, settings.future_count);
@@ -6653,7 +7921,7 @@ test "the walk's segment rows are flomo's at its sampled frames - but its root p
     const joint_count: usize = take.skeleton.jointCount();
     const width: usize = segmentRowWidth(joint_count);
     const flomo_joint_count: usize = _usize(try dump.integer("joint_count"));
-    const flomo_width: usize = segmentRowWidth(flomo_joint_count);
+    const flomo_width: usize = flomoRowWidth(flomo_joint_count);
     try expectEqual(_usize(try dump.integer("pose_dim")), flomo_width);
     const sample_frames: FlomoDump.IntTable = try dump.ints("sample_frames");
     const flomo_rows: FlomoDump.FloatTable =
