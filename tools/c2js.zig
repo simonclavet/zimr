@@ -11444,12 +11444,14 @@ pub fn main(init: std.process.Init) !void {
             \\})();
             \\</script>
             \\
-        ++ keep_tab_js else if (fullscreen_landscape)
+        ++ keep_tab_js
+        else if (fullscreen_landscape)
             \\<style>
             \\  html,body{margin:0;height:100%;background:#000;overflow:hidden}
             \\</style>
             \\
-        ++ keep_tab_js else
+        ++ keep_tab_js
+        else
             "";
         // On-page log overlay: mirrors console.{log,warn,error} to a bounded
         // bottom panel so logs are visible without devtools (e.g. on a phone).
