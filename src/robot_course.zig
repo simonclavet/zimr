@@ -420,6 +420,7 @@ pub const Minutes = struct {
             clip.* = try robot_stream.emptyClip(gpa, frame_count, stage.coordinateCount());
             pointer.* = clip;
             made += 1;
+            clip.helps = try gpa.alloc(Vec, frame_count);
         }
         const movers: []Mover = try arena.alloc(Mover, count);
         for (movers) |*mover| {
@@ -561,6 +562,7 @@ pub const Minutes = struct {
                 for (minutes.inputs[character], 0..) |input, frame| {
                     mover.step(stage, room, input, taste, clip.targets[frame * clip.nq ..][0..clip.nq]);
                     minutes.doings[character][frame] = mover.matched.doing;
+                    clip.helps[frame] = mover.help();
                 }
             }
         }
@@ -870,6 +872,8 @@ pub const GaitBodies = struct {
         toes: [2]Vec,
         hands: [2]Vec,
         centre_of_mass: Vec,
+        /// What pushes it beside the floor, as a share of its weight: a helping hand (`dance.Clip.helps`).
+        help: Vec = splat(0),
     };
 
     /// Geno's, among `body_names`.
@@ -924,7 +928,9 @@ pub const GaitBodies = struct {
     ) Places {
         @memcpy(data.joint_positions, clip.targets[frame * clip.nq ..][0..clip.nq]);
         rbt.kinematics(bodies.model, data);
-        return bodies.placesOf(data.body_positions, data.body_orientations);
+        var places: Places = bodies.placesOf(data.body_positions, data.body_orientations);
+        places.help = clip.helpAt(frame);
+        return places;
     }
 };
 
@@ -946,8 +952,11 @@ pub const Gait = struct {
     danced_moments: u32 = 0,
     still_moments: u32 = 0,
     /// COULD A BODY DO IT? How far outside of the feet on the floor its motion would have to push it, while it is up
-    /// (`GaitReader.pushOutside`). A simulated body's lie in its feet or within a few centimetres of them.
+    /// (`GaitReader.pushOutside`). A simulated body's lie in its feet or within a few centimetres of them. Twice: as it
+    /// was read until Dec 27, which takes a foot for up until its toe is down, and all of the push for the floor's; and
+    /// with the feet that stand on their heels, and without the helping hand's push.
     pushes_outside: Spread = .{},
+    pushes_left: Spread = .{},
 
     /// How far it went the way asked, of how far it was asked to go.
     pub const Going = struct {
@@ -979,6 +988,11 @@ pub const Gait = struct {
         return gait.pushes_outside.shareOver(most_outside_metres);
     }
 
+    /// And of those that none could have done on its heels and with the help that it had.
+    pub fn impossibleShareLeft(gait: Gait) f64 {
+        return gait.pushes_left.shareOver(most_outside_metres);
+    }
+
     fn add(gait: *Gait, other: Gait) void {
         inline for (.{
             "step_lengths",
@@ -987,6 +1001,7 @@ pub const Gait = struct {
             "at_first",
             "going",
             "pushes_outside",
+            "pushes_left",
         }) |name| {
             @field(gait, name).add(@field(other, name));
         }
@@ -1024,9 +1039,10 @@ const AskedFor = struct {
 
 /// A FIGURE's GAIT READ AS IT GOES, a moment after another.
 const GaitReader = struct {
-    /// As it was first seen, standing: its head's height, and its toes'.
+    /// As it was first seen, standing: its head's height, its toes', and its ankles'.
     standing_height: f32,
     resting_heights: [2]f32,
+    resting_ankles: [2]f32,
     /// Where it was at the last moments, the newest last.
     last: [2 * push_moments + 1]GaitBodies.Places,
     /// Each foot's swing so far.
@@ -1043,6 +1059,7 @@ const GaitReader = struct {
         return .{
             .standing_height = places.head[2],
             .resting_heights = .{ places.toes[0][2], places.toes[1][2] },
+            .resting_ankles = .{ places.feet[0][2], places.feet[1][2] },
             .last = @splat(places),
         };
     }
@@ -1053,6 +1070,12 @@ const GaitReader = struct {
 
     fn isDown(reader: *const GaitReader, side: usize, toe: Vec) bool {
         return toe[2] < reader.resting_heights[side] + toe_down_metres;
+    }
+
+    /// Its ankle is as low as over a heel that stands, whose toe may still point up: a walker's heel comes down 0.1 to
+    /// 0.16 s before the toe.
+    fn isOnTheHeel(reader: *const GaitReader, side: usize, foot: Vec) bool {
+        return foot[2] < reader.resting_ankles[side] + toe_down_metres;
     }
 
     /// `seconds` on, it is at `now`, having been asked `asked`.
@@ -1083,8 +1106,11 @@ const GaitReader = struct {
                     gait.seconds_on_toes += seconds;
                 }
             }
-            if (reader.pushOutside(seconds)) |metres| {
+            if (reader.pushOutside(seconds, .floor_alone_on_toes)) |metres| {
                 gait.pushes_outside.see(metres);
+            }
+            if (reader.pushOutside(seconds, .helped_on_heels_too)) |metres| {
+                gait.pushes_left.see(metres);
             }
         }
         const dances: bool = asked.isToDance() and asked.isTakenUp();
@@ -1141,15 +1167,22 @@ const GaitReader = struct {
     ///
     /// The floor's push speeds the body up, and turns it over unless it points at the centre of mass c. So a body going
     /// at the acceleration a is pushed at one place, c - a * height / (g + a's own height). Where that is not under a
-    /// foot, no body could have moved so: it would have fallen over. What its limbs' own turning adds is left out.
-    fn pushOutside(reader: *const GaitReader, seconds: f32) ?f32 {
+    /// foot, no body could have moved so: it would have fallen over. What its limbs' own turning adds is left out. Read
+    /// `.helped_on_heels_too`, a is what the helping hand leaves for the floor to give, and a heel that stands counts.
+    fn pushOutside(
+        reader: *const GaitReader,
+        seconds: f32,
+        how: enum { floor_alone_on_toes, helped_on_heels_too },
+    ) ?f32 {
+        const is_helped: bool = how == .helped_on_heels_too;
         const middle: GaitBodies.Places = reader.last[push_moments];
         const centre: Vec = middle.centre_of_mass;
         const change: Vec =
             reader.last[0].centre_of_mass - splat(2) * centre + reader.last[2 * push_moments].centre_of_mass;
         const span: f32 = _f32(push_moments) * seconds;
-        const acceleration: Vec = change / splat(span * span);
         const gravity: f32 = 9.81;
+        const helped: Vec = if (is_helped) middle.help * splat(gravity) else splat(0);
+        const acceleration: Vec = change / splat(span * span) - helped;
         const push: f32 = gravity + acceleration[2];
         const least_push: f32 = 0.3 * gravity;
         if (push < least_push) {
@@ -1159,7 +1192,8 @@ const GaitReader = struct {
         var corners: [8]Vec = undefined;
         var corner_count: usize = 0;
         for (middle.feet, middle.toes, 0..) |foot, toe, side| {
-            if (!reader.isDown(side, toe)) {
+            const is_down: bool = reader.isDown(side, toe) or (is_helped and reader.isOnTheHeel(side, foot));
+            if (!is_down) {
                 continue;
             }
             const sole: Vec = toe - foot;
@@ -1570,9 +1604,12 @@ pub const Reading = struct {
             });
         }
         if (matched.pushes_outside.total() > 0) {
-            try writer.print("; moves as no body could in {d:.0}% of the moments, it in {d:.0}%", .{
+            try writer.print("; moves as no body could in {d:.0}% of the moments, it in {d:.0}% - with the heels " ++
+                "and the help counted, in {d:.0}%, it in {d:.0}%", .{
                 100 * own.impossibleShare(),
                 100 * matched.impossibleShare(),
+                100 * own.impossibleShareLeft(),
+                100 * matched.impossibleShareLeft(),
             });
         }
         const lacking: Lacks = reading.lacks();
@@ -3264,7 +3301,7 @@ test "robot_course: a motion would have to push the floor under its centre of ma
                 places.centre_of_mass = centre + stander.acceleration * splat(0.5 * since * since);
                 last.* = places;
             }
-            return reader.pushOutside(seconds);
+            return reader.pushOutside(seconds, .floor_alone_on_toes);
         }
     };
     const over_his_feet: Stander = .{ .centre_ahead = 0.1 };

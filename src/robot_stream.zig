@@ -513,6 +513,11 @@ pub const Mover = struct {
         out_coordinates[2] += mover.liftOf(stage, room, out_coordinates);
     }
 
+    /// The helping hand that his newest frame took, as a share of his weight, in the robot's world (`dance.Clip.helps`).
+    pub fn help(mover: *const Mover) Vec {
+        return rotate(geno.y_up_to_z_up, mover.matched.controller.help);
+    }
+
     /// How far the frame `coordinates` is lifted: as its stretch is, and by what it needs over that.
     ///
     /// PUT ON A BODY, which is where it is, he comes to that as the gap to it closes. The stretch's lift is given in

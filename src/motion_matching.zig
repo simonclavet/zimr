@@ -5382,6 +5382,8 @@ pub const Controller = struct {
     centre_push: Vec = splat(0),
     /// Whether these are its own: not before a step has posed it, or it was put on a body.
     has_a_centre: bool = false,
+    /// Its soles' corners on the floor, as the last step left them, in the world (`soleOf`).
+    soles: [2][4]Vec = @splat(@splat(splat(0))),
     /// THE HELPING HAND in the last step: its force over the floor, in the world, as a share of the body's weight.
     help: Vec = splat(0),
     /// It is asked to go nowhere, and its feet hold it where it is.
@@ -6110,15 +6112,11 @@ pub const Controller = struct {
     }
 
     /// THE CORNERS OF THE SOLES THAT STAND: four a foot.
-    fn standingSoles(
-        controller: *const Controller,
-        prepared: PreparedTake,
-        out_corners: *[8]Vec,
-    ) []const Vec {
+    fn standingSoles(controller: *const Controller, out_corners: *[8]Vec) []const Vec {
         var corner_count: usize = 0;
-        for (controller.virtual_toes, 0..) |virtual_toe, side| {
+        for (controller.virtual_toes, controller.soles) |virtual_toe, sole| {
             if (virtual_toe.stands) {
-                out_corners[corner_count..][0..4].* = controller.soleOf(prepared, side);
+                out_corners[corner_count..][0..4].* = sole;
                 corner_count += 4;
             }
         }
@@ -6145,8 +6143,10 @@ pub const Controller = struct {
         const balance: BalanceSettings = settings.balance;
         const yaw: f32 = controller.anchor_yaw;
         const centre: Vec = controller.centre_position;
+        // read here, while the pose is still where the last step left it in the world
+        controller.soles = .{ controller.soleOf(prepared, 0), controller.soleOf(prepared, 1) };
         var corner_places: [8]Vec = undefined;
-        const corners: []const Vec = controller.standingSoles(prepared, &corner_places);
+        const corners: []const Vec = controller.standingSoles(&corner_places);
         const stands: bool = corners.len > 0;
 
         var wanted_velocity: Vec = asked_velocity + rotateAboutYUp(takes.velocity, yaw);
@@ -6177,8 +6177,8 @@ pub const Controller = struct {
         // that would stop it. The foot that it would fall away from less is needed, unless the other holds it too.
         const holds_it_within: f32 = 0.12;
         for (&controller.needed_feet, 0..) |*is_needed, side| {
-            const own_sole: [4]Vec = controller.soleOf(prepared, side);
-            const other_sole: [4]Vec = controller.soleOf(prepared, 1 - side);
+            const own_sole: [4]Vec = controller.soles[side];
+            const other_sole: [4]Vec = controller.soles[1 - side];
             const falls_from_it: f32 = length3(catches_itself_at - nearestUnderFeet(&own_sole, catches_itself_at));
             const falls_from_other: f32 = length3(catches_itself_at - nearestUnderFeet(&other_sole, catches_itself_at));
             is_needed.* = falls_from_other > holds_it_within and falls_from_other > falls_from_it;
@@ -6691,8 +6691,7 @@ pub const Controller = struct {
                 }
                 const other: usize = 1 - side;
                 const other_pushes: bool = controller.virtual_toes[other].stands;
-                const sole: [4]Vec = controller.soleOf(takes[0], other);
-                const pushed: []const Vec = if (other_pushes) &sole else &.{};
+                const pushed: []const Vec = if (other_pushes) &controller.soles[other] else &.{};
                 const arriving: Vec = controller.velocityAhead(takes[leading.take], pushed, seconds, asked_velocity);
                 break :lands controller.landingShift(next, arriving, asked_velocity);
             } else steeredFurther(from_anchor, own_velocity, steering_velocity);
