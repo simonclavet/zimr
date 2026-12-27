@@ -841,6 +841,10 @@ pub const OffsetCom = struct {
     inertia_rotation: Quat,
 };
 
+/// One of the masses that a body is made of (`World.setLoads`): how much it weighs, where its middle is from the origin
+/// of the body's shape, and its moments about that middle, along the body's axes. A point has none.
+pub const Load = struct { mass: f32, at: Vec, moments: Vec = vec_zero };
+
 /// A shape with no collision geometry and a configurable COM (Jolt's EmptyShape): a placeholder for
 /// bodies that only participate through constraints. Returns a harmless unit mass.
 pub const EmptyShape = struct {
@@ -5576,7 +5580,42 @@ fn rayVsVoxelGrid(
     return .{ .fraction = best_t, .normal = rotate(rot, best_normal_local) };
 }
 
+/// A decorated shape resolved to its leaf child with the pose folded in.
+const ResolvedShape = struct { shape: *const Shape, pos: Vec, rot: Quat };
+
+/// Peel any rotated-translated / offset-COM decorators off a shape, folding each into the pose, and
+/// return the underlying (non-decorator) shape with its world COM transform. Positioning by COM
+/// means a rotated-translated decorator only composes the rotation; an offset-COM decorator shifts
+/// the COM by -offset in the current frame.
+fn resolveDecorated(
+    store: *const ShapeStore,
+    shape: *const Shape,
+    pos: Vec,
+    rot: Quat,
+) ResolvedShape {
+    var s: *const Shape = shape;
+    var p: Vec = pos;
+    var r: Quat = rot;
+    while (true) {
+        switch (s.*) {
+            .rotated_translated => |rt| {
+                r = qmul(r, rt.rotation);
+                s = store.get(rt.child);
+            },
+            .offset_com => |oc| {
+                p = p - rotate(r, oc.offset);
+                s = store.get(oc.child);
+            },
+            else => break,
+        }
+    }
+    return .{ .shape = s, .pos = p, .rot = r };
+}
+
+/// Where a ray first meets a shape. Of a body of several parts it is the nearest part, and a ray that goes through the
+/// room between them, as into an open boat, meets nothing there.
 fn rayVsShape(
+    store: *const ShapeStore,
     shape: *const Shape,
     pos: Vec,
     rot: Quat,
@@ -5584,12 +5623,31 @@ fn rayVsShape(
     dir: Vec,
     max_distance: f32,
 ) ?RayShapeHit {
-    return switch (shape.*) {
-        .sphere => |s| rayVsSphere(origin, dir, pos, s.radius),
-        .box => |b| rayVsBox(origin, dir, pos, rot, b.half_extent),
-        .capsule => |c| rayVsCapsule(origin, dir, pos, rot, c.half_height, c.radius),
-        .voxel_grid => |*vg| rayVsVoxelGrid(origin, dir, vg, pos, rot, max_distance),
-        else => null, // convex hull / compound ray queries not implemented yet
+    const bare: ResolvedShape = resolveDecorated(store, shape, pos, rot);
+    return switch (bare.shape.*) {
+        .sphere => |s| rayVsSphere(origin, dir, bare.pos, s.radius),
+        .box => |b| rayVsBox(origin, dir, bare.pos, bare.rot, b.half_extent),
+        .capsule => |c| rayVsCapsule(origin, dir, bare.pos, bare.rot, c.half_height, c.radius),
+        .voxel_grid => |*vg| rayVsVoxelGrid(origin, dir, vg, bare.pos, bare.rot, max_distance),
+        .compound => |joined| nearest: {
+            var nearest: ?RayShapeHit = null;
+            for (joined.children) |child| {
+                const hit: RayShapeHit = rayVsShape(
+                    store,
+                    store.get(child.shape),
+                    bare.pos + rotate(bare.rot, child.local_pos),
+                    qmul(bare.rot, child.local_rot),
+                    origin,
+                    dir,
+                    max_distance,
+                ) orelse continue;
+                if (nearest == null or hit.fraction < nearest.?.fraction) {
+                    nearest = hit;
+                }
+            }
+            break :nearest nearest;
+        },
+        else => null, // convex hull ray queries not implemented yet
     };
 }
 
@@ -5640,7 +5698,8 @@ fn castRayVehicleFloor(
                 continue;
             }
             const shape: *const Shape = world.shapes.get(body.shape);
-            const hit: RayShapeHit = rayVsShape(shape, body.com_pos, body.rot, origin, dir, closest) orelse continue;
+            const hit: RayShapeHit =
+                rayVsShape(&world.shapes, shape, body.com_pos, body.rot, origin, dir, closest) orelse continue;
             // Accept only a closer hit whose normal is not a wall. Walls do not advance `closest`,
             // so a valid floor behind a wall is still found.
             const closer: bool = hit.fraction >= 0.0 and hit.fraction < closest;
@@ -9356,6 +9415,60 @@ pub const World = struct {
         }
     }
 
+    /// Weighs a body anew from the masses that it is made of, as a boat when somebody gets in, leans, or bails: how
+    /// heavy it is, where its middle of mass lies, and how hard it is to turn about it. The body stays where it is, and
+    /// each of its points keeps its velocity. Its shape must be an `OffsetCom` of its own (`ShapeStore.addOffsetCom`):
+    /// that is what holds the middle. It does not wake the body.
+    pub fn setLoads(world: *World, idx: BodyIndex, loads: []const Load) void {
+        var mass: f32 = 0.0;
+        var weighted_middle: Vec = vec_zero;
+        for (loads) |load| {
+            mass += load.mass;
+            weighted_middle += splat(load.mass) * load.at;
+        }
+        const middle: Vec = weighted_middle / splat(mass);
+
+        // As in `buildCompound`: each mass is as hard to turn as it is about its own middle, and more by its distance.
+        var inertia: Mat3 = Mat3.zero;
+        for (loads) |load| {
+            const away: Vec = load.at - middle;
+            const by_distance: Mat3 = Mat3.diagonal(dot3(away, away)).add(mat3Outer(away, away).scale(-1.0));
+            const by_itself: Mat3 = .{ .col = .{
+                vec(load.moments[0], 0.0, 0.0),
+                vec(0.0, load.moments[1], 0.0),
+                vec(0.0, 0.0, load.moments[2]),
+            } };
+            inertia = inertia.add(by_itself).add(by_distance.scale(load.mass));
+        }
+        const eigen: EigenResult = jacobiEigenSymmetric3(inertia);
+        world.mass_props[idx] = .{
+            .mass = mass,
+            .inv_mass = 1.0 / mass,
+            .inv_inertia_diagonal = reciprocal3(eigen.values),
+            .inertia_rotation = eigen.rotation,
+        };
+
+        const body: *Body = &world.bodies.data[idx];
+        const own: *OffsetCom = &world.shapes.items.items[body.shape].offset_com;
+        const child: *const Shape = world.shapes.get(own.child);
+        const child_bounds: Aabb = shapeLocalBounds(child);
+        const shift: Vec = rotate(body.rot, middle - own.com);
+        own.com = middle;
+        own.offset = middle - shapeCenterOfMass(child);
+        own.bounds = .{ .min = child_bounds.min - own.offset, .max = child_bounds.max - own.offset };
+        body.com_pos += shift;
+
+        const m: *Motion = &world.motion[idx];
+        m.lin_vel += cross(m.ang_vel, shift);
+        if (body.motion_type == .dynamic) {
+            m.inv_mass = world.mass_props[idx].inv_mass;
+            m.inv_inertia_diagonal = world.mass_props[idx].inv_inertia_diagonal;
+            m.inertia_rotation = world.mass_props[idx].inertia_rotation;
+            world.inv_inertia_world[idx] =
+                bakeInvInertiaWorld(body.rot, m.inv_inertia_diagonal, m.inertia_rotation);
+        }
+    }
+
     /// The body's current motion type. Jolt's BodyInterface::GetMotionType.
     pub fn getMotionType(world: *const World, idx: BodyIndex) MotionType {
         return world.bodies.data[idx].motion_type;
@@ -12252,42 +12365,6 @@ fn packSub(sub_a: usize, sub_b: usize) u32 {
     return ((@as(u32, @truncate(sub_a)) & 0xFFFF) << 16) | (@as(u32, @truncate(sub_b)) & 0xFFFF);
 }
 
-/// Collide two shapes, decomposing any compound into its leaf children, and append a
-/// SubCollision per overlapping leaf pair. Leaf-vs-leaf appends at most one (sub = 0),
-/// reproducing the single-manifold path exactly. Child pairs are culled by their
-/// world AABBs so a compound with N children isn't N full narrow-phase calls.
-/// A decorated shape resolved to its leaf child with the pose folded in.
-const ResolvedShape = struct { shape: *const Shape, pos: Vec, rot: Quat };
-
-/// Peel any rotated-translated / offset-COM decorators off a shape, folding each into the pose, and
-/// return the underlying (non-decorator) shape with its world COM transform. Positioning by COM
-/// means a rotated-translated decorator only composes the rotation; an offset-COM decorator shifts
-/// the COM by -offset in the current frame.
-fn resolveDecorated(
-    store: *const ShapeStore,
-    shape: *const Shape,
-    pos: Vec,
-    rot: Quat,
-) ResolvedShape {
-    var s: *const Shape = shape;
-    var p: Vec = pos;
-    var r: Quat = rot;
-    while (true) {
-        switch (s.*) {
-            .rotated_translated => |rt| {
-                r = qmul(r, rt.rotation);
-                s = store.get(rt.child);
-            },
-            .offset_com => |oc| {
-                p = p - rotate(r, oc.offset);
-                s = store.get(oc.child);
-            },
-            else => break,
-        }
-    }
-    return .{ .shape = s, .pos = p, .rot = r };
-}
-
 /// Collide an infinite plane half-space against a single convex leaf (Jolt's sCollideConvexVsPlane,
 /// extended to a face manifold for resting stability). The convex's supporting face toward the
 /// plane is taken; each vertex within the speculative distance becomes a contact, projected onto the
@@ -12914,6 +12991,10 @@ fn collideVoxelGridLeaf(
     }
 }
 
+/// Collide two shapes, decomposing any compound into its leaf children, and append a
+/// SubCollision per overlapping leaf pair. Leaf-vs-leaf appends at most one (sub = 0),
+/// reproducing the single-manifold path exactly. Child pairs are culled by their
+/// world AABBs so a compound with N children isn't N full narrow-phase calls.
 fn collideShapes(
     store: *const ShapeStore,
     shape_a: *const Shape,
@@ -13348,7 +13429,8 @@ pub fn castRayClosest(
                 continue;
             }
             const shape: *const Shape = world.shapes.get(body.shape);
-            const hit: RayShapeHit = rayVsShape(shape, body.com_pos, body.rot, origin, dir, closest) orelse continue;
+            const hit: RayShapeHit =
+                rayVsShape(&world.shapes, shape, body.com_pos, body.rot, origin, dir, closest) orelse continue;
             if (hit.fraction >= 0.0 and hit.fraction < closest) {
                 closest = hit.fraction;
                 result = .{
@@ -19018,13 +19100,16 @@ pub fn step(world: *World, dt: f32) !void {
 
         // Link movable/movable pairs (a static endpoint is left out of the graph).
         // Pairs that can't actually collide are not linked, so filtering keeps their
-        // islands (and therefore their sleeping) independent.
+        // islands (and therefore their sleeping) independent. Nor are pairs too far apart
+        // for a contact in this step: the broad phase's boxes are 0.1 m wider on every side,
+        // and all that lies within 0.2 m of something awake would stay awake with it.
         for (pairs.items) |pair| {
             const body_a: *const Body = &world.bodies.data[pair.a];
             const body_b: *const Body = &world.bodies.data[pair.b];
             const a_movable: bool = body_a.motion_type != .static;
             const b_movable: bool = body_b.motion_type != .static;
-            if (a_movable and b_movable and bodiesShouldCollide(body_a, body_b)) {
+            const may_touch: bool = body_a.bounds.expandedBy(s.speculative_distance).overlaps(body_b.bounds);
+            if (a_movable and b_movable and may_touch and bodiesShouldCollide(body_a, body_b)) {
                 dsuUnion(parent, pair.a, pair.b);
             }
         }
@@ -19868,6 +19953,135 @@ test "stage C3: voxel_grid per-voxel bounce pad restitution and 3D DDA raycast" 
     try expect(hit.?.normal[2] > 0.99);
 }
 
+test "a ray meets the parts of a body, and goes through the room between them" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 8);
+    defer world.deinit(gpa);
+
+    // An open trough along x, its floor 2 m by 1 m, with walls 0.5 m high at both long sides. Its middle of mass lies
+    // 0.3 m toward +x of where the shape has it, as with a load in that end.
+    const bottom: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(1.0, 0.5, 0.05), .convex_radius = 0.0 },
+    });
+    const wall: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(1.0, 0.05, 0.25), .convex_radius = 0.0 },
+    });
+    const trough: ShapeId = try world.shapes.addCompound(gpa, &.{
+        .{ .shape = bottom, .local_pos = vec(0.0, 0.0, 0.0), .local_rot = quat_identity },
+        .{ .shape = wall, .local_pos = vec(0.0, 0.45, 0.3), .local_rot = quat_identity },
+        .{ .shape = wall, .local_pos = vec(0.0, -0.45, 0.3), .local_rot = quat_identity },
+    });
+    const laden: ShapeId = try world.shapes.addOffsetCom(gpa, trough, vec(0.3, 0.0, 0.0));
+    // Turned by a quarter about z: it lies along y now.
+    const turn: Quat = quatFromAxisAngle(vec(0.0, 0.0, 1.0), 0.5 * pi);
+    const place: Vec = vec(5.0, 3.0, 2.0);
+    const body: BodyHandle = try world.createBody(.{ .shape = laden, .position = place, .rotation = turn });
+    const bottom_middle: Vec = getPosition(&world, body) - rotate(turn, vec(0.3, 0.0, 0.0)) +
+        rotate(turn, world.shapes.get(trough).compound.children[0].local_pos);
+
+    // From the side it meets the wall, half a meter before the middle; from above, between the walls, the floor.
+    const from_side: RayHit = castRayClosest(
+        &world,
+        bottom_middle + vec(2.0, 0.0, 0.3),
+        vec(-1.0, 0.0, 0.0),
+        10.0,
+        .{},
+    ).?;
+    try expectEqual(body.index(), from_side.body);
+    try expect(@abs(from_side.distance - 1.5) < 1.0e-4);
+    try expect(from_side.normal[0] > 0.999);
+    const from_above: RayHit =
+        castRayClosest(&world, bottom_middle + vec(0.2, 0.7, 2.0), vec(0.0, 0.0, -1.0), 10.0, .{}).?;
+    try expect(@abs(from_above.distance - 1.95) < 1.0e-4);
+    try expect(from_above.normal[2] > 0.999);
+    // Along the trough, over its floor and between its walls: its box is there, and nothing of it.
+    const along: ?RayHit =
+        castRayClosest(&world, bottom_middle + vec(0.0, 3.0, 0.3), vec(0.0, -1.0, 0.0), 10.0, .{});
+    try expect(along == null);
+}
+
+test "a body weighed anew stays where it is, and turns about the middle of all its loads" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 8);
+    defer world.deinit(gpa);
+    world.gravity = vec_zero;
+
+    const plank: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(1.0, 0.1, 0.05), .convex_radius = 0.0 },
+    });
+    const own: ShapeId = try world.shapes.addOffsetCom(gpa, plank, vec_zero);
+    const turn: Quat = quatFromAxisAngle(vec(0.0, 0.0, 1.0), 0.7);
+    const place: Vec = vec(3.0, 2.0, 1.0);
+    const body: BodyIndex = (try world.createBody(.{
+        .shape = own,
+        .position = place,
+        .rotation = turn,
+        .override_mass = 10.0,
+    })).index();
+    world.motion[body].lin_vel = vec(1.0, 0.0, 0.0);
+    world.motion[body].ang_vel = vec(0.0, 0.0, 2.0);
+
+    // 10 kg in the middle, and 30 kg of somebody 1 m toward one end and 0.2 m to the side.
+    const end: Vec = place + rotate(turn, vec(1.0, 0.0, 0.0));
+    const end_velocity: Vec = world.getPointVelocity(body, end);
+    world.setLoads(body, &.{
+        .{ .mass = 10.0, .at = vec_zero, .moments = vec(0.1, 3.0, 3.0) },
+        .{ .mass = 30.0, .at = vec(1.0, 0.2, 0.0) },
+    });
+    const middle: Vec = place + rotate(turn, vec(0.75, 0.15, 0.0));
+    try expect(length3(world.bodies.data[body].com_pos - middle) < 1.0e-5);
+    try expect(length3(world.getPointVelocity(body, end) - end_velocity) < 1.0e-5);
+    try expect(@abs(world.mass_props[body].mass - 40.0) < 1.0e-4);
+
+    // Hit through that middle it does not begin to turn. Hit 0.5 m beside it, about the upright axis, it turns by the
+    // blow's moment over 3 + 10 * (0.75^2 + 0.15^2) + 30 * (0.25^2 + 0.05^2) = 10.8 kg m^2.
+    const blow: Vec = vec(0.0, 12.0, 0.0);
+    try world.addImpulseAtPosition(gpa, body, blow, middle);
+    try expect(@abs(world.motion[body].ang_vel[2] - 2.0) < 1.0e-5);
+    try world.addImpulseAtPosition(gpa, body, blow, middle + vec(0.5, 0.0, 0.0));
+    try expect(@abs(world.motion[body].ang_vel[2] - 2.0 - 6.0 / 10.8) < 1.0e-4);
+
+    // The plank itself did not move: a ray from above meets its far end, and nothing past it.
+    const down: Vec = vec(0.0, 0.0, -1.0);
+    const at_end: Vec = place + rotate(turn, vec(-0.98, 0.0, 2.0));
+    const past_end: Vec = place + rotate(turn, vec(-1.02, 0.0, 2.0));
+    try expect(castRayClosest(&world, at_end, down, 10.0, .{}) != null);
+    try expect(castRayClosest(&world, past_end, down, 10.0, .{}) == null);
+}
+
+test "a plank on a post, weighed anew, tips toward the one who sits on it" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 8);
+    defer world.deinit(gpa);
+    world.gravity = vec(0.0, 0.0, -9.81);
+
+    const post: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(0.2, 0.2, 0.5), .convex_radius = 0.0 },
+    });
+    const plank: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(1.0, 0.2, 0.03), .convex_radius = 0.0 },
+    });
+    _ = try world.createBody(.{ .shape = post, .position = vec(0.0, 0.0, 0.5), .motion_type = .static });
+    const own: ShapeId = try world.shapes.addOffsetCom(gpa, plank, vec_zero);
+    const body: BodyIndex = (try world.createBody(.{
+        .shape = own,
+        .position = vec(0.0, 0.0, 1.04),
+        .override_mass = 10.0,
+    })).index();
+
+    const plank_load: Load = .{ .mass = 10.0, .at = vec_zero, .moments = vec(0.14, 3.4, 3.5) };
+    for ([_]struct { f32, bool }{ .{ 0.0, false }, .{ 0.15, false }, .{ 0.4, true } }) |sits| {
+        // Of 40 kg in all 30 sit there: the plank tips once three quarters of the way are past the post's edge.
+        world.setLoads(body, &.{ plank_load, .{ .mass = 30.0, .at = vec(sits[0], 0.0, 0.0) } });
+        try world.wakeBody(gpa, body);
+        for (0..60) |_| {
+            try step(&world, 1.0 / 60.0);
+        }
+        const along: Vec = rotate(world.bodies.data[body].rot, vec(1.0, 0.0, 0.0));
+        try expectEqual(sits[1], along[2] < -0.2);
+    }
+}
+
 test "stage C3: ShapeStore.removeShape recycles slots with zero leaks" {
     const gpa: Allocator = testing_allocator;
     var store: ShapeStore = .{};
@@ -20100,6 +20314,53 @@ test "a floor made in the slot of a body that is gone stands still" {
     }
     try expectEqual(vec_zero, world.motion[ground.index()].ang_vel);
     try expect(length3(getPosition(&world, box) - place) < 0.001);
+}
+
+test "a body sleeps on until something touches it, however close that moves by" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 8);
+    defer world.deinit(gpa);
+    world.gravity = vec(0.0, 0.0, -20.0);
+    const ground_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(2.0, 2.0, 0.5), .convex_radius = 0.02 },
+    });
+    _ = try world.createBody(.{
+        .shape = ground_shape,
+        .position = vec(0.0, 0.0, -0.5),
+        .motion_type = .static,
+        .friction = 0.8,
+    });
+    const box_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = splat(0.1), .convex_radius = 0.015 },
+    });
+    // Their sides are 5 cm apart.
+    var boxes: [2]BodyHandle = undefined;
+    for (&boxes, [_]f32{ 0.0, 0.25 }) |*box, x| {
+        box.* = try world.createBody(.{
+            .shape = box_shape,
+            .position = vec(x, 0.0, 0.1),
+            .motion_type = .dynamic,
+            .friction = 0.8,
+        });
+    }
+    for (0..60) |_| {
+        try step(&world, 1.0 / 60.0);
+    }
+    const sleeper: *const Body = &world.bodies.data[boxes[1].index()];
+    try expect(sleeper.asleep);
+    // The other one slides along its side.
+    for (0..60) |_| {
+        try world.setLinearVelocity(gpa, boxes[0], vec(0.0, 0.2, 0.0));
+        try step(&world, 1.0 / 60.0);
+        try expect(sleeper.asleep);
+    }
+    // And then into it.
+    for (0..30) |_| {
+        try world.setLinearVelocity(gpa, boxes[0], vec(1.0, 0.0, 0.0));
+        try step(&world, 1.0 / 60.0);
+    }
+    try expect(!sleeper.asleep);
+    try expect(getPosition(&world, boxes[1])[0] > 0.4);
 }
 
 test "PathConstraint points are freed cleanly by removeBody and World.deinit" {

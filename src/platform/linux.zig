@@ -28,6 +28,7 @@ const _usize = zm._usize;
 const trunci = zm.trunci;
 const Size = contract.Size;
 const Cursor = contract.Cursor;
+const FullscreenWay = contract.FullscreenWay;
 const TextInputOptions = contract.TextInputOptions;
 const TextInputArea = contract.TextInputArea;
 const AudioFormat = contract.AudioFormat;
@@ -577,6 +578,10 @@ pub fn setTitle(title: []const u8) void {
 /// Fullscreen through the window manager (`x11.Window.setFullscreen`); the outcome arrives as an event.
 pub fn requestFullscreen(on: bool) void {
     native_loop.setFullscreen(on);
+}
+
+pub fn fullscreenWay() FullscreenWay {
+    return .on_request;
 }
 
 /// The system cursor shown over the window (`x11.Window.setCursor`).

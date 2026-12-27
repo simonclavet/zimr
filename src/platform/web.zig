@@ -12,6 +12,7 @@ const types = @import("../types.zig");
 const dom = web.dom;
 const Size = contract.Size;
 const Cursor = contract.Cursor;
+const FullscreenWay = contract.FullscreenWay;
 const TextInputOptions = contract.TextInputOptions;
 const TextInputArea = contract.TextInputArea;
 const AudioFormat = contract.AudioFormat;
@@ -64,6 +65,11 @@ pub fn requestFullscreen(on: bool) void {
     if (dom.is_fullscreen() != on) {
         dom.toggle_fullscreen();
     }
+}
+
+/// What the browser says of this page (the bridge's `jsFullscreenWay`).
+pub fn fullscreenWay() FullscreenWay {
+    return std.enums.fromInt(FullscreenWay, dom.fullscreen_way()) orelse .none;
 }
 
 /// The canvas's CSS cursor. The bridge's table names the engine's cursors (`types.MouseCursor`), which hold no wait
@@ -367,6 +373,7 @@ comptime {
     _ = &size;
     _ = &setTitle;
     _ = &requestFullscreen;
+    _ = &fullscreenWay;
     _ = &setCursor;
     _ = &requestPointerLock;
     _ = &releasePointerLock;
