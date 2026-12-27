@@ -1643,6 +1643,8 @@ pub const RabbitWorld = struct {
     next_built_order: u32 = 1,
     last_world_sec: f64 = 0.0,
     has_last_world_sec: bool = false,
+    /// When true (P2P guest), skips local catch hazard rolls and follows host-authoritative syncs.
+    is_guest: bool = false,
 
     pub fn init(allocator: Allocator, world_seed: u64) RabbitWorld {
         return .{
@@ -1667,6 +1669,7 @@ pub const RabbitWorld = struct {
         self.next_built_order = 1;
         self.last_world_sec = 0.0;
         self.has_last_world_sec = false;
+        self.is_guest = false;
     }
 
     /// Fetch or lazily generate the procedural territory for macro-cell `(cell_x, cell_y)`.
@@ -2012,6 +2015,122 @@ pub const RabbitWorld = struct {
         return .{ .twig_ids = .{ id0, id1 } };
     }
 
+    /// Snapshot entry for one host-simulated live rabbit replicated to guests on Channel 0.
+    pub const RemoteLiveRabbit = struct {
+        territory_id: RabbitId = invalid_rabbit_id,
+        pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
+        yaw_rad: f32 = 0.0,
+        mode: RabbitMode = .runway_loop,
+    };
+
+    /// Host-side handler for a guest-built snare whose `.rabbit_snare` `Thing` arrived via `things_delta`.
+    /// Registers the snare with host-authoritative `built_order` and `paired_rabbit_id`.
+    pub fn applyRemoteBuildSnare(
+        self: *RabbitWorld,
+        gen: *const TerrainGenerator,
+        snare_thing_id: ThingId,
+        world_pos: [3]f64,
+        facing_yaw: f32,
+    ) Allocator.Error!bool {
+        if (snare_thing_id == things.invalid_id or self.findSnareByThingId(snare_thing_id) != null) {
+            return false;
+        }
+        var paired_id: RabbitId = invalid_rabbit_id;
+        var resolved_yaw: f32 = facing_yaw;
+        if (try self.findNearestLoop(gen, world_pos[0], world_pos[1], snare_pair_radius_m)) |hit| {
+            resolved_yaw = hit.tangent_yaw + pi * 0.5;
+            if (self.rabbitStatus(hit.rabbit_id) == .alive) {
+                paired_id = hit.rabbit_id;
+            }
+        }
+        const order: u32 = self.next_built_order;
+        self.next_built_order +%= 1;
+        try self.snares.append(self.allocator, .{
+            .thing_id = snare_thing_id,
+            .world_pos = world_pos,
+            .facing_yaw = resolved_yaw,
+            .paired_rabbit_id = paired_id,
+            .built_order = order,
+            .state = .armed,
+        });
+        return true;
+    }
+
+    /// Host-side handler for a guest dismantle request. Returns `true` only if `snare_thing_id`
+    /// was still `.armed` and is now removed from `self.snares`.
+    pub fn applyRemoteDismantleSnare(self: *RabbitWorld, snare_thing_id: ThingId) bool {
+        const idx: usize = self.findSnareIndexByThingId(snare_thing_id) orelse return false;
+        if (self.snares.items[idx].state != .armed) {
+            return false;
+        }
+        _ = self.snares.swapRemove(idx);
+        return true;
+    }
+
+    /// Host-side handler for a guest harvest request. Returns `true` only if `snare_thing_id`
+    /// was `.caught`, removing it and permanently marking its rabbit `.removed`.
+    pub fn applyRemoteHarvestSnare(self: *RabbitWorld, snare_thing_id: ThingId) bool {
+        const idx: usize = self.findSnareIndexByThingId(snare_thing_id) orelse return false;
+        const snare: SnareRecord = self.snares.items[idx];
+        if (snare.state != .caught) {
+            return false;
+        }
+        _ = self.snares.swapRemove(idx);
+        if (snare.paired_rabbit_id != invalid_rabbit_id) {
+            if (self.records.getPtr(snare.paired_rabbit_id)) |rec| {
+                rec.status = .removed;
+            }
+        }
+        return true;
+    }
+
+    /// Guest-side sync of live roaming rabbit poses from the host's Channel 0 snapshot.
+    pub fn syncRemoteLiveRabbits(
+        self: *RabbitWorld,
+        remote: []const RemoteLiveRabbit,
+    ) Allocator.Error!void {
+        for (self.live_rabbits.items) |*r| {
+            r.seen_this_step = false;
+        }
+        for (remote) |entry| {
+            if (entry.territory_id == invalid_rabbit_id or self.rabbitStatus(entry.territory_id) != .alive) {
+                continue;
+            }
+            if (self.findLiveRabbitMut(entry.territory_id)) |live| {
+                const dx: f64 = entry.pos[0] - live.pos[0];
+                const dy: f64 = entry.pos[1] - live.pos[1];
+                const moved: f32 = _f32(@sqrt(dx * dx + dy * dy));
+                if (moved > 0.02) {
+                    const stride_m: f32 = if (entry.mode == .fleeing) 1.35 else 0.72;
+                    live.hop_phase = @mod(live.hop_phase + moved / stride_m, 1.0);
+                } else {
+                    live.hop_phase = 0.0;
+                }
+                live.pos = entry.pos;
+                live.yaw_rad = entry.yaw_rad;
+                live.mode = entry.mode;
+                live.seen_this_step = true;
+            } else {
+                try self.live_rabbits.append(self.allocator, .{
+                    .territory_id = entry.territory_id,
+                    .mode = entry.mode,
+                    .pos = entry.pos,
+                    .yaw_rad = entry.yaw_rad,
+                    .ear_fold = if (entry.mode == .fleeing) 1.0 else 0.0,
+                    .seen_this_step = true,
+                });
+            }
+        }
+        var ri: usize = 0;
+        while (ri < self.live_rabbits.items.len) {
+            if (!self.live_rabbits.items[ri].seen_this_step) {
+                _ = self.live_rabbits.swapRemove(ri);
+            } else {
+                ri += 1;
+            }
+        }
+    }
+
     /// Compute the effective dimensionless hazard multiplier `sum(w_k * prox_k)` for `rabbit_id`,
     /// considering only armed snares paired to `rabbit_id` where all players are `>= spook_snare_radius_m`.
     /// Also fills `out_indices` and `out_weights` (up to `out_indices.len`) in build order.
@@ -2136,7 +2255,7 @@ pub const RabbitWorld = struct {
         self.last_world_sec = world_time_sec;
         self.has_last_world_sec = true;
 
-        if (world_dt > 0.0 and self.snares.items.len > 0) {
+        if (!self.is_guest and world_dt > 0.0 and self.snares.items.len > 0) {
             var unique_rabbits: [64]RabbitId = undefined;
             var unique_count: usize = 0;
             for (self.snares.items) |snare| {
@@ -2202,6 +2321,28 @@ pub const RabbitWorld = struct {
                 try self.catchRabbitInSnare(rid, chosen_snare, world_time_sec);
                 events.new_catches += 1;
             }
+        }
+
+        // Guests still populate local territory caches for ground trace rendering, while following
+        // host-replicated live rabbits instead of running independent roaming/catch rolls.
+        if (self.is_guest) {
+            for (players) |p| {
+                const pcell: [2]i32 = cellForWorldPos(p.pos[0], p.pos[1]);
+                var cy: i32 = -1;
+                while (cy <= 1) : (cy += 1) {
+                    var cx: i32 = -1;
+                    while (cx <= 1) : (cx += 1) {
+                        _ = try self.getOrCreateTerritory(gen, pcell[0] + cx, pcell[1] + cy);
+                    }
+                }
+            }
+            const step_dt_guest: f32 = clamp(dt_s, 0.0, 0.25);
+            const ear_rate_guest: f32 = clamp(step_dt_guest * 8.0, 0.0, 1.0);
+            for (self.live_rabbits.items) |*r| {
+                const target_fold: f32 = if (r.mode == .fleeing) 1.0 else 0.0;
+                r.ear_fold += (target_fold - r.ear_fold) * ear_rate_guest;
+            }
+            return events;
         }
 
         // 2. Loaded-only live rabbit simulation (zero simulation farther than `active_sim_radius_m`).
@@ -2636,8 +2777,11 @@ pub fn encodeRabbitsBin(allocator: Allocator, world: *const RabbitWorld) Allocat
     return buf;
 }
 
-/// Decode `rabbits.bin` into `out_world` after verifying magic, version, bounds, and CRC32.
-pub fn decodeRabbitsBin(raw: []const u8, out_world: *RabbitWorld) ArchiveError!void {
+fn decodeRabbitsBinInternal(
+    raw: []const u8,
+    out_world: *RabbitWorld,
+    clear_live: bool,
+) ArchiveError!void {
     if (raw.len < archive_header_bytes + archive_trailer_bytes) {
         return error.CorruptRabbitsArchive;
     }
@@ -2675,7 +2819,9 @@ pub fn decodeRabbitsBin(raw: []const u8, out_world: *RabbitWorld) ArchiveError!v
 
     out_world.records.clearRetainingCapacity();
     out_world.snares.clearRetainingCapacity();
-    out_world.live_rabbits.clearRetainingCapacity();
+    if (clear_live) {
+        out_world.live_rabbits.clearRetainingCapacity();
+    }
     out_world.next_built_order = @max(next_order, 1);
     if (last_sec >= 0.0) {
         out_world.last_world_sec = last_sec;
@@ -2732,6 +2878,25 @@ pub fn decodeRabbitsBin(raw: []const u8, out_world: *RabbitWorld) ArchiveError!v
             .state = @fromBackingInt(@intCast(state_raw)),
         });
         off += snare_record_bytes;
+    }
+}
+
+/// Decode `rabbits.bin` into `out_world` after verifying magic, version, bounds, and CRC32.
+pub fn decodeRabbitsBin(raw: []const u8, out_world: *RabbitWorld) ArchiveError!void {
+    try decodeRabbitsBinInternal(raw, out_world, true);
+}
+
+/// Apply a host-authoritative `rabbits.bin` snapshot on a guest without clearing still-alive
+/// `live_rabbits`, while immediately removing any live rabbit whose status is no longer `.alive`.
+pub fn applyHostSync(raw: []const u8, out_world: *RabbitWorld) ArchiveError!void {
+    try decodeRabbitsBinInternal(raw, out_world, false);
+    var li: usize = 0;
+    while (li < out_world.live_rabbits.items.len) {
+        if (out_world.rabbitStatus(out_world.live_rabbits.items[li].territory_id) != .alive) {
+            _ = out_world.live_rabbits.swapRemove(li);
+        } else {
+            li += 1;
+        }
     }
 }
 
@@ -3238,4 +3403,60 @@ test "rabbits: procedural emitters draw bounding rabbits, fuzzy traces, and bent
     // Only the caught snare (11 boxes: 4 tall pole/cord + 7 articulated hanging rabbit) remains after trace fade.
     try expectEqual(@as(usize, 11), caught_count);
     try expect(boxes[1].center_pad[2] > armed_pole_z + 0.25);
+}
+
+test "rabbits: P2P guest guard prevents catches and host sync converges snares and live rabbits" {
+    var reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer reg.deinit();
+    var item_reg: items.ItemRegistry = try .initDefault(testing_allocator, &reg);
+    defer item_reg.deinit();
+    var sw: world_sim.ServerWorld = .init(testing_allocator, 7777, &reg, &item_reg);
+    defer sw.deinit();
+
+    const terr: RabbitTerritory = findFirstTerritory(&sw.terrain_generator) orelse return error.NoTerritoryFound;
+    const wp: [3]f64 = terr.waypoints[0];
+
+    var host_rw: RabbitWorld = .init(testing_allocator, 7777);
+    defer host_rw.deinit();
+    var guest_rw: RabbitWorld = .init(testing_allocator, 7777);
+    defer guest_rw.deinit();
+    guest_rw.is_guest = true;
+
+    // Guest builds a snare; host registers it with authoritative order & pairing, then syncs to guest.
+    const snare_tid: ThingId = 0x8010_0005;
+    try expect(try host_rw.applyRemoteBuildSnare(&sw.terrain_generator, snare_tid, wp, 0.3));
+    const bin_armed: []u8 = try encodeRabbitsBin(testing_allocator, &host_rw);
+    defer testing_allocator.free(bin_armed);
+    try applyHostSync(bin_armed, &guest_rw);
+    try expectEqual(@as(usize, 1), guest_rw.snares.items.len);
+    try expectEqual(terr.id, guest_rw.snares.items[0].paired_rabbit_id);
+
+    // Sync a live roaming rabbit to guest; stepping guest for 10 days must NEVER produce a duplicate local catch!
+    try guest_rw.syncRemoteLiveRabbits(&.{.{
+        .territory_id = terr.id,
+        .pos = wp,
+        .yaw_rad = 1.2,
+        .mode = .runway_loop,
+    }});
+    try expectEqual(@as(usize, 1), guest_rw.live_rabbits.items.len);
+    const far = [_]PlayerPresence{.{ .pos = .{ wp[0] + 150.0, wp[1], wp[2] } }};
+    _ = try guest_rw.step(&sw.terrain_generator, 0.0, 0.016, &far);
+    const guest_ev: StepEvents = try guest_rw.step(&sw.terrain_generator, day_duration_s * 10.0, 0.016, &far);
+    try expectEqual(@as(u32, 0), guest_ev.new_catches);
+    try expectEqual(SnareState.armed, guest_rw.snares.items[0].state);
+
+    // Host runs unattended hazard until caught -> syncs to guest -> guest sees `.caught` and prunes live rabbit.
+    _ = try host_rw.step(&sw.terrain_generator, 0.0, 0.016, &far);
+    const host_ev: StepEvents = try host_rw.step(&sw.terrain_generator, day_duration_s * 10.0, 0.016, &far);
+    try expectEqual(@as(u32, 1), host_ev.new_catches);
+    const bin_caught: []u8 = try encodeRabbitsBin(testing_allocator, &host_rw);
+    defer testing_allocator.free(bin_caught);
+    try applyHostSync(bin_caught, &guest_rw);
+    try expectEqual(SnareState.caught, guest_rw.snares.items[0].state);
+    try expectEqual(@as(usize, 0), guest_rw.live_rabbits.items.len);
+
+    // Concurrent harvest: first guest succeeds, second concurrent harvest returns `false` (no duplicate meat!).
+    try expect(host_rw.applyRemoteHarvestSnare(snare_tid));
+    try expect(!host_rw.applyRemoteHarvestSnare(snare_tid));
+    try expectEqual(RabbitStatus.removed, host_rw.rabbitStatus(terr.id));
 }

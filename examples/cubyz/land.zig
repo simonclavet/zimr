@@ -181,6 +181,24 @@ pub const Land = struct {
         return changed_count;
     }
 
+    /// Unconditionally applies a host-authoritative block state at `pos`, rebuilding meshes only when the block
+    /// actually differed from what was already here (so confirming a local optimistic edit costs no re-mesh).
+    pub fn applyOverride(
+        self: *Land,
+        world: *world_sim.ServerWorld,
+        virtual_fs: *const world_sim.VirtualFs,
+        meshes: *meshing.MeshStorage,
+        pos: [3]i32,
+        block: voxel.Block,
+    ) !bool {
+        self.may_have_strays = true;
+        const changed: bool = try world.setBlockOverride(virtual_fs, pos, block);
+        if (changed) {
+            try meshes.rebuildAroundBlocks(world, .around(pos, 0));
+        }
+        return changed;
+    }
+
     /// Puts a chunk that somebody else has changed in the place of the one here.
     pub fn takeChunk(
         self: *Land,

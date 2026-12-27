@@ -288,6 +288,8 @@ pub const DynamicBodyEntry = struct {
     dropped_tool: ?items.ProceduralTool = null,
     /// Optional RGB override for non-block `.item_drop` parcels tossed out of the backpack.
     drop_tint: ?[3]f32 = null,
+    /// Non-zero network ID shared across P2P peers for player-dropped stones and item stacks.
+    net_id: u32 = 0,
 };
 
 /// Result of raycasting dynamic rigid bodies via `VoxelPhysicsWorld.pickDynamicEntity`.
@@ -1287,6 +1289,55 @@ pub const VoxelPhysicsWorld = struct {
         return false;
     }
 
+    /// Assign a P2P-replicated network ID onto an existing dynamic body.
+    pub fn setBodyNetId(self: *VoxelPhysicsWorld, entity_id: u32, net_id: u32) void {
+        for (self.dynamic_bodies.items) |*entry| {
+            if (entry.entity_id == entity_id) {
+                entry.net_id = net_id;
+                return;
+            }
+        }
+    }
+
+    /// True if any dynamic body already holds the given P2P `net_id`.
+    pub fn hasBodyWithNetId(self: *const VoxelPhysicsWorld, net_id: u32) bool {
+        if (net_id == 0) {
+            return false;
+        }
+        for (self.dynamic_bodies.items) |entry| {
+            if (entry.net_id == net_id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Remove dynamic body `entity_id` and return its P2P `net_id` (or 0 if local-only/absent).
+    pub fn removeDynamicBodyByIdWithNetId(self: *VoxelPhysicsWorld, entity_id: u32) u32 {
+        for (self.dynamic_bodies.items, 0..) |entry, slot_index| {
+            if (entry.entity_id == entity_id) {
+                const net_id: u32 = entry.net_id;
+                self.removeDynamicBodyAt(slot_index);
+                return net_id;
+            }
+        }
+        return 0;
+    }
+
+    /// Remove the dynamic body tagged with P2P `net_id` when another peer picks it up.
+    pub fn removeDynamicBodyByNetId(self: *VoxelPhysicsWorld, net_id: u32) bool {
+        if (net_id == 0) {
+            return false;
+        }
+        for (self.dynamic_bodies.items, 0..) |entry, slot_index| {
+            if (entry.net_id == net_id) {
+                self.removeDynamicBodyAt(slot_index);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// Wake every dynamic body within `radius_m` of `center_local`.
     /// MUST be called by `backcountry.zig` immediately BEFORE `removeDynamicBodyById` on a
     /// burned-out stick because `zimrphysics.World.removeBody` does not auto-wake sleeping bodies
@@ -1498,6 +1549,97 @@ pub const VoxelPhysicsWorld = struct {
             };
         }
         return null;
+    }
+
+    pub const CollectDropOutcome = enum { missing, inventory_full, collected };
+
+    /// Look up a live `DynamicBodyEntry` by `entity_id` (read-only).
+    pub fn findDynamicBodyEntry(self: *const VoxelPhysicsWorld, entity_id: u32) ?*const DynamicBodyEntry {
+        for (self.dynamic_bodies.items) |*entry| {
+            if (entry.entity_id == entity_id) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /// Look up a live `DynamicBodyEntry` by `entity_id` (mutable, e.g. to update tool durability).
+    pub fn findDynamicBodyEntryMut(self: *VoxelPhysicsWorld, entity_id: u32) ?*DynamicBodyEntry {
+        for (self.dynamic_bodies.items) |*entry| {
+            if (entry.entity_id == entity_id) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /// Wake and launch a dynamic body with explicit linear and angular velocities (charged throw).
+    pub fn launchDynamicBody(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        lin_vel: [3]f32,
+        ang_vel: [3]f32,
+    ) !bool {
+        const pose: DynamicBodyPose = self.findDynamicBodyPose(entity_id) orelse return false;
+        try self.phys_world.wakeBody(self.allocator, pose.body_index);
+        self.phys_world.motion[pose.body_index].lin_vel = vec(lin_vel[0], lin_vel[1], lin_vel[2]);
+        self.phys_world.motion[pose.body_index].ang_vel = vec(ang_vel[0], ang_vel[1], ang_vel[2]);
+        return true;
+    }
+
+    /// Clamp a released dynamic body's linear speed so gentle lay-down sets it cleanly instead of
+    /// flinging it across the clearing.
+    pub fn dampDynamicBody(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        max_speed_mps: f32,
+    ) void {
+        const pose: DynamicBodyPose = self.findDynamicBodyPose(entity_id) orelse return;
+        const lv: Vec = self.phys_world.motion[pose.body_index].lin_vel;
+        const speed: f32 = length3(lv);
+        if (speed > max_speed_mps and speed > 1e-5) {
+            self.phys_world.motion[pose.body_index].lin_vel = lv * splat(max_speed_mps / speed);
+        }
+        self.phys_world.motion[pose.body_index].ang_vel *= splat(0.35);
+    }
+
+    /// Explicitly stow a targeted or hand-held `.item_drop` (preserving forged tool durability)
+    /// into `player_inventory`, returning its P2P `net_id` when fully collected.
+    pub fn collectDynamicDropByEntityId(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        items_registry: *const items.ItemRegistry,
+        player_inventory: *items.Inventory,
+        out_net_id: *u32,
+    ) CollectDropOutcome {
+        out_net_id.* = 0;
+        for (self.dynamic_bodies.items, 0..) |*entry, idx| {
+            if (entry.entity_id != entity_id or entry.kind != .item_drop) {
+                continue;
+            }
+            const stack: items.ItemStack = if (entry.dropped_tool) |tool|
+                items.ItemStack.fromTool(tool)
+            else
+                items.ItemStack.fromBaseItem(entry.item_id, entry.stack_count);
+            if (stack.isEmpty()) {
+                const net_id: u32 = entry.net_id;
+                self.removeDynamicBodyAt(idx);
+                out_net_id.* = net_id;
+                return .collected;
+            }
+            const remaining: u16 = player_inventory.insertStack(items_registry, stack);
+            if (remaining >= stack.count) {
+                return .inventory_full;
+            }
+            entry.stack_count = remaining;
+            if (remaining == 0) {
+                const net_id: u32 = entry.net_id;
+                self.removeDynamicBodyAt(idx);
+                out_net_id.* = net_id;
+            }
+            return .collected;
+        }
+        return .missing;
     }
 
     /// Steer an active dynamic rigid body toward `target_world_pos` with bounded velocity (person's
@@ -1839,16 +1981,27 @@ pub const VoxelPhysicsWorld = struct {
         const entity_id: u32 = self.next_entity_id;
         self.next_entity_id += 1;
 
+        const is_tool: bool = stack.payload == .procedural_tool;
+        const half_extent: [3]f32 = if (is_tool) .{ 0.24, 0.14, 0.05 } else @splat(drop_half_extent);
+        const owned_shape: ?phys.ShapeId = if (is_tool) try self.phys_world.shapes.add(self.allocator, .{
+            .box = .{
+                .half_extent = vec(half_extent[0], half_extent[1], half_extent[2]),
+                .convex_radius = 0.015,
+            },
+        }) else null;
+        errdefer if (owned_shape) |sid| self.phys_world.shapes.removeShape(self.allocator, sid);
+
         const handle: phys.BodyHandle = try self.phys_world.createBody(.{
-            .shape = self.drop_box_shape,
+            .shape = owned_shape orelse self.drop_box_shape,
             .position = self.worldToLocal(world_pos),
             .rotation = quatFromAxisAngle(vec(0.4, 0.8, 0.3), 0.7),
             .motion_type = .dynamic,
-            .override_mass = 2.0,
-            .friction = 0.65,
-            .restitution = 0.16,
-            .linear_damping = 0.18,
-            .angular_damping = 0.24,
+            .override_mass = if (is_tool) 2.4 else 2.0,
+            .inertia_multiplier = if (is_tool) 1.35 else 1.0,
+            .friction = if (is_tool) 0.78 else 0.65,
+            .restitution = if (is_tool) 0.08 else 0.16,
+            .linear_damping = if (is_tool) 0.26 else 0.18,
+            .angular_damping = if (is_tool) 0.42 else 0.24,
             .category = collision_layer_dynamic,
             .user_data = entity_id,
         });
@@ -1870,7 +2023,8 @@ pub const VoxelPhysicsWorld = struct {
             .entity_id = entity_id,
             .kind = .item_drop,
             .handle = handle,
-            .half_extent = @splat(drop_half_extent),
+            .owned_shape = owned_shape,
+            .half_extent = half_extent,
             .block_type = block_type,
             .item_id = item_id,
             .stack_count = stack.count,
@@ -2328,10 +2482,23 @@ pub const VoxelPhysicsWorld = struct {
         items_registry: *const items.ItemRegistry,
         player_inventory: ?*items.Inventory,
     ) u32 {
+        var ignored_count: usize = 0;
+        return self.stepDynamicDropsCollectionTracked(items_registry, player_inventory, &.{}, &ignored_count);
+    }
+
+    /// Collect nearby `.item_drop` bodies into `player_inventory`, recording any fully collected
+    /// P2P-replicated `net_id`s into `out_taken_net_ids` so other peers remove the same drop.
+    pub fn stepDynamicDropsCollectionTracked(
+        self: *VoxelPhysicsWorld,
+        items_registry: *const items.ItemRegistry,
+        player_inventory: ?*items.Inventory,
+        out_taken_net_ids: []u32,
+        out_taken_count: *usize,
+    ) u32 {
+        out_taken_count.* = 0;
         const taken_at_m: f32 = 1.15;
         // It may have rolled away a little.
         const comes_from_m: f32 = stroke_reach + 1.0;
-        const dropped_pickup_m: f32 = 1.45;
         const eye_local: Vec3 = self.eyePositionLocal();
         const eye: Vec = vec(eye_local[0], eye_local[1], eye_local[2]);
         const inventory: *items.Inventory = player_inventory orelse return 0;
@@ -2340,7 +2507,7 @@ pub const VoxelPhysicsWorld = struct {
         while (entry_index > 0) {
             entry_index -= 1;
             const entry: *DynamicBodyEntry = &self.dynamic_bodies.items[entry_index];
-            if (entry.kind != .item_drop) {
+            if (entry.kind != .item_drop or entry.dropped_by_player) {
                 continue;
             }
             const body: *phys.Body = &self.phys_world.bodies.data[entry.handle.index()];
@@ -2348,11 +2515,9 @@ pub const VoxelPhysicsWorld = struct {
                 items.ItemStack.fromTool(tool)
             else
                 items.ItemStack.fromBaseItem(entry.item_id, entry.stack_count);
-            const pickup_origin: Vec = if (entry.dropped_by_player) self.player.position else eye;
-            const pickup_range: f32 = if (entry.dropped_by_player) dropped_pickup_m else comes_from_m;
             const comes: bool = body.in_broadphase and
                 entry.age_sec >= entry.pickup_delay_sec and
-                length3(pickup_origin - body.com_pos) < pickup_range and
+                length3(eye - body.com_pos) < comes_from_m and
                 inventory.simulateInsertRemaining(items_registry, stack) < stack.count;
             body.mask = if (comes) touches_nothing else touches_all;
             if (!comes) {
@@ -2364,7 +2529,12 @@ pub const VoxelPhysicsWorld = struct {
                 collected_count += 1;
                 entry.stack_count = inventory.insertStack(items_registry, stack);
                 if (entry.stack_count == 0) {
+                    const net_id: u32 = entry.net_id;
                     self.removeDynamicBodyAt(entry_index);
+                    if (net_id != 0 and out_taken_count.* < out_taken_net_ids.len) {
+                        out_taken_net_ids[out_taken_count.*] = net_id;
+                        out_taken_count.* += 1;
+                    }
                 }
                 continue;
             }
@@ -3268,7 +3438,8 @@ pub const VoxelPhysicsWorld = struct {
         };
         const hit: phys.ShapeCastHit = found orelse return null;
         for (self.dynamic_bodies.items) |entry| {
-            if (entry.handle.index() == hit.body and entry.kind.fitsInHand()) {
+            const grabbable: bool = entry.kind.fitsInHand() or (entry.kind == .item_drop and entry.dropped_by_player);
+            if (entry.handle.index() == hit.body and grabbable) {
                 return .{
                     .entity_id = entry.entity_id,
                     .body_index = hit.body,
@@ -3346,7 +3517,64 @@ pub const VoxelPhysicsWorld = struct {
 
             switch (entry.kind) {
                 .item_drop => {
-                    if (entry.drop_tint) |tint| {
+                    if (entry.dropped_tool != null) {
+                        const PickPart = struct {
+                            offset: [3]f32,
+                            half: [3]f32,
+                            tint: [3]f32,
+                            layer: f32,
+                        };
+                        const parts = [_]PickPart{
+                            // Oak shaft along X.
+                            .{
+                                .offset = .{ -0.02, 0.0, 0.0 },
+                                .half = .{ 0.24, 0.022, 0.022 },
+                                .tint = .{ 0.78, 0.56, 0.34 },
+                                .layer = plank_layer,
+                            },
+                            // Gold collar near head.
+                            .{
+                                .offset = .{ 0.18, 0.0, 0.0 },
+                                .half = .{ 0.036, 0.042, 0.042 },
+                                .tint = .{ 0.94, 0.78, 0.28 },
+                                .layer = -1.0,
+                            },
+                            // Central steel pick head across Y.
+                            .{
+                                .offset = .{ 0.22, 0.0, 0.0 },
+                                .half = .{ 0.036, 0.135, 0.030 },
+                                .tint = .{ 0.76, 0.81, 0.88 },
+                                .layer = -1.0,
+                            },
+                            // Twin curved pickaxe tips.
+                            .{
+                                .offset = .{ 0.17, 0.175, 0.0 },
+                                .half = .{ 0.026, 0.062, 0.024 },
+                                .tint = .{ 0.88, 0.92, 0.98 },
+                                .layer = -1.0,
+                            },
+                            .{
+                                .offset = .{ 0.17, -0.175, 0.0 },
+                                .half = .{ 0.026, 0.062, 0.024 },
+                                .tint = .{ 0.66, 0.72, 0.80 },
+                                .layer = -1.0,
+                            },
+                        };
+                        for (parts) |part| {
+                            if (io_count.* >= out_boxes.len) {
+                                break;
+                            }
+                            const off_w: Vec = rotate(body.rot, vec(part.offset[0], part.offset[1], part.offset[2]));
+                            out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                                .{ body_pos[0] + off_w[0], body_pos[1] + off_w[1], body_pos[2] + off_w[2] },
+                                part.half,
+                                body_rot,
+                                part.tint,
+                                part.layer,
+                            );
+                            io_count.* += 1;
+                        }
+                    } else if (entry.drop_tint) |tint| {
                         out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
                             body_pos,
                             entry.half_extent,
@@ -3354,6 +3582,7 @@ pub const VoxelPhysicsWorld = struct {
                             tint,
                             _f32(@backingInt(meshing.BlockTextureLayer.snow)),
                         );
+                        io_count.* += 1;
                     } else {
                         const box_visual: entities_fx.BoxVisual = entities_fx.boxVisualForBlock(
                             block_registry,
@@ -3366,8 +3595,8 @@ pub const VoxelPhysicsWorld = struct {
                             box_visual.tint,
                             box_visual.layer,
                         );
+                        io_count.* += 1;
                     }
-                    io_count.* += 1;
                 },
                 .crate => {
                     out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
@@ -5026,27 +5255,32 @@ test "player-dropped stack waits before pickup, stays ahead without boomeranging
     _ = pickaxe.consumeDurability(7);
     const saved_durability: u32 = pickaxe.durability;
 
-    // Dropped 2.2 m ahead of the player: must NOT boomerang back even after 3 seconds while standing still.
-    _ = try sim.spawnDroppedStack(
+    // Dropped 2.2 m ahead of the player: stays physically on the ground even after 3 seconds.
+    const drop_eid: u32 = try sim.spawnDroppedStack(
         .{ 5.0, 7.2, 11.2 },
         .{ 0.0, 0.0, 0.0 },
         0,
         items.ItemStack.fromTool(pickaxe),
         .{ 0.65, 0.70, 0.78 },
     );
+    sim.setBodyNetId(drop_eid, 77);
     sim.dynamic_bodies.items[0].age_sec = 3.0;
     try expectEqual(@as(u32, 0), sim.stepDynamicDropsCollection(&items_reg, &pack));
     try expectEqual(@as(usize, 1), sim.dynamic_bodies.items.len);
 
-    // Walking close while still under the 2.2 s delay must also keep it on the ground.
+    // Even standing right beside a player-dropped tool must keep it resting on the ground (no auto-vacuum).
     sim.player.position = vec(5.0, 7.2, 11.2);
-    sim.dynamic_bodies.items[0].age_sec = 1.0;
+    sim.dynamic_bodies.items[0].age_sec = 5.0;
     try expectEqual(@as(u32, 0), sim.stepDynamicDropsCollection(&items_reg, &pack));
     try expectEqual(@as(usize, 1), sim.dynamic_bodies.items.len);
 
-    // Walking over it after the delay collects it cleanly with identical forged tool durability.
-    sim.dynamic_bodies.items[0].age_sec = 2.5;
-    try expectEqual(@as(u32, 1), sim.stepDynamicDropsCollection(&items_reg, &pack));
+    // Explicit stow (`E`) collects it cleanly with identical forged tool durability and returns its net_id.
+    var taken_net_id: u32 = 0;
+    try expectEqual(
+        VoxelPhysicsWorld.CollectDropOutcome.collected,
+        sim.collectDynamicDropByEntityId(drop_eid, &items_reg, &pack, &taken_net_id),
+    );
+    try expectEqual(@as(u32, 77), taken_net_id);
     try expectEqual(@as(usize, 0), sim.dynamic_bodies.items.len);
     try expect(pack.slots[0].payload == .procedural_tool);
     try expectEqual(saved_durability, pack.slots[0].payload.procedural_tool.durability);

@@ -216,6 +216,8 @@ pub const FirewoodRecord = struct {
     /// stick marks the corresponding bit in `GatheredScatterMask` so local timber depletes.
     scatter_chunk: [2]i32 = .{ 0, 0 },
     scatter_bit: u8 = 255,
+    /// Runtime-only (guest): true after dropping or pushing until this stick settles and reports its rest pose.
+    needs_settle_report: bool = false,
 };
 
 /// One cellular combustion point anchored in its host `FirewoodRecord`'s body-local space.
@@ -262,6 +264,8 @@ pub const CookingRecord = struct {
     rot: Quat,
     cook_progress: f32 = 0.0,
     steam_timer: f32 = 0.0,
+    /// Runtime-only (guest): true after dropping until this piece settles and reports its rest pose.
+    needs_settle_report: bool = false,
 
     pub fn stage(self: CookingRecord) CookingStage {
         if (self.cook_progress >= 1.60) {
@@ -653,6 +657,13 @@ pub const FlagUntied = struct {
     face: voxel.Neighbor,
 };
 
+/// Result of attempting to tie a trail flag onto a tree trunk or fence post.
+pub const PlaceFlagOutcome = enum(u8) {
+    none = 0,
+    placed = 1,
+    recolored = 2,
+};
+
 /// What a player took out of the world with their hands, or did to a trap, as every other game in the same world finds
 /// it (`BackcountryState.takeOut`).
 pub const Taken = union(enum) {
@@ -661,6 +672,8 @@ pub const Taken = union(enum) {
     food: u32,
     trap: TrapFound,
     flag: FlagUntied,
+    /// P2P `net_id` of a player-dropped hearth stone.
+    stone: u32,
 };
 
 /// A place on a piece of wood: which one of `BackcountryState.firewoods`, and where on it, in the wood's own frame.
@@ -1505,6 +1518,54 @@ pub const BackcountryState = struct {
         };
     }
 
+    /// True when fires are burning or food is actively cooking, requiring 2 Hz camp snapshots.
+    pub fn hasActiveCampWork(self: *const BackcountryState) bool {
+        return self.activeFireElementCount() > 0 or self.cooking_bodies.items.len > 0;
+    }
+
+    /// Apply a settled resting pose (and optional guest-observed overhead shelter) reported by the
+    /// peer that dropped or pushed firewood `wood_id`, keeping remote campfires grounded on Host.
+    pub fn applySettledWood(
+        self: *BackcountryState,
+        phys_world: *physics.VoxelPhysicsWorld,
+        wood_id: u32,
+        place: [3]f64,
+        rot: Quat,
+        shelter_opt: ?f32,
+    ) bool {
+        const wood: *FirewoodRecord = self.findWoodById(wood_id) orelse return false;
+        wood.world_pos = place;
+        wood.rot = rot;
+        wood.needs_settle_report = false;
+        if (shelter_opt) |s| {
+            wood.shelter_factor = clamp01(s);
+            wood.shelter_timer = 1.0;
+        }
+        if (!wood.dormant and wood.phys_entity_id != 0) {
+            phys_world.putBodyAt(wood.phys_entity_id, place, rot, 0.05);
+        }
+        return true;
+    }
+
+    /// Apply a settled resting pose reported by the peer that dropped cooking food `cook_id`.
+    pub fn applySettledFood(
+        self: *BackcountryState,
+        phys_world: *physics.VoxelPhysicsWorld,
+        cook_id: u32,
+        place: [3]f64,
+        rot: Quat,
+    ) bool {
+        const idx: usize = self.findFoodIndexById(cook_id) orelse return false;
+        const food: *CookingRecord = &self.cooking_bodies.items[idx];
+        food.world_pos = place;
+        food.rot = rot;
+        food.needs_settle_report = false;
+        if (food.phys_entity_id != 0) {
+            phys_world.putBodyAt(food.phys_entity_id, place, rot, 0.05);
+        }
+        return true;
+    }
+
     /// Does here what a player did in another game: they held fire to the wood `named`, at `local`, and `has_caught`
     /// says whether it burns there. Strewn wood where this game has not been yet comes into it that way.
     pub fn holdFireTo(
@@ -1512,6 +1573,18 @@ pub const BackcountryState = struct {
         named: FirewoodRecord,
         local: [3]f32,
         has_caught: bool,
+    ) !void {
+        return self.holdFireToWithShelter(named, local, has_caught, null);
+    }
+
+    /// Same as `holdFireTo`, additionally accepting the igniting peer's observed overhead shelter
+    /// factor so rain does not extinguish a guest's sheltered campfire in chunks unloaded on host.
+    pub fn holdFireToWithShelter(
+        self: *BackcountryState,
+        named: FirewoodRecord,
+        local: [3]f32,
+        has_caught: bool,
+        shelter_opt: ?f32,
     ) !void {
         const index: usize = self.findSameWood(named) orelse unknown: {
             const is_strewn: bool = named.scatter_bit < 64 and !self.isGathered(named);
@@ -1525,6 +1598,14 @@ pub const BackcountryState = struct {
             break :unknown self.firewoods.items.len - 1;
         };
         const wood: *FirewoodRecord = &self.firewoods.items[index];
+        if (wood.dormant) {
+            wood.world_pos = named.world_pos;
+            wood.rot = named.rot;
+        }
+        if (shelter_opt) |s| {
+            wood.shelter_factor = clamp01(s);
+            wood.shelter_timer = 1.0;
+        }
         wood.surface_heat = @min(2.4, wood.surface_heat + match_heat);
         // Where it has not caught it glows for a moment, as in that player's own game (`igniteWoodAtWorldHit`).
         const intensity: f32 = if (has_caught) 0.42 else 0.14;
@@ -1821,7 +1902,9 @@ pub const BackcountryState = struct {
             wood.shelter_timer -= dt;
             if (wood.shelter_timer <= 0.0) {
                 wood.shelter_timer = 1.0;
-                wood.shelter_factor = computeOverheadShelter(world, wood.world_pos);
+                if (world.isKnown(voxel.blockAt(wood.world_pos))) {
+                    wood.shelter_factor = computeOverheadShelter(world, wood.world_pos);
+                }
             }
             const exposed_rain: f32 = self.rain_intensity * (1.0 - wood.shelter_factor);
             if (exposed_rain > 0.01) {
@@ -2462,26 +2545,28 @@ pub const BackcountryState = struct {
         dt: f32,
     ) void {
         const clamped_dt: f32 = clamp(dt, 0.0, 1.0);
-        self.weather.next_change_sec -= clamped_dt;
-        if (self.weather.next_change_sec <= 0.0) {
-            self.weather.kind = self.weather.target_kind;
-            self.weather.transition_t = 0.0;
-            const roll: f32 = self.nextRand01();
-            self.weather.target_kind = if (roll < 0.52)
-                .bluebird
-            else if (roll < 0.72)
-                .valley_mist
-            else if (roll < 0.90)
-                .mountain_rain
-            else
-                .alpine_snow;
-            self.weather.next_change_sec = 210.0 + self.nextRand01() * 240.0;
-        }
-        if (self.weather.kind != self.weather.target_kind) {
-            self.weather.transition_t = clamp01(self.weather.transition_t + clamped_dt / 32.0);
-            if (self.weather.transition_t >= 1.0) {
+        if (!self.is_guest) {
+            self.weather.next_change_sec -= clamped_dt;
+            if (self.weather.next_change_sec <= 0.0) {
                 self.weather.kind = self.weather.target_kind;
                 self.weather.transition_t = 0.0;
+                const roll: f32 = self.nextRand01();
+                self.weather.target_kind = if (roll < 0.52)
+                    .bluebird
+                else if (roll < 0.72)
+                    .valley_mist
+                else if (roll < 0.90)
+                    .mountain_rain
+                else
+                    .alpine_snow;
+                self.weather.next_change_sec = 210.0 + self.nextRand01() * 240.0;
+            }
+            if (self.weather.kind != self.weather.target_kind) {
+                self.weather.transition_t = clamp01(self.weather.transition_t + clamped_dt / 32.0);
+                if (self.weather.transition_t >= 1.0) {
+                    self.weather.kind = self.weather.target_kind;
+                    self.weather.transition_t = 0.0;
+                }
             }
         }
 
@@ -2844,21 +2929,19 @@ pub const BackcountryState = struct {
         return best_idx;
     }
 
-    /// Tie a fluttering cloth trail flag onto a side face (`+X/-X/+Y/-Y`) of a tree trunk.
+    /// Tie a fluttering cloth trail flag onto a side face (`+X/-X/+Y/-Y`) of a tree trunk,
+    /// or re-color an existing flag already tied on that same face within 1 m vertically.
     pub fn placeTrailFlag(
         self: *BackcountryState,
         world: *const world_sim.ServerWorld,
         trunk_block: [3]i32,
         normal: [3]i32,
         day_number: u16,
-    ) bool {
-        if (self.trail_flags.items.len >= max_trail_flags) {
-            return false;
-        }
+    ) PlaceFlagOutcome {
         const blk: voxel.Block = world.getLoadedBlock(trunk_block[0], trunk_block[1], trunk_block[2]) orelse
-            return false;
+            return .none;
         if (!isFlagHostBlock(world.block_registry, blk.typ)) {
-            return false;
+            return .none;
         }
         // Only tie flags around horizontal bark side faces (not top/bottom cross-section cuts).
         const face: voxel.Neighbor = if (normal[0] > 0)
@@ -2870,7 +2953,7 @@ pub const BackcountryState = struct {
         else if (normal[1] < 0)
             .neg_y
         else
-            return false;
+            return .none;
 
         // Avoid duplicate flags on the same side of a trunk within a meter of its height (allow re-coloring in place!).
         const trunk: voxel.BlockBox = trunkAround(world, trunk_block);
@@ -2880,8 +2963,11 @@ pub const BackcountryState = struct {
             nearby.high[2] += voxel.blocks_per_m - 1;
             if (flag.face == face and nearby.meets(trunk)) {
                 flag.color = self.active_flag_color;
-                return false;
+                return .recolored;
             }
+        }
+        if (self.trail_flags.items.len >= max_trail_flags) {
+            return .none;
         }
         const id: u32 = self.next_flag_id;
         self.next_flag_id += 1;
@@ -2891,8 +2977,8 @@ pub const BackcountryState = struct {
             .face = face,
             .color = self.active_flag_color,
             .placed_day = day_number,
-        }) catch return false;
-        return true;
+        }) catch return .none;
+        return .placed;
     }
 
     /// Remove and return count of any trail flags whose tree trunk loses a block of `box`.
@@ -3031,6 +3117,9 @@ pub const BackcountryState = struct {
                     return;
                 }
             },
+            .stone => |net_id| {
+                _ = phys_world.removeDynamicBodyByNetId(net_id);
+            },
         }
     }
 
@@ -3089,7 +3178,10 @@ pub const BackcountryState = struct {
                     if (player_inventory.insertStack(item_registry, .fromBaseItem(bi.river_stone, 1)) != 0) {
                         return .inventory_full;
                     }
-                    _ = phys_world.removeDynamicBodyById(hit.entity_id);
+                    const net_id: u32 = phys_world.removeDynamicBodyByIdWithNetId(hit.entity_id);
+                    if (net_id != 0) {
+                        out_taken.* = .{ .stone = net_id };
+                    }
                     return .{ .picked_up_item = .{ .item_id = bi.river_stone, .count = 1, .label = "River Stone" } };
                 }
             }
@@ -4520,8 +4612,16 @@ pub const BackcountryState = struct {
         swap(ArrayList(TrapEntry), &self.traps, &host.traps);
         swap(std.hash_map.Auto([2]i32, EcoCellState), &self.eco_cells, &host.eco_cells);
         swap(std.hash_map.Auto([2]i32, u64), &self.gathered_scatter, &host.gathered_scatter);
+        const cur_precip: f32 = host.weather.kind.precipTarget();
+        const nxt_precip: f32 = host.weather.target_kind.precipTarget();
+        const precip: f32 = mixF32(cur_precip, nxt_precip, host.weather.transition_t);
+        const guest_is_alpine: bool = phys_world.worldPositionF64()[2] > 62.0;
+        const guest_snow_mode: bool = guest_is_alpine or
+            host.weather.kind == .alpine_snow or
+            (host.weather.target_kind == .alpine_snow and host.weather.transition_t > 0.5);
         self.weather = host.weather;
-        self.rain_intensity = host.rain_intensity;
+        self.rain_intensity = if (guest_snow_mode) 0.0 else precip;
+        self.weather.snow_intensity = if (guest_snow_mode) precip else 0.0;
         self.wind_dir_xy = host.wind_dir_xy;
         self.wind_speed = host.wind_speed;
         self.syncFirewoodStasis(phys_world, item_registry, true);
@@ -4550,7 +4650,8 @@ pub const BackcountryState = struct {
             theirs.dormant = mine.dormant;
             theirs.shelter_factor = mine.shelter_factor;
             theirs.shelter_timer = mine.shelter_timer;
-            if (is_still) {
+            theirs.needs_settle_report = mine.needs_settle_report;
+            if (is_still and !mine.needs_settle_report) {
                 phys_world.putBodyAt(mine.phys_entity_id, theirs.world_pos, theirs.rot, most_apart_m);
             } else {
                 theirs.world_pos = mine.world_pos;
@@ -4588,7 +4689,8 @@ pub const BackcountryState = struct {
             const mine: CookingRecord = self.cooking_bodies.swapRemove(index);
             theirs.phys_entity_id = mine.phys_entity_id;
             theirs.steam_timer = mine.steam_timer;
-            if (is_still) {
+            theirs.needs_settle_report = mine.needs_settle_report;
+            if (is_still and !mine.needs_settle_report) {
                 phys_world.putBodyAt(mine.phys_entity_id, theirs.world_pos, theirs.rot, most_apart_m);
             } else {
                 theirs.world_pos = mine.world_pos;
@@ -5159,19 +5261,19 @@ test "B2.7 trail flags, 5-stone cairns, and spring-damped Brass Compass North co
     try world.setBlocks(&vfs, .{ .low = .{ 21, 20, 33 }, .high = .{ 21, 20, 38 } }, spruce);
     try world.setBlocks(&vfs, .{ .low = .{ 19, 21, 33 }, .high = .{ 19, 21, 38 } }, post);
     // Tie an orange trail flag onto the first one's +X face: it goes around the whole trunk, and only that one.
-    try expect(bc.placeTrailFlag(&world, .{ 20, 19, 34 }, .{ 1, 0, 0 }, 0));
+    try expectEqual(PlaceFlagOutcome.placed, bc.placeTrailFlag(&world, .{ 20, 19, 34 }, .{ 1, 0, 0 }, 0));
     try expectEqual(@as(usize, 1), bc.trail_flags.items.len);
     try expectEqual(.{ 18, 18, 34 }, bc.trail_flags.items[0].trunk.low);
     try expectEqual(.{ 20, 20, 34 }, bc.trail_flags.items[0].trunk.high);
     // Another on the same side within a meter of its height is the same flag, in the color now chosen.
     bc.active_flag_color = .blue;
-    try expect(!bc.placeTrailFlag(&world, .{ 20, 19, 36 }, .{ 1, 0, 0 }, 0));
+    try expectEqual(PlaceFlagOutcome.recolored, bc.placeTrailFlag(&world, .{ 20, 19, 36 }, .{ 1, 0, 0 }, 0));
     try expectEqual(FlagColor.blue, bc.trail_flags.items[0].color);
     // Farther up, on another side, on the other trunk, and on the post there is room for one each.
-    try expect(bc.placeTrailFlag(&world, .{ 20, 19, 37 }, .{ 1, 0, 0 }, 0));
-    try expect(bc.placeTrailFlag(&world, .{ 19, 18, 34 }, .{ 0, -1, 0 }, 0));
-    try expect(bc.placeTrailFlag(&world, .{ 21, 20, 34 }, .{ 1, 0, 0 }, 0));
-    try expect(bc.placeTrailFlag(&world, .{ 19, 21, 34 }, .{ 0, 1, 0 }, 0));
+    try expectEqual(PlaceFlagOutcome.placed, bc.placeTrailFlag(&world, .{ 20, 19, 37 }, .{ 1, 0, 0 }, 0));
+    try expectEqual(PlaceFlagOutcome.placed, bc.placeTrailFlag(&world, .{ 19, 18, 34 }, .{ 0, -1, 0 }, 0));
+    try expectEqual(PlaceFlagOutcome.placed, bc.placeTrailFlag(&world, .{ 21, 20, 34 }, .{ 1, 0, 0 }, 0));
+    try expectEqual(PlaceFlagOutcome.placed, bc.placeTrailFlag(&world, .{ 19, 21, 34 }, .{ 0, 1, 0 }, 0));
     try expectEqual(.{ 21, 20, 34 }, bc.trail_flags.items[3].trunk.low);
     try expectEqual(.{ 21, 20, 34 }, bc.trail_flags.items[3].trunk.high);
     try expectEqual(.{ 19, 21, 34 }, bc.trail_flags.items[4].trunk.low);
@@ -5422,7 +5524,7 @@ test "B4.3 backcountry.bin round-trips inside .cubyzsave v1, preserves backward-
         .{ 0, 0, 0 },
         0.65,
     );
-    try expect(bc_a.placeTrailFlag(&world, .{ 20, 19, 35 }, .{ 1, 0, 0 }, 2));
+    try expectEqual(PlaceFlagOutcome.placed, bc_a.placeTrailFlag(&world, .{ 20, 19, 35 }, .{ 1, 0, 0 }, 2));
     try expect(bc_a.placeOrStackCairn(&world, .{ 22, 24, 32 }));
     try expect(bc_a.placeOrStackCairn(&world, .{ 22, 24, 32 }));
     try expect(bc_a.placeRabbitSnare(&world, .{ 25, 19, 32 }, .{ 0, 0, 1 }, 0.5, 42.0, 0));
@@ -6270,8 +6372,8 @@ test "a trap that a guest empties is set again, and of two flags on a trunk only
     host.takeOut(&games.host_phys, .{ .trap = .{ .world_pos = trap_at, .state = .set } }, 1000.0);
     try expectEqual(@as(usize, 0), host.traps.items.len);
 
-    try expect(host.placeTrailFlag(&games.world, .{ 20, 19, 35 }, .{ 1, 0, 0 }, 2));
-    try expect(host.placeTrailFlag(&games.world, .{ 18, 19, 35 }, .{ -1, 0, 0 }, 2));
+    try expectEqual(PlaceFlagOutcome.placed, host.placeTrailFlag(&games.world, .{ 20, 19, 35 }, .{ 1, 0, 0 }, 2));
+    try expectEqual(PlaceFlagOutcome.placed, host.placeTrailFlag(&games.world, .{ 18, 19, 35 }, .{ -1, 0, 0 }, 2));
     const flag: TrailFlag = host.trail_flags.items[1];
     host.takeOut(&games.host_phys, .{ .flag = .{ .trunk_low = flag.trunk.low, .face = flag.face } }, 0.0);
     try expectEqual(@as(usize, 1), host.trail_flags.items.len);
@@ -6471,4 +6573,88 @@ test "dropping a branch at max_live_firewood displaces distant deadfall and stay
         }
     }
     try expect(found_dropped_box);
+}
+
+test "remote guest trail flag placement and recolor survive host sync via ensureLoadedBox" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+
+    const trunk_pos: [3]i32 = .{ 300, 12, 42 };
+    const trunk_block: voxel.Block = .fromType(games.block_reg.built_ins.spruce_log);
+    // Plant a spruce trunk in a distant chunk, save it, then evict it on host so host has it unloaded.
+    try games.world.setBlock(&games.vfs, trunk_pos[0], trunk_pos[1], trunk_pos[2], trunk_block);
+    const far_cpos: voxel.ChunkPosition = .fromWorldPos(trunk_pos, .lod_1);
+    try expect(try games.world.evictChunk(&games.vfs, far_cpos));
+    try expect(!games.world.isKnown(trunk_pos));
+
+    // Host loads the target box on demand before applying the guest's `.place_flag` action.
+    try games.world.ensureLoadedBox(&games.vfs, .{
+        .low = .{ trunk_pos[0] - 2, trunk_pos[1] - 2, trunk_pos[2] },
+        .high = .{ trunk_pos[0] + 2, trunk_pos[1] + 2, trunk_pos[2] },
+    });
+    games.host.active_flag_color = .orange;
+    try expectEqual(PlaceFlagOutcome.placed, games.host.placeTrailFlag(&games.world, trunk_pos, .{ 1, 0, 0 }, 1));
+    try expectEqual(@as(usize, 1), games.host.trail_flags.items.len);
+
+    // Guest re-colors the existing flag to blue (returns `.recolored`, still 1 flag total).
+    games.host.active_flag_color = .blue;
+    try expectEqual(PlaceFlagOutcome.recolored, games.host.placeTrailFlag(&games.world, trunk_pos, .{ 1, 0, 0 }, 1));
+    try expectEqual(@as(usize, 1), games.host.trail_flags.items.len);
+    try expectEqual(FlagColor.blue, games.host.trail_flags.items[0].color);
+
+    // Sync host camp -> guest: guest converges to the exact 1 blue flag without wiping.
+    try games.tell();
+    try expectEqual(@as(usize, 1), games.guest.trail_flags.items.len);
+    try expectEqual(FlagColor.blue, games.guest.trail_flags.items[0].color);
+}
+
+test "remote guest settle_wood preserves shelter on unloaded host chunks and altitude weather does not flicker" {
+    var games: TwoGames = undefined;
+    try games.begin();
+    defer games.end();
+
+    const far_pos: [3]f64 = .{ 400.0, 20.0, 12.0 };
+    const settled_pos: [3]f64 = .{ 400.4, 20.1, 10.6 };
+    const flat: Quat = physics.quat_identity;
+    const still: [3]f32 = @splat(0.0);
+
+    try expect(try games.host.spawnFirewoodAs(
+        TwoGames.guests_first,
+        &games.host_phys,
+        &games.item_reg,
+        .twig,
+        far_pos,
+        flat,
+        still,
+        0.04,
+        .{ 0, 0 },
+        255,
+    ));
+    // Verify that host has NOT loaded the distant chunk where the guest's campfire sits.
+    try expect(!games.world.isKnown(voxel.blockAt(settled_pos)));
+
+    // Guest settles the twig under a roof (`shelter = 0.85`) and lights it.
+    try expect(games.host.applySettledWood(&games.host_phys, TwoGames.guests_first, settled_pos, flat, 0.85));
+    const wood: *FirewoodRecord = games.host.findWoodById(TwoGames.guests_first).?;
+    try expectEqual(settled_pos, wood.world_pos);
+    try expectEqual(@as(f32, 0.85), wood.shelter_factor);
+
+    // Stepping host fire elements over unloaded chunks must preserve the guest-reported shelter!
+    try expect(games.host.trySeedFireElement(TwoGames.guests_first, .{ 0.0, 0.0, 0.0 }, 0.8, 0.05));
+    games.host.others_m[0] = settled_pos;
+    games.host.other_count = 1;
+    games.host.stepFireElements(&games.world, &games.host_phys, 0.2);
+    try expectEqual(@as(f32, 0.85), games.host.findWoodById(TwoGames.guests_first).?.shelter_factor);
+
+    // Host stands in valley rain (`z = 12 m`); guest stands high in alpine snow (`z = 72 m`).
+    games.host.weather.kind = .mountain_rain;
+    games.host.weather.target_kind = .mountain_rain;
+    games.host.weather.transition_t = 1.0;
+    games.host.rain_intensity = WeatherKind.mountain_rain.precipTarget();
+    games.host.weather.snow_intensity = 0.0;
+    games.guest_phys.player.position = vec(4.0, 4.0, 72.0);
+    try games.tell();
+    try expectEqual(@as(f32, 0.0), games.guest.rain_intensity);
+    try expect(@abs(games.guest.weather.snow_intensity - WeatherKind.mountain_rain.precipTarget()) < 0.001);
 }
