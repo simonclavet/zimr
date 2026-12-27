@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>/*TITLE*/</title>
+<style>
+:root{--bg:#121212;--panel:#191919;--line:#2d2d2d;--ink:#efefef;--dim:#a2a2a2;}
+*{box-sizing:border-box;}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;}
+main{max-width:1080px;margin:0 auto;padding:14px 12px 40px;}
+h1{font-size:1.25rem;margin:.2em 0 .3em;}
+p{margin:.5em 0;color:var(--dim);}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;}
+button{
+  font:inherit;font-size:.95rem;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;
+  padding:8px 13px;min-height:42px;cursor:pointer;
+}
+button[aria-pressed=true]{border-color:var(--ink);background:#2a2a2a;}
+.figures{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));}
+/* on a phone the first one is large, and above those he is compared with */
+@media(max-width:640px){.figures{grid-template-columns:repeat(2,1fr);}.figure:first-child{grid-column:1 / -1;}}
+.figure{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;}
+canvas{display:block;width:100%;touch-action:pan-y;cursor:grab;}
+.figure span{display:block;padding:6px 10px 8px;font-size:.92rem;border-top:3px solid var(--tone);}
+.figure small{display:block;color:var(--dim);font-size:.82rem;line-height:1.35;}
+input[type=range]{flex:1 1 180px;min-height:42px;accent-color:var(--ink);}
+</style>
+</head>
+<body>
+<main>
+<h1>/*TITLE*/</h1>
+<p>The same stick for all. Drag a figure to walk around it. The marks on the floor are where a foot stood.</p>
+<div class="row" id="shows"></div>
+<div class="figures" id="figures"></div>
+<div class="row">
+  <button id="play" aria-pressed="true">Pause</button>
+  <button id="slow" aria-pressed="false">Half speed</button>
+  <input id="time" type="range" min="0" max="1000" value="0" aria-label="Time">
+</div>
+<p id="asked"></p>
+</main>
+<script>
+"use strict";
+const DATA = /*DATA*/null;
+const BODIES = 25, RATE = 30;
+const TONES = [[231, 102, 36], [141, 153, 168], [0, 168, 136]];
+// Each limb: from joint, to joint, how thick (metres), and whether it is on his right side (drawn darker).
+const LIMBS = [
+  [1, 2, .15, 0], [2, 3, .15, 0], [3, 4, .16, 0], [4, 5, .16, 0], [5, 6, .09, 0], [6, 7, .08, 0],
+  [5, 10, .09, 1], [10, 11, .085, 1], [11, 12, .07, 1], [1, 17, .14, 1], [17, 18, .135, 1], [18, 19, .1, 1], [19, 20, .075, 1],
+  [5, 14, .09, 0], [14, 15, .085, 0], [15, 16, .07, 0], [1, 21, .14, 0], [21, 22, .135, 0], [22, 23, .1, 0], [23, 24, .075, 0],
+];
+
+function bytesOf(text) {
+  const letters = atob(text), bytes = new Uint8Array(letters.length);
+  for (let i = 0; i < letters.length; i += 1) bytes[i] = letters.charCodeAt(i);
+  return bytes.buffer;
+}
+
+/// Where a foot stood, from which moment to which: its toe low and slow for a tenth of a second or more.
+function printsOf(figure, count) {
+  const prints = [];
+  for (const toe of [20, 24]) {
+    let from = -1, sumX = 0, sumY = 0;
+    for (let m = 1; m <= count; m += 1) {
+      let stands = false, x = 0, y = 0;
+      if (m < count) {
+        const at = 3 * (m * BODIES + toe), before = 3 * ((m - 1) * BODIES + toe);
+        x = figure.places[2 * m] + figure.bodies[at];
+        y = figure.places[2 * m + 1] + figure.bodies[at + 1];
+        const goneX = x - figure.places[2 * m - 2] - figure.bodies[before];
+        const goneY = y - figure.places[2 * m - 1] - figure.bodies[before + 1];
+        stands = figure.bodies[at + 2] < 65 && Math.hypot(goneX, goneY) * RATE < 220;
+      }
+      if (stands) {
+        if (from < 0) { from = m; sumX = 0; sumY = 0; }
+        sumX += x; sumY += y;
+      } else if (from >= 0) {
+        if (m - from >= 3) prints.push({ from, to: m, x: sumX / (m - from) / 1000, y: sumY / (m - from) / 1000 });
+        from = -1;
+      }
+    }
+  }
+  return prints;
+}
+
+for (const show of DATA.shows) {
+  for (const figure of show.figures) {
+    figure.bodies = new Int16Array(bytesOf(figure.b));
+    figure.places = new Int32Array(bytesOf(figure.p));
+    figure.prints = printsOf(figure, show.count);
+    // The camera goes with him, but smoothly: the mean of his places over a second.
+    const smooth = new Float32Array(2 * show.count);
+    for (let m = 0; m < show.count; m += 1) {
+      let x = 0, y = 0, n = 0;
+      for (let k = Math.max(0, m - 15); k <= Math.min(show.count - 1, m + 15); k += 1) {
+        x += figure.places[2 * k]; y += figure.places[2 * k + 1]; n += 1;
+      }
+      smooth[2 * m] = x / n / 1000; smooth[2 * m + 1] = y / n / 1000;
+    }
+    figure.smooth = smooth;
+  }
+}
+
+DATA.names.forEach((name, index) => {
+  const figure = document.createElement("div"), label = document.createElement("span");
+  figure.className = "figure"; figure.style.setProperty("--tone", `rgb(${TONES[index].join(",")})`);
+  label.textContent = name; figure.append(document.createElement("canvas"), label);
+  document.getElementById("figures").append(figure);
+});
+const canvases = [...document.querySelectorAll("canvas")];
+const state = { show: 0, moment: 0, playing: true, speed: 1, yaw: .7, last: 0 };
+
+function sizeCanvases() {
+  const ratio = Math.min(window.devicePixelRatio || 1, 3);
+  for (const canvas of canvases) {
+    const width = canvas.clientWidth, isWide = innerWidth <= 640 && width > 260;
+    const height = Math.round(Math.min(width * (isWide ? .82 : 1.05), 420));
+    canvas.style.height = height + "px";
+    canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
+  }
+}
+
+function mix(values, stride, moment, count, offset) {
+  const low = Math.floor(moment), high = Math.min(low + 1, count - 1), t = moment - low;
+  return values[low * stride + offset] * (1 - t) + values[high * stride + offset] * t;
+}
+
+function draw(index) {
+  const canvas = canvases[index], pen = canvas.getContext("2d");
+  const show = DATA.shows[state.show], figure = show.figures[index], tone = TONES[index];
+  const width = canvas.width, height = canvas.height, moment = state.moment;
+  pen.clearRect(0, 0, width, height);
+  const middleX = mix(figure.smooth, 2, moment, show.count, 0), middleY = mix(figure.smooth, 2, moment, show.count, 1);
+  const sinYaw = Math.sin(state.yaw), cosYaw = Math.cos(state.yaw), pitch = .24, away = 5.2;
+  const sinPitch = Math.sin(pitch), cosPitch = Math.cos(pitch);
+  // How many metres fill the shorter way across: more where he goes somewhere, so that his steps are seen.
+  const focal = Math.min(width, height * .95) / show.across * away;
+  const project = (x, y, z) => {
+    const dx = x - middleX, dy = y - middleY, dz = z - .86;
+    const side = dx * cosYaw - dy * sinYaw, deep = dx * sinYaw + dy * cosYaw;
+    const depth = away + deep * cosPitch - dz * sinPitch, up = dz * cosPitch + deep * sinPitch;
+    const scale = focal / Math.max(depth, .5);
+    return [width / 2 + side * scale, height * .53 - up * scale, scale, depth];
+  };
+  const line = (from, to) => { pen.beginPath(); pen.moveTo(from[0], from[1]); pen.lineTo(to[0], to[1]); pen.stroke(); };
+  // The floor: a line every half metre, standing still in the world.
+  pen.lineCap = "round"; pen.lineWidth = Math.max(1, width / 420); pen.strokeStyle = "#303030";
+  const reach = 2.5, firstX = Math.ceil((middleX - reach) * 2) / 2, firstY = Math.ceil((middleY - reach) * 2) / 2;
+  for (let x = firstX; x <= middleX + reach; x += .5) line(project(x, middleY - reach, 0), project(x, middleY + reach, 0));
+  for (let y = firstY; y <= middleY + reach; y += .5) line(project(middleX - reach, y, 0), project(middleX + reach, y, 0));
+  // Where his feet stood in the last seconds.
+  for (const print of figure.prints) {
+    const age = (moment - print.to) / RATE;
+    if (moment < print.from || age > 4) continue;
+    const at = project(print.x, print.y, 0);
+    if (at[0] < 0 || at[0] > width) continue;
+    pen.fillStyle = `rgba(${tone[0]},${tone[1]},${tone[2]},${.62 * (1 - Math.max(0, age) / 4)})`;
+    pen.beginPath(); pen.ellipse(at[0], at[1], .06 * at[2], .024 * at[2], 0, 0, 7); pen.fill();
+  }
+  // Which way he is asked to go.
+  const asked = askedAt(show, moment);
+  if (asked && asked[3] === "move" && Math.hypot(asked[1], asked[2]) > .1) {
+    const x = mix(figure.places, 2, moment, show.count, 0) / 1000, y = mix(figure.places, 2, moment, show.count, 1) / 1000;
+    const speed = Math.hypot(asked[1], asked[2]), goX = asked[1] / speed, goY = asked[2] / speed, long = .45 + .22 * speed;
+    const tip = project(x + goX * long, y + goY * long, 0), foot = project(x + goX * .3, y + goY * .3, 0);
+    const left = project(x + goX * (long - .14) - goY * .09, y + goY * (long - .14) + goX * .09, 0);
+    const right = project(x + goX * (long - .14) + goY * .09, y + goY * (long - .14) - goX * .09, 0);
+    pen.strokeStyle = "#e6e6e6"; pen.lineWidth = Math.max(1.5, width / 190);
+    line(foot, tip); line(left, tip); line(right, tip);
+  }
+  // His joints, in metres in the world.
+  const joint = new Array(BODIES);
+  const atX = mix(figure.places, 2, moment, show.count, 0), atY = mix(figure.places, 2, moment, show.count, 1);
+  for (let body = 0; body < BODIES; body += 1) {
+    joint[body] = [0, 1, 2].map((axis) => mix(figure.bodies, 3 * BODIES, moment, show.count, 3 * body + axis) / 1000);
+    joint[body][0] += atX / 1000; joint[body][1] += atY / 1000;
+  }
+  const further = (from, to, by) => {
+    const way = to.map((v, axis) => v - from[axis]), size = Math.hypot(...way) || 1;
+    return to.map((v, axis) => v + way[axis] / size * by);
+  };
+  const head = further(joint[7], joint[8], .07);
+  const parts = LIMBS.map(([from, to, thick, isRight]) => {
+    let end = joint[to];
+    if (to === 12 || to === 16) end = further(joint[from], end, .09);
+    if (to === 20 || to === 24) end = further(joint[from], end, .05);
+    return { from: joint[from], to: end, thick, isRight };
+  });
+  // His shadow, straight below him.
+  pen.strokeStyle = "rgba(0,0,0,.42)";
+  for (const part of parts) {
+    const a = project(part.from[0], part.from[1], 0), b = project(part.to[0], part.to[1], 0);
+    pen.lineWidth = part.thick * (a[2] + b[2]) / 2 * .85; line(a, b);
+  }
+  const drawn = parts.map((part) => {
+    const a = project(...part.from), b = project(...part.to);
+    return { a, b, thick: part.thick * (a[2] + b[2]) / 2, isRight: part.isRight, depth: (a[3] + b[3]) / 2 };
+  });
+  // His head: a line a hair long, as one of no length is not drawn everywhere.
+  const top = project(...head), chin = project(...further(joint[7], joint[8], .01));
+  drawn.push({ a: chin, b: top, thick: .19 * top[2], isRight: 0, depth: top[3] - .02 });
+  drawn.sort((one, other) => other.depth - one.depth);
+  const rim = Math.max(1.5, width / 260);
+  for (const part of drawn) {
+    const light = (part.isRight ? .62 : 1) * Math.min(1.12, Math.max(.72, 1 + (away - part.depth) * .3));
+    pen.strokeStyle = "#131313"; pen.lineWidth = part.thick + 2 * rim; line(part.a, part.b);
+    pen.strokeStyle = `rgb(${tone.map((v) => Math.min(255, Math.round(v * light))).join(",")})`;
+    pen.lineWidth = part.thick; line(part.a, part.b);
+  }
+}
+
+function askedAt(show, moment) {
+  let found = null;
+  for (const one of show.asked) if (one[0] <= moment) found = one;
+  return found;
+}
+
+function tell() {
+  const asked = askedAt(DATA.shows[state.show], state.moment);
+  let words = "stand";
+  if (asked && asked[3] === "dance") words = "dance";
+  else if (asked && asked[3] !== "move") words = asked[3].replace("_", " ");
+  else if (asked && Math.hypot(asked[1], asked[2]) > .1) words = `go at ${Math.hypot(asked[1], asked[2]).toFixed(1)} m/s, the way of the arrow`;
+  document.getElementById("asked").textContent = "Asked: " + words + ".";
+}
+
+const time = document.getElementById("time");
+function frame(stamp) {
+  const show = DATA.shows[state.show], passed = Math.min(.1, (stamp - state.last) / 1000);
+  state.last = stamp;
+  if (state.playing) {
+    state.moment += passed * RATE * state.speed;
+    if (state.moment >= show.count - 1) state.moment = 0;
+    time.value = Math.round(1000 * state.moment / (show.count - 1));
+  }
+  canvases.forEach((_, index) => draw(index));
+  tell();
+  requestAnimationFrame(frame);
+}
+
+function choose(index) {
+  state.show = index; state.moment = 0;
+  [...document.querySelectorAll("#shows button")].forEach((button, i) => button.setAttribute("aria-pressed", String(i === index)));
+}
+DATA.shows.forEach((show, index) => {
+  const button = document.createElement("button");
+  button.textContent = show.name; button.onclick = () => choose(index);
+  document.getElementById("shows").append(button);
+});
+const play = document.getElementById("play"), slow = document.getElementById("slow");
+play.onclick = () => { state.playing = !state.playing; play.textContent = state.playing ? "Pause" : "Play"; play.setAttribute("aria-pressed", String(state.playing)); };
+slow.onclick = () => { state.speed = state.speed === 1 ? .5 : 1; slow.setAttribute("aria-pressed", String(state.speed !== 1)); };
+time.oninput = () => { state.moment = time.value / 1000 * (DATA.shows[state.show].count - 1); };
+for (const canvas of canvases) {
+  let from = null;
+  canvas.onpointerdown = (event) => { from = event.clientX; canvas.setPointerCapture(event.pointerId); };
+  canvas.onpointermove = (event) => { if (from !== null) { state.yaw += (event.clientX - from) * .01; from = event.clientX; } };
+  canvas.onpointerup = canvas.onpointercancel = () => { from = null; };
+}
+addEventListener("resize", sizeCanvases);
+sizeCanvases(); choose(0); requestAnimationFrame((stamp) => { state.last = stamp; frame(stamp); });
+</script>
+</body>
+</html>
