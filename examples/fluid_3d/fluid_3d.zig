@@ -384,7 +384,9 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     var pipe: Pipe = try .initGpu(gpa, f.gpu.device, f.gpu.queue, &kernel_programs);
     pipe.element_count = fk.most_particles;
     var twin: Pipe = .initCpu();
-    twin.element_count = fk.most_particles;
+    // `places` is the longest list read back: the cells' starts, then the drawing order. Shorter ones stop at their own
+    // end.
+    twin.element_count = fk.voxel_base_word;
     const scene: SceneDrawer = try .init(gpa, f.gpu, .{
         .vertex = @embedFile("fluid_bg_vs.wgsl"),
         .fragment = @embedFile("fluid_bg_fs.wgsl"),

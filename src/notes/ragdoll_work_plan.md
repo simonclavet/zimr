@@ -106,11 +106,13 @@ falls off a rock, he is pulled down with it.
 What pushes him comes back as a push on that part in the next step, with a limit. And what lies still counts as
 ground: its top goes into the columns under it.
 
-**R6. The new network.** Tonight he learns steps of a third of a meter, and to step aside and back while he looks
-ahead. Tomorrow before noon it lies in the tree as `assets/policies/geno_policy_ground.znet`, with the judge's
-numbers. It is told 35 numbers more: how the ground lies around him (`robot_ground.lookInto`). The show gives them to
-any network that asks for them, so that a morning's network is one file changed (tested in `src/robot_lab.zig` with an
-empty network: seven meters up, before a step, it is told all it is told on a floor, and the step).
+**R6. The new network.** It lies in the tree: `assets/policies/geno_policy_ground.znet`, `geno_policy_ground` among the
+assets (Dec 26). It is told 35 numbers more: how the ground lies around him (`robot_ground.lookInto`). The show gives
+them to any network that asks for them, so R1 to R3 can take it from the start. PLAY IT WITH THE FORCE ON: then nobody
+of 64 fell in a minute on the game's steps behind a calm stick, and it pulls 60 % of his weight where Dec 23's network
+needs 75 %. Alone he falls every ten seconds on steps, and on a flat floor more often than Dec 23's. The shortest
+example is the test "the game's network, on land high up" in `src/robot_lab.zig`. A session that has only the
+repository: `examples/geno_lab/recipes/twentieth_night_land/cloud/README.md`.
 
 **Good when** one can walk as a body, with the force on, from the lake up to the first rocks, 60 times a second on the
 laptop and 30 on the phone; and when we know how often he falls with the force off.
@@ -250,3 +252,5 @@ a second, each time a little nearer to the trail. He is never sent after the mas
   R4 is measured again behind the game's own takes, with four times as many characters.
 - **Dec 25, 21:40, Alex.** The show plays on land now, and a network that sees the ground plays in it: R2 and R6 say
   what that leaves to the game. Until today a character high up on a hill would never have been taken for fallen.
+- **Dec 26, 17:50, Alex.** R6 is done, and all of it can be built on from the cloud: the network in the tree, the big
+  files on the branch `networks`. Its table is in the README of `twentieth_night_land`.

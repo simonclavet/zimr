@@ -19,6 +19,7 @@
 const std = @import("std");
 const cubyz_opts = @import("cubyz_opts");
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
+const items = @import("items.zig");
 const player_names = @import("player_names.zig");
 const voxel = @import("voxel.zig");
 const world_sim = @import("world_sim.zig");
@@ -1159,7 +1160,6 @@ test "AccountKeyRing derives deterministic keys and verifies Ed25519, ECDSA-P256
 
 test "encrypted MLDSA44 handshake, chunk streaming, block edit, and slash command over LocalChannelPair" {
     const allocator: Allocator = testing_allocator;
-    const items = @import("items.zig");
 
     var blocks: voxel.BlockRegistry = try .initDefault(allocator);
     defer blocks.deinit();
@@ -1295,7 +1295,6 @@ test "encrypted MLDSA44 handshake, chunk streaming, block edit, and slash comman
 
 test "tampered auth signature is rejected before player joins world" {
     const allocator: Allocator = testing_allocator;
-    const items = @import("items.zig");
 
     var blocks: voxel.BlockRegistry = try .initDefault(allocator);
     defer blocks.deinit();
@@ -1345,7 +1344,6 @@ test "WebSocketServer + native_websocket cross-play: X25519 + MLDSA44 handshake,
         return;
     }
     const allocator: Allocator = testing_allocator;
-    const items = @import("items.zig");
 
     var threaded: Io.Threaded = .init(allocator, .{});
     defer threaded.deinit();
@@ -1529,6 +1527,35 @@ pub const p2p_max_fragments: usize = 32;
 pub const p2p_max_reassembled_bytes: usize = p2p_max_frag_payload_bytes * p2p_max_fragments;
 pub const p2p_max_hikers: usize = 16;
 pub const p2p_max_snapshot_bodies: usize = 48;
+pub const p2p_max_snapshot_rabbits: usize = 16;
+pub const p2p_max_thing_poses: usize = 48;
+pub const p2p_max_things_per_delta: usize = 64;
+pub const p2p_max_removed_per_delta: usize = 128;
+pub const p2p_thing_wire_bytes: usize = 96;
+
+/// Wrapping 32-bit sequence check (`seq` strictly newer than `last_seq` modulo 2^32).
+pub fn isNewerSeq(seq: u32, last_seq: u32) bool {
+    const diff: u32 = seq -% last_seq;
+    return diff > 0 and diff < 0x8000_0000;
+}
+
+fn isUnitQuat(q: [4]f32) bool {
+    var len_sq: f32 = 0.0;
+    for (q) |part| {
+        if (!isFinitePlayerCoord(part)) {
+            return false;
+        }
+        len_sq += part * part;
+    }
+    return len_sq > 0.99 and len_sq < 1.01;
+}
+
+fn isValidBlockCoord(pos: [3]i32) bool {
+    const limit: i32 = world_sim.Edit.farthest;
+    return pos[0] >= -limit and pos[0] <= limit and
+        pos[1] >= -limit and pos[1] <= limit and
+        pos[2] >= -limit and pos[2] <= limit;
+}
 
 /// The discovery server, through which players find each other wherever they have the game from: what hands out a plain
 /// web page knows nothing of games. Another one can be written into the box in the Co-op screen, for example
@@ -1592,12 +1619,21 @@ pub const JoinWait = struct {
 pub const P2pPacketKind = enum(u8) {
     guest_pose = 0x50,
     host_world_snapshot = 0x51,
+    thing_poses = 0x52,
     welcome_state = 0x60,
     block_edit = 0x61,
     chunk_sync = 0x62,
     backcountry_sync = 0x63,
     backcountry_action = 0x64,
     chat = 0x65,
+    block_override = 0x66,
+    things_delta = 0x67,
+    rabbits_sync = 0x68,
+    rabbit_action = 0x69,
+    sign_update = 0x6A,
+    drop_body = 0x6B,
+    take_drop = 0x6C,
+    quest_sync = 0x6D,
 };
 
 /// Compact player pose flags packed into one byte inside `P2pGuestPose` and `P2pHikerPose`.
@@ -1609,8 +1645,9 @@ pub const P2pHikerFlags = struct {
     pub const grounded: u8 = 1 << 4;
 };
 
-/// 44-byte unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.
+/// Compact unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.
 pub const P2pGuestPose = struct {
+    seq: u32 = 0,
     world_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     yaw_rad: f32 = 0.0,
     pitch_rad: f32 = 0.0,
@@ -1633,13 +1670,15 @@ pub const P2pGuestPose = struct {
 
     pub fn encode(self: *const P2pGuestPose, out_buf: []u8) error{BufferTooSmall}![]u8 {
         const name: []const u8 = self.nameSlice();
-        const needed: usize = 1 + 24 + 12 + 5 + name.len;
+        const needed: usize = 1 + 4 + 24 + 12 + 5 + name.len;
         if (out_buf.len < needed) {
             return error.BufferTooSmall;
         }
         var c: usize = 0;
         out_buf[c] = @backingInt(P2pPacketKind.guest_pose);
         c += 1;
+        writeInt(u32, out_buf[c..][0..4], self.seq, .little);
+        c += 4;
         inline for (0..3) |axis| {
             writeInt(u64, out_buf[c..][0..8], @bitCast(self.world_pos[axis]), .little);
             c += 8;
@@ -1670,6 +1709,7 @@ pub const P2pGuestPose = struct {
             return error.InvalidEnumTag;
         }
         var out: P2pGuestPose = .{};
+        out.seq = try r.readLeInt(u32);
         out.world_pos[0] = try r.readF64();
         out.world_pos[1] = try r.readF64();
         out.world_pos[2] = try r.readF64();
@@ -1699,18 +1739,31 @@ pub const P2pHikerSnapshot = struct {
     pose: P2pGuestPose = .{},
 };
 
-/// Compact dynamic rigid-body pose (33 bytes) coalesced into the host's Channel 0 snapshot.
+/// Dynamic rigid-body pose (45 bytes, full `f64` world precision) coalesced into the host's Channel 0 snapshot.
 pub const P2pBodySnapshot = struct {
+    /// Stable replicated ID (firewood/food `thing_id` or dropped body `net_id`).
     body_id: u32 = 0,
+    /// `0` = firewood, `1` = cooking food, `2` = dropped stone/item body.
     kind: u8 = 0,
-    world_pos: [3]f32 = .{ 0.0, 0.0, 0.0 },
+    world_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     rot: [4]f32 = .{ 0.0, 0.0, 0.0, 1.0 },
 };
 
-/// Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (`<= 2.4 KiB`).
+/// Compact live roaming rabbit pose (33 bytes) coalesced into the host's Channel 0 snapshot.
+pub const P2pRabbitSnapshot = struct {
+    rabbit_id: u32 = 0,
+    pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    yaw_rad: f32 = 0.0,
+    mode: u8 = 0,
+};
+
+/// Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (`<= 4 KiB`).
 pub const P2pHostSnapshot = struct {
+    seq: u32 = 0,
     world_time_ticks: u64 = 0,
     weather_kind: u8 = 0,
+    weather_target_kind: u8 = 0,
+    weather_transition_t: f32 = 0.0,
     rain_intensity: f32 = 0.0,
     wind_speed: f32 = 0.0,
     wind_angle_rad: f32 = 0.0,
@@ -1718,13 +1771,18 @@ pub const P2pHostSnapshot = struct {
     hiker_count: usize = 0,
     bodies: [p2p_max_snapshot_bodies]P2pBodySnapshot = @splat(.{}),
     body_count: usize = 0,
+    rabbits: [p2p_max_snapshot_rabbits]P2pRabbitSnapshot = @splat(.{}),
+    rabbit_count: usize = 0,
 
     pub fn encode(self: *const P2pHostSnapshot, allocator: Allocator) Allocator.Error![]u8 {
         var w: BinaryWriter = .{};
         errdefer w.deinit(allocator);
         try w.writeU8(allocator, @backingInt(P2pPacketKind.host_world_snapshot));
+        try w.writeLeInt(allocator, u32, self.seq);
         try w.writeLeInt(allocator, u64, self.world_time_ticks);
         try w.writeU8(allocator, self.weather_kind);
+        try w.writeU8(allocator, self.weather_target_kind);
+        try w.writeF32(allocator, self.weather_transition_t);
         try w.writeF32(allocator, self.rain_intensity);
         try w.writeF32(allocator, self.wind_speed);
         try w.writeF32(allocator, self.wind_angle_rad);
@@ -1755,13 +1813,26 @@ pub const P2pHostSnapshot = struct {
             const b: P2pBodySnapshot = self.bodies[bi];
             try w.writeLeInt(allocator, u32, b.body_id);
             try w.writeU8(allocator, b.kind);
-            try w.writeF32(allocator, b.world_pos[0]);
-            try w.writeF32(allocator, b.world_pos[1]);
-            try w.writeF32(allocator, b.world_pos[2]);
+            try w.writeF64(allocator, b.world_pos[0]);
+            try w.writeF64(allocator, b.world_pos[1]);
+            try w.writeF64(allocator, b.world_pos[2]);
             try w.writeF32(allocator, b.rot[0]);
             try w.writeF32(allocator, b.rot[1]);
             try w.writeF32(allocator, b.rot[2]);
             try w.writeF32(allocator, b.rot[3]);
+        }
+
+        const r_count: usize = @min(self.rabbit_count, p2p_max_snapshot_rabbits);
+        try w.writeU8(allocator, @intCast(r_count));
+        var ri: usize = 0;
+        while (ri < r_count) : (ri += 1) {
+            const rb: P2pRabbitSnapshot = self.rabbits[ri];
+            try w.writeLeInt(allocator, u32, rb.rabbit_id);
+            try w.writeF64(allocator, rb.pos[0]);
+            try w.writeF64(allocator, rb.pos[1]);
+            try w.writeF64(allocator, rb.pos[2]);
+            try w.writeF32(allocator, rb.yaw_rad);
+            try w.writeU8(allocator, rb.mode);
         }
         return w.bytes.toOwnedSlice(allocator);
     }
@@ -1773,8 +1844,11 @@ pub const P2pHostSnapshot = struct {
             return error.InvalidEnumTag;
         }
         var out: P2pHostSnapshot = .{};
+        out.seq = try r.readLeInt(u32);
         out.world_time_ticks = try r.readLeInt(u64);
         out.weather_kind = try r.readU8();
+        out.weather_target_kind = try r.readU8();
+        out.weather_transition_t = try r.readF32();
         out.rain_intensity = try r.readF32();
         out.wind_speed = try r.readF32();
         out.wind_angle_rad = try r.readF32();
@@ -1816,12 +1890,111 @@ pub const P2pHostSnapshot = struct {
         out.body_count = b_count;
         var bi: usize = 0;
         while (bi < b_count) : (bi += 1) {
-            out.bodies[bi] = .{
+            const b: P2pBodySnapshot = .{
                 .body_id = try r.readLeInt(u32),
                 .kind = try r.readU8(),
-                .world_pos = .{ try r.readF32(), try r.readF32(), try r.readF32() },
+                .world_pos = .{ try r.readF64(), try r.readF64(), try r.readF64() },
                 .rot = .{ try r.readF32(), try r.readF32(), try r.readF32(), try r.readF32() },
             };
+            if (!isFinitePlayerCoord(b.world_pos[0]) or
+                !isFinitePlayerCoord(b.world_pos[1]) or
+                !isFinitePlayerCoord(b.world_pos[2]) or
+                !isUnitQuat(b.rot))
+            {
+                return error.InvalidEnumTag;
+            }
+            out.bodies[bi] = b;
+        }
+
+        const r_count: usize = try r.readU8();
+        if (r_count > p2p_max_snapshot_rabbits) {
+            return error.PayloadTooLarge;
+        }
+        out.rabbit_count = r_count;
+        var ri: usize = 0;
+        while (ri < r_count) : (ri += 1) {
+            const rb: P2pRabbitSnapshot = .{
+                .rabbit_id = try r.readLeInt(u32),
+                .pos = .{ try r.readF64(), try r.readF64(), try r.readF64() },
+                .yaw_rad = try r.readF32(),
+                .mode = try r.readU8(),
+            };
+            if (!isFinitePlayerCoord(rb.pos[0]) or
+                !isFinitePlayerCoord(rb.pos[1]) or
+                !isFinitePlayerCoord(rb.pos[2]) or
+                !isFinitePlayerCoord(rb.yaw_rad))
+            {
+                return error.InvalidEnumTag;
+            }
+            out.rabbits[ri] = rb;
+        }
+        return out;
+    }
+};
+
+/// One moving `Thing` pose entry streamed over Channel 0 (`P2pThingPoses`).
+pub const P2pThingPoseEntry = struct {
+    thing_id: u32 = 0,
+    place: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    turn: [4]f32 = .{ 0.0, 0.0, 0.0, 1.0 },
+};
+
+/// Unreliable Channel 0 batch of up to 48 moving `Thing` poses (`<= 2.2 KiB`) for smooth motion.
+pub const P2pThingPoses = struct {
+    seq: u32 = 0,
+    entries: [p2p_max_thing_poses]P2pThingPoseEntry = @splat(.{}),
+    count: usize = 0,
+
+    pub fn encode(self: *const P2pThingPoses, allocator: Allocator) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.thing_poses));
+        try w.writeLeInt(allocator, u32, self.seq);
+        const n: usize = @min(self.count, p2p_max_thing_poses);
+        try w.writeU8(allocator, @intCast(n));
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const e: P2pThingPoseEntry = self.entries[i];
+            try w.writeLeInt(allocator, u32, e.thing_id);
+            try w.writeF64(allocator, e.place[0]);
+            try w.writeF64(allocator, e.place[1]);
+            try w.writeF64(allocator, e.place[2]);
+            try w.writeF32(allocator, e.turn[0]);
+            try w.writeF32(allocator, e.turn[1]);
+            try w.writeF32(allocator, e.turn[2]);
+            try w.writeF32(allocator, e.turn[3]);
+        }
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pThingPoses {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .thing_poses) {
+            return error.InvalidEnumTag;
+        }
+        var out: P2pThingPoses = .{};
+        out.seq = try r.readLeInt(u32);
+        const n: usize = try r.readU8();
+        if (n > p2p_max_thing_poses) {
+            return error.PayloadTooLarge;
+        }
+        out.count = n;
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const e: P2pThingPoseEntry = .{
+                .thing_id = try r.readLeInt(u32),
+                .place = .{ try r.readF64(), try r.readF64(), try r.readF64() },
+                .turn = .{ try r.readF32(), try r.readF32(), try r.readF32(), try r.readF32() },
+            };
+            if (!isFinitePlayerCoord(e.place[0]) or
+                !isFinitePlayerCoord(e.place[1]) or
+                !isFinitePlayerCoord(e.place[2]) or
+                !isUnitQuat(e.turn))
+            {
+                return error.InvalidEnumTag;
+            }
+            out.entries[i] = e;
         }
         return out;
     }
@@ -1901,6 +2074,8 @@ pub const P2pBackcountryActionKind = enum(u8) {
     take_food = 10,
     take_trap = 11,
     take_flag = 12,
+    settle_wood = 13,
+    settle_food = 14,
 };
 
 /// Compact Channel 1 backcountry action message (guests -> host -> all guests but the one who did it).
@@ -1976,20 +2151,17 @@ pub const P2pBackcountryAction = struct {
             }
         }
         // Anything but a turn, which has length one, would tear the physics apart.
-        var length_squared: f32 = 0.0;
         for (&out.turn_f32) |*part| {
             part.* = try r.readF32();
-            length_squared += part.* * part.*;
         }
-        const is_turn: bool = length_squared > 0.99 and length_squared < 1.01;
-        if (!is_turn) {
+        if (!isUnitQuat(out.turn_f32)) {
             return error.InvalidEnumTag;
         }
         return out;
     }
 };
 
-/// What the host tells each guest of its camp, twice a second.
+/// What the host tells each guest of its camp.
 pub const P2pCampSync = struct {
     /// The number of this guest's last action that the host had heard of when it wrote this. An older camp than the
     /// guest's own last action would undo what they have done since, so the guest passes over it.
@@ -2033,6 +2205,368 @@ pub fn decodeP2pBlockEdit(bytes: []const u8) BinaryReader.ReadError!world_sim.Ed
         return error.InvalidEnumTag;
     }
     return readEdit(&r);
+}
+
+/// Host-authoritative single-block override (`0x66`) guaranteeing total-order convergence even under
+/// concurrent conflicting `.put` / `.take` edits.
+pub const P2pBlockOverride = struct {
+    pos: [3]i32 = .{ 0, 0, 0 },
+    block: voxel.Block = .air,
+
+    pub fn encode(self: P2pBlockOverride, allocator: Allocator) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.block_override));
+        try w.writeLeInt(allocator, i32, self.pos[0]);
+        try w.writeLeInt(allocator, i32, self.pos[1]);
+        try w.writeLeInt(allocator, i32, self.pos[2]);
+        try w.writeLeInt(allocator, u16, self.block.typ);
+        try w.writeLeInt(allocator, u16, self.block.data);
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pBlockOverride {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .block_override) {
+            return error.InvalidEnumTag;
+        }
+        const pos: [3]i32 = .{
+            try r.readLeInt(i32),
+            try r.readLeInt(i32),
+            try r.readLeInt(i32),
+        };
+        if (!isValidBlockCoord(pos)) {
+            return error.InvalidEnumTag;
+        }
+        return .{
+            .pos = pos,
+            .block = .{
+                .typ = try r.readLeInt(u16),
+                .data = try r.readLeInt(u16),
+            },
+        };
+    }
+};
+
+/// Zero-copy decoded view of a Channel 1 `things_delta` (`0x67`) packet carrying up to 64
+/// 96-byte `Thing` records and up to 128 removed `ThingId`s.
+pub const P2pThingsDelta = struct {
+    pub const flag_reset: u8 = 1 << 0;
+
+    flags: u8 = 0,
+    thing_count: usize = 0,
+    thing_bytes: []const u8 = &.{},
+    removed_count: usize = 0,
+    removed_bytes: []const u8 = &.{},
+
+    pub fn thingRecord(self: P2pThingsDelta, idx: usize) *const [p2p_thing_wire_bytes]u8 {
+        const off: usize = idx * p2p_thing_wire_bytes;
+        return self.thing_bytes[off..][0..p2p_thing_wire_bytes];
+    }
+
+    pub fn removedId(self: P2pThingsDelta, idx: usize) u32 {
+        const off: usize = idx * 4;
+        return readInt(u32, self.removed_bytes[off..][0..4], .little);
+    }
+
+    pub fn encode(
+        allocator: Allocator,
+        flags: u8,
+        encoded_things: []const [p2p_thing_wire_bytes]u8,
+        removed_ids: []const u32,
+    ) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.things_delta));
+        try w.writeU8(allocator, flags);
+        const t_count: usize = @min(encoded_things.len, p2p_max_things_per_delta);
+        try w.writeU8(allocator, @intCast(t_count));
+        for (encoded_things[0..t_count]) |rec| {
+            try w.writeSlice(allocator, &rec);
+        }
+        const r_count: usize = @min(removed_ids.len, p2p_max_removed_per_delta);
+        try w.writeU8(allocator, @intCast(r_count));
+        for (removed_ids[0..r_count]) |rid| {
+            try w.writeLeInt(allocator, u32, rid);
+        }
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pThingsDelta {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .things_delta) {
+            return error.InvalidEnumTag;
+        }
+        const flags: u8 = try r.readU8();
+        const t_count: usize = try r.readU8();
+        if (t_count > p2p_max_things_per_delta) {
+            return error.PayloadTooLarge;
+        }
+        const thing_bytes: []const u8 = try r.readSlice(t_count * p2p_thing_wire_bytes);
+        const r_count: usize = try r.readU8();
+        if (r_count > p2p_max_removed_per_delta) {
+            return error.PayloadTooLarge;
+        }
+        const removed_bytes: []const u8 = try r.readSlice(r_count * 4);
+        return .{
+            .flags = flags,
+            .thing_count = t_count,
+            .thing_bytes = thing_bytes,
+            .removed_count = r_count,
+            .removed_bytes = removed_bytes,
+        };
+    }
+};
+
+/// Encode a Channel 1 `rabbits_sync` (`0x68`) snapshot carrying host-authoritative `rabbits.bin` bytes.
+pub fn encodeP2pRabbitsSync(allocator: Allocator, rabbits_bin: []const u8) Allocator.Error![]u8 {
+    var w: BinaryWriter = .{};
+    errdefer w.deinit(allocator);
+    try w.writeU8(allocator, @backingInt(P2pPacketKind.rabbits_sync));
+    try w.writeLenPrefixedBytes(allocator, rabbits_bin);
+    return w.bytes.toOwnedSlice(allocator);
+}
+
+pub fn decodeP2pRabbitsSync(bytes: []const u8) BinaryReader.ReadError![]const u8 {
+    var r: BinaryReader = .init(bytes);
+    const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+    if (tag != .rabbits_sync) {
+        return error.InvalidEnumTag;
+    }
+    return r.readLenPrefixedBytes(p2p_max_reassembled_bytes);
+}
+
+/// Guest-to-host rabbit snare action tag (`0x69`).
+pub const P2pRabbitActionKind = enum(u8) {
+    build_snare = 1,
+    dismantle_snare = 2,
+    harvest_snare = 3,
+};
+
+/// Channel 1 guest-to-host snare action (`0x69`). Carries any locally spawned `ThingId`s so the
+/// host can cleanly retract duplicates if two players harvest or dismantle the same snare concurrently.
+pub const P2pRabbitAction = struct {
+    kind: P2pRabbitActionKind = .build_snare,
+    snare_thing_id: u32 = 0,
+    spawned_id_0: u32 = 0,
+    spawned_id_1: u32 = 0,
+    pos_f64: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    yaw_f32: f32 = 0.0,
+
+    pub fn encode(self: P2pRabbitAction, allocator: Allocator) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.rabbit_action));
+        try w.writeU8(allocator, @backingInt(self.kind));
+        try w.writeLeInt(allocator, u32, self.snare_thing_id);
+        try w.writeLeInt(allocator, u32, self.spawned_id_0);
+        try w.writeLeInt(allocator, u32, self.spawned_id_1);
+        try w.writeF64(allocator, self.pos_f64[0]);
+        try w.writeF64(allocator, self.pos_f64[1]);
+        try w.writeF64(allocator, self.pos_f64[2]);
+        try w.writeF32(allocator, self.yaw_f32);
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pRabbitAction {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .rabbit_action) {
+            return error.InvalidEnumTag;
+        }
+        const out: P2pRabbitAction = .{
+            .kind = try r.readEnum(P2pRabbitActionKind),
+            .snare_thing_id = try r.readLeInt(u32),
+            .spawned_id_0 = try r.readLeInt(u32),
+            .spawned_id_1 = try r.readLeInt(u32),
+            .pos_f64 = .{ try r.readF64(), try r.readF64(), try r.readF64() },
+            .yaw_f32 = try r.readF32(),
+        };
+        if (!isFinitePlayerCoord(out.pos_f64[0]) or
+            !isFinitePlayerCoord(out.pos_f64[1]) or
+            !isFinitePlayerCoord(out.pos_f64[2]) or
+            !isFinitePlayerCoord(out.yaw_f32))
+        {
+            return error.InvalidEnumTag;
+        }
+        return out;
+    }
+};
+
+/// Channel 1 sign text update (`0x6A`) replicating carved wooden signs across peers.
+pub const P2pSignUpdate = struct {
+    pos: [3]i32 = .{ 0, 0, 0 },
+    text: []const u8 = "",
+
+    pub fn encode(self: P2pSignUpdate, allocator: Allocator) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.sign_update));
+        try w.writeLeInt(allocator, i32, self.pos[0]);
+        try w.writeLeInt(allocator, i32, self.pos[1]);
+        try w.writeLeInt(allocator, i32, self.pos[2]);
+        try w.writeLenPrefixedBytes(allocator, self.text[0..@min(self.text.len, 180)]);
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pSignUpdate {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .sign_update) {
+            return error.InvalidEnumTag;
+        }
+        const pos: [3]i32 = .{
+            try r.readLeInt(i32),
+            try r.readLeInt(i32),
+            try r.readLeInt(i32),
+        };
+        if (!isValidBlockCoord(pos)) {
+            return error.InvalidEnumTag;
+        }
+        const text: []const u8 = try r.readLenPrefixedBytes(180);
+        return .{ .pos = pos, .text = text };
+    }
+};
+
+/// Channel 1 dropped physics body (`0x6B`) replicating hearth river stones, dropped item stacks, and
+/// dropped procedural tools across peers.
+pub const P2pDropBody = struct {
+    net_id: u32 = 0,
+    is_stone: bool = false,
+    block_type: u16 = 0,
+    stack: items.ItemStack = .empty,
+    drop_tint: ?[3]f32 = null,
+    pos_f64: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    vel_f32: [3]f32 = .{ 0.0, 0.0, 0.0 },
+    rot_f32: [4]f32 = .{ 0.0, 0.0, 0.0, 1.0 },
+
+    pub fn encode(self: P2pDropBody, allocator: Allocator) Allocator.Error![]u8 {
+        var w: BinaryWriter = .{};
+        errdefer w.deinit(allocator);
+        try w.writeU8(allocator, @backingInt(P2pPacketKind.drop_body));
+        try w.writeLeInt(allocator, u32, self.net_id);
+        var flags: u8 = 0;
+        if (self.is_stone) {
+            flags |= 1 << 0;
+        }
+        if (self.drop_tint != null) {
+            flags |= 1 << 1;
+        }
+        const payload_kind: u8 = switch (self.stack.payload) {
+            .empty => 0,
+            .base_item => 1,
+            .procedural_tool => 2,
+        };
+        try w.writeU8(allocator, flags);
+        try w.writeU8(allocator, payload_kind);
+        try w.writeLeInt(allocator, u16, self.block_type);
+        try w.writeLeInt(allocator, u16, self.stack.count);
+        switch (self.stack.payload) {
+            .empty => {},
+            .base_item => |item_id| try w.writeLeInt(allocator, u16, item_id),
+            .procedural_tool => |tool| {
+                try w.writeLeInt(allocator, u32, tool.seed);
+                try w.writeLeInt(allocator, u16, tool.head_item_id);
+                try w.writeLeInt(allocator, u16, tool.handle_item_id);
+                try w.writeLeInt(allocator, u16, tool.binding_item_id);
+                try w.writeF32(allocator, tool.damage);
+                try w.writeF32(allocator, tool.swing_speed);
+                try w.writeLeInt(allocator, u32, tool.max_durability);
+                try w.writeLeInt(allocator, u32, tool.durability);
+            },
+        }
+        if (self.drop_tint) |tint| {
+            try w.writeF32(allocator, tint[0]);
+            try w.writeF32(allocator, tint[1]);
+            try w.writeF32(allocator, tint[2]);
+        }
+        inline for (0..3) |i| {
+            try w.writeF64(allocator, self.pos_f64[i]);
+        }
+        inline for (0..3) |i| {
+            try w.writeF32(allocator, self.vel_f32[i]);
+        }
+        inline for (0..4) |i| {
+            try w.writeF32(allocator, self.rot_f32[i]);
+        }
+        return w.bytes.toOwnedSlice(allocator);
+    }
+
+    pub fn decode(bytes: []const u8) BinaryReader.ReadError!P2pDropBody {
+        var r: BinaryReader = .init(bytes);
+        const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+        if (tag != .drop_body) {
+            return error.InvalidEnumTag;
+        }
+        var out: P2pDropBody = .{};
+        out.net_id = try r.readLeInt(u32);
+        const flags: u8 = try r.readU8();
+        out.is_stone = (flags & (1 << 0)) != 0;
+        const has_tint: bool = (flags & (1 << 1)) != 0;
+        const payload_kind: u8 = try r.readU8();
+        out.block_type = try r.readLeInt(u16);
+        const count: u16 = try r.readLeInt(u16);
+        out.stack = switch (payload_kind) {
+            0 => .empty,
+            1 => items.ItemStack.fromBaseItem(try r.readLeInt(u16), count),
+            2 => items.ItemStack.fromTool(.{
+                .seed = try r.readLeInt(u32),
+                .head_item_id = try r.readLeInt(u16),
+                .handle_item_id = try r.readLeInt(u16),
+                .binding_item_id = try r.readLeInt(u16),
+                .damage = try r.readF32(),
+                .swing_speed = try r.readF32(),
+                .max_durability = try r.readLeInt(u32),
+                .durability = try r.readLeInt(u32),
+            }),
+            else => return error.InvalidEnumTag,
+        };
+        if (has_tint) {
+            const t: [3]f32 = .{ try r.readF32(), try r.readF32(), try r.readF32() };
+            if (!isFinitePlayerCoord(t[0]) or !isFinitePlayerCoord(t[1]) or !isFinitePlayerCoord(t[2])) {
+                return error.InvalidEnumTag;
+            }
+            out.drop_tint = t;
+        }
+        inline for (0..3) |i| {
+            out.pos_f64[i] = try r.readF64();
+        }
+        inline for (0..3) |i| {
+            out.vel_f32[i] = try r.readF32();
+        }
+        inline for (0..4) |i| {
+            out.rot_f32[i] = try r.readF32();
+        }
+        for (0..3) |i| {
+            if (!isFinitePlayerCoord(out.pos_f64[i]) or !isFinitePlayerCoord(out.vel_f32[i])) {
+                return error.InvalidEnumTag;
+            }
+        }
+        if (!isUnitQuat(out.rot_f32)) {
+            return error.InvalidEnumTag;
+        }
+        return out;
+    }
+};
+
+/// Channel 1 packet (`0x6C`) announcing that a replicated dropped stone/item body was picked up.
+pub fn encodeP2pTakeDrop(allocator: Allocator, net_id: u32) Allocator.Error![]u8 {
+    var w: BinaryWriter = .{};
+    errdefer w.deinit(allocator);
+    try w.writeU8(allocator, @backingInt(P2pPacketKind.take_drop));
+    try w.writeLeInt(allocator, u32, net_id);
+    return w.bytes.toOwnedSlice(allocator);
+}
+
+pub fn decodeP2pTakeDrop(bytes: []const u8) BinaryReader.ReadError!u32 {
+    var r: BinaryReader = .init(bytes);
+    const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+    if (tag != .take_drop) {
+        return error.InvalidEnumTag;
+    }
+    return r.readLeInt(u32);
 }
 
 /// Encode a Channel 1 P2P compressed chunk sync packet.
@@ -2083,6 +2617,45 @@ pub fn decodeP2pChat(bytes: []const u8) BinaryReader.ReadError!ChatPacket {
     const sender: u32 = try r.readLeInt(u32);
     const msg: []const u8 = try r.readLenPrefixedBytes(180);
     return .{ .sender_id = sender, .message = msg };
+}
+
+/// Channel 1 reliable packet (`0x6D`) carrying host-authoritative quest/cutscene sync (`subkind = 0`)
+/// or a single guest-observed milestone `Fact` (`subkind = 1`) back to the star host (D5=A).
+pub const P2pQuestSync = union(enum) {
+    host_state: []const u8,
+    guest_fact: u8,
+};
+
+pub fn encodeP2pQuestSyncHost(allocator: Allocator, quest_payload: []const u8) Allocator.Error![]u8 {
+    var w: BinaryWriter = .{};
+    errdefer w.deinit(allocator);
+    try w.writeU8(allocator, @backingInt(P2pPacketKind.quest_sync));
+    try w.writeU8(allocator, 0);
+    try w.writeLenPrefixedBytes(allocator, quest_payload);
+    return w.bytes.toOwnedSlice(allocator);
+}
+
+pub fn encodeP2pQuestFactGuest(allocator: Allocator, fact_id: u8) Allocator.Error![]u8 {
+    var w: BinaryWriter = .{};
+    errdefer w.deinit(allocator);
+    try w.writeU8(allocator, @backingInt(P2pPacketKind.quest_sync));
+    try w.writeU8(allocator, 1);
+    try w.writeU8(allocator, fact_id);
+    return w.bytes.toOwnedSlice(allocator);
+}
+
+pub fn decodeP2pQuestSync(bytes: []const u8) BinaryReader.ReadError!P2pQuestSync {
+    var r: BinaryReader = .init(bytes);
+    const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+    if (tag != .quest_sync) {
+        return error.InvalidEnumTag;
+    }
+    const subkind: u8 = try r.readU8();
+    return switch (subkind) {
+        0 => .{ .host_state = try r.readLenPrefixedBytes(256) },
+        1 => .{ .guest_fact = try r.readU8() },
+        else => error.InvalidEnumTag,
+    };
 }
 
 /// Split `payload` into `<= 8000 B` Channel 1 frames (zero-copy single frame when `<= 8000 B`,
@@ -2311,13 +2884,17 @@ test "B5.1 P2P <= 8 KiB fragmenter round-trips 32 KiB payload out-of-order and r
 
 test "B5.2 coalesced 16-player Channel 0 snapshot and WelcomeState fit wire budgets cleanly" {
     var snap: P2pHostSnapshot = .{
+        .seq = 77,
         .world_time_ticks = 18_420,
         .weather_kind = 2,
+        .weather_target_kind = 3,
+        .weather_transition_t = 0.42,
         .rain_intensity = 0.65,
         .wind_speed = 0.80,
         .wind_angle_rad = 1.25,
         .hiker_count = p2p_max_hikers,
         .body_count = p2p_max_snapshot_bodies,
+        .rabbit_count = p2p_max_snapshot_rabbits,
     };
     var hi: usize = 0;
     var hiker_x: f64 = 120.0;
@@ -2343,19 +2920,33 @@ test "B5.2 coalesced 16-player Channel 0 snapshot and WelcomeState fit wire budg
         snap.bodies[bi] = .{
             .body_id = @intCast(100 + bi),
             .kind = 2,
-            .world_pos = .{ 120.0, -44.0, 38.1 },
+            .world_pos = .{ 120_000.125, -44_000.25, 38.125 },
             .rot = .{ 0.0, 0.0, 0.0, 1.0 },
+        };
+    }
+    var ri: usize = 0;
+    while (ri < p2p_max_snapshot_rabbits) : (ri += 1) {
+        snap.rabbits[ri] = .{
+            .rabbit_id = @intCast(500 + ri),
+            .pos = .{ 140.5, -22.25, 39.0 },
+            .yaw_rad = 1.1,
+            .mode = 1,
         };
     }
 
     const encoded_snap: []u8 = try snap.encode(testing_allocator);
     defer testing_allocator.free(encoded_snap);
-    // Full worst-case 16 hikers + 48 rigid bodies stays well under 3 KiB!
-    try expect(encoded_snap.len < 2800);
+    // Full worst-case 16 hikers + 48 f64 rigid bodies + 16 live rabbits stays well under 4 KiB!
+    try expect(encoded_snap.len < 4000);
     const decoded_snap: P2pHostSnapshot = try .decode(encoded_snap);
+    try expectEqual(snap.seq, decoded_snap.seq);
     try expectEqual(snap.world_time_ticks, decoded_snap.world_time_ticks);
+    try expectEqual(snap.weather_target_kind, decoded_snap.weather_target_kind);
     try expectEqual(@as(usize, p2p_max_hikers), decoded_snap.hiker_count);
     try expectEqual(@as(usize, p2p_max_snapshot_bodies), decoded_snap.body_count);
+    try expectEqual(@as(usize, p2p_max_snapshot_rabbits), decoded_snap.rabbit_count);
+    try expectEqual(@as(f64, 120_000.125), decoded_snap.bodies[0].world_pos[0]);
+    try expectEqual(@as(u32, 515), decoded_snap.rabbits[15].rabbit_id);
     try expectEqualStrings("Hiker", decoded_snap.hikers[15].pose.nameSlice());
 
     const welcome_bytes: []u8 = try P2pWelcomeState.encode(
@@ -2463,4 +3054,129 @@ test "whoever joins waits for a server that wakes up, and for a friend who looks
         _ = without_server.step(1.0, false);
     }
     try expectEqual(JoinWait.Stage.no_server, without_server.step(1.0, false));
+}
+
+test "P2pQuestSync host state and guest fact packets round-trip cleanly" {
+    const sample = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    const host_pkt: []u8 = try encodeP2pQuestSyncHost(testing_allocator, &sample);
+    defer testing_allocator.free(host_pkt);
+    const decoded_host: P2pQuestSync = try decodeP2pQuestSync(host_pkt);
+    try expectEqualStrings(&sample, decoded_host.host_state);
+
+    const guest_pkt: []u8 = try encodeP2pQuestFactGuest(testing_allocator, 11);
+    defer testing_allocator.free(guest_pkt);
+    const decoded_guest: P2pQuestSync = try decodeP2pQuestSync(guest_pkt);
+    try expectEqual(@as(u8, 11), decoded_guest.guest_fact);
+}
+
+test "P2P replication packet codecs round-trip cleanly and reject invalid bounds or quats" {
+    // 1. Wrapping sequence order across 2^32 boundary.
+    try expect(isNewerSeq(2, 1));
+    try expect(!isNewerSeq(1, 2));
+    try expect(!isNewerSeq(5, 5));
+    try expect(isNewerSeq(0, 0xFFFF_FFFF));
+    try expect(isNewerSeq(1, 0xFFFF_FFFF));
+    try expect(!isNewerSeq(0xFFFF_FFFF, 0));
+
+    // 2. P2pBlockOverride round-trip and out-of-world rejection.
+    const ov: P2pBlockOverride = .{ .pos = .{ -123, 456, 78 }, .block = .{ .typ = 14, .data = 9 } };
+    const ov_bytes: []u8 = try ov.encode(testing_allocator);
+    defer testing_allocator.free(ov_bytes);
+    try expectEqual(ov, try P2pBlockOverride.decode(ov_bytes));
+    const bad_ov: P2pBlockOverride = .{ .pos = .{ world_sim.Edit.farthest + 5, 0, 0 }, .block = .air };
+    const bad_ov_bytes: []u8 = try bad_ov.encode(testing_allocator);
+    defer testing_allocator.free(bad_ov_bytes);
+    try expectError(error.InvalidEnumTag, P2pBlockOverride.decode(bad_ov_bytes));
+
+    // 3. P2pThingPoses Channel 0 motion batch.
+    var tp: P2pThingPoses = .{ .seq = 42, .count = 2 };
+    tp.entries[0] = .{ .thing_id = 10, .place = .{ 1234.5, -567.25, 42.125 }, .turn = .{ 0.0, 0.0, 0.0, 1.0 } };
+    tp.entries[1] = .{ .thing_id = 11, .place = .{ 0.0, 1.0, 2.0 }, .turn = .{ 0.5, -0.5, 0.5, 0.5 } };
+    const tp_bytes: []u8 = try tp.encode(testing_allocator);
+    defer testing_allocator.free(tp_bytes);
+    const tp_dec: P2pThingPoses = try .decode(tp_bytes);
+    try expectEqual(@as(u32, 42), tp_dec.seq);
+    try expectEqual(@as(usize, 2), tp_dec.count);
+    try expectEqual(tp.entries[0], tp_dec.entries[0]);
+    try expectEqual(tp.entries[1], tp_dec.entries[1]);
+
+    // 4. P2pThingsDelta batch with reset flag, 96-byte records, and removals.
+    var rec0: [p2p_thing_wire_bytes]u8 = @splat(0x3A);
+    var rec1: [p2p_thing_wire_bytes]u8 = @splat(0x7C);
+    rec0[0] = 1;
+    rec1[0] = 2;
+    const recs = [_][p2p_thing_wire_bytes]u8{ rec0, rec1 };
+    const rems = [_]u32{ 99, 100 };
+    const td_bytes: []u8 = try P2pThingsDelta.encode(testing_allocator, P2pThingsDelta.flag_reset, &recs, &rems);
+    defer testing_allocator.free(td_bytes);
+    const td_dec: P2pThingsDelta = try .decode(td_bytes);
+    try expectEqual(P2pThingsDelta.flag_reset, td_dec.flags);
+    try expectEqual(@as(usize, 2), td_dec.thing_count);
+    try expectEqualSlices(u8, &rec0, td_dec.thingRecord(0));
+    try expectEqualSlices(u8, &rec1, td_dec.thingRecord(1));
+    try expectEqual(@as(usize, 2), td_dec.removed_count);
+    try expectEqual(@as(u32, 99), td_dec.removedId(0));
+    try expectEqual(@as(u32, 100), td_dec.removedId(1));
+
+    // 5. Rabbits sync & snare action packets.
+    const rsync_bytes: []u8 = try encodeP2pRabbitsSync(testing_allocator, "OFTR-payload");
+    defer testing_allocator.free(rsync_bytes);
+    try expectEqualStrings("OFTR-payload", try decodeP2pRabbitsSync(rsync_bytes));
+    const ract: P2pRabbitAction = .{
+        .kind = .dismantle_snare,
+        .snare_thing_id = 0x8010_0001,
+        .spawned_id_0 = 0x8010_0002,
+        .spawned_id_1 = 0x8010_0003,
+        .pos_f64 = .{ 12.5, -8.25, 33.0 },
+        .yaw_f32 = 1.25,
+    };
+    const ract_bytes: []u8 = try ract.encode(testing_allocator);
+    defer testing_allocator.free(ract_bytes);
+    try expectEqual(ract, try P2pRabbitAction.decode(ract_bytes));
+
+    // 6. Sign update packet.
+    const sig: P2pSignUpdate = .{ .pos = .{ 10, -20, 35 }, .text = "North Ridge | Water 200m" };
+    const sig_bytes: []u8 = try sig.encode(testing_allocator);
+    defer testing_allocator.free(sig_bytes);
+    const sig_dec: P2pSignUpdate = try .decode(sig_bytes);
+    try expectEqual(sig.pos, sig_dec.pos);
+    try expectEqualStrings(sig.text, sig_dec.text);
+
+    // 7. Dropped procedural tool & take_drop packets + invalid quat rejection.
+    const tool: items.ProceduralTool = .{
+        .seed = 42,
+        .head_item_id = 5,
+        .handle_item_id = 6,
+        .binding_item_id = 7,
+        .damage = 14.5,
+        .swing_speed = 1.15,
+        .max_durability = 220,
+        .durability = 185,
+    };
+    const drop_pkt: P2pDropBody = .{
+        .net_id = 0x8020_0009,
+        .is_stone = false,
+        .block_type = 0,
+        .stack = items.ItemStack.fromTool(tool),
+        .drop_tint = .{ 0.8, 0.5, 0.2 },
+        .pos_f64 = .{ 55.25, -19.5, 41.0 },
+        .vel_f32 = .{ 1.5, -0.5, 2.0 },
+        .rot_f32 = .{ 0.0, 0.0, 0.0, 1.0 },
+    };
+    const drop_bytes: []u8 = try drop_pkt.encode(testing_allocator);
+    defer testing_allocator.free(drop_bytes);
+    const drop_dec: P2pDropBody = try .decode(drop_bytes);
+    try expectEqual(drop_pkt.net_id, drop_dec.net_id);
+    try expectEqual(drop_pkt.stack.payload.procedural_tool, drop_dec.stack.payload.procedural_tool);
+    try expectEqual(drop_pkt.drop_tint.?, drop_dec.drop_tint.?);
+
+    var bad_drop: P2pDropBody = drop_pkt;
+    bad_drop.rot_f32 = .{ 0.0, 0.0, 0.0, 0.0 };
+    const bad_drop_bytes: []u8 = try bad_drop.encode(testing_allocator);
+    defer testing_allocator.free(bad_drop_bytes);
+    try expectError(error.InvalidEnumTag, P2pDropBody.decode(bad_drop_bytes));
+
+    const take_bytes: []u8 = try encodeP2pTakeDrop(testing_allocator, 0x8020_0009);
+    defer testing_allocator.free(take_bytes);
+    try expectEqual(@as(u32, 0x8020_0009), try decodeP2pTakeDrop(take_bytes));
 }

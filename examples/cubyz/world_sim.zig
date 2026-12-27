@@ -21,12 +21,16 @@ const _f64 = zm._f64;
 const _f32 = zm._f32;
 const _i32 = zm._i32;
 const _usize = zm._usize;
+const atan2Rad = zm.atan2Rad;
+const floori = zm.floori;
 const pi = zm.pi;
 const trunci = zm.trunci;
 const clamp = zm.clamp;
 const flora = @import("flora.zig");
+const landmarks = @import("landmarks.zig");
 const voxel = @import("voxel.zig");
 const items = @import("items.zig");
+const stream_chute = @import("stream_chute.zig");
 const terrain = @import("terrain.zig");
 const trailhead = @import("trailhead.zig");
 
@@ -39,6 +43,8 @@ const eql = std.mem.eql;
 const parseFloat = std.fmt.parseFloat;
 const parseInt = std.fmt.parseInt;
 const readInt = std.mem.readInt;
+const splitScalar = std.mem.splitScalar;
+const startsWith = std.mem.startsWith;
 const tokenizeAny = std.mem.tokenizeAny;
 const writeInt = std.mem.writeInt;
 const expect = std.testing.expect;
@@ -337,6 +343,35 @@ pub const RegionFile = struct {
             "chunks/{d}/{d}/{d}/{d}.region",
             .{ pos.voxel_size, pos.world_x, pos.world_y, pos.world_z },
         ) catch out_buf[0..0];
+    }
+
+    /// Parse a canonical `chunks/<voxel_size>/<x>/<y>/<z>.region` path back into a `ChunkPosition`.
+    pub fn parseRelativePath(relative_path: []const u8) ?voxel.ChunkPosition {
+        const prefix: []const u8 = "chunks/";
+        const suffix: []const u8 = ".region";
+        if (relative_path.len <= prefix.len + suffix.len or
+            !startsWith(u8, relative_path, prefix) or
+            !endsWith(u8, relative_path, suffix))
+        {
+            return null;
+        }
+        const middle: []const u8 = relative_path[prefix.len .. relative_path.len - suffix.len];
+        var parts = splitScalar(u8, middle, '/');
+        const vs_str: []const u8 = parts.next() orelse return null;
+        const x_str: []const u8 = parts.next() orelse return null;
+        const y_str: []const u8 = parts.next() orelse return null;
+        const z_str: []const u8 = parts.next() orelse return null;
+        if (parts.next() != null) {
+            return null;
+        }
+        const voxel_size: u31 = parseInt(u31, vs_str, 10) catch return null;
+        if (voxel_size == 0 or (voxel_size & (voxel_size - 1)) != 0) {
+            return null;
+        }
+        const wx: i32 = parseInt(i32, x_str, 10) catch return null;
+        const wy: i32 = parseInt(i32, y_str, 10) catch return null;
+        const wz: i32 = parseInt(i32, z_str, 10) catch return null;
+        return .{ .world_x = wx, .world_y = wy, .world_z = wz, .voxel_size = voxel_size };
     }
 };
 
@@ -906,6 +941,71 @@ pub const ServerWorld = struct {
         }
     }
 
+    /// Ensure every full-detail chunk overlapping `box` is loaded (from RAM, saved regions, or seed
+    /// generation) so remote host-side validations (flags, cairns, fish traps) never fail simply
+    /// because the host player is standing far away. Callers mark `land.may_have_strays = true` so
+    /// temporary chunks outside the host's view are evicted cleanly on the next frame.
+    pub fn ensureLoadedBox(
+        self: *ServerWorld,
+        virtual_fs: *const VirtualFs,
+        box: voxel.BlockBox,
+    ) !void {
+        const first: voxel.ChunkPosition = .fromWorldPos(box.low, .lod_1);
+        const last: voxel.ChunkPosition = .fromWorldPos(box.high, .lod_1);
+        var chunk_pos: voxel.ChunkPosition = first;
+        while (chunk_pos.world_x <= last.world_x) : (chunk_pos.world_x += voxel.chunk_size) {
+            chunk_pos.world_y = first.world_y;
+            while (chunk_pos.world_y <= last.world_y) : (chunk_pos.world_y += voxel.chunk_size) {
+                chunk_pos.world_z = first.world_z;
+                while (chunk_pos.world_z <= last.world_z) : (chunk_pos.world_z += voxel.chunk_size) {
+                    _ = try self.getOrGenerateChunk(virtual_fs, chunk_pos);
+                }
+            }
+        }
+    }
+
+    /// Unconditionally install a host-authoritative `(typ, data)` block at `pos` (used by P2P
+    /// conflict convergence). Returns `false` with zero work if the block already matches verbatim.
+    pub fn setBlockOverride(
+        self: *ServerWorld,
+        virtual_fs: *const VirtualFs,
+        pos: [3]i32,
+        authoritative: voxel.Block,
+    ) !bool {
+        if (authoritative.typ >= self.block_registry.specs.items.len) {
+            return error.InvalidEdit;
+        }
+        const chunk_pos: voxel.ChunkPosition = .fromWorldPos(pos, .lod_1);
+        const chunk_ptr: *voxel.Chunk = try self.getOrGenerateChunk(virtual_fs, chunk_pos);
+        const local_pos: voxel.LocalBlockPos = .fromWorldCoords(pos[0], pos[1], pos[2]);
+        const previous_block: voxel.Block = chunk_ptr.getBlock(local_pos.x, local_pos.y, local_pos.z);
+        if (previous_block.typ == authoritative.typ and previous_block.data == authoritative.data) {
+            return false;
+        }
+        if (previous_block.typ != authoritative.typ) {
+            _ = self.block_entities.remove(pos);
+        }
+        try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, authoritative);
+        chunk_ptr.is_natural = false;
+        chunk_ptr.is_modified = true;
+
+        for (voxel.Neighbor.all) |neighbor_direction| {
+            const neighbor_delta: [3]i32 = neighbor_direction.delta();
+            const nx: i32 = pos[0] + neighbor_delta[0];
+            const ny: i32 = pos[1] + neighbor_delta[1];
+            const nz: i32 = pos[2] + neighbor_delta[2];
+            if (self.getLoadedBlock(nx, ny, nz)) |neighbor_block| {
+                if (self.block_registry.blockSpec(neighbor_block.typ).rotation_kind.dependsOnNeighbors()) {
+                    try self.pending_updates.append(self.allocator, .{
+                        .world_pos = .{ nx, ny, nz },
+                        .due_tick = self.tick_count + 1,
+                    });
+                }
+            }
+        }
+        return true;
+    }
+
     /// What a stroke of the pickaxe does that hits `hit`: it takes that one block. Null where there is nothing to take.
     pub fn strokeAt(self: *const ServerWorld, hit: [3]i32) ?Edit {
         const block: voxel.Block = self.getLoadedBlock(hit[0], hit[1], hit[2]) orelse return null;
@@ -1196,8 +1296,27 @@ pub const ServerWorld = struct {
         return changed_count;
     }
 
+    /// Load every full-detail `.region` saved in `virtual_fs` into `region_cache` so `listChangedChunks`
+    /// and `packedChunk` include edits from previous play sessions even outside the host's current
+    /// loaded area (eliminates saved-world split-brain for joining guests).
+    pub fn loadAllSavedRegions(self: *ServerWorld, virtual_fs: *const VirtualFs) !void {
+        switch (virtual_fs.*) {
+            .memory => |mem| {
+                var key_it: std.hash_map.String([]u8).KeyIterator = mem.files.keyIterator();
+                while (key_it.next()) |path_ptr| {
+                    const region_pos: voxel.ChunkPosition = RegionFile.parseRelativePath(path_ptr.*) orelse continue;
+                    if (region_pos.voxel_size != 1 or self.region_cache.contains(region_pos)) {
+                        continue;
+                    }
+                    _ = try self.loadExistingRegion(virtual_fs, region_pos);
+                }
+            },
+            .native_dir => {},
+        }
+    }
+
     /// Adds to `out_changed` the chunks that are not as the seed makes them, and that were seen since the world was
-    /// opened: what somebody who joins has to be told.
+    /// opened (or loaded via `loadAllSavedRegions`): what somebody who joins has to be told.
     pub fn listChangedChunks(
         self: *const ServerWorld,
         allocator: Allocator,
@@ -1240,6 +1359,53 @@ pub const ServerWorld = struct {
         return try allocator.dupe(u8, blob);
     }
 
+    /// Resolve one queued neighbor-dependent rotation update (e.g. fence arms) at `world_pos`.
+    fn applyPendingUpdateAt(self: *ServerWorld, world_pos: [3]i32) !void {
+        const world_x: i32 = world_pos[0];
+        const world_y: i32 = world_pos[1];
+        const world_z: i32 = world_pos[2];
+        const chunk_pos: voxel.ChunkPosition = .fromWorldPos(world_pos, .lod_1);
+        const chunk_ptr: *voxel.Chunk = self.loaded_chunks.get(chunk_pos) orelse return;
+        const local_pos: voxel.LocalBlockPos = .fromWorldCoords(world_x, world_y, world_z);
+        const current_block: voxel.Block = chunk_ptr.getBlock(local_pos.x, local_pos.y, local_pos.z);
+        const block_spec: voxel.BlockSpec = self.block_registry.blockSpec(current_block.typ);
+        if (!block_spec.rotation_kind.dependsOnNeighbors()) {
+            return;
+        }
+
+        var updated_block: voxel.Block = current_block;
+        var changed: bool = false;
+        for (voxel.Neighbor.all) |neighbor_direction| {
+            const step: voxel.LocalBlockPos.NeighborStep = local_pos.neighbor(neighbor_direction);
+            const maybe_neighbor: ?voxel.Block = if (!step.crossed_chunk_border)
+                chunk_ptr.getBlock(step.pos.x, step.pos.y, step.pos.z)
+            else blk: {
+                const neighbor_delta: [3]i32 = neighbor_direction.delta();
+                break :blk self.getLoadedBlock(
+                    world_x + neighbor_delta[0],
+                    world_y + neighbor_delta[1],
+                    world_z + neighbor_delta[2],
+                );
+            };
+            // Skip unloaded neighbor chunks so fence arms never break along unloaded borders.
+            if (maybe_neighbor) |neighbor_block| {
+                if (voxel.updateBlockFromNeighbor(
+                    self.block_registry,
+                    &updated_block,
+                    neighbor_direction,
+                    neighbor_block,
+                )) {
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, updated_block);
+            chunk_ptr.is_natural = false;
+            chunk_ptr.is_modified = true;
+        }
+    }
+
     /// Run one 20 Hz world simulation step: advance world time, expire old item drops, and resolve
     /// queued neighbor updates (like fences snapping onto newly placed walls).
     /// Called on a fixed 50 ms accumulator by `ClientApp.updateFrame` (`cubyz.zig`) and by the
@@ -1257,49 +1423,7 @@ pub const ServerWorld = struct {
                 continue;
             }
             _ = self.pending_updates.swapRemove(update_index);
-            const world_x: i32 = update_event.world_pos[0];
-            const world_y: i32 = update_event.world_pos[1];
-            const world_z: i32 = update_event.world_pos[2];
-            const chunk_pos: voxel.ChunkPosition = .fromWorldPos(.{ world_x, world_y, world_z }, .lod_1);
-            const chunk_ptr: *voxel.Chunk = self.loaded_chunks.get(chunk_pos) orelse continue;
-            const local_pos: voxel.LocalBlockPos = .fromWorldCoords(world_x, world_y, world_z);
-            const current_block: voxel.Block = chunk_ptr.getBlock(local_pos.x, local_pos.y, local_pos.z);
-            const block_spec: voxel.BlockSpec = self.block_registry.blockSpec(current_block.typ);
-            if (!block_spec.rotation_kind.dependsOnNeighbors()) {
-                continue;
-            }
-
-            var updated_block: voxel.Block = current_block;
-            var changed: bool = false;
-            for (voxel.Neighbor.all) |neighbor_direction| {
-                const step: voxel.LocalBlockPos.NeighborStep = local_pos.neighbor(neighbor_direction);
-                const maybe_neighbor: ?voxel.Block = if (!step.crossed_chunk_border)
-                    chunk_ptr.getBlock(step.pos.x, step.pos.y, step.pos.z)
-                else blk: {
-                    const neighbor_delta: [3]i32 = neighbor_direction.delta();
-                    break :blk self.getLoadedBlock(
-                        world_x + neighbor_delta[0],
-                        world_y + neighbor_delta[1],
-                        world_z + neighbor_delta[2],
-                    );
-                };
-                // Skip unloaded neighbor chunks so fence arms never break along unloaded borders.
-                if (maybe_neighbor) |neighbor_block| {
-                    if (voxel.updateBlockFromNeighbor(
-                        self.block_registry,
-                        &updated_block,
-                        neighbor_direction,
-                        neighbor_block,
-                    )) {
-                        changed = true;
-                    }
-                }
-            }
-            if (changed) {
-                try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, updated_block);
-                chunk_ptr.is_natural = false;
-                chunk_ptr.is_modified = true;
-            }
+            try self.applyPendingUpdateAt(update_event.world_pos);
         }
     }
 
@@ -1351,6 +1475,22 @@ pub const ServerWorld = struct {
         virtual_fs: *VirtualFs,
         chunk_pos: voxel.ChunkPosition,
     ) !bool {
+        if (!self.loaded_chunks.contains(chunk_pos)) {
+            return false;
+        }
+        // Flush any queued neighbor updates inside this chunk before serializing & evicting it, so
+        // remote edits on unloaded host chunks never lose fence-arm updates.
+        var update_index: usize = 0;
+        while (update_index < self.pending_updates.items.len) {
+            const ev: BlockUpdateEvent = self.pending_updates.items[update_index];
+            const ev_chunk: voxel.ChunkPosition = .fromWorldPos(ev.world_pos, .lod_1);
+            if (ev_chunk.eqlPos(chunk_pos)) {
+                _ = self.pending_updates.swapRemove(update_index);
+                try self.applyPendingUpdateAt(ev.world_pos);
+            } else {
+                update_index += 1;
+            }
+        }
         const removed: ChunkMap.KV = self.loaded_chunks.fetchRemove(chunk_pos) orelse return false;
         const chunk: *voxel.Chunk = removed.value;
         defer {
@@ -1553,6 +1693,87 @@ pub const ServerWorld = struct {
                 out_reply,
                 "Teleported to ({d}, {d}, {d})",
                 .{ target_x, target_y, target_z },
+            ) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/waterfall") and player_index < self.players.items.len) {
+            const cur_pos: [3]f64 = self.players.items[player_index].position;
+            const cell: [2]i32 = landmarks.cellOf(.{ @floatCast(cur_pos[0]), @floatCast(cur_pos[1]) });
+            const mark: landmarks.Landmark = self.terrain_generator.landmarkIn(cell[0], cell[1]) orelse
+                return "No landmark waterfall in this cell";
+            if (!mark.chute.active) {
+                return "This landmark has no waterfall chute";
+            }
+            const spot_arg: []const u8 = tokens.next() orelse "falls";
+            const is_lake: bool = startsWith(u8, spot_arg, "lake");
+            const is_crest: bool = startsWith(u8, spot_arg, "crest");
+            const is_rapids: bool = startsWith(u8, spot_arg, "rapid");
+            var bank_x: f32 = 0.0;
+            var bank_y: f32 = 0.0;
+            const look_node: stream_chute.Node = if (is_crest)
+                mark.chute.nodes[5]
+            else if (is_rapids)
+                mark.chute.nodes[12]
+            else
+                mark.chute.nodes[4];
+            if (is_lake) {
+                // Walk outward across the lake from the stream mouth until hitting the dry opposite beach (> 55 m).
+                const mouth: stream_chute.Node = mark.chute.nodes[16];
+                const out_x: f32 = mouth.xy[0] - look_node.xy[0];
+                const out_y: f32 = mouth.xy[1] - look_node.xy[1];
+                const out_len: f32 = @max(@sqrt(out_x * out_x + out_y * out_y), 1.0e-3);
+                const ux: f32 = out_x / out_len;
+                const uy: f32 = out_y / out_len;
+                var d: f32 = 58.0;
+                bank_x = mouth.xy[0] + ux * d;
+                bank_y = mouth.xy[1] + uy * d;
+                while (d <= 140.0) : (d += 2.0) {
+                    const tx: f32 = mouth.xy[0] + ux * d;
+                    const ty: f32 = mouth.xy[1] + uy * d;
+                    const probe: terrain.ColumnSample = self.terrain_generator.sampleColumn(
+                        floori(i32, tx * voxel.blocks_per_m),
+                        floori(i32, ty * voxel.blocks_per_m),
+                    );
+                    if (probe.surface_height >= probe.water_level_z + 1) {
+                        bank_x = tx;
+                        bank_y = ty;
+                        break;
+                    }
+                }
+            } else {
+                const stand_node: stream_chute.Node = if (is_crest)
+                    mark.chute.nodes[3]
+                else if (is_rapids)
+                    mark.chute.nodes[9]
+                else
+                    mark.chute.nodes[8];
+                const to_look_x: f32 = look_node.xy[0] - stand_node.xy[0];
+                const to_look_y: f32 = look_node.xy[1] - stand_node.xy[1];
+                const len_xy: f32 = @max(@sqrt(to_look_x * to_look_x + to_look_y * to_look_y), 1.0e-3);
+                // Crest stands on the dry rock canyon rim overlooking the drop; falls/rapids stand on dry banks.
+                const side_off: f32 = if (is_crest) 3.1 else if (is_rapids) 3.4 else 3.0;
+                bank_x = stand_node.xy[0] + (to_look_y / len_xy) * side_off;
+                bank_y = stand_node.xy[1] - (to_look_x / len_xy) * side_off;
+            }
+            const col = self.terrain_generator.sampleColumn(
+                floori(i32, bank_x * voxel.blocks_per_m),
+                floori(i32, bank_y * voxel.blocks_per_m),
+            );
+            const stand_z: f64 = _f64(@max(col.surface_height, col.water_level_z) + 1) * voxel.block_m + 0.95;
+            const aim_dx: f32 = look_node.xy[0] - bank_x;
+            const aim_dy: f32 = look_node.xy[1] - bank_y;
+            const look_z_m: f32 = mark.chute.water_m + look_node.bed_rise_m + (if (is_lake) @as(f32, 1.5) else 0.8);
+            const aim_horiz: f32 = @max(@sqrt(aim_dx * aim_dx + aim_dy * aim_dy), 1.0);
+            const eye_z_m: f32 = _f32(stand_z) + 0.69;
+            self.players.items[player_index].position = .{ _f64(bank_x), _f64(bank_y), stand_z };
+            self.players.items[player_index].yaw_rad = atan2Rad(aim_dx, aim_dy);
+            self.players.items[player_index].pitch_rad = if (is_crest)
+                -0.68
+            else
+                atan2Rad(look_z_m - eye_z_m, aim_horiz);
+            return bufPrint(
+                out_reply,
+                "Waterfall ({s}) at ({d:.0}, {d:.0}, {d:.0})",
+                .{ spot_arg, bank_x, bank_y, stand_z },
             ) catch out_reply[0..0];
         }
         return "Unknown command";
@@ -2329,4 +2550,76 @@ test "whoever joins is told of every chunk that was changed, loaded or saved, on
         try expectEqual(planks, grid.getBlock(.fromWorldCoords(place[0], place[1], place[2])));
     }
     try expectEqual(null, try world.packedChunk(testing_allocator, natural.beside(.{ 40, 0, 0 })));
+}
+
+test "loadAllSavedRegions finds saved chunks and setBlockOverride converges conflicting puts" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+
+    const far_place: [3]i32 = .{ 325, 10, 40 };
+    const far_cpos: voxel.ChunkPosition = .fromWorldPos(far_place, .lod_1);
+    const planks: voxel.Block = .fromType(block_reg.built_ins.oak_planks);
+    const cobble: voxel.Block = .fromType(block_reg.built_ins.cobblestone);
+
+    {
+        var first_session: ServerWorld = .init(testing_allocator, 19, &block_reg, &item_reg);
+        defer first_session.deinit();
+        try first_session.setBlock(&vfs, far_place[0], far_place[1], far_place[2], planks);
+        _ = try first_session.saveModifiedRegions(&vfs);
+    }
+
+    // Reopen in a fresh ServerWorld where `region_cache` is initially empty (simulating saved-world reload).
+    var reopened: ServerWorld = .init(testing_allocator, 19, &block_reg, &item_reg);
+    defer reopened.deinit();
+    var before_load: ArrayList(voxel.ChunkPosition) = .empty;
+    defer before_load.deinit(testing_allocator);
+    try reopened.listChangedChunks(testing_allocator, &before_load);
+    try expectEqual(@as(usize, 0), before_load.items.len);
+
+    try reopened.loadAllSavedRegions(&vfs);
+    var after_load: ArrayList(voxel.ChunkPosition) = .empty;
+    defer after_load.deinit(testing_allocator);
+    try reopened.listChangedChunks(testing_allocator, &after_load);
+    try expectEqual(@as(usize, 1), after_load.items.len);
+    try expect(after_load.items[0].eqlPos(far_cpos));
+
+    // Concurrent `.put` conflict: guest placed cobblestone while host won with oak planks.
+    var guest: ServerWorld = .init(testing_allocator, 19, &block_reg, &item_reg);
+    defer guest.deinit();
+    var guest_vfs: VirtualFs = .initMemory(testing_allocator);
+    defer guest_vfs.deinit();
+    try guest.setBlock(&guest_vfs, 5, 5, 1002, cobble);
+    try expectEqual(cobble, guest.getLoadedBlock(5, 5, 1002).?);
+    try expect(try guest.setBlockOverride(&guest_vfs, .{ 5, 5, 1002 }, planks));
+    try expectEqual(planks, guest.getLoadedBlock(5, 5, 1002).?);
+    // Re-applying identical authoritative block is a zero-work no-op.
+    try expect(!try guest.setBlockOverride(&guest_vfs, .{ 5, 5, 1002 }, planks));
+}
+
+test "evictChunk flushes pending fence neighbor updates before saving" {
+    var block_reg: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+    var world: ServerWorld = .init(testing_allocator, 23, &block_reg, &item_reg);
+    defer world.deinit();
+
+    const fence: voxel.Block = .fromType(block_reg.built_ins.oak_fence);
+    try world.setBlock(&vfs, 10, 10, 40, fence);
+    try world.setBlock(&vfs, 11, 10, 40, fence);
+    // Evict immediately BEFORE `tick()` runs: `evictChunk` must flush pending fence arms first!
+    const cpos: voxel.ChunkPosition = .fromWorldPos(.{ 10, 10, 40 }, .lod_1);
+    try expect(try world.evictChunk(&vfs, cpos));
+
+    _ = try world.getOrGenerateChunk(&vfs, cpos);
+    const reloaded_a: voxel.Block = world.getLoadedBlock(10, 10, 40).?;
+    const reloaded_b: voxel.Block = world.getLoadedBlock(11, 10, 40).?;
+    try expect(reloaded_a.data != 0);
+    try expect(reloaded_b.data != 0);
 }

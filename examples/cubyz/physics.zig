@@ -33,6 +33,9 @@ const items = @import("items.zig");
 const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
 const entities_fx = @import("entities_fx.zig");
+const landmarks = @import("landmarks.zig");
+const stream_chute = @import("stream_chute.zig");
+const water_surface = @import("water_surface.zig");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -104,6 +107,31 @@ const player_step_look: f32 = 0.2;
 /// So long after the feet left the ground a jump is still taken, in seconds. On the way down small steps they leave it
 /// for a moment at each.
 const player_late_jump_s: f32 = 0.1;
+/// Flat-ground player locomotion speeds in meters per second (walk and run reduced 30% from 5.4 / 8.8 m/s).
+pub const player_walk_speed_mps: f32 = 3.78;
+pub const player_run_speed_mps: f32 = 6.16;
+pub const player_crouch_speed_mps: f32 = 2.8;
+/// Initial upward speed of a jump, in meters per second (~1.92 m apex under `gravity_z`).
+pub const player_jump_vel_z: f32 = 9.6;
+/// Spatial averaging length (meters) for tracking uphill grade across discrete 33 cm voxel steps.
+const uphill_grade_window_m: f32 = 1.4;
+/// How strongly uphill grade (`rise / run`) slows grounded horizontal speed: `1 / (1 + drag * grade)`.
+const uphill_grade_drag: f32 = 0.75;
+/// Floor for the uphill speed multiplier so steep 45-degree slopes stay steady without stalling.
+const uphill_min_speed_scale: f32 = 0.45;
+/// Time constant (seconds) for uphill grade decay while standing still.
+const uphill_idle_decay_s: f32 = 0.5;
+/// Maximum horizontal speed fraction while jumping or airborne (relative to flat walk/run speed),
+/// below steep-slope walking speed so bunny-hopping uphill is slower than walking or running.
+pub const jump_horiz_speed_scale: f32 = 0.52;
+/// Horizontal velocity fraction kept on touchdown after a jump or real fall.
+const landing_horiz_keep: f32 = 0.50;
+/// Starting grounded speed multiplier right on touchdown, ramping back to 1.0 over `landing_slow_duration_s`.
+const landing_min_speed_scale: f32 = 0.50;
+/// Seconds of horizontal speed recovery after landing from a jump or real fall.
+const landing_slow_duration_s: f32 = 0.35;
+/// Minimum airtime (seconds) for an un-jumped drop to count as a landing rather than a 1-block step-down.
+const landing_fall_min_air_s: f32 = 0.16;
 pub const gravity_z: f32 = -24.0;
 pub const floating_origin_threshold: f32 = 256.0;
 /// The floating origin lies on the corner of a chunk and moves by whole chunks: as many meters as a chunk has blocks to
@@ -252,6 +280,16 @@ pub const DynamicBodyEntry = struct {
     item_id: u16 = 0,
     stack_count: u16 = 1,
     age_sec: f32 = 0.0,
+    /// Minimum age before magnetic pickup pulls an `.item_drop` into the backpack.
+    pickup_delay_sec: f32 = 0.55,
+    /// True when tossed out of the backpack: stays resting ahead until walked over after `pickup_delay_sec`.
+    dropped_by_player: bool = false,
+    /// Forged tool carried by an `.item_drop` so durability survives dropping and picking back up.
+    dropped_tool: ?items.ProceduralTool = null,
+    /// Optional RGB override for non-block `.item_drop` parcels tossed out of the backpack.
+    drop_tint: ?[3]f32 = null,
+    /// Non-zero network ID shared across P2P peers for player-dropped stones and item stacks.
+    net_id: u32 = 0,
 };
 
 /// Result of raycasting dynamic rigid bodies via `VoxelPhysicsWorld.pickDynamicEntity`.
@@ -829,6 +867,90 @@ fn stepBoatBuoyancy(
     }
 }
 
+/// Apply unified `stream_chute.WaterSample` buoyancy, downstream rapids current, and turbulence torque to
+/// dynamic bodies inside an active waterfall or rocky stream (Decision 4 = C & future canoe seam).
+/// Wood (twigs, branches, logs, crates, boats) floats buoyantly down the falls and rapids into the lake;
+/// heavy stones sink and tumble gently along the pebble bed.
+fn stepStreamBodyFlow(
+    phys_world: *phys.World,
+    allocator: Allocator,
+    world: *const world_sim.ServerWorld,
+    floating_origin: [3]i32,
+    entry: DynamicBodyEntry,
+    delta_seconds: f32,
+) void {
+    const body_index: phys.BodyIndex = entry.handle.index();
+    const body: *const phys.Body = &phys_world.bodies.data[body_index];
+    if (!body.in_broadphase) {
+        return;
+    }
+    const world_pos: Vec3 = .{
+        @floatCast(_f64(floating_origin[0]) + _f64(body.com_pos[0])),
+        @floatCast(_f64(floating_origin[1]) + _f64(body.com_pos[1])),
+        @floatCast(_f64(floating_origin[2]) + _f64(body.com_pos[2])),
+    };
+    const flow: stream_chute.WaterSample = world.terrain_generator.streamFlowAt(world_pos);
+    if (!flow.wet) {
+        return;
+    }
+
+    const body_mass: f32 = phys_world.mass_props[body_index].mass;
+    const motion: *phys.Motion = &phys_world.motion[body_index];
+    const is_buoyant: bool = switch (entry.kind) {
+        .firewood_twig, .firewood_branch, .firewood_log, .boat, .crate, .cooking_food, .item_drop => true,
+        else => false,
+    };
+
+    const rel_vx: f32 = flow.velocity[0] - motion.lin_vel[0];
+    const rel_vy: f32 = flow.velocity[1] - motion.lin_vel[1];
+    const rel_vz: f32 = flow.velocity[2] - motion.lin_vel[2];
+
+    if (is_buoyant) {
+        // Two-point (bow/stern) buoyancy for elongated logs & boats so they align and pitch over rapids!
+        const long_half: f32 = @max(entry.half_extent[0], entry.half_extent[1]) * 0.72;
+        const axis_local: Vec = if (entry.half_extent[0] >= entry.half_extent[1])
+            vec(long_half, 0.0, 0.0)
+        else
+            vec(0.0, long_half, 0.0);
+        const offsets = [2]Vec{ axis_local, vec(-axis_local[0], -axis_local[1], 0.0) };
+        const half_buoy: f32 = body_mass * (-gravity_z) * 0.88;
+        for (offsets) |off| {
+            const pt_local: Vec = body.com_pos + rotate(body.rot, off);
+            const pt_world: Vec3 = .{
+                @floatCast(_f64(floating_origin[0]) + _f64(pt_local[0])),
+                @floatCast(_f64(floating_origin[1]) + _f64(pt_local[1])),
+                @floatCast(_f64(floating_origin[2]) + _f64(pt_local[2])),
+            };
+            const pt_flow: stream_chute.WaterSample = world.terrain_generator.streamFlowAt(pt_world);
+            if (!pt_flow.wet) {
+                continue;
+            }
+            const sub_m: f32 = pt_flow.surface_z - pt_world[2];
+            const sub_ratio: f32 = clamp(sub_m / @max(entry.half_extent[2] * 1.6, 0.22), 0.0, 1.0);
+            if (sub_ratio <= 0.0) {
+                continue;
+            }
+            const pt_vel: Vec = phys_world.getPointVelocity(body_index, pt_local);
+            const drag_scale: f32 = body_mass * (1.85 + 1.15 * pt_flow.turbulence) * sub_ratio;
+            const force: Vec = vec(
+                (pt_flow.velocity[0] - pt_vel[0]) * drag_scale,
+                (pt_flow.velocity[1] - pt_vel[1]) * drag_scale,
+                half_buoy * sub_ratio + (pt_flow.velocity[2] - pt_vel[2]) * body_mass * 1.6 * sub_ratio,
+            );
+            // lint:off catch-suppression: dynamic water impulse degrades gracefully under OOM
+            phys_world.addForceAtPosition(allocator, body_index, force, pt_local) catch {};
+        }
+        const ang_damp: f32 = clamp(1.0 - delta_seconds * 2.6, 0.25, 1.0);
+        motion.ang_vel *= splat(ang_damp);
+    } else {
+        // Heavy stones & boulders sink to the pebble bed and roll gently with strong rapids.
+        const stone_drag: f32 = body_mass * 0.55 * (0.4 + 0.6 * flow.turbulence);
+        const stone_force: Vec = vec(rel_vx * stone_drag, rel_vy * stone_drag, rel_vz * body_mass * 0.15);
+        // lint:off catch-suppression: dynamic water impulse degrades gracefully under OOM
+        phys_world.addForceAtPosition(allocator, body_index, stone_force, body.com_pos) catch {};
+    }
+}
+
 /// Follow `island_parent` links read-only to find a body's simulation island root for `refreshTelemetry`.
 fn findIslandRoot(parents: []const u32, start_index: u32) u32 {
     var current: u32 = start_index;
@@ -890,6 +1012,14 @@ pub const VoxelPhysicsWorld = struct {
     crouch_blend: f32 = 0.0,
     /// How long ago the feet last stood on the ground, in seconds.
     off_ground_s: f32 = 0.0,
+    /// Smoothed uphill climb grade (`rise / run`, >= 0) integrated across grounded voxel steps.
+    uphill_grade: f32 = 0.0,
+    /// Remaining seconds of post-landing horizontal recovery slowdown.
+    landing_slow_s: f32 = 0.0,
+    /// Elapsed airborne seconds outside water and bank climbs (drives fall-landing detection).
+    fall_air_s: f32 = 0.0,
+    /// True from jump takeoff until the feet land back on solid ground (or enter water/fly).
+    jumped_this_air: bool = false,
 
     /// Boot a fresh `zimrphysics.World`, register all reusable shapes plus the zero-RAM
     /// `voxel_grid_shape` terrain collider, and place the player capsule at `spawn_world_pos`.
@@ -1159,6 +1289,55 @@ pub const VoxelPhysicsWorld = struct {
         return false;
     }
 
+    /// Assign a P2P-replicated network ID onto an existing dynamic body.
+    pub fn setBodyNetId(self: *VoxelPhysicsWorld, entity_id: u32, net_id: u32) void {
+        for (self.dynamic_bodies.items) |*entry| {
+            if (entry.entity_id == entity_id) {
+                entry.net_id = net_id;
+                return;
+            }
+        }
+    }
+
+    /// True if any dynamic body already holds the given P2P `net_id`.
+    pub fn hasBodyWithNetId(self: *const VoxelPhysicsWorld, net_id: u32) bool {
+        if (net_id == 0) {
+            return false;
+        }
+        for (self.dynamic_bodies.items) |entry| {
+            if (entry.net_id == net_id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Remove dynamic body `entity_id` and return its P2P `net_id` (or 0 if local-only/absent).
+    pub fn removeDynamicBodyByIdWithNetId(self: *VoxelPhysicsWorld, entity_id: u32) u32 {
+        for (self.dynamic_bodies.items, 0..) |entry, slot_index| {
+            if (entry.entity_id == entity_id) {
+                const net_id: u32 = entry.net_id;
+                self.removeDynamicBodyAt(slot_index);
+                return net_id;
+            }
+        }
+        return 0;
+    }
+
+    /// Remove the dynamic body tagged with P2P `net_id` when another peer picks it up.
+    pub fn removeDynamicBodyByNetId(self: *VoxelPhysicsWorld, net_id: u32) bool {
+        if (net_id == 0) {
+            return false;
+        }
+        for (self.dynamic_bodies.items, 0..) |entry, slot_index| {
+            if (entry.net_id == net_id) {
+                self.removeDynamicBodyAt(slot_index);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// Wake every dynamic body within `radius_m` of `center_local`.
     /// MUST be called by `backcountry.zig` immediately BEFORE `removeDynamicBodyById` on a
     /// burned-out stick because `zimrphysics.World.removeBody` does not auto-wake sleeping bodies
@@ -1370,6 +1549,97 @@ pub const VoxelPhysicsWorld = struct {
             };
         }
         return null;
+    }
+
+    pub const CollectDropOutcome = enum { missing, inventory_full, collected };
+
+    /// Look up a live `DynamicBodyEntry` by `entity_id` (read-only).
+    pub fn findDynamicBodyEntry(self: *const VoxelPhysicsWorld, entity_id: u32) ?*const DynamicBodyEntry {
+        for (self.dynamic_bodies.items) |*entry| {
+            if (entry.entity_id == entity_id) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /// Look up a live `DynamicBodyEntry` by `entity_id` (mutable, e.g. to update tool durability).
+    pub fn findDynamicBodyEntryMut(self: *VoxelPhysicsWorld, entity_id: u32) ?*DynamicBodyEntry {
+        for (self.dynamic_bodies.items) |*entry| {
+            if (entry.entity_id == entity_id) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /// Wake and launch a dynamic body with explicit linear and angular velocities (charged throw).
+    pub fn launchDynamicBody(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        lin_vel: [3]f32,
+        ang_vel: [3]f32,
+    ) !bool {
+        const pose: DynamicBodyPose = self.findDynamicBodyPose(entity_id) orelse return false;
+        try self.phys_world.wakeBody(self.allocator, pose.body_index);
+        self.phys_world.motion[pose.body_index].lin_vel = vec(lin_vel[0], lin_vel[1], lin_vel[2]);
+        self.phys_world.motion[pose.body_index].ang_vel = vec(ang_vel[0], ang_vel[1], ang_vel[2]);
+        return true;
+    }
+
+    /// Clamp a released dynamic body's linear speed so gentle lay-down sets it cleanly instead of
+    /// flinging it across the clearing.
+    pub fn dampDynamicBody(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        max_speed_mps: f32,
+    ) void {
+        const pose: DynamicBodyPose = self.findDynamicBodyPose(entity_id) orelse return;
+        const lv: Vec = self.phys_world.motion[pose.body_index].lin_vel;
+        const speed: f32 = length3(lv);
+        if (speed > max_speed_mps and speed > 1e-5) {
+            self.phys_world.motion[pose.body_index].lin_vel = lv * splat(max_speed_mps / speed);
+        }
+        self.phys_world.motion[pose.body_index].ang_vel *= splat(0.35);
+    }
+
+    /// Explicitly stow a targeted or hand-held `.item_drop` (preserving forged tool durability)
+    /// into `player_inventory`, returning its P2P `net_id` when fully collected.
+    pub fn collectDynamicDropByEntityId(
+        self: *VoxelPhysicsWorld,
+        entity_id: u32,
+        items_registry: *const items.ItemRegistry,
+        player_inventory: *items.Inventory,
+        out_net_id: *u32,
+    ) CollectDropOutcome {
+        out_net_id.* = 0;
+        for (self.dynamic_bodies.items, 0..) |*entry, idx| {
+            if (entry.entity_id != entity_id or entry.kind != .item_drop) {
+                continue;
+            }
+            const stack: items.ItemStack = if (entry.dropped_tool) |tool|
+                items.ItemStack.fromTool(tool)
+            else
+                items.ItemStack.fromBaseItem(entry.item_id, entry.stack_count);
+            if (stack.isEmpty()) {
+                const net_id: u32 = entry.net_id;
+                self.removeDynamicBodyAt(idx);
+                out_net_id.* = net_id;
+                return .collected;
+            }
+            const remaining: u16 = player_inventory.insertStack(items_registry, stack);
+            if (remaining >= stack.count) {
+                return .inventory_full;
+            }
+            entry.stack_count = remaining;
+            if (remaining == 0) {
+                const net_id: u32 = entry.net_id;
+                self.removeDynamicBodyAt(idx);
+                out_net_id.* = net_id;
+            }
+            return .collected;
+        }
+        return .missing;
     }
 
     /// Steer an active dynamic rigid body toward `target_world_pos` with bounded velocity (person's
@@ -1692,6 +1962,76 @@ pub const VoxelPhysicsWorld = struct {
             .block_type = block_type,
             .item_id = item_id,
             .stack_count = stack_count,
+        });
+        return entity_id;
+    }
+
+    /// Spawn a tumbling rigid-body stack dragged out of the backpack. Unlike freshly mined blocks
+    /// (`spawnTumblingDrop`), a player-dropped stack waits `2.2 s` before auto-collection and only
+    /// scoops back up once the hiker walks close (`1.45 m`), so it rests ahead without boomeranging.
+    pub fn spawnDroppedStack(
+        self: *VoxelPhysicsWorld,
+        world_pos: [3]f64,
+        initial_vel: [3]f32,
+        block_type: u16,
+        stack: items.ItemStack,
+        drop_tint: ?[3]f32,
+    ) !u32 {
+        self.enforceClassCap(.item_drop, max_physics_drops);
+        const entity_id: u32 = self.next_entity_id;
+        self.next_entity_id += 1;
+
+        const is_tool: bool = stack.payload == .procedural_tool;
+        const half_extent: [3]f32 = if (is_tool) .{ 0.24, 0.14, 0.05 } else @splat(drop_half_extent);
+        const owned_shape: ?phys.ShapeId = if (is_tool) try self.phys_world.shapes.add(self.allocator, .{
+            .box = .{
+                .half_extent = vec(half_extent[0], half_extent[1], half_extent[2]),
+                .convex_radius = 0.015,
+            },
+        }) else null;
+        errdefer if (owned_shape) |sid| self.phys_world.shapes.removeShape(self.allocator, sid);
+
+        const handle: phys.BodyHandle = try self.phys_world.createBody(.{
+            .shape = owned_shape orelse self.drop_box_shape,
+            .position = self.worldToLocal(world_pos),
+            .rotation = quatFromAxisAngle(vec(0.4, 0.8, 0.3), 0.7),
+            .motion_type = .dynamic,
+            .override_mass = if (is_tool) 2.4 else 2.0,
+            .inertia_multiplier = if (is_tool) 1.35 else 1.0,
+            .friction = if (is_tool) 0.78 else 0.65,
+            .restitution = if (is_tool) 0.08 else 0.16,
+            .linear_damping = if (is_tool) 0.26 else 0.18,
+            .angular_damping = if (is_tool) 0.42 else 0.24,
+            .category = collision_layer_dynamic,
+            .user_data = entity_id,
+        });
+        errdefer _ = self.phys_world.removeBody(handle.index());
+
+        const body_index: phys.BodyIndex = handle.index();
+        self.phys_world.motion[body_index].lin_vel = vec(initial_vel[0], initial_vel[1], initial_vel[2]);
+        self.phys_world.motion[body_index].ang_vel = vec(1.8, -1.4, 2.2);
+
+        const item_id: u16 = switch (stack.payload) {
+            .base_item => |id| id,
+            .procedural_tool, .empty => 0,
+        };
+        const tool_opt: ?items.ProceduralTool = switch (stack.payload) {
+            .procedural_tool => |tool| tool,
+            .base_item, .empty => null,
+        };
+        try self.dynamic_bodies.append(self.allocator, .{
+            .entity_id = entity_id,
+            .kind = .item_drop,
+            .handle = handle,
+            .owned_shape = owned_shape,
+            .half_extent = half_extent,
+            .block_type = block_type,
+            .item_id = item_id,
+            .stack_count = stack.count,
+            .pickup_delay_sec = 2.2,
+            .dropped_by_player = true,
+            .dropped_tool = tool_opt,
+            .drop_tint = drop_tint,
         });
         return entity_id;
     }
@@ -2142,7 +2482,20 @@ pub const VoxelPhysicsWorld = struct {
         items_registry: *const items.ItemRegistry,
         player_inventory: ?*items.Inventory,
     ) u32 {
-        const tumbles_s: f32 = 0.55;
+        var ignored_count: usize = 0;
+        return self.stepDynamicDropsCollectionTracked(items_registry, player_inventory, &.{}, &ignored_count);
+    }
+
+    /// Collect nearby `.item_drop` bodies into `player_inventory`, recording any fully collected
+    /// P2P-replicated `net_id`s into `out_taken_net_ids` so other peers remove the same drop.
+    pub fn stepDynamicDropsCollectionTracked(
+        self: *VoxelPhysicsWorld,
+        items_registry: *const items.ItemRegistry,
+        player_inventory: ?*items.Inventory,
+        out_taken_net_ids: []u32,
+        out_taken_count: *usize,
+    ) u32 {
+        out_taken_count.* = 0;
         const taken_at_m: f32 = 1.15;
         // It may have rolled away a little.
         const comes_from_m: f32 = stroke_reach + 1.0;
@@ -2154,15 +2507,18 @@ pub const VoxelPhysicsWorld = struct {
         while (entry_index > 0) {
             entry_index -= 1;
             const entry: *DynamicBodyEntry = &self.dynamic_bodies.items[entry_index];
-            if (entry.kind != .item_drop) {
+            if (entry.kind != .item_drop or entry.dropped_by_player) {
                 continue;
             }
             const body: *phys.Body = &self.phys_world.bodies.data[entry.handle.index()];
-            const stack: items.ItemStack = .fromBaseItem(entry.item_id, entry.stack_count);
+            const stack: items.ItemStack = if (entry.dropped_tool) |tool|
+                items.ItemStack.fromTool(tool)
+            else
+                items.ItemStack.fromBaseItem(entry.item_id, entry.stack_count);
             const comes: bool = body.in_broadphase and
-                entry.age_sec >= tumbles_s and
+                entry.age_sec >= entry.pickup_delay_sec and
                 length3(eye - body.com_pos) < comes_from_m and
-                inventory.simulateInsertRemaining(items_registry, stack) < entry.stack_count;
+                inventory.simulateInsertRemaining(items_registry, stack) < stack.count;
             body.mask = if (comes) touches_nothing else touches_all;
             if (!comes) {
                 continue;
@@ -2173,11 +2529,16 @@ pub const VoxelPhysicsWorld = struct {
                 collected_count += 1;
                 entry.stack_count = inventory.insertStack(items_registry, stack);
                 if (entry.stack_count == 0) {
+                    const net_id: u32 = entry.net_id;
                     self.removeDynamicBodyAt(entry_index);
+                    if (net_id != 0 and out_taken_count.* < out_taken_net_ids.len) {
+                        out_taken_net_ids[out_taken_count.*] = net_id;
+                        out_taken_count.* += 1;
+                    }
                 }
                 continue;
             }
-            const speed: f32 = @min(2.0 + 20.0 * (entry.age_sec - tumbles_s), 12.0);
+            const speed: f32 = @min(2.0 + 20.0 * (entry.age_sec - entry.pickup_delay_sec), 12.0);
             const flight: Vec = to_player * splat(speed / distance_m);
             self.phys_world.setLinearVelocity(self.allocator, entry.handle, flight) catch |err| {
                 std.log.warn("cubyz: a dug block cannot fly: {s}", .{@errorName(err)});
@@ -2456,6 +2817,8 @@ pub const VoxelPhysicsWorld = struct {
         self.submersion_fraction = self.sampleSubmersion(world);
         self.in_water = self.submersion_fraction > 0.0;
 
+        const prev_x: f32 = self.player.position[0];
+        const prev_y: f32 = self.player.position[1];
         const prev_z: f32 = self.player.position[2];
         const was_grounded: bool = self.player.ground_state == .on_ground;
         const was_supported: bool = self.player.isSupported();
@@ -2468,6 +2831,10 @@ pub const VoxelPhysicsWorld = struct {
         const climbs_out: bool = bank_rise_m > 0.0;
 
         if (self.flying) {
+            self.uphill_grade = 0.0;
+            self.landing_slow_s = 0.0;
+            self.fall_air_s = 0.0;
+            self.jumped_this_air = false;
             const fly_speed: f32 = if (input.sprint_held) 28.0 else 13.0;
             var vel_z: f32 = 0.0;
             if (input.fly_up_held or input.jump_held) {
@@ -2489,12 +2856,26 @@ pub const VoxelPhysicsWorld = struct {
             );
         } else {
             const raw_speed: f32 = if (input.crouch_held)
-                2.8
+                player_crouch_speed_mps
             else if (input.sprint_held)
-                8.8
+                player_run_speed_mps
             else
-                5.4;
+                player_walk_speed_mps;
             const base_speed: f32 = raw_speed * clamp(input.speed_scale, 0.1, 1.0);
+            const uphill_scale: f32 = @max(
+                1.0 / (1.0 + uphill_grade_drag * self.uphill_grade),
+                uphill_min_speed_scale,
+            );
+            const landing_frac: f32 = clamp(self.landing_slow_s / landing_slow_duration_s, 0.0, 1.0);
+            const landing_scale: f32 = 1.0 - (1.0 - landing_min_speed_scale) * landing_frac;
+            const is_air_limited: bool = !self.in_water and !climbs_out and
+                (jumps or self.jumped_this_air or (!was_grounded and self.fall_air_s >= player_late_jump_s));
+            const target_speed: f32 = if (self.in_water)
+                base_speed
+            else if (is_air_limited)
+                @min(base_speed * jump_horiz_speed_scale, base_speed * landing_scale)
+            else
+                base_speed * uphill_scale * landing_scale;
 
             var vel_x: f32 = self.player.linear_velocity[0];
             var vel_y: f32 = self.player.linear_velocity[1];
@@ -2506,8 +2887,8 @@ pub const VoxelPhysicsWorld = struct {
             else
                 3.5;
             const accel_blend: f32 = clamp(delta_seconds * surface_grip, 0.0, 1.0);
-            vel_x += (wish_x * base_speed - vel_x) * accel_blend;
-            vel_y += (wish_y * base_speed - vel_y) * accel_blend;
+            vel_x += (wish_x * target_speed - vel_x) * accel_blend;
+            vel_y += (wish_y * target_speed - vel_y) * accel_blend;
 
             if (self.in_water) {
                 // Volume-weighted fluid buoyancy + drag + swim thrust.
@@ -2524,12 +2905,35 @@ pub const VoxelPhysicsWorld = struct {
                 vel_y *= water_drag;
                 vel_z = clamp(vel_z * water_drag, -8.0, 6.5);
             } else {
+                // Gentle, escapable downstream current when wading through active waterfall spray or rapids.
+                const feet_world: Vec3 = .{
+                    @floatCast(_f64(self.floating_origin[0]) + _f64(self.player.position[0])),
+                    @floatCast(_f64(self.floating_origin[1]) + _f64(self.player.position[1])),
+                    @floatCast(_f64(self.floating_origin[2]) + _f64(self.player.position[2]) - 0.45),
+                };
+                const stream_flow: stream_chute.WaterSample = world.terrain_generator.streamFlowAt(feet_world);
+                if (stream_flow.wet) {
+                    const push_gain: f32 = (0.55 + 0.35 * stream_flow.turbulence) * delta_seconds;
+                    vel_x += (stream_flow.velocity[0] * 0.65 - vel_x * 0.25) * push_gain;
+                    vel_y += (stream_flow.velocity[1] * 0.65 - vel_y * 0.25) * push_gain;
+                    if (stream_flow.kind == .waterfall and vel_z > -4.0) {
+                        vel_z -= 2.2 * delta_seconds;
+                    }
+                }
                 if (was_grounded and vel_z < 0.0) {
                     vel_z = 0.0;
                 }
                 if (jumps) {
-                    vel_z = 9.6; // ~1.92 m jump apex under -24 m/s^2 gravity
+                    // Trim horizontal launch speed so jumping cannot preserve full flat sprint momentum uphill.
+                    const horiz_speed: f32 = sqrt(vel_x * vel_x + vel_y * vel_y);
+                    if (horiz_speed > target_speed and horiz_speed > 1.0e-5) {
+                        const trim: f32 = target_speed / horiz_speed;
+                        vel_x *= trim;
+                        vel_y *= trim;
+                    }
+                    vel_z = player_jump_vel_z; // ~1.92 m jump apex under -24 m/s^2 gravity
                     self.off_ground_s = player_late_jump_s;
+                    self.jumped_this_air = true;
                 } else {
                     vel_z += gravity_z * delta_seconds;
                 }
@@ -2578,17 +2982,59 @@ pub const VoxelPhysicsWorld = struct {
                 self.scratch.allocator(),
             );
 
-            // Bounce on high-restitution blocks when landing at speed.
+            // Decay existing post-landing recovery before checking for a fresh touchdown.
+            if (was_grounded and !self.in_water) {
+                self.landing_slow_s = @max(self.landing_slow_s - delta_seconds, 0.0);
+            }
+
+            // Plant feet on touchdown after a jump or real fall, and bounce on high-restitution blocks.
+            const was_jumping_air: bool = self.jumped_this_air;
             const just_landed: bool = !was_grounded and self.player.ground_state == .on_ground;
-            if (just_landed and !self.in_water and self.player.ground_restitution > 0.15 and pre_step_vel_z < -4.0) {
-                self.player.linear_velocity[2] = -pre_step_vel_z * self.player.ground_restitution;
+            if (just_landed and !self.in_water) {
+                const hard_landing: bool = was_jumping_air or
+                    (self.fall_air_s >= landing_fall_min_air_s and pre_step_vel_z < -4.0);
+                if (hard_landing) {
+                    self.player.linear_velocity[0] *= landing_horiz_keep;
+                    self.player.linear_velocity[1] *= landing_horiz_keep;
+                    self.landing_slow_s = landing_slow_duration_s;
+                }
+                if (self.player.ground_restitution > 0.15 and pre_step_vel_z < -4.0) {
+                    self.player.linear_velocity[2] = -pre_step_vel_z * self.player.ground_restitution;
+                }
+            }
+            if (self.player.ground_state == .on_ground or self.in_water) {
+                self.jumped_this_air = false;
+            }
+            if (self.player.ground_state == .on_ground or self.in_water or climbs_out) {
+                self.fall_air_s = 0.0;
+            } else {
+                self.fall_air_s += delta_seconds;
             }
 
             // The feet take the blocks one by one, up and down; the eye glides after them. In a jump and in a fall it
             // goes with the body, but for what an edge lifts the feet over it.
+            const dx: f32 = self.player.position[0] - prev_x;
+            const dy: f32 = self.player.position[1] - prev_y;
             const rise: f32 = self.player.position[2] - prev_z;
             const is_on_foot: bool = !jumps and !climbs_out and (was_supported or self.player.isSupported());
             self.eye_spring.absorb(if (is_on_foot) rise else @max(rise - vel_z * delta_seconds, 0.0));
+
+            // Track uphill grade across discrete 33 cm voxel steps via a distance-domain leaky integrator so its
+            // spatial average matches the true geometric slope (`rise / run`) without per-step pulsing.
+            if (self.in_water) {
+                self.uphill_grade = 0.0;
+                self.landing_slow_s = 0.0;
+            } else if (is_on_foot and !was_jumping_air and !just_landed) {
+                const horiz_dist: f32 = sqrt(dx * dx + dy * dy);
+                const clamped_rise: f32 = clamp(rise, -player_step_height, player_step_height);
+                const dist_decay: f32 = exp(-horiz_dist / uphill_grade_window_m);
+                const idle_decay: f32 = if (horiz_dist < 1.0e-3) exp(-delta_seconds / uphill_idle_decay_s) else 1.0;
+                const next_grade: f32 = self.uphill_grade * dist_decay * idle_decay +
+                    clamped_rise / uphill_grade_window_m;
+                self.uphill_grade = clamp(next_grade, 0.0, 2.0);
+            } else if (!self.player.isSupported()) {
+                self.uphill_grade *= exp(-delta_seconds / 1.2);
+            }
         }
         if (self.player.ground_state == .on_ground) {
             self.off_ground_s = 0.0;
@@ -2596,7 +3042,7 @@ pub const VoxelPhysicsWorld = struct {
             self.off_ground_s += delta_seconds;
         }
 
-        // Age dynamic bodies and apply multi-point voxel buoyancy forces to floating boats.
+        // Age dynamic bodies and apply lake buoyancy plus active waterfall/rapids flow forces.
         for (self.dynamic_bodies.items) |*entry| {
             entry.age_sec += delta_seconds;
             if (entry.kind == .boat) {
@@ -2609,6 +3055,14 @@ pub const VoxelPhysicsWorld = struct {
                     delta_seconds,
                 );
             }
+            stepStreamBodyFlow(
+                &self.phys_world,
+                self.allocator,
+                world,
+                self.floating_origin,
+                entry.*,
+                delta_seconds,
+            );
         }
 
         self.eye_spring.update(delta_seconds);
@@ -2617,6 +3071,176 @@ pub const VoxelPhysicsWorld = struct {
         try self.freeCaughtBodies();
         try phys.step(&self.phys_world, delta_seconds);
         _ = self.maybeRebaseOrigin();
+    }
+
+    /// Pack the player capsule plus up to three nearby floating logs, boats, crates, or boulders into the
+    /// shared `stream_chute.WaterObstacle` array consumed by GPU water particle `pressure` (and later the
+    /// local 2D shallow-water ripple solver). Zero allocations, deterministic priority order.
+    pub fn collectStreamObstacles(
+        self: *const VoxelPhysicsWorld,
+        out: *[stream_chute.max_water_obstacles]stream_chute.WaterObstacle,
+    ) usize {
+        for (out) |*slot| {
+            slot.* = .{};
+        }
+        const player_world: [3]f64 = self.worldPositionF64();
+        const player_pos: Vec3 = .{
+            @floatCast(player_world[0]),
+            @floatCast(player_world[1]),
+            @floatCast(player_world[2]),
+        };
+        out[0] = .{
+            .center_m = player_pos,
+            .axis_m = .{ 0.0, 0.0, 1.0 },
+            .half_length_m = 0.62,
+            .radius_m = 0.34,
+            .velocity = .{
+                self.player.linear_velocity[0],
+                self.player.linear_velocity[1],
+                self.player.linear_velocity[2],
+            },
+            .active = true,
+        };
+        var count: usize = 1;
+
+        var best_scores: [stream_chute.max_water_obstacles]f32 = @splat(0.0);
+        for (self.dynamic_bodies.items) |entry| {
+            const weight: f32 = switch (entry.kind) {
+                .boat => 5.0,
+                .firewood_log => 2.6,
+                .crate, .boulder => 2.2,
+                .firewood_branch => 1.5,
+                .thing => 1.1,
+                else => 0.0,
+            };
+            if (weight <= 0.0) {
+                continue;
+            }
+            const body_index: phys.BodyIndex = entry.handle.index();
+            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
+            if (!body.in_broadphase) {
+                continue;
+            }
+            const center: Vec3 = .{
+                @floatCast(_f64(self.floating_origin[0]) + _f64(body.com_pos[0])),
+                @floatCast(_f64(self.floating_origin[1]) + _f64(body.com_pos[1])),
+                @floatCast(_f64(self.floating_origin[2]) + _f64(body.com_pos[2])),
+            };
+            const dx: f32 = center[0] - player_pos[0];
+            const dy: f32 = center[1] - player_pos[1];
+            const dz: f32 = center[2] - player_pos[2];
+            const dist_sq: f32 = dx * dx + dy * dy + dz * dz;
+            if (dist_sq > 18.0 * 18.0) {
+                continue;
+            }
+            const hx: f32 = entry.half_extent[0];
+            const hy: f32 = entry.half_extent[1];
+            const hz: f32 = entry.half_extent[2];
+            const major: f32 = @max(hx, @max(hy, hz));
+            const score: f32 = weight * (0.4 + major) / (1.0 + 0.14 * sqrt(dist_sq));
+
+            // Pick either an unused slot or the lowest-scoring active dynamic slot (`1..max-1`).
+            var target_slot: ?usize = null;
+            if (count < stream_chute.max_water_obstacles) {
+                target_slot = count;
+                count += 1;
+            } else {
+                var worst_idx: usize = 1;
+                var slot_i: usize = 2;
+                while (slot_i < stream_chute.max_water_obstacles) : (slot_i += 1) {
+                    if (best_scores[slot_i] < best_scores[worst_idx]) {
+                        worst_idx = slot_i;
+                    }
+                }
+                if (score > best_scores[worst_idx]) {
+                    target_slot = worst_idx;
+                }
+            }
+            const dst: usize = target_slot orelse continue;
+
+            var local_axis: Vec = vec(1.0, 0.0, 0.0);
+            var radius: f32 = @max(hy, hz);
+            if (hy >= hx and hy >= hz) {
+                local_axis = vec(0.0, 1.0, 0.0);
+                radius = @max(hx, hz);
+            } else if (hz >= hx and hz >= hy) {
+                local_axis = vec(0.0, 0.0, 1.0);
+                radius = @max(hx, hy);
+            }
+            const world_axis: Vec = rotate(body.rot, local_axis);
+            const motion: *const phys.Motion = &self.phys_world.motion[body_index];
+            best_scores[dst] = score;
+            out[dst] = .{
+                .center_m = center,
+                .axis_m = .{ world_axis[0], world_axis[1], world_axis[2] },
+                .half_length_m = @max(major - radius, 0.0),
+                .radius_m = @max(radius, 0.16),
+                .velocity = .{ motion.lin_vel[0], motion.lin_vel[1], motion.lin_vel[2] },
+                .active = true,
+            };
+        }
+        return count;
+    }
+
+    /// Pack up to `water_surface.max_splash_bodies` nearby dynamic bodies (boats, firewood logs, boulders,
+    /// crates, branches, thrown stones/things) within the 32x32 m lake ripple bubble. Zero allocations.
+    pub fn collectWaterSplashBodies(
+        self: *const VoxelPhysicsWorld,
+        out: *[water_surface.max_splash_bodies]water_surface.DynamicSplashBody,
+    ) usize {
+        const player_world: [3]f64 = self.worldPositionF64();
+        const px: f32 = @floatCast(player_world[0]);
+        const py: f32 = @floatCast(player_world[1]);
+        var count: usize = 0;
+
+        for (self.dynamic_bodies.items) |entry| {
+            if (count >= water_surface.max_splash_bodies) {
+                break;
+            }
+            const is_boat: bool = entry.kind == .boat;
+            const eligible: bool = switch (entry.kind) {
+                .boat, .firewood_log, .firewood_branch, .crate, .boulder, .thing => true,
+                else => false,
+            };
+            if (!eligible) {
+                continue;
+            }
+            const body_index: phys.BodyIndex = entry.handle.index();
+            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
+            if (!body.in_broadphase) {
+                continue;
+            }
+            const cx: f32 = @floatCast(_f64(self.floating_origin[0]) + _f64(body.com_pos[0]));
+            const cy: f32 = @floatCast(_f64(self.floating_origin[1]) + _f64(body.com_pos[1]));
+            const cz: f32 = @floatCast(_f64(self.floating_origin[2]) + _f64(body.com_pos[2]));
+            const dx: f32 = cx - px;
+            const dy: f32 = cy - py;
+            if (dx * dx + dy * dy > 16.0 * 16.0) {
+                continue;
+            }
+            const motion: *const phys.Motion = &self.phys_world.motion[body_index];
+            var fwd_xy: [2]f32 = .{ 1.0, 0.0 };
+            if (is_boat) {
+                const local_fwd: Vec = if (entry.half_extent[1] >= entry.half_extent[0])
+                    vec(0.0, 1.0, 0.0)
+                else
+                    vec(1.0, 0.0, 0.0);
+                const wf: Vec = rotate(body.rot, local_fwd);
+                const len_xy: f32 = sqrt(wf[0] * wf[0] + wf[1] * wf[1]);
+                if (len_xy > 1.0e-4) {
+                    fwd_xy = .{ wf[0] / len_xy, wf[1] / len_xy };
+                }
+            }
+            out[count] = .{
+                .world_pos = .{ cx, cy, cz },
+                .velocity = .{ motion.lin_vel[0], motion.lin_vel[1], motion.lin_vel[2] },
+                .forward_xy = fwd_xy,
+                .half_extent = .{ entry.half_extent[0], entry.half_extent[1], entry.half_extent[2] },
+                .is_boat = is_boat,
+            };
+            count += 1;
+        }
+        return count;
     }
 
     /// The block that the eye looks at, at most `max_reach` meters away: the first one on the line of sight that is
@@ -2814,7 +3438,8 @@ pub const VoxelPhysicsWorld = struct {
         };
         const hit: phys.ShapeCastHit = found orelse return null;
         for (self.dynamic_bodies.items) |entry| {
-            if (entry.handle.index() == hit.body and entry.kind.fitsInHand()) {
+            const grabbable: bool = entry.kind.fitsInHand() or (entry.kind == .item_drop and entry.dropped_by_player);
+            if (entry.handle.index() == hit.body and grabbable) {
                 return .{
                     .entity_id = entry.entity_id,
                     .body_index = hit.body,
@@ -2892,18 +3517,86 @@ pub const VoxelPhysicsWorld = struct {
 
             switch (entry.kind) {
                 .item_drop => {
-                    const box_visual: entities_fx.BoxVisual = entities_fx.boxVisualForBlock(
-                        block_registry,
-                        entry.block_type,
-                    );
-                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
-                        body_pos,
-                        entry.half_extent,
-                        body_rot,
-                        box_visual.tint,
-                        box_visual.layer,
-                    );
-                    io_count.* += 1;
+                    if (entry.dropped_tool != null) {
+                        const PickPart = struct {
+                            offset: [3]f32,
+                            half: [3]f32,
+                            tint: [3]f32,
+                            layer: f32,
+                        };
+                        const parts = [_]PickPart{
+                            // Oak shaft along X.
+                            .{
+                                .offset = .{ -0.02, 0.0, 0.0 },
+                                .half = .{ 0.24, 0.022, 0.022 },
+                                .tint = .{ 0.78, 0.56, 0.34 },
+                                .layer = plank_layer,
+                            },
+                            // Gold collar near head.
+                            .{
+                                .offset = .{ 0.18, 0.0, 0.0 },
+                                .half = .{ 0.036, 0.042, 0.042 },
+                                .tint = .{ 0.94, 0.78, 0.28 },
+                                .layer = -1.0,
+                            },
+                            // Central steel pick head across Y.
+                            .{
+                                .offset = .{ 0.22, 0.0, 0.0 },
+                                .half = .{ 0.036, 0.135, 0.030 },
+                                .tint = .{ 0.76, 0.81, 0.88 },
+                                .layer = -1.0,
+                            },
+                            // Twin curved pickaxe tips.
+                            .{
+                                .offset = .{ 0.17, 0.175, 0.0 },
+                                .half = .{ 0.026, 0.062, 0.024 },
+                                .tint = .{ 0.88, 0.92, 0.98 },
+                                .layer = -1.0,
+                            },
+                            .{
+                                .offset = .{ 0.17, -0.175, 0.0 },
+                                .half = .{ 0.026, 0.062, 0.024 },
+                                .tint = .{ 0.66, 0.72, 0.80 },
+                                .layer = -1.0,
+                            },
+                        };
+                        for (parts) |part| {
+                            if (io_count.* >= out_boxes.len) {
+                                break;
+                            }
+                            const off_w: Vec = rotate(body.rot, vec(part.offset[0], part.offset[1], part.offset[2]));
+                            out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                                .{ body_pos[0] + off_w[0], body_pos[1] + off_w[1], body_pos[2] + off_w[2] },
+                                part.half,
+                                body_rot,
+                                part.tint,
+                                part.layer,
+                            );
+                            io_count.* += 1;
+                        }
+                    } else if (entry.drop_tint) |tint| {
+                        out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                            body_pos,
+                            entry.half_extent,
+                            body_rot,
+                            tint,
+                            _f32(@backingInt(meshing.BlockTextureLayer.snow)),
+                        );
+                        io_count.* += 1;
+                    } else {
+                        const box_visual: entities_fx.BoxVisual = entities_fx.boxVisualForBlock(
+                            block_registry,
+                            entry.block_type,
+                        );
+                        out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                            body_pos,
+                            entry.half_extent,
+                            body_rot,
+                            box_visual.tint,
+                            box_visual.layer,
+                        );
+                        io_count.* += 1;
+                    }
                 },
                 .crate => {
                     out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
@@ -3397,14 +4090,50 @@ test "slopes of one-block steps are walked up and down like slopes, and a ledge 
         .high = .{ 3 * lane_width - 1, 40 * blocks_per_m, floor_top + 1 },
     }, stone);
 
-    const Slope = struct { lane: f64, end_y: f64, is_running: bool, hardest_jerk: f64 };
+    const Slope = struct {
+        lane: f64,
+        end_y: f64,
+        is_running: bool,
+        hardest_jerk: f64,
+        min_up_share: f64,
+        max_up_share: f64,
+    };
+    var gentle_up_speed: [2]f64 = .{ 0.0, 0.0 };
     for ([_]Slope{
-        .{ .lane = 0, .end_y = 20.0, .is_running = false, .hardest_jerk = 0.7 },
-        .{ .lane = 0, .end_y = 20.0, .is_running = true, .hardest_jerk = 1.2 },
-        .{ .lane = 1, .end_y = 12.0, .is_running = false, .hardest_jerk = 2.0 },
-        .{ .lane = 1, .end_y = 12.0, .is_running = true, .hardest_jerk = 4.5 },
+        .{
+            .lane = 0,
+            .end_y = 20.0,
+            .is_running = false,
+            .hardest_jerk = 0.7,
+            .min_up_share = 0.65,
+            .max_up_share = 0.90,
+        },
+        .{
+            .lane = 0,
+            .end_y = 20.0,
+            .is_running = true,
+            .hardest_jerk = 1.2,
+            .min_up_share = 0.65,
+            .max_up_share = 0.90,
+        },
+        .{
+            .lane = 1,
+            .end_y = 12.0,
+            .is_running = false,
+            .hardest_jerk = 2.0,
+            .min_up_share = 0.48,
+            .max_up_share = 0.72,
+        },
+        .{
+            .lane = 1,
+            .end_y = 12.0,
+            .is_running = true,
+            .hardest_jerk = 4.5,
+            .min_up_share = 0.48,
+            .max_up_share = 0.72,
+        },
     }) |slope| {
-        const flat_speed: f64 = if (slope.is_running) 8.8 else 5.4;
+        const flat_speed: f64 = if (slope.is_running) _f64(player_run_speed_mps) else _f64(player_walk_speed_mps);
         const middle_x: f64 = (slope.lane + 0.5) * 3.0;
         var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ middle_x, 3.0, _f64(test_floor_top_m) + 1.0 });
         defer phys_world.deinit();
@@ -3412,12 +4141,21 @@ test "slopes of one-block steps are walked up and down like slopes, and a ledge 
 
         const up: Walk = try walkAndWatch(&phys_world, &world, slope.is_running, 7.0, slope.end_y);
         try expectApproxEqAbs(standing_z_m + 4.0, phys_world.worldPositionF64()[2], 0.03);
-        try expect(up.average_speed > 0.88 * flat_speed);
-        try expect(up.slowest > 0.6 * flat_speed);
+        try expect(up.average_speed > slope.min_up_share * flat_speed);
+        try expect(up.average_speed < slope.max_up_share * flat_speed);
+        try expect(up.slowest > 0.40 * up.average_speed);
+        const run_idx: usize = @intFromBool(slope.is_running);
+        if (slope.lane == 0.0) {
+            gentle_up_speed[run_idx] = up.average_speed;
+        } else {
+            // A steeper 1:1 climb must stay slower than a gentler 1:3 climb.
+            try expect(up.average_speed < gentle_up_speed[run_idx]);
+        }
+
         _ = try walkAndWatch(&phys_world, &world, slope.is_running, slope.end_y, slope.end_y + 3.0);
         const down: Walk = try walkAndWatch(&phys_world, &world, slope.is_running, slope.end_y, 7.0);
         try expectApproxEqAbs(standing_z_m, phys_world.worldPositionF64()[2], 0.03);
-        try expect(down.average_speed > 0.99 * flat_speed);
+        try expect(down.average_speed > 0.97 * flat_speed);
 
         // The feet go up or down by a block in one or two ticks, at up to 20 m/s.
         for ([_]Walk{ up, down }) |walk| {
@@ -3433,6 +4171,125 @@ test "slopes of one-block steps are walked up and down like slopes, and a ledge 
         phys_world.bindQueryPointers(&world);
         try expectError(error.NeverArrived, walkAndWatch(&phys_world, &world, is_running, 7.0, 8.5));
         try expectApproxEqAbs(standing_z_m, phys_world.worldPositionF64()[2], 0.03);
+    }
+}
+
+test "jumping and landing slow horizontal speed so walking and running beat spam-jumping uphill" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+    var world: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer world.deinit();
+
+    // Verify 30% speed reduction relative to previous 5.4 / 8.8 m/s constants.
+    try expectApproxEqAbs(@as(f32, 3.78), player_walk_speed_mps, 1.0e-5);
+    try expectApproxEqAbs(@as(f32, 6.16), player_run_speed_mps, 1.0e-5);
+
+    // 1. Single jump on flat ground: horizontal speed drops mid-air and on touchdown, then recovers smoothly.
+    for ([_]bool{ false, true }) |is_running| {
+        const flat_speed: f32 = if (is_running) player_run_speed_mps else player_walk_speed_mps;
+        var phys_world: VoxelPhysicsWorld = try .init(gpa, &world, .{ 0.0, 0.0, _f64(test_floor_top_m) + 1.0 });
+        defer phys_world.deinit();
+        phys_world.bindQueryPointers(&world);
+
+        // Build up to full flat speed.
+        for (0..90) |_| {
+            try phys_world.stepSimulation(&world, .{ .move_forward = 1.0, .sprint_held = is_running }, 1.0 / 60.0);
+        }
+        try expectApproxEqAbs(flat_speed, phys_world.player.linear_velocity[1], 0.08 * flat_speed);
+
+        // Press jump once while moving forward.
+        try phys_world.stepSimulation(
+            &world,
+            .{ .move_forward = 1.0, .sprint_held = is_running, .jump_pressed = true, .jump_held = true },
+            1.0 / 60.0,
+        );
+        var max_air_horiz: f32 = 0.0;
+        var landed: bool = false;
+        var landing_horiz: f32 = 0.0;
+        for (0..90) |_| {
+            const was_grounded: bool = phys_world.player.ground_state == .on_ground;
+            try phys_world.stepSimulation(&world, .{ .move_forward = 1.0, .sprint_held = is_running }, 1.0 / 60.0);
+            const vy: f32 = phys_world.player.linear_velocity[1];
+            if (phys_world.player.ground_state != .on_ground) {
+                max_air_horiz = @max(max_air_horiz, vy);
+            } else if (!was_grounded and !landed) {
+                landed = true;
+                landing_horiz = vy;
+                break;
+            }
+        }
+        try expect(landed);
+        try expect(max_air_horiz <= flat_speed * (jump_horiz_speed_scale + 0.03));
+        try expect(landing_horiz < max_air_horiz * 0.70);
+        try expect(phys_world.landing_slow_s > 0.25);
+
+        // After 0.6 s of grounded movement, speed recovers back to full flat speed.
+        for (0..36) |_| {
+            try phys_world.stepSimulation(&world, .{ .move_forward = 1.0, .sprint_held = is_running }, 1.0 / 60.0);
+        }
+        try expect(phys_world.player.linear_velocity[1] > flat_speed * 0.94);
+    }
+
+    // 2. Uphill race: walking/running smoothly up 1:3 and 1:1 slopes must beat spam-jumping up them.
+    const steps: i32 = 12;
+    const floor_top: i32 = test_floor_top_m * blocks_per_m;
+    const first_y: i32 = 8 * blocks_per_m;
+    const lane_width: i32 = 3 * blocks_per_m;
+    const stone: voxel.Block = .fromType(blocks.built_ins.stone);
+    for ([_]i32{ 3, 1 }, 0..) |deep, lane| {
+        for (0..steps) |which| {
+            const step: i32 = _i32(which);
+            try world.setBlocks(&vfs, .{
+                .low = .{ _i32(lane) * lane_width, first_y + step * deep, floor_top + step },
+                .high = .{ (_i32(lane) + 1) * lane_width - 1, 40 * blocks_per_m, floor_top + step },
+            }, stone);
+        }
+    }
+
+    const Race = struct { lane: f64, end_y: f64 };
+    for ([_]Race{ .{ .lane = 0, .end_y = 20.0 }, .{ .lane = 1, .end_y = 12.0 } }) |race| {
+        const middle_x: f64 = (race.lane + 0.5) * 3.0;
+        const start_pos: [3]f64 = .{ middle_x, 3.0, _f64(test_floor_top_m) + 1.0 };
+        for ([_]bool{ false, true }) |is_running| {
+            var smooth_phys: VoxelPhysicsWorld = try .init(gpa, &world, start_pos);
+            defer smooth_phys.deinit();
+            smooth_phys.bindQueryPointers(&world);
+            const smooth_up: Walk = try walkAndWatch(&smooth_phys, &world, is_running, 7.0, race.end_y);
+
+            var hop_phys: VoxelPhysicsWorld = try .init(gpa, &world, start_pos);
+            defer hop_phys.deinit();
+            hop_phys.bindQueryPointers(&world);
+            var hop_ticks: usize = 0;
+            var hop_started: bool = false;
+            var hop_start_y: f64 = 0.0;
+            for (0..1800) |_| {
+                const pos: [3]f64 = hop_phys.worldPositionF64();
+                if (!hop_started and pos[1] >= 7.0) {
+                    hop_started = true;
+                    hop_start_y = pos[1];
+                }
+                if (hop_started and pos[1] >= race.end_y) {
+                    break;
+                }
+                try hop_phys.stepSimulation(&world, .{
+                    .move_forward = 1.0,
+                    .sprint_held = is_running,
+                    .jump_held = hop_started,
+                    .jump_pressed = hop_started and hop_phys.canJump(),
+                }, 1.0 / 60.0);
+                if (hop_started) {
+                    hop_ticks += 1;
+                }
+            }
+            try expect(hop_started and hop_ticks > 0);
+            const hop_avg_speed: f64 = (hop_phys.worldPositionF64()[1] - hop_start_y) / (_f64(hop_ticks) / 60.0);
+            try expect(smooth_up.average_speed > hop_avg_speed * 1.15);
+        }
     }
 }
 
@@ -3523,7 +4380,7 @@ test "on the way down a low stair the eye stays out of the ceiling" {
     }
     try expect(phys_world.worldPositionF64()[1] > ceiling_from + 5.0);
     // Before the ceiling it is still far above its place, and under it as high as there is room.
-    try expect(offset_before > 0.3);
+    try expect(offset_before > 0.25);
     try expect(offset_there > 0.02 and offset_there < 0.03);
 }
 
@@ -3576,7 +4433,8 @@ test "over the seams of a floor, and along those of a wall, the body goes evenly
             defer phys_world.deinit();
             phys_world.bindQueryPointers(&world);
             phys_world.yaw_rad = way.yaw;
-            const speed: f64 = (if (is_running) @as(f64, 8.8) else 5.4) * _f64(cosRad(way.yaw));
+            const speed: f64 = (if (is_running) _f64(player_run_speed_mps) else _f64(player_walk_speed_mps)) *
+                _f64(cosRad(way.yaw));
             var last_y: f64 = 0.0;
             for (0..180) |tick| {
                 const input: PlayerInput = .{ .move_forward = 1.0, .sprint_held = is_running };
@@ -3768,7 +4626,7 @@ test "who is in the water gets out over a bank of up to two blocks, from any dep
                 try phys_world.stepSimulation(&sw, .{}, 1.0 / 60.0);
             }
             var highest_m: f64 = 0.0;
-            for (0..150) |_| {
+            for (0..220) |_| {
                 try phys_world.stepSimulation(&sw, .{ .move_forward = 1.0 }, 1.0 / 60.0);
                 highest_m = @max(highest_m, phys_world.worldPositionF64()[2]);
             }
@@ -4371,4 +5229,143 @@ test "PathConstraint minecart, 4-corner buoyant boat, entity raycast, explosion 
     // Verify radial explosion wakes and imparts impulse to nearby dynamic bodies.
     const blasted: u32 = bubble.sim.applyRadialExplosion(.{ 5.0, 8.0, 11.2 }, 6.0, 140.0);
     try expect(blasted >= 2);
+}
+
+test "player-dropped stack waits before pickup, stays ahead without boomeranging, and keeps tool durability" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var sw: world_sim.ServerWorld = try buildFlatTestWorld(gpa, &blocks, &items_reg, 0);
+    defer sw.deinit();
+
+    var sim: VoxelPhysicsWorld = try .init(gpa, &sw, .{ 5.0, 5.0, 11.0 });
+    defer sim.deinit();
+
+    var slots: [9]items.ItemStack = @splat(items.ItemStack.empty);
+    var pack: items.Inventory = .{ .slots = &slots, .is_active = true };
+
+    var pickaxe: items.ProceduralTool = items_reg.forgeTool(
+        0x1234,
+        items_reg.built_ins.iron_ingot,
+        items_reg.built_ins.stick,
+        items_reg.built_ins.stick,
+    );
+    _ = pickaxe.consumeDurability(7);
+    const saved_durability: u32 = pickaxe.durability;
+
+    // Dropped 2.2 m ahead of the player: stays physically on the ground even after 3 seconds.
+    const drop_eid: u32 = try sim.spawnDroppedStack(
+        .{ 5.0, 7.2, 11.2 },
+        .{ 0.0, 0.0, 0.0 },
+        0,
+        items.ItemStack.fromTool(pickaxe),
+        .{ 0.65, 0.70, 0.78 },
+    );
+    sim.setBodyNetId(drop_eid, 77);
+    sim.dynamic_bodies.items[0].age_sec = 3.0;
+    try expectEqual(@as(u32, 0), sim.stepDynamicDropsCollection(&items_reg, &pack));
+    try expectEqual(@as(usize, 1), sim.dynamic_bodies.items.len);
+
+    // Even standing right beside a player-dropped tool must keep it resting on the ground (no auto-vacuum).
+    sim.player.position = vec(5.0, 7.2, 11.2);
+    sim.dynamic_bodies.items[0].age_sec = 5.0;
+    try expectEqual(@as(u32, 0), sim.stepDynamicDropsCollection(&items_reg, &pack));
+    try expectEqual(@as(usize, 1), sim.dynamic_bodies.items.len);
+
+    // Explicit stow (`E`) collects it cleanly with identical forged tool durability and returns its net_id.
+    var taken_net_id: u32 = 0;
+    try expectEqual(
+        VoxelPhysicsWorld.CollectDropOutcome.collected,
+        sim.collectDynamicDropByEntityId(drop_eid, &items_reg, &pack, &taken_net_id),
+    );
+    try expectEqual(@as(u32, 77), taken_net_id);
+    try expectEqual(@as(usize, 0), sim.dynamic_bodies.items.len);
+    try expect(pack.slots[0].payload == .procedural_tool);
+    try expectEqual(saved_durability, pack.slots[0].payload.procedural_tool.durability);
+}
+
+test "stream chute floats firewood logs downstream and exports WaterObstacles" {
+    const gpa: Allocator = testing_allocator;
+    var blocks: voxel.BlockRegistry = try .initDefault(gpa);
+    defer blocks.deinit();
+    var items_reg: items.ItemRegistry = try .initDefault(gpa, &blocks);
+    defer items_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(gpa);
+    defer vfs.deinit();
+
+    var sw: world_sim.ServerWorld = .init(gpa, 42, &blocks, &items_reg);
+    defer sw.deinit();
+
+    const lm: landmarks.Landmark = sw.terrain_generator.landmarkIn(0, 0) orelse return error.TestUnexpectedResult;
+    const chute: stream_chute.StreamChute = lm.chute;
+    try expect(chute.active);
+    const mid: stream_chute.Node = chute.nodes[9];
+    const mid_z: f32 = chute.water_m + mid.bed_rise_m;
+    const start_pos: [3]f64 = .{
+        _f64(mid.xy[0]),
+        _f64(mid.xy[1]),
+        _f64(mid_z + 0.55),
+    };
+    const mid_block: [3]i32 = .{
+        @floor(mid.xy[0] * _f32(blocks_per_m)),
+        @floor(mid.xy[1] * _f32(blocks_per_m)),
+        @floor(mid_z * _f32(blocks_per_m)),
+    };
+    const base_cp: voxel.ChunkPosition = .{
+        .world_x = @divFloor(mid_block[0], voxel.chunk_size) * voxel.chunk_size,
+        .world_y = @divFloor(mid_block[1], voxel.chunk_size) * voxel.chunk_size,
+        .world_z = @divFloor(mid_block[2], voxel.chunk_size) * voxel.chunk_size,
+    };
+    var cx: i32 = -1;
+    while (cx <= 1) : (cx += 1) {
+        var cy: i32 = -1;
+        while (cy <= 1) : (cy += 1) {
+            var cz: i32 = -1;
+            while (cz <= 1) : (cz += 1) {
+                _ = try sw.getOrGenerateChunk(&vfs, .{
+                    .world_x = base_cp.world_x + cx * voxel.chunk_size,
+                    .world_y = base_cp.world_y + cy * voxel.chunk_size,
+                    .world_z = base_cp.world_z + cz * voxel.chunk_size,
+                });
+            }
+        }
+    }
+
+    var pw: VoxelPhysicsWorld = try .init(gpa, &sw, .{
+        _f64(mid.xy[0]) + 2.5,
+        _f64(mid.xy[1]),
+        _f64(mid_z) + 1.5,
+    });
+    defer pw.deinit();
+    pw.bindQueryPointers(&sw);
+
+    const log_id: u32 = try pw.spawnFirewoodBody(
+        start_pos,
+        quat_identity,
+        .{ 0.0, 0.0, 0.0 },
+        .firewood_log,
+        0,
+    );
+
+    const input: PlayerInput = .{};
+    var tick: usize = 0;
+    while (tick < 90) : (tick += 1) {
+        try pw.stepSimulation(&sw, input, 1.0 / 60.0);
+    }
+
+    const pose: DynamicBodyPose = pw.findDynamicBodyPose(log_id) orelse return error.TestUnexpectedResult;
+    const end_dx: f32 = @floatCast(pose.world_pos[0] - start_pos[0]);
+    const end_dy: f32 = @floatCast(pose.world_pos[1] - start_pos[1]);
+    const drift_m: f32 = sqrt(end_dx * end_dx + end_dy * end_dy);
+    try expect(drift_m > 0.6);
+
+    // Move player near the log so `collectStreamObstacles` captures both player and floating log.
+    pw.player.position = pw.worldToLocal(.{ pose.world_pos[0] + 1.5, pose.world_pos[1], pose.world_pos[2] + 0.5 });
+    var obstacles: [stream_chute.max_water_obstacles]stream_chute.WaterObstacle = undefined;
+    const obs_count: usize = pw.collectStreamObstacles(&obstacles);
+    try expect(obs_count >= 2);
+    try expect(obstacles[0].active and obstacles[1].active);
+    try expect(obstacles[1].radius_m > 0.1);
 }

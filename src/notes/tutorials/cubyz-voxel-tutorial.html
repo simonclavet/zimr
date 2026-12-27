@@ -1331,6 +1331,9 @@ pub fn groundAt(
             ground_m = lerp(bank_m, ground_m, smoothStep(14.0, 84.0, from_shore_m));
             // Whatever the land around does, the water stays in.
             ground_m = lerp(@max(ground_m, rim_m), ground_m, smoothStep(20.0, 60.0, from_shore_m));
+            if (self.chute.active) {
+                ground_m = self.chute.carveGround(place, from_shore_m, ground_m);
+            }
         } else {
             ground_m = water_m - 0.40 - self.deepest_m * smoothStep(0.0, 26.0, -from_shore_m);
             if (self.islet_radius_m &gt; 0.0) {
@@ -1577,8 +1580,40 @@ pub const TerrainGenerator = struct {
         const lake_x: i32 = @floor(landmark.lake[0] * voxel.blocks_per_m);
         const lake_y: i32 = @floor(landmark.lake[1] * voxel.blocks_per_m);
         const climate: ClimateSample = climateInValley(self.sampleClimate(lake_x, lake_y), 1.0);
-        landmark.water_z = landmarks.waterLevelIn(meanHeight(climate, shapeOf(climate)));
+        landmark.attachWaterLevel(landmarks.waterLevelIn(meanHeight(climate, shapeOf(climate))));
         return landmark;
+    }
+
+    /// Nearest active waterfall/rapids `StreamSource` to `player_pos` (world meters, Z-up).
+    /// Checks the landmark chute of the enclosing cell first; Phase S3b plugs steep backcountry `is_stream`
+    /// cascades into this exact same `StreamSource` return type.
+    pub fn nearestStreamSource(
+        self: *const TerrainGenerator,
+        player_pos: Vec3,
+        box_half_xy_m: f32,
+    ) stream_chute.StreamSource {
+        const cell: [2]i32 = landmarks.cellOf(.{ player_pos[0], player_pos[1] });
+        if (self.landmarkIn(cell[0], cell[1])) |landmark| {
+            if (landmark.chute.active) {
+                return landmark.chute.buildStreamSource(player_pos, box_half_xy_m);
+            }
+        }
+        return .{};
+    }
+
+    /// Unified `WaterSample` query for active stream chutes at `world_pos` (world meters, Z-up).
+    /// Returns `.{}` (dry) outside any active waterfall/stream chute in O(1) via the chute AABB guard.
+    pub fn streamFlowAt(
+        self: *const TerrainGenerator,
+        world_pos: Vec3,
+    ) stream_chute.WaterSample {
+        const cell: [2]i32 = landmarks.cellOf(.{ world_pos[0], world_pos[1] });
+        if (self.landmarkIn(cell[0], cell[1])) |landmark| {
+            if (landmark.chute.active) {
+                return landmark.chute.flowAt(world_pos);
+            }
+        }
+        return .{};
     }
 
     /// Works out one column of blocks from its climate and its noises. `sampleColumn` and `ColumnPlan` both ask here,
@@ -1823,7 +1858,10 @@ pub const TerrainGenerator = struct {
             0.0;
         const is_strand: bool = from_shore_m &gt; 0.0 and from_shore_m &lt; 7.0 * patches - 2.2 + 0.5 * grain;
 
-        const top: TerrainSlot = if (column.is_stream)
+        const in_chute: bool = column.imprint.chute_bed &gt; 0.05 or column.imprint.chute_cliff &gt; 0.05;
+        const top: TerrainSlot = if (column.imprint.chute_cliff &gt; 0.35)
+            .stone
+        else if (column.is_stream or column.imprint.chute_bed &gt; 0.30)
             .river_pebbles
         else if (from_shore_m &lt;= 0.0 and surface_z &lt;= column.water_level_z)
             (if (patches + 0.1 * grain &gt; 0.5) .river_pebbles else .sand)
@@ -1849,13 +1887,14 @@ pub const TerrainGenerator = struct {
         };
         const has_overhang: bool = voxel_size == 1 and
             !column.is_stream and
+            !in_chute and
             from_shore_m &gt; 6.0 and
             slope &gt;= 6 and
             surface_z &gt;= inBlocks(10) and
             surface_z &lt;= inBlocks(84) and
             sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, x_m, y_m, 44.0) &gt; 0.77;
 
-        const allows_cave_mouth: bool = caves.allowsCaveMouth(
+        const allows_cave_mouth: bool = !in_chute and caves.allowsCaveMouth(
             column.isWet(),
             column.is_stream,
             from_shore_m,
@@ -2639,6 +2678,35 @@ pub const RegionFile = struct {
             .{ pos.voxel_size, pos.world_x, pos.world_y, pos.world_z },
         ) catch out_buf[0..0];
     }
+
+    /// Parse a canonical `chunks/&lt;voxel_size&gt;/&lt;x&gt;/&lt;y&gt;/&lt;z&gt;.region` path back into a `ChunkPosition`.
+    pub fn parseRelativePath(relative_path: []const u8) ?voxel.ChunkPosition {
+        const prefix: []const u8 = "chunks/";
+        const suffix: []const u8 = ".region";
+        if (relative_path.len &lt;= prefix.len + suffix.len or
+            !startsWith(u8, relative_path, prefix) or
+            !endsWith(u8, relative_path, suffix))
+        {
+            return null;
+        }
+        const middle: []const u8 = relative_path[prefix.len .. relative_path.len - suffix.len];
+        var parts = splitScalar(u8, middle, '/');
+        const vs_str: []const u8 = parts.next() orelse return null;
+        const x_str: []const u8 = parts.next() orelse return null;
+        const y_str: []const u8 = parts.next() orelse return null;
+        const z_str: []const u8 = parts.next() orelse return null;
+        if (parts.next() != null) {
+            return null;
+        }
+        const voxel_size: u31 = parseInt(u31, vs_str, 10) catch return null;
+        if (voxel_size == 0 or (voxel_size &amp; (voxel_size - 1)) != 0) {
+            return null;
+        }
+        const wx: i32 = parseInt(i32, x_str, 10) catch return null;
+        const wy: i32 = parseInt(i32, y_str, 10) catch return null;
+        const wz: i32 = parseInt(i32, z_str, 10) catch return null;
+        return .{ .world_x = wx, .world_y = wy, .world_z = wz, .voxel_size = voxel_size };
+    }
 };</code></pre>
 </details>
 
@@ -3099,6 +3167,71 @@ pub const ServerWorld = struct {
         }
     }
 
+    /// Ensure every full-detail chunk overlapping `box` is loaded (from RAM, saved regions, or seed
+    /// generation) so remote host-side validations (flags, cairns, fish traps) never fail simply
+    /// because the host player is standing far away. Callers mark `land.may_have_strays = true` so
+    /// temporary chunks outside the host's view are evicted cleanly on the next frame.
+    pub fn ensureLoadedBox(
+        self: *ServerWorld,
+        virtual_fs: *const VirtualFs,
+        box: voxel.BlockBox,
+    ) !void {
+        const first: voxel.ChunkPosition = .fromWorldPos(box.low, .lod_1);
+        const last: voxel.ChunkPosition = .fromWorldPos(box.high, .lod_1);
+        var chunk_pos: voxel.ChunkPosition = first;
+        while (chunk_pos.world_x &lt;= last.world_x) : (chunk_pos.world_x += voxel.chunk_size) {
+            chunk_pos.world_y = first.world_y;
+            while (chunk_pos.world_y &lt;= last.world_y) : (chunk_pos.world_y += voxel.chunk_size) {
+                chunk_pos.world_z = first.world_z;
+                while (chunk_pos.world_z &lt;= last.world_z) : (chunk_pos.world_z += voxel.chunk_size) {
+                    _ = try self.getOrGenerateChunk(virtual_fs, chunk_pos);
+                }
+            }
+        }
+    }
+
+    /// Unconditionally install a host-authoritative `(typ, data)` block at `pos` (used by P2P
+    /// conflict convergence). Returns `false` with zero work if the block already matches verbatim.
+    pub fn setBlockOverride(
+        self: *ServerWorld,
+        virtual_fs: *const VirtualFs,
+        pos: [3]i32,
+        authoritative: voxel.Block,
+    ) !bool {
+        if (authoritative.typ &gt;= self.block_registry.specs.items.len) {
+            return error.InvalidEdit;
+        }
+        const chunk_pos: voxel.ChunkPosition = .fromWorldPos(pos, .lod_1);
+        const chunk_ptr: *voxel.Chunk = try self.getOrGenerateChunk(virtual_fs, chunk_pos);
+        const local_pos: voxel.LocalBlockPos = .fromWorldCoords(pos[0], pos[1], pos[2]);
+        const previous_block: voxel.Block = chunk_ptr.getBlock(local_pos.x, local_pos.y, local_pos.z);
+        if (previous_block.typ == authoritative.typ and previous_block.data == authoritative.data) {
+            return false;
+        }
+        if (previous_block.typ != authoritative.typ) {
+            _ = self.block_entities.remove(pos);
+        }
+        try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, authoritative);
+        chunk_ptr.is_natural = false;
+        chunk_ptr.is_modified = true;
+
+        for (voxel.Neighbor.all) |neighbor_direction| {
+            const neighbor_delta: [3]i32 = neighbor_direction.delta();
+            const nx: i32 = pos[0] + neighbor_delta[0];
+            const ny: i32 = pos[1] + neighbor_delta[1];
+            const nz: i32 = pos[2] + neighbor_delta[2];
+            if (self.getLoadedBlock(nx, ny, nz)) |neighbor_block| {
+                if (self.block_registry.blockSpec(neighbor_block.typ).rotation_kind.dependsOnNeighbors()) {
+                    try self.pending_updates.append(self.allocator, .{
+                        .world_pos = .{ nx, ny, nz },
+                        .due_tick = self.tick_count + 1,
+                    });
+                }
+            }
+        }
+        return true;
+    }
+
     /// What a stroke of the pickaxe does that hits `hit`: it takes that one block. Null where there is nothing to take.
     pub fn strokeAt(self: *const ServerWorld, hit: [3]i32) ?Edit {
         const block: voxel.Block = self.getLoadedBlock(hit[0], hit[1], hit[2]) orelse return null;
@@ -3389,8 +3522,27 @@ pub const ServerWorld = struct {
         return changed_count;
     }
 
+    /// Load every full-detail `.region` saved in `virtual_fs` into `region_cache` so `listChangedChunks`
+    /// and `packedChunk` include edits from previous play sessions even outside the host's current
+    /// loaded area (eliminates saved-world split-brain for joining guests).
+    pub fn loadAllSavedRegions(self: *ServerWorld, virtual_fs: *const VirtualFs) !void {
+        switch (virtual_fs.*) {
+            .memory =&gt; |mem| {
+                var key_it: std.hash_map.String([]u8).KeyIterator = mem.files.keyIterator();
+                while (key_it.next()) |path_ptr| {
+                    const region_pos: voxel.ChunkPosition = RegionFile.parseRelativePath(path_ptr.*) orelse continue;
+                    if (region_pos.voxel_size != 1 or self.region_cache.contains(region_pos)) {
+                        continue;
+                    }
+                    _ = try self.loadExistingRegion(virtual_fs, region_pos);
+                }
+            },
+            .native_dir =&gt; {},
+        }
+    }
+
     /// Adds to `out_changed` the chunks that are not as the seed makes them, and that were seen since the world was
-    /// opened: what somebody who joins has to be told.
+    /// opened (or loaded via `loadAllSavedRegions`): what somebody who joins has to be told.
     pub fn listChangedChunks(
         self: *const ServerWorld,
         allocator: Allocator,
@@ -3433,6 +3585,53 @@ pub const ServerWorld = struct {
         return try allocator.dupe(u8, blob);
     }
 
+    /// Resolve one queued neighbor-dependent rotation update (e.g. fence arms) at `world_pos`.
+    fn applyPendingUpdateAt(self: *ServerWorld, world_pos: [3]i32) !void {
+        const world_x: i32 = world_pos[0];
+        const world_y: i32 = world_pos[1];
+        const world_z: i32 = world_pos[2];
+        const chunk_pos: voxel.ChunkPosition = .fromWorldPos(world_pos, .lod_1);
+        const chunk_ptr: *voxel.Chunk = self.loaded_chunks.get(chunk_pos) orelse return;
+        const local_pos: voxel.LocalBlockPos = .fromWorldCoords(world_x, world_y, world_z);
+        const current_block: voxel.Block = chunk_ptr.getBlock(local_pos.x, local_pos.y, local_pos.z);
+        const block_spec: voxel.BlockSpec = self.block_registry.blockSpec(current_block.typ);
+        if (!block_spec.rotation_kind.dependsOnNeighbors()) {
+            return;
+        }
+
+        var updated_block: voxel.Block = current_block;
+        var changed: bool = false;
+        for (voxel.Neighbor.all) |neighbor_direction| {
+            const step: voxel.LocalBlockPos.NeighborStep = local_pos.neighbor(neighbor_direction);
+            const maybe_neighbor: ?voxel.Block = if (!step.crossed_chunk_border)
+                chunk_ptr.getBlock(step.pos.x, step.pos.y, step.pos.z)
+            else blk: {
+                const neighbor_delta: [3]i32 = neighbor_direction.delta();
+                break :blk self.getLoadedBlock(
+                    world_x + neighbor_delta[0],
+                    world_y + neighbor_delta[1],
+                    world_z + neighbor_delta[2],
+                );
+            };
+            // Skip unloaded neighbor chunks so fence arms never break along unloaded borders.
+            if (maybe_neighbor) |neighbor_block| {
+                if (voxel.updateBlockFromNeighbor(
+                    self.block_registry,
+                    &amp;updated_block,
+                    neighbor_direction,
+                    neighbor_block,
+                )) {
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, updated_block);
+            chunk_ptr.is_natural = false;
+            chunk_ptr.is_modified = true;
+        }
+    }
+
     /// Run one 20 Hz world simulation step: advance world time, expire old item drops, and resolve
     /// queued neighbor updates (like fences snapping onto newly placed walls).
     /// Called on a fixed 50 ms accumulator by `ClientApp.updateFrame` (`cubyz.zig`) and by the
@@ -3450,49 +3649,7 @@ pub const ServerWorld = struct {
                 continue;
             }
             _ = self.pending_updates.swapRemove(update_index);
-            const world_x: i32 = update_event.world_pos[0];
-            const world_y: i32 = update_event.world_pos[1];
-            const world_z: i32 = update_event.world_pos[2];
-            const chunk_pos: voxel.ChunkPosition = .fromWorldPos(.{ world_x, world_y, world_z }, .lod_1);
-            const chunk_ptr: *voxel.Chunk = self.loaded_chunks.get(chunk_pos) orelse continue;
-            const local_pos: voxel.LocalBlockPos = .fromWorldCoords(world_x, world_y, world_z);
-            const current_block: voxel.Block = chunk_ptr.getBlock(local_pos.x, local_pos.y, local_pos.z);
-            const block_spec: voxel.BlockSpec = self.block_registry.blockSpec(current_block.typ);
-            if (!block_spec.rotation_kind.dependsOnNeighbors()) {
-                continue;
-            }
-
-            var updated_block: voxel.Block = current_block;
-            var changed: bool = false;
-            for (voxel.Neighbor.all) |neighbor_direction| {
-                const step: voxel.LocalBlockPos.NeighborStep = local_pos.neighbor(neighbor_direction);
-                const maybe_neighbor: ?voxel.Block = if (!step.crossed_chunk_border)
-                    chunk_ptr.getBlock(step.pos.x, step.pos.y, step.pos.z)
-                else blk: {
-                    const neighbor_delta: [3]i32 = neighbor_direction.delta();
-                    break :blk self.getLoadedBlock(
-                        world_x + neighbor_delta[0],
-                        world_y + neighbor_delta[1],
-                        world_z + neighbor_delta[2],
-                    );
-                };
-                // Skip unloaded neighbor chunks so fence arms never break along unloaded borders.
-                if (maybe_neighbor) |neighbor_block| {
-                    if (voxel.updateBlockFromNeighbor(
-                        self.block_registry,
-                        &amp;updated_block,
-                        neighbor_direction,
-                        neighbor_block,
-                    )) {
-                        changed = true;
-                    }
-                }
-            }
-            if (changed) {
-                try chunk_ptr.setBlock(self.allocator, local_pos.x, local_pos.y, local_pos.z, updated_block);
-                chunk_ptr.is_natural = false;
-                chunk_ptr.is_modified = true;
-            }
+            try self.applyPendingUpdateAt(update_event.world_pos);
         }
     }
 
@@ -3544,6 +3701,22 @@ pub const ServerWorld = struct {
         virtual_fs: *VirtualFs,
         chunk_pos: voxel.ChunkPosition,
     ) !bool {
+        if (!self.loaded_chunks.contains(chunk_pos)) {
+            return false;
+        }
+        // Flush any queued neighbor updates inside this chunk before serializing &amp; evicting it, so
+        // remote edits on unloaded host chunks never lose fence-arm updates.
+        var update_index: usize = 0;
+        while (update_index &lt; self.pending_updates.items.len) {
+            const ev: BlockUpdateEvent = self.pending_updates.items[update_index];
+            const ev_chunk: voxel.ChunkPosition = .fromWorldPos(ev.world_pos, .lod_1);
+            if (ev_chunk.eqlPos(chunk_pos)) {
+                _ = self.pending_updates.swapRemove(update_index);
+                try self.applyPendingUpdateAt(ev.world_pos);
+            } else {
+                update_index += 1;
+            }
+        }
         const removed: ChunkMap.KV = self.loaded_chunks.fetchRemove(chunk_pos) orelse return false;
         const chunk: *voxel.Chunk = removed.value;
         defer {
@@ -3746,6 +3919,87 @@ pub const ServerWorld = struct {
                 out_reply,
                 "Teleported to ({d}, {d}, {d})",
                 .{ target_x, target_y, target_z },
+            ) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/waterfall") and player_index &lt; self.players.items.len) {
+            const cur_pos: [3]f64 = self.players.items[player_index].position;
+            const cell: [2]i32 = landmarks.cellOf(.{ @floatCast(cur_pos[0]), @floatCast(cur_pos[1]) });
+            const mark: landmarks.Landmark = self.terrain_generator.landmarkIn(cell[0], cell[1]) orelse
+                return "No landmark waterfall in this cell";
+            if (!mark.chute.active) {
+                return "This landmark has no waterfall chute";
+            }
+            const spot_arg: []const u8 = tokens.next() orelse "falls";
+            const is_lake: bool = startsWith(u8, spot_arg, "lake");
+            const is_crest: bool = startsWith(u8, spot_arg, "crest");
+            const is_rapids: bool = startsWith(u8, spot_arg, "rapid");
+            var bank_x: f32 = 0.0;
+            var bank_y: f32 = 0.0;
+            const look_node: stream_chute.Node = if (is_crest)
+                mark.chute.nodes[5]
+            else if (is_rapids)
+                mark.chute.nodes[12]
+            else
+                mark.chute.nodes[4];
+            if (is_lake) {
+                // Walk outward across the lake from the stream mouth until hitting the dry opposite beach (&gt; 55 m).
+                const mouth: stream_chute.Node = mark.chute.nodes[16];
+                const out_x: f32 = mouth.xy[0] - look_node.xy[0];
+                const out_y: f32 = mouth.xy[1] - look_node.xy[1];
+                const out_len: f32 = @max(@sqrt(out_x * out_x + out_y * out_y), 1.0e-3);
+                const ux: f32 = out_x / out_len;
+                const uy: f32 = out_y / out_len;
+                var d: f32 = 58.0;
+                bank_x = mouth.xy[0] + ux * d;
+                bank_y = mouth.xy[1] + uy * d;
+                while (d &lt;= 140.0) : (d += 2.0) {
+                    const tx: f32 = mouth.xy[0] + ux * d;
+                    const ty: f32 = mouth.xy[1] + uy * d;
+                    const probe: terrain.ColumnSample = self.terrain_generator.sampleColumn(
+                        floori(i32, tx * voxel.blocks_per_m),
+                        floori(i32, ty * voxel.blocks_per_m),
+                    );
+                    if (probe.surface_height &gt;= probe.water_level_z + 1) {
+                        bank_x = tx;
+                        bank_y = ty;
+                        break;
+                    }
+                }
+            } else {
+                const stand_node: stream_chute.Node = if (is_crest)
+                    mark.chute.nodes[3]
+                else if (is_rapids)
+                    mark.chute.nodes[9]
+                else
+                    mark.chute.nodes[8];
+                const to_look_x: f32 = look_node.xy[0] - stand_node.xy[0];
+                const to_look_y: f32 = look_node.xy[1] - stand_node.xy[1];
+                const len_xy: f32 = @max(@sqrt(to_look_x * to_look_x + to_look_y * to_look_y), 1.0e-3);
+                // Crest stands on the dry rock canyon rim overlooking the drop; falls/rapids stand on dry banks.
+                const side_off: f32 = if (is_crest) 3.1 else if (is_rapids) 3.4 else 3.0;
+                bank_x = stand_node.xy[0] + (to_look_y / len_xy) * side_off;
+                bank_y = stand_node.xy[1] - (to_look_x / len_xy) * side_off;
+            }
+            const col = self.terrain_generator.sampleColumn(
+                floori(i32, bank_x * voxel.blocks_per_m),
+                floori(i32, bank_y * voxel.blocks_per_m),
+            );
+            const stand_z: f64 = _f64(@max(col.surface_height, col.water_level_z) + 1) * voxel.block_m + 0.95;
+            const aim_dx: f32 = look_node.xy[0] - bank_x;
+            const aim_dy: f32 = look_node.xy[1] - bank_y;
+            const look_z_m: f32 = mark.chute.water_m + look_node.bed_rise_m + (if (is_lake) @as(f32, 1.5) else 0.8);
+            const aim_horiz: f32 = @max(@sqrt(aim_dx * aim_dx + aim_dy * aim_dy), 1.0);
+            const eye_z_m: f32 = _f32(stand_z) + 0.69;
+            self.players.items[player_index].position = .{ _f64(bank_x), _f64(bank_y), stand_z };
+            self.players.items[player_index].yaw_rad = atan2Rad(aim_dx, aim_dy);
+            self.players.items[player_index].pitch_rad = if (is_crest)
+                -0.68
+            else
+                atan2Rad(look_z_m - eye_z_m, aim_horiz);
+            return bufPrint(
+                out_reply,
+                "Waterfall ({s}) at ({d:.0}, {d:.0}, {d:.0})",
+                .{ spot_arg, bank_x, bank_y, stand_z },
             ) catch out_reply[0..0];
         }
         return "Unknown command";
@@ -5330,39 +5584,100 @@ pub fn renderUiFrame(
     applyTheme(ui, state, atlas);
     handleShortcuts(frame, ui, state, view);
 
+    if (state.screen != state.last_screen) {
+        state.last_screen = state.screen;
+        state.modal_frames_open = 0;
+        state.dragging_inventory_slot = null;
+    } else if (state.screen != .in_game and state.screen != .title) {
+        state.modal_frames_open +|= 1;
+    }
+
     const screen_width: f32 = @max(frame.window.widthf(), 320.0);
     const screen_height: f32 = @max(frame.window.heightf(), 240.0);
+    const screen_before_draw: MenuScreen = state.screen;
     var action: UiAction = .none;
+    var modal_rect: ?z.Rectangle = null;
 
     if (state.screen != .worlds) {
         z.userfile.hidePicker();
     }
-    if (state.screen != .pause or !view.is_file_ready) {
+    if (state.screen != .worlds or !view.is_file_ready) {
         z.userfile.hideSave();
     }
 
     switch (state.screen) {
         .title =&gt; action = drawTitleScreen(ui, state, view, screen_width, screen_height),
-        .worlds =&gt; action = drawWorldsScreen(ui, state, screen_width, screen_height),
-        .multiplayer =&gt; action = drawMultiplayerScreen(ui, state, view, screen_width, screen_height),
-        .settings =&gt; action = drawSettingsScreen(ui, state, screen_width, screen_height),
+        .worlds =&gt; {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawWorldsScreen(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
+        .host_dialog =&gt; {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawHostDialog(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
+        .join_dialog =&gt; {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawJoinDialog(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
+        .settings =&gt; {
+            if (view.world != null) {
+                drawInGameHud(ui, state, view, screen_width, screen_height);
+            }
+            const out: ModalOutcome = drawSettingsScreen(ui, state, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
+        },
         .in_game =&gt; drawInGameHud(ui, state, view, screen_width, screen_height),
         .pause =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            action = drawPauseModal(ui, state, view, screen_width, screen_height);
+            const out: ModalOutcome = drawPauseModal(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
         .inventory =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            drawInventoryModal(ui, state, view, screen_width, screen_height);
+            const out: ModalOutcome = drawInventoryModal(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
         .sign_editor =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            action = drawSignEditorModal(ui, state, screen_width, screen_height);
+            const out: ModalOutcome = drawSignEditorModal(ui, state, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
         .frame_costs =&gt; {
             drawInGameHud(ui, state, view, screen_width, screen_height);
-            action = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
+            const out: ModalOutcome = drawFrameCostsPanel(ui, state, view, screen_width, screen_height);
+            action = out.action;
+            modal_rect = out.rect;
         },
+    }
+
+    if (modal_rect) |rect| {
+        const drag_active: bool = state.dragging_inventory_slot != null or ui.ctx.drag_drop.phase != .idle;
+        const clicked_outside: bool = shouldCloseOnOutsideClick(
+            rect,
+            ui.ctx.input.mouse_pos,
+            ui.ctx.input.mouse_left_clicked,
+            state.modal_frames_open,
+            drag_active,
+        );
+        if (clicked_outside and state.screen == screen_before_draw and action == .none) {
+            state.screen = if (view.world != null) .in_game else .title;
+        }
     }
 
     // A touch screen has the frame's numbers under the day and the place instead.
@@ -5372,12 +5687,13 @@ pub fn renderUiFrame(
     if (state.show_f8_skin_inspector) {
         drawF8SkinInspector(ui, state);
     }
-    if (state.show_f9_physics and state.screen == .in_game) {
+    if (state.show_f9_physics and state.settings.dev_cheats and state.screen == .in_game) {
         const phys_action: UiAction = drawF9PhysicsInspector(ui, view, screen_width);
         if (action == .none) {
             action = phys_action;
         }
     }
+    drawCutsceneOverlay(ui, view);
     drawLiveToasts(ui, state, view);
 
     return action;
@@ -6511,19 +6827,35 @@ pub const GpuFaceArena = struct {
         lit_b += io_in.u.sun_color[2] * sss * 0.36;
     }
 
-    // Weather surface coupling (packed in free `origin_in_turn.zw`): gated by `sky_light` so cabin
-    // interiors, caves, and overhangs stay completely dry while exposed alpine rock, wood, and foliage react.
+    // Weather &amp; water surface coupling: gated by `sky_light` so cabin interiors, caves, and dry overhangs
+    // stay dry while rain, lake shorelines, and waterfall spray zones darken and glisten physically.
     const wetness: f32 = io_in.u.origin_in_turn[2];
     const snow_frost: f32 = io_in.u.origin_in_turn[3];
     const outdoor_mask: f32 = clamp01((sky_light - 0.30) * 2.4);
     const up_mask: f32 = clamp01((normal[2] - 0.25) * 1.6);
 
+    const shore_dz: f32 = world_pos[2] - io_in.u.water_wet_shore[0];
+    const shore_above: f32 = clamp01((0.68 - shore_dz) * 1.45);
+    const shore_below: f32 = clamp01((shore_dz + 0.90) * 1.65);
+    const shore_wet: f32 = shore_above * shore_below * io_in.u.water_wet_shore[1] * outdoor_mask * 0.84;
+
+    var fall_wet: f32 = 0.0;
+    const spray_rad: f32 = io_in.u.waterfall_wet_spray[3];
+    if (spray_rad &gt; 0.5) {
+        const fdx: f32 = world_pos[0] - io_in.u.waterfall_wet_spray[0];
+        const fdy: f32 = world_pos[1] - io_in.u.waterfall_wet_spray[1];
+        const fdz: f32 = (world_pos[2] - io_in.u.waterfall_wet_spray[2]) * 0.62;
+        const fdist: f32 = sqrt(fdx * fdx + fdy * fdy + fdz * fdz);
+        fall_wet = clamp01((spray_rad - fdist) / @max(spray_rad * 0.65, 1.0)) * outdoor_mask * 0.92;
+    }
+
     var surf_r: f32 = albedo[0];
     var surf_g: f32 = albedo[1];
     var surf_b: f32 = albedo[2];
 
-    // Rain wetness: porous rock/bark/grass darkens physically in linear light when wet.
-    const wet_mask: f32 = wetness * outdoor_mask * (0.45 + 0.55 * up_mask);
+    // Rain, shoreline, and waterfall spray wetness: porous granite/sand/bark darkens deeply in linear light.
+    const rain_wet: f32 = wetness * outdoor_mask * (0.45 + 0.55 * up_mask);
+    const wet_mask: f32 = @max(rain_wet, @max(shore_wet, fall_wet));
     if (wet_mask &gt; 0.005) {
         const darken: f32 = 1.0 - 0.44 * wet_mask;
         surf_r *= darken;
@@ -6548,13 +6880,14 @@ pub const GpuFaceArena = struct {
     var color_g: f32 = surf_g * lit_g;
     var color_b: f32 = surf_b * lit_b;
 
-    // Glossy wet specular + storm-sky Fresnel reflection on rain-slick upward faces.
-    if (wet_mask &gt; 0.005 and up_mask &gt; 0.05) {
+    // Glossy wet specular + sky Fresnel sheen on rain-slick tops, wet shores, and dripping waterfall granite.
+    const sheen_face: f32 = @max(up_mask, @max(fall_wet * 0.85, shore_wet * 0.42));
+    if (wet_mask &gt; 0.005 and sheen_face &gt; 0.05) {
         const eye_dot_n: f32 = from_eye[0] * normal[0] + from_eye[1] * normal[1] + from_eye[2] * normal[2];
         const ndotv: f32 = clamp01(-eye_dot_n);
         const fres1: f32 = 1.0 - ndotv;
         const fres3: f32 = fres1 * fres1 * fres1;
-        const sky_sheen: f32 = fres3 * wet_mask * up_mask * (0.14 + 0.22 * day_bright) * ao;
+        const sky_sheen: f32 = fres3 * wet_mask * sheen_face * (0.14 + 0.22 * day_bright) * ao;
         color_r += io_in.u.fog_color[0] * sky_sheen;
         color_g += io_in.u.fog_color[1] * sky_sheen;
         color_b += io_in.u.fog_color[2] * sky_sheen;
@@ -6570,7 +6903,7 @@ pub const GpuFaceArena = struct {
         const sp8: f32 = sp4 * sp4;
         const sp16: f32 = sp8 * sp8;
         const sp32: f32 = sp16 * sp16;
-        const wet_spec: f32 = sp32 * wet_mask * up_mask * sun_vis * (0.45 + 0.55 * day_bright) * ao;
+        const wet_spec: f32 = sp32 * wet_mask * sheen_face * sun_vis * (0.45 + 0.55 * day_bright) * ao;
         const l_r: f32 = if (moon_active) daylight.moon_color[0] else io_in.u.sun_color[0];
         const l_g: f32 = if (moon_active) daylight.moon_color[1] else io_in.u.sun_color[1];
         const l_b: f32 = if (moon_active) daylight.moon_color[2] else io_in.u.sun_color[2];
@@ -7267,6 +7600,8 @@ pub fn stepSimulation(
     self.submersion_fraction = self.sampleSubmersion(world);
     self.in_water = self.submersion_fraction &gt; 0.0;
 
+    const prev_x: f32 = self.player.position[0];
+    const prev_y: f32 = self.player.position[1];
     const prev_z: f32 = self.player.position[2];
     const was_grounded: bool = self.player.ground_state == .on_ground;
     const was_supported: bool = self.player.isSupported();
@@ -7279,6 +7614,10 @@ pub fn stepSimulation(
     const climbs_out: bool = bank_rise_m &gt; 0.0;
 
     if (self.flying) {
+        self.uphill_grade = 0.0;
+        self.landing_slow_s = 0.0;
+        self.fall_air_s = 0.0;
+        self.jumped_this_air = false;
         const fly_speed: f32 = if (input.sprint_held) 28.0 else 13.0;
         var vel_z: f32 = 0.0;
         if (input.fly_up_held or input.jump_held) {
@@ -7300,12 +7639,26 @@ pub fn stepSimulation(
         );
     } else {
         const raw_speed: f32 = if (input.crouch_held)
-            2.8
+            player_crouch_speed_mps
         else if (input.sprint_held)
-            8.8
+            player_run_speed_mps
         else
-            5.4;
+            player_walk_speed_mps;
         const base_speed: f32 = raw_speed * clamp(input.speed_scale, 0.1, 1.0);
+        const uphill_scale: f32 = @max(
+            1.0 / (1.0 + uphill_grade_drag * self.uphill_grade),
+            uphill_min_speed_scale,
+        );
+        const landing_frac: f32 = clamp(self.landing_slow_s / landing_slow_duration_s, 0.0, 1.0);
+        const landing_scale: f32 = 1.0 - (1.0 - landing_min_speed_scale) * landing_frac;
+        const is_air_limited: bool = !self.in_water and !climbs_out and
+            (jumps or self.jumped_this_air or (!was_grounded and self.fall_air_s &gt;= player_late_jump_s));
+        const target_speed: f32 = if (self.in_water)
+            base_speed
+        else if (is_air_limited)
+            @min(base_speed * jump_horiz_speed_scale, base_speed * landing_scale)
+        else
+            base_speed * uphill_scale * landing_scale;
 
         var vel_x: f32 = self.player.linear_velocity[0];
         var vel_y: f32 = self.player.linear_velocity[1];
@@ -7317,8 +7670,8 @@ pub fn stepSimulation(
         else
             3.5;
         const accel_blend: f32 = clamp(delta_seconds * surface_grip, 0.0, 1.0);
-        vel_x += (wish_x * base_speed - vel_x) * accel_blend;
-        vel_y += (wish_y * base_speed - vel_y) * accel_blend;
+        vel_x += (wish_x * target_speed - vel_x) * accel_blend;
+        vel_y += (wish_y * target_speed - vel_y) * accel_blend;
 
         if (self.in_water) {
             // Volume-weighted fluid buoyancy + drag + swim thrust.
@@ -7335,12 +7688,35 @@ pub fn stepSimulation(
             vel_y *= water_drag;
             vel_z = clamp(vel_z * water_drag, -8.0, 6.5);
         } else {
+            // Gentle, escapable downstream current when wading through active waterfall spray or rapids.
+            const feet_world: Vec3 = .{
+                @floatCast(_f64(self.floating_origin[0]) + _f64(self.player.position[0])),
+                @floatCast(_f64(self.floating_origin[1]) + _f64(self.player.position[1])),
+                @floatCast(_f64(self.floating_origin[2]) + _f64(self.player.position[2]) - 0.45),
+            };
+            const stream_flow: stream_chute.WaterSample = world.terrain_generator.streamFlowAt(feet_world);
+            if (stream_flow.wet) {
+                const push_gain: f32 = (0.55 + 0.35 * stream_flow.turbulence) * delta_seconds;
+                vel_x += (stream_flow.velocity[0] * 0.65 - vel_x * 0.25) * push_gain;
+                vel_y += (stream_flow.velocity[1] * 0.65 - vel_y * 0.25) * push_gain;
+                if (stream_flow.kind == .waterfall and vel_z &gt; -4.0) {
+                    vel_z -= 2.2 * delta_seconds;
+                }
+            }
             if (was_grounded and vel_z &lt; 0.0) {
                 vel_z = 0.0;
             }
             if (jumps) {
-                vel_z = 9.6; // ~1.92 m jump apex under -24 m/s^2 gravity
+                // Trim horizontal launch speed so jumping cannot preserve full flat sprint momentum uphill.
+                const horiz_speed: f32 = sqrt(vel_x * vel_x + vel_y * vel_y);
+                if (horiz_speed &gt; target_speed and horiz_speed &gt; 1.0e-5) {
+                    const trim: f32 = target_speed / horiz_speed;
+                    vel_x *= trim;
+                    vel_y *= trim;
+                }
+                vel_z = player_jump_vel_z; // ~1.92 m jump apex under -24 m/s^2 gravity
                 self.off_ground_s = player_late_jump_s;
+                self.jumped_this_air = true;
             } else {
                 vel_z += gravity_z * delta_seconds;
             }
@@ -7389,17 +7765,59 @@ pub fn stepSimulation(
             self.scratch.allocator(),
         );
 
-        // Bounce on high-restitution blocks when landing at speed.
+        // Decay existing post-landing recovery before checking for a fresh touchdown.
+        if (was_grounded and !self.in_water) {
+            self.landing_slow_s = @max(self.landing_slow_s - delta_seconds, 0.0);
+        }
+
+        // Plant feet on touchdown after a jump or real fall, and bounce on high-restitution blocks.
+        const was_jumping_air: bool = self.jumped_this_air;
         const just_landed: bool = !was_grounded and self.player.ground_state == .on_ground;
-        if (just_landed and !self.in_water and self.player.ground_restitution &gt; 0.15 and pre_step_vel_z &lt; -4.0) {
-            self.player.linear_velocity[2] = -pre_step_vel_z * self.player.ground_restitution;
+        if (just_landed and !self.in_water) {
+            const hard_landing: bool = was_jumping_air or
+                (self.fall_air_s &gt;= landing_fall_min_air_s and pre_step_vel_z &lt; -4.0);
+            if (hard_landing) {
+                self.player.linear_velocity[0] *= landing_horiz_keep;
+                self.player.linear_velocity[1] *= landing_horiz_keep;
+                self.landing_slow_s = landing_slow_duration_s;
+            }
+            if (self.player.ground_restitution &gt; 0.15 and pre_step_vel_z &lt; -4.0) {
+                self.player.linear_velocity[2] = -pre_step_vel_z * self.player.ground_restitution;
+            }
+        }
+        if (self.player.ground_state == .on_ground or self.in_water) {
+            self.jumped_this_air = false;
+        }
+        if (self.player.ground_state == .on_ground or self.in_water or climbs_out) {
+            self.fall_air_s = 0.0;
+        } else {
+            self.fall_air_s += delta_seconds;
         }
 
         // The feet take the blocks one by one, up and down; the eye glides after them. In a jump and in a fall it
         // goes with the body, but for what an edge lifts the feet over it.
+        const dx: f32 = self.player.position[0] - prev_x;
+        const dy: f32 = self.player.position[1] - prev_y;
         const rise: f32 = self.player.position[2] - prev_z;
         const is_on_foot: bool = !jumps and !climbs_out and (was_supported or self.player.isSupported());
         self.eye_spring.absorb(if (is_on_foot) rise else @max(rise - vel_z * delta_seconds, 0.0));
+
+        // Track uphill grade across discrete 33 cm voxel steps via a distance-domain leaky integrator so its
+        // spatial average matches the true geometric slope (`rise / run`) without per-step pulsing.
+        if (self.in_water) {
+            self.uphill_grade = 0.0;
+            self.landing_slow_s = 0.0;
+        } else if (is_on_foot and !was_jumping_air and !just_landed) {
+            const horiz_dist: f32 = sqrt(dx * dx + dy * dy);
+            const clamped_rise: f32 = clamp(rise, -player_step_height, player_step_height);
+            const dist_decay: f32 = exp(-horiz_dist / uphill_grade_window_m);
+            const idle_decay: f32 = if (horiz_dist &lt; 1.0e-3) exp(-delta_seconds / uphill_idle_decay_s) else 1.0;
+            const next_grade: f32 = self.uphill_grade * dist_decay * idle_decay +
+                clamped_rise / uphill_grade_window_m;
+            self.uphill_grade = clamp(next_grade, 0.0, 2.0);
+        } else if (!self.player.isSupported()) {
+            self.uphill_grade *= exp(-delta_seconds / 1.2);
+        }
     }
     if (self.player.ground_state == .on_ground) {
         self.off_ground_s = 0.0;
@@ -7407,7 +7825,7 @@ pub fn stepSimulation(
         self.off_ground_s += delta_seconds;
     }
 
-    // Age dynamic bodies and apply multi-point voxel buoyancy forces to floating boats.
+    // Age dynamic bodies and apply lake buoyancy plus active waterfall/rapids flow forces.
     for (self.dynamic_bodies.items) |*entry| {
         entry.age_sec += delta_seconds;
         if (entry.kind == .boat) {
@@ -7420,6 +7838,14 @@ pub fn stepSimulation(
                 delta_seconds,
             );
         }
+        stepStreamBodyFlow(
+            &amp;self.phys_world,
+            self.allocator,
+            world,
+            self.floating_origin,
+            entry.*,
+            delta_seconds,
+        );
     }
 
     self.eye_spring.update(delta_seconds);
@@ -7538,8 +7964,8 @@ pub fn stepSimulation(
     const overcast: f32 = io_in.u.water_state[3];
 
     // Branchless animated UV wave ripple for water surfaces (zero offset for glass panes).
-    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.04 * water_mask;
-    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.04 * water_mask;
+    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.035 * water_mask;
+    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.035 * water_mask;
     const world_pos: Vec3 = vec3(wp_ao[0], wp_ao[1], wp_ao[2]);
     const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
     // From the eye to this point, in metres.
@@ -7554,19 +7980,68 @@ pub fn stepSimulation(
         texels_per_pixel,
     );
 
-    // Sample unconditionally at uniform top-level control flow.
+    // Sample texture unconditionally in strictly uniform top-level control flow (before any branch or `and`).
     const tex_col: Vec = io_in.block_atlas(sample_uv, uv_lt[2]);
 
     const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
     const view_dir: Vec3 = vec3(-eye_ray[0] * inv_dist, -eye_ray[1] * inv_dist, -eye_ray[2] * inv_dist);
+
+    // Sample the local 128x128 toroidal 2D shallow-water SSBO branchlessly (storage buffers are uniformity-exempt).
+    const w_grid: Vec = io_in.u.water_grid;
+    const w_env: Vec = io_in.u.water_env;
+    const w_weather: Vec = io_in.u.water_weather;
+    const horiz_mask: f32 = water_mask * clamp01((@abs(normal[2]) - 0.5) * 4.0);
+    const rel_x: f32 = (wp_ao[0] - w_grid[0]) * 4.0 - 0.5;
+    const rel_y: f32 = (wp_ao[1] - w_grid[1]) * 4.0 - 0.5;
+    const swe_w: f32 = water_shade.sweWindowWeight(rel_x, rel_y, wp_ao[2], w_env[0], w_env[1]) * horiz_mask;
+
+    const cx: f32 = clamp(rel_x, 0.0, 126.999);
+    const cy: f32 = clamp(rel_y, 0.0, 126.999);
+    const x0_f: f32 = @floor(cx);
+    const y0_f: f32 = @floor(cy);
+    const tx: f32 = cx - x0_f;
+    const ty: f32 = cy - y0_f;
+    const x0: u32 = @trunc(x0_f);
+    const y0: u32 = @trunc(y0_f);
+    const wrap_x: u32 = @trunc(@max(w_grid[2], 0.0));
+    const wrap_y: u32 = @trunc(@max(w_grid[3], 0.0));
+    const bx0: u32 = (x0 + wrap_x) &amp; 127;
+    const bx1: u32 = (x0 + 1 + wrap_x) &amp; 127;
+    const by0: u32 = (y0 + wrap_y) &amp; 127;
+    const by1: u32 = (y0 + 1 + wrap_y) &amp; 127;
+
+    const s00: Vec = io_in.water_surface((by0 &lt;&lt; 7) | bx0);
+    const s10: Vec = io_in.water_surface((by0 &lt;&lt; 7) | bx1);
+    const s01: Vec = io_in.water_surface((by1 &lt;&lt; 7) | bx0);
+    const s11: Vec = io_in.water_surface((by1 &lt;&lt; 7) | bx1);
+    const swe_sample: Vec = lerp(lerp(s00, s10, tx), lerp(s01, s11, tx), ty);
+    const swe_dh_dx: f32 = swe_sample[0];
+    const swe_dh_dy: f32 = swe_sample[1];
+    const swe_depth: f32 = swe_sample[2];
+    const swe_foam: f32 = swe_sample[3];
+
+    const is_horiz_water: bool = is_water and @abs(normal[2]) &gt; 0.5;
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
 
-    // Multi-octave wind-coupled water ripple normal + raindrop splash rings (glass keeps flat normal).
-    const rn: Vec3 = if (is_water)
-        water_fx.rippleNormal(world_pos, normal, time_sec, wetness)
+    // Fuse wind-coupled ripple normals (seamless to horizon) with real-time 2D SWE wading, boat, cove,
+    // and GPU raindrop crater slopes inside the 32x32 m active lake bubble.
+    const far_rain_wet: f32 = wetness * (1.0 - swe_w * 0.85);
+    const base_rn: Vec3 = if (is_water)
+        water_fx.rippleNormal(world_pos, normal, time_sec, far_rain_wet)
     else
         normal;
+
+    var rip_nx: f32 = base_rn[0];
+    var rip_ny: f32 = base_rn[1];
+    const rip_nz: f32 = base_rn[2];
+    if (is_horiz_water and swe_w &gt; 0.001) {
+        const slope_sign: f32 = if (normal[2] &gt;= 0.0) 1.0 else -1.0;
+        rip_nx = base_rn[0] - swe_dh_dx * 1.65 * swe_w * slope_sign;
+        rip_ny = base_rn[1] - swe_dh_dy * 1.65 * swe_w * slope_sign;
+    }
+    const rip_inv: f32 = 1.0 / @max(sqrt(rip_nx * rip_nx + rip_ny * rip_ny + rip_nz * rip_nz), 1.0e-5);
+    const rn: Vec3 = vec3(rip_nx * rip_inv, rip_ny * rip_inv, rip_nz * rip_inv);
 
     const ndotv: f32 = clamp01(@abs(rn[0] * view_dir[0] + rn[1] * view_dir[1] + rn[2] * view_dir[2]));
     const fresnel: f32 = 0.05 + 0.90 * pow(1.0 - ndotv, 4.2);
@@ -7589,7 +8064,7 @@ pub fn stepSimulation(
     const moon_up_water: f32 = clamp01((-sun_dir[2] + 0.04) * 5.0) * clamp01(io_in.u.sun_dir[3] * 10.0);
     const moon_spec: f32 = (pow(m_ndoth, 80.0) * 2.20 + pow(m_ndoth, 16.0) * 0.12) * moon_up_water;
 
-    // Dynamic shimmering campfire reflections dancing across mountain creek ripples at night!
+    // Dynamic shimmering campfire reflections dancing across mountain lake ripples at night!
     var fire_refl_r: f32 = 0.0;
     var fire_refl_g: f32 = 0.0;
     var fire_refl_b: f32 = 0.0;
@@ -7634,8 +8109,14 @@ pub fn stepSimulation(
     var trans_b: f32 = 0.92;
 
     if (is_water) {
-        // Smooth shoreline &amp; shallow-bed proximity encoded in `wp_ao[3]` (`0.42` bank .. `1.0` deep open lake).
+        // Combine distant shoreline proximity (`wp_ao[3]`) with live voxel column `swe_depth` inside 32x32 m.
         const shore_prox: f32 = if (normal[2] &gt; 0.5) clamp01((1.0 - wp_ao[3]) / 0.58) else 0.0;
+        const far_depth: f32 = lerp(@as(f32, 3.6), @as(f32, 0.32), shore_prox);
+        const eff_depth: f32 = lerp(far_depth, @max(swe_depth, 0.02), swe_w);
+        const beer: Vec3 = water_shade.beerLambertTransmittance(eff_depth);
+        const vol_col: Vec3 = water_shade.waterVolumeScatter(eff_depth, sky_light, day_bright, tex_col[0]);
+
+        // Live SWE ripples bend full linear sky, sunset alpenglow, cumulus clouds, pine ridges &amp; Aurora!
         const mirror: Vec3 = water_fx.skyMirrorReflection(
             view_dir,
             rn,
@@ -7648,40 +8129,58 @@ pub fn stepSimulation(
             time_sec,
         );
 
-        const ripple_hi: f32 = 0.86 + 0.14 * tex_col[0];
-        const refl_r: f32 = mirror[0] * fresnel + io_in.u.sun_color[0] * spec + moon_spec * 0.36 + fire_refl_r;
-        const refl_g: f32 = mirror[1] * fresnel + io_in.u.sun_color[1] * spec + moon_spec * 0.56 + fire_refl_g;
-        const refl_b: f32 = mirror[2] * fresnel + io_in.u.sun_color[2] * spec + moon_spec * 1.05 + fire_refl_b;
+        // Combine distant shoreline foam collar with dynamic SWE wading/boat/cove cellular lacy foam.
+        const swe_lace: f32 = if (is_horiz_water)
+            water_shade.evaluateLakeFoam(
+                wp_ao[0],
+                wp_ao[1],
+                time_sec,
+                w_env[2],
+                w_env[3],
+                w_weather[0],
+                eff_depth,
+                swe_foam,
+                swe_w,
+            )
+        else
+            0.0;
+        const shore_far: f32 = water_fx.shoreFoam(world_pos, shore_prox, time_sec) * (1.0 - swe_w * 0.55);
+        const foam: f32 = clamp01(@max(swe_lace, shore_far) + @min(swe_lace, shore_far) * 0.25);
 
-        // Shallow turquoise glacier shallows transitioning smoothly into deep alpine sapphire-indigo (linear Rec.709).
-        const scatter: f32 = (0.14 + 0.62 * sky_light) * day_bright * ripple_hi;
-        const body_r: f32 = lerp(@as(f32, 0.004), @as(f32, 0.022), shore_prox);
-        const body_g: f32 = lerp(@as(f32, 0.052), @as(f32, 0.220), shore_prox);
-        const body_b: f32 = lerp(@as(f32, 0.155), @as(f32, 0.265), shore_prox);
+        const edge_refl_mask: f32 = lerp(@as(f32, 1.0), clamp01(eff_depth * 5.0), swe_w) * (1.0 - foam * 0.72);
+        const refl_f: f32 = fresnel * edge_refl_mask;
 
-        add_r = body_r * scatter + refl_r;
-        add_g = body_g * scatter + refl_g;
-        add_b = body_b * scatter + refl_b;
+        const refl_r: f32 = mirror[0] * refl_f +
+            (io_in.u.sun_color[0] * spec + moon_spec * 0.36 + fire_refl_r) * (1.0 - foam * 0.65);
+        const refl_g: f32 = mirror[1] * refl_f +
+            (io_in.u.sun_color[1] * spec + moon_spec * 0.56 + fire_refl_g) * (1.0 - foam * 0.65);
+        const refl_b: f32 = mirror[2] * refl_f +
+            (io_in.u.sun_color[2] * spec + moon_spec * 1.05 + fire_refl_b) * (1.0 - foam * 0.65);
 
-        // Clearer Beer-Lambert transmittance in shallow banks so pebbles &amp; caustics gleam through!
-        const one_minus_f: f32 = clamp01(1.0 - fresnel * 0.80);
-        trans_r = lerp(@as(f32, 0.20), @as(f32, 0.68), shore_prox) * one_minus_f;
-        trans_g = lerp(@as(f32, 0.54), @as(f32, 0.86), shore_prox) * one_minus_f;
-        trans_b = lerp(@as(f32, 0.72), @as(f32, 0.90), shore_prox) * one_minus_f;
+        add_r = vol_col[0] + refl_r;
+        add_g = vol_col[1] + refl_g;
+        add_b = vol_col[2] + refl_b;
 
-        // Animated white shoreline foam &amp; gentle lapping ripples along sand, stones, and shoreline reeds.
-        const foam: f32 = water_fx.shoreFoam(world_pos, shore_prox, time_sec);
+        // True depth-based linear Beer-Lambert transmittance so shallows gleam with pebbles &amp; caustics!
+        const one_minus_f: f32 = clamp01(1.0 - refl_f * 0.80);
+        trans_r = beer[0] * one_minus_f;
+        trans_g = beer[1] * one_minus_f;
+        trans_b = beer[2] * one_minus_f;
+
         if (foam &gt; 0.005) {
             const foam_lit: f32 = (0.30 + 0.70 * sky_light) * (0.14 + 0.86 * day_bright);
-            const fm_r: f32 = (io_in.u.sky_ambient[0] * 0.52 + io_in.u.sun_color[0] * 0.56 + 0.015) * foam_lit;
-            const fm_g: f32 = (io_in.u.sky_ambient[1] * 0.54 + io_in.u.sun_color[1] * 0.56 + 0.018) * foam_lit;
-            const fm_b: f32 = (io_in.u.sky_ambient[2] * 0.58 + io_in.u.sun_color[2] * 0.54 + 0.025) * foam_lit;
+            const fm_r: f32 = (io_in.u.sky_ambient[0] * 0.52 + io_in.u.sun_color[0] * 0.56 + 0.015) * foam_lit +
+                fire_refl_r * 0.28;
+            const fm_g: f32 = (io_in.u.sky_ambient[1] * 0.54 + io_in.u.sun_color[1] * 0.56 + 0.018) * foam_lit +
+                fire_refl_g * 0.28;
+            const fm_b: f32 = (io_in.u.sky_ambient[2] * 0.58 + io_in.u.sun_color[2] * 0.54 + 0.025) * foam_lit +
+                fire_refl_b * 0.28;
             add_r = lerp(add_r, fm_r, foam);
             add_g = lerp(add_g, fm_g, foam);
             add_b = lerp(add_b, fm_b, foam);
-            trans_r *= 1.0 - foam * 0.82;
-            trans_g *= 1.0 - foam * 0.82;
-            trans_b *= 1.0 - foam * 0.82;
+            trans_r *= 1.0 - foam * 0.84;
+            trans_g *= 1.0 - foam * 0.84;
+            trans_b *= 1.0 - foam * 0.84;
         }
     } else {
         // Tinted glass: sharp bright frame/glint pixels are nearly opaque; pane interior filters light.
@@ -7732,10 +8231,11 @@ pub fn stepSimulation(
     const sunset_amt: f32 = io_in.u.water_state[1];
     const wetness: f32 = io_in.u.water_state[2];
     const overcast: f32 = io_in.u.water_state[3];
-    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.04 * water_mask;
-    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.04 * water_mask;
     const world_pos: Vec3 = vec3(wp_ao[0], wp_ao[1], wp_ao[2]);
     const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
+
+    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.035 * water_mask;
+    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.035 * water_mask;
     // From the eye to this point, in metres.
     const eye_ray: Vec3 = vec3(
         wp_ao[0] - io_in.u.camera_pos[0],
@@ -7753,12 +8253,60 @@ pub fn stepSimulation(
     const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
     const view_dir: Vec3 = vec3(-eye_ray[0] * inv_dist, -eye_ray[1] * inv_dist, -eye_ray[2] * inv_dist);
+
+    // Sample the local 128x128 toroidal 2D shallow-water SSBO branchlessly (storage buffers are uniformity-exempt).
+    const w_grid: Vec = io_in.u.water_grid;
+    const w_env: Vec = io_in.u.water_env;
+    const w_weather: Vec = io_in.u.water_weather;
+    const horiz_mask: f32 = water_mask * clamp01((@abs(normal[2]) - 0.5) * 4.0);
+    const rel_x: f32 = (wp_ao[0] - w_grid[0]) * 4.0 - 0.5;
+    const rel_y: f32 = (wp_ao[1] - w_grid[1]) * 4.0 - 0.5;
+    const swe_w: f32 = water_shade.sweWindowWeight(rel_x, rel_y, wp_ao[2], w_env[0], w_env[1]) * horiz_mask;
+
+    const cx: f32 = clamp(rel_x, 0.0, 126.999);
+    const cy: f32 = clamp(rel_y, 0.0, 126.999);
+    const x0_f: f32 = @floor(cx);
+    const y0_f: f32 = @floor(cy);
+    const tx: f32 = cx - x0_f;
+    const ty: f32 = cy - y0_f;
+    const x0: u32 = @trunc(x0_f);
+    const y0: u32 = @trunc(y0_f);
+    const wrap_x: u32 = @trunc(@max(w_grid[2], 0.0));
+    const wrap_y: u32 = @trunc(@max(w_grid[3], 0.0));
+    const bx0: u32 = (x0 + wrap_x) &amp; 127;
+    const bx1: u32 = (x0 + 1 + wrap_x) &amp; 127;
+    const by0: u32 = (y0 + wrap_y) &amp; 127;
+    const by1: u32 = (y0 + 1 + wrap_y) &amp; 127;
+
+    const s00: Vec = io_in.water_surface((by0 &lt;&lt; 7) | bx0);
+    const s10: Vec = io_in.water_surface((by0 &lt;&lt; 7) | bx1);
+    const s01: Vec = io_in.water_surface((by1 &lt;&lt; 7) | bx0);
+    const s11: Vec = io_in.water_surface((by1 &lt;&lt; 7) | bx1);
+    const swe_sample: Vec = lerp(lerp(s00, s10, tx), lerp(s01, s11, tx), ty);
+    const swe_dh_dx: f32 = swe_sample[0];
+    const swe_dh_dy: f32 = swe_sample[1];
+    const swe_depth: f32 = swe_sample[2];
+    const swe_foam: f32 = swe_sample[3];
+
+    const is_horiz_water: bool = is_water and @abs(normal[2]) &gt; 0.5;
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
 
-    const rn: Vec3 = if (is_water)
-        water_fx.rippleNormal(world_pos, normal, time_sec, wetness)
+    const far_rain_wet: f32 = wetness * (1.0 - swe_w * 0.85);
+    const base_rn: Vec3 = if (is_water)
+        water_fx.rippleNormal(world_pos, normal, time_sec, far_rain_wet)
     else
         normal;
+
+    var rip_nx: f32 = base_rn[0];
+    var rip_ny: f32 = base_rn[1];
+    const rip_nz: f32 = base_rn[2];
+    if (is_horiz_water and swe_w &gt; 0.001) {
+        const slope_sign: f32 = if (normal[2] &gt;= 0.0) 1.0 else -1.0;
+        rip_nx = base_rn[0] - swe_dh_dx * 1.65 * swe_w * slope_sign;
+        rip_ny = base_rn[1] - swe_dh_dy * 1.65 * swe_w * slope_sign;
+    }
+    const rip_inv: f32 = 1.0 / @max(sqrt(rip_nx * rip_nx + rip_ny * rip_ny + rip_nz * rip_nz), 1.0e-5);
+    const rn: Vec3 = vec3(rip_nx * rip_inv, rip_ny * rip_inv, rip_nz * rip_inv);
 
     const ndotv: f32 = clamp01(@abs(rn[0] * view_dir[0] + rn[1] * view_dir[1] + rn[2] * view_dir[2]));
     const fresnel: f32 = 0.06 + 0.86 * pow(1.0 - ndotv, 4.2);
@@ -7782,7 +8330,6 @@ pub fn stepSimulation(
     var fire_refl_r: f32 = 0.0;
     var fire_refl_g: f32 = 0.0;
     var fire_refl_b: f32 = 0.0;
-    // Each by a number known when the shader is built, as on the land (`chunk_opaque_fs.zig`).
     inline for (0..8) |fire_index| {
         const glint: Vec3 = glintOfFire(
             io_in.u.fire_pos_rad[fire_index],
@@ -7821,6 +8368,11 @@ pub fn stepSimulation(
 
     if (is_water) {
         const shore_prox: f32 = if (normal[2] &gt; 0.5) clamp01((1.0 - wp_ao[3]) / 0.58) else 0.0;
+        const far_depth: f32 = lerp(@as(f32, 3.6), @as(f32, 0.32), shore_prox);
+        const eff_depth: f32 = lerp(far_depth, @max(swe_depth, 0.02), swe_w);
+        const beer: Vec3 = water_shade.beerLambertTransmittance(eff_depth);
+        const vol_col: Vec3 = water_shade.waterVolumeScatter(eff_depth, sky_light, day_bright, tex_col[0]);
+
         const mirror: Vec3 = water_fx.skyMirrorReflection(
             view_dir,
             rn,
@@ -7832,25 +8384,49 @@ pub fn stepSimulation(
             overcast,
             time_sec,
         );
-        const lit: f32 = (0.28 + 0.72 * sky_light) * day_bright * (0.86 + 0.14 * tex_col[0]);
-        const body_r: f32 = lerp(@as(f32, 0.008), @as(f32, 0.032), shore_prox) * lit;
-        const body_g: f32 = lerp(@as(f32, 0.088), @as(f32, 0.280), shore_prox) * lit;
-        const body_b: f32 = lerp(@as(f32, 0.240), @as(f32, 0.340), shore_prox) * lit;
-        r = lerp(body_r, mirror[0], fresnel) + io_in.u.sun_color[0] * spec + moon_spec * 0.36 + fire_refl_r;
-        g = lerp(body_g, mirror[1], fresnel) + io_in.u.sun_color[1] * spec + moon_spec * 0.56 + fire_refl_g;
-        b = lerp(body_b, mirror[2], fresnel) + io_in.u.sun_color[2] * spec + moon_spec * 1.05 + fire_refl_b;
-        alpha = clamp01(lerp(@as(f32, 0.68), @as(f32, 0.34), shore_prox) + fresnel * 0.34);
 
-        const foam: f32 = water_fx.shoreFoam(world_pos, shore_prox, time_sec);
+        const swe_lace: f32 = if (is_horiz_water)
+            water_shade.evaluateLakeFoam(
+                wp_ao[0],
+                wp_ao[1],
+                time_sec,
+                w_env[2],
+                w_env[3],
+                w_weather[0],
+                eff_depth,
+                swe_foam,
+                swe_w,
+            )
+        else
+            0.0;
+        const shore_far: f32 = water_fx.shoreFoam(world_pos, shore_prox, time_sec) * (1.0 - swe_w * 0.55);
+        const foam: f32 = clamp01(@max(swe_lace, shore_far) + @min(swe_lace, shore_far) * 0.25);
+
+        const edge_refl_mask: f32 = lerp(@as(f32, 1.0), clamp01(eff_depth * 5.0), swe_w) * (1.0 - foam * 0.72);
+        const refl_f: f32 = fresnel * edge_refl_mask;
+
+        const avg_trans: f32 = (beer[0] * 0.30 + beer[1] * 0.45 + beer[2] * 0.25) * clamp01(1.0 - refl_f * 0.80);
+        const base_alpha: f32 = clamp01(1.0 - avg_trans);
+        alpha = clamp01(lerp(base_alpha, 0.94, foam));
+
+        r = lerp(vol_col[0] * 1.45, mirror[0], refl_f) +
+            (io_in.u.sun_color[0] * spec + moon_spec * 0.36 + fire_refl_r) * (1.0 - foam * 0.65);
+        g = lerp(vol_col[1] * 1.45, mirror[1], refl_f) +
+            (io_in.u.sun_color[1] * spec + moon_spec * 0.56 + fire_refl_g) * (1.0 - foam * 0.65);
+        b = lerp(vol_col[2] * 1.45, mirror[2], refl_f) +
+            (io_in.u.sun_color[2] * spec + moon_spec * 1.05 + fire_refl_b) * (1.0 - foam * 0.65);
+
         if (foam &gt; 0.005) {
             const foam_lit: f32 = (0.30 + 0.70 * sky_light) * (0.14 + 0.86 * day_bright);
-            const fm_r: f32 = (io_in.u.sky_ambient[0] * 0.52 + io_in.u.sun_color[0] * 0.56 + 0.015) * foam_lit;
-            const fm_g: f32 = (io_in.u.sky_ambient[1] * 0.54 + io_in.u.sun_color[1] * 0.56 + 0.018) * foam_lit;
-            const fm_b: f32 = (io_in.u.sky_ambient[2] * 0.58 + io_in.u.sun_color[2] * 0.54 + 0.025) * foam_lit;
+            const fm_r: f32 = (io_in.u.sky_ambient[0] * 0.52 + io_in.u.sun_color[0] * 0.56 + 0.015) * foam_lit +
+                fire_refl_r * 0.28;
+            const fm_g: f32 = (io_in.u.sky_ambient[1] * 0.54 + io_in.u.sun_color[1] * 0.56 + 0.018) * foam_lit +
+                fire_refl_g * 0.28;
+            const fm_b: f32 = (io_in.u.sky_ambient[2] * 0.58 + io_in.u.sun_color[2] * 0.54 + 0.025) * foam_lit +
+                fire_refl_b * 0.28;
             r = lerp(r, fm_r, foam);
             g = lerp(g, fm_g, foam);
             b = lerp(b, fm_b, foam);
-            alpha = lerp(alpha, 0.94, foam);
         }
     } else {
         const lit: f32 = (0.45 + 0.55 * sky_light) * day_bright;
@@ -8439,6 +9015,29 @@ pub fn buildHeldItemInstances(
                     .{ 0.76, 0.66, 0.42 },
                     -1.0,
                 ));
+            } else if (item_id == bi.bark_cord) {
+                appendRotatedLocalBox(
+                    out_boxes,
+                    &amp;box_count,
+                    .{ base_x, base_y, base_z + 0.01 },
+                    base_yaw,
+                    base_pitch + 0.14,
+                    .{ 0.0, 0.0, 0.0 },
+                    .{ 0.095, 0.048, 0.032 },
+                    .{ 0.74, 0.60, 0.36 },
+                    -1.0,
+                );
+                appendRotatedLocalBox(
+                    out_boxes,
+                    &amp;box_count,
+                    .{ base_x, base_y, base_z + 0.01 },
+                    base_yaw,
+                    base_pitch + 0.14,
+                    .{ 0.0, 0.0, 0.014 },
+                    .{ 0.048, 0.095, 0.028 },
+                    .{ 0.62, 0.49, 0.28 },
+                    -1.0,
+                );
             } else if (item_id == bi.raw_rabbit or item_id == bi.cooked_rabbit or item_id == bi.charred_meat) {
                 const meat_col: [3]f32 = if (item_id == bi.raw_rabbit)
                     .{ 0.84, 0.44, 0.42 }
@@ -11554,10 +12153,13 @@ pub const Topology = enum(u8) {
 
 <details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const P2pHostSnapshot =">
   <summary><code>P2pHostSnapshot</code> &mdash; single coalesced 15 Hz Channel 0 snapshot carrying 16 hikers, weather, clock, and 48 live firewood poses</summary>
-  <pre><code class="zig">/// Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (`&lt;= 2.4 KiB`).
+  <pre><code class="zig">/// Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (`&lt;= 4 KiB`).
 pub const P2pHostSnapshot = struct {
+    seq: u32 = 0,
     world_time_ticks: u64 = 0,
     weather_kind: u8 = 0,
+    weather_target_kind: u8 = 0,
+    weather_transition_t: f32 = 0.0,
     rain_intensity: f32 = 0.0,
     wind_speed: f32 = 0.0,
     wind_angle_rad: f32 = 0.0,
@@ -11565,13 +12167,18 @@ pub const P2pHostSnapshot = struct {
     hiker_count: usize = 0,
     bodies: [p2p_max_snapshot_bodies]P2pBodySnapshot = @splat(.{}),
     body_count: usize = 0,
+    rabbits: [p2p_max_snapshot_rabbits]P2pRabbitSnapshot = @splat(.{}),
+    rabbit_count: usize = 0,
 
     pub fn encode(self: *const P2pHostSnapshot, allocator: Allocator) Allocator.Error![]u8 {
         var w: BinaryWriter = .{};
         errdefer w.deinit(allocator);
         try w.writeU8(allocator, @backingInt(P2pPacketKind.host_world_snapshot));
+        try w.writeLeInt(allocator, u32, self.seq);
         try w.writeLeInt(allocator, u64, self.world_time_ticks);
         try w.writeU8(allocator, self.weather_kind);
+        try w.writeU8(allocator, self.weather_target_kind);
+        try w.writeF32(allocator, self.weather_transition_t);
         try w.writeF32(allocator, self.rain_intensity);
         try w.writeF32(allocator, self.wind_speed);
         try w.writeF32(allocator, self.wind_angle_rad);
@@ -11602,13 +12209,26 @@ pub const P2pHostSnapshot = struct {
             const b: P2pBodySnapshot = self.bodies[bi];
             try w.writeLeInt(allocator, u32, b.body_id);
             try w.writeU8(allocator, b.kind);
-            try w.writeF32(allocator, b.world_pos[0]);
-            try w.writeF32(allocator, b.world_pos[1]);
-            try w.writeF32(allocator, b.world_pos[2]);
+            try w.writeF64(allocator, b.world_pos[0]);
+            try w.writeF64(allocator, b.world_pos[1]);
+            try w.writeF64(allocator, b.world_pos[2]);
             try w.writeF32(allocator, b.rot[0]);
             try w.writeF32(allocator, b.rot[1]);
             try w.writeF32(allocator, b.rot[2]);
             try w.writeF32(allocator, b.rot[3]);
+        }
+
+        const r_count: usize = @min(self.rabbit_count, p2p_max_snapshot_rabbits);
+        try w.writeU8(allocator, @intCast(r_count));
+        var ri: usize = 0;
+        while (ri &lt; r_count) : (ri += 1) {
+            const rb: P2pRabbitSnapshot = self.rabbits[ri];
+            try w.writeLeInt(allocator, u32, rb.rabbit_id);
+            try w.writeF64(allocator, rb.pos[0]);
+            try w.writeF64(allocator, rb.pos[1]);
+            try w.writeF64(allocator, rb.pos[2]);
+            try w.writeF32(allocator, rb.yaw_rad);
+            try w.writeU8(allocator, rb.mode);
         }
         return w.bytes.toOwnedSlice(allocator);
     }
@@ -11620,8 +12240,11 @@ pub const P2pHostSnapshot = struct {
             return error.InvalidEnumTag;
         }
         var out: P2pHostSnapshot = .{};
+        out.seq = try r.readLeInt(u32);
         out.world_time_ticks = try r.readLeInt(u64);
         out.weather_kind = try r.readU8();
+        out.weather_target_kind = try r.readU8();
+        out.weather_transition_t = try r.readF32();
         out.rain_intensity = try r.readF32();
         out.wind_speed = try r.readF32();
         out.wind_angle_rad = try r.readF32();
@@ -11663,12 +12286,43 @@ pub const P2pHostSnapshot = struct {
         out.body_count = b_count;
         var bi: usize = 0;
         while (bi &lt; b_count) : (bi += 1) {
-            out.bodies[bi] = .{
+            const b: P2pBodySnapshot = .{
                 .body_id = try r.readLeInt(u32),
                 .kind = try r.readU8(),
-                .world_pos = .{ try r.readF32(), try r.readF32(), try r.readF32() },
+                .world_pos = .{ try r.readF64(), try r.readF64(), try r.readF64() },
                 .rot = .{ try r.readF32(), try r.readF32(), try r.readF32(), try r.readF32() },
             };
+            if (!isFinitePlayerCoord(b.world_pos[0]) or
+                !isFinitePlayerCoord(b.world_pos[1]) or
+                !isFinitePlayerCoord(b.world_pos[2]) or
+                !isUnitQuat(b.rot))
+            {
+                return error.InvalidEnumTag;
+            }
+            out.bodies[bi] = b;
+        }
+
+        const r_count: usize = try r.readU8();
+        if (r_count &gt; p2p_max_snapshot_rabbits) {
+            return error.PayloadTooLarge;
+        }
+        out.rabbit_count = r_count;
+        var ri: usize = 0;
+        while (ri &lt; r_count) : (ri += 1) {
+            const rb: P2pRabbitSnapshot = .{
+                .rabbit_id = try r.readLeInt(u32),
+                .pos = .{ try r.readF64(), try r.readF64(), try r.readF64() },
+                .yaw_rad = try r.readF32(),
+                .mode = try r.readU8(),
+            };
+            if (!isFinitePlayerCoord(rb.pos[0]) or
+                !isFinitePlayerCoord(rb.pos[1]) or
+                !isFinitePlayerCoord(rb.pos[2]) or
+                !isFinitePlayerCoord(rb.yaw_rad))
+            {
+                return error.InvalidEnumTag;
+            }
+            out.rabbits[ri] = rb;
         }
         return out;
     }
@@ -11807,7 +12461,7 @@ pub const P2pReassembler = struct {
 
 <details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const P2pCampSync =">
   <summary><code>P2pCampSync</code> &mdash; the host's camp, and how much of what this guest did is in it</summary>
-  <pre><code class="zig">/// What the host tells each guest of its camp, twice a second.
+  <pre><code class="zig">/// What the host tells each guest of its camp.
 pub const P2pCampSync = struct {
     /// The number of this guest's last action that the host had heard of when it wrote this. An older camp than the
     /// guest's own last action would undo what they have done since, so the guest passes over it.
@@ -11862,7 +12516,8 @@ fn followWood(
         theirs.dormant = mine.dormant;
         theirs.shelter_factor = mine.shelter_factor;
         theirs.shelter_timer = mine.shelter_timer;
-        if (is_still) {
+        theirs.needs_settle_report = mine.needs_settle_report;
+        if (is_still and !mine.needs_settle_report) {
             phys_world.putBodyAt(mine.phys_entity_id, theirs.world_pos, theirs.rot, most_apart_m);
         } else {
             theirs.world_pos = mine.world_pos;
@@ -12061,7 +12716,20 @@ pub const Edit = struct {
   <summary><code>Act</code> &mdash; what hands do, and its times</summary>
   <pre><code class="zig">/// One thing the hands do, and its times.
 pub const Act = struct {
-    pub const Kind = enum { blow, strike_match, set_cube, lay_down, take, eat, tie_flag, set_trap };
+    pub const Kind = enum {
+        blow,
+        strike_match,
+        set_cube,
+        lay_down,
+        take,
+        eat,
+        tie_flag,
+        set_trap,
+        make_snare,
+        dismantle_snare,
+        strip_bark,
+        twist_cord,
+    };
 
     kind: Kind,
     /// From its beginning to its effect, in seconds.
@@ -12082,6 +12750,19 @@ pub const Act = struct {
     pub const eat_berries: Act = .{ .kind = .eat, .lands_s = 0.8, .lasts_s = 0.8, .needs_holding = true };
     pub const tie_flag: Act = .{ .kind = .tie_flag, .lands_s = 0.8, .lasts_s = 0.8, .needs_holding = true };
     pub const set_trap: Act = .{ .kind = .set_trap, .lands_s = 1.5, .lasts_s = 1.5, .needs_holding = true };
+    /// Deliberate in-place tying of a ground pile (`2 twigs + 1 bark cord`) into an anchored snare (3.5 s).
+    pub const make_snare: Act = .{ .kind = .make_snare, .lands_s = 3.5, .lasts_s = 3.5, .needs_holding = true };
+    /// Untying an unused armed snare in place (cord frayed/lost, twigs dropped loose).
+    pub const dismantle_snare: Act = .{
+        .kind = .dismantle_snare,
+        .lands_s = 1.2,
+        .lasts_s = 1.2,
+        .needs_holding = true,
+    };
+    /// Deliberate stripping of inner bark from a living trunk to twist into a physical bark cord.
+    pub const strip_bark: Act = .{ .kind = .strip_bark, .lands_s = 2.4, .lasts_s = 2.4, .needs_holding = true };
+    /// Twisting gathered plant fiber into a physical loose bark cord on the ground.
+    pub const twist_cord: Act = .{ .kind = .twist_cord, .lands_s = 1.6, .lasts_s = 1.6, .needs_holding = true };
 
     /// A blow that the next one can follow after `pace_s`. It meets what it is aimed at while the arm is farthest out.
     pub fn blow(pace_s: f32) Act {
@@ -12719,6 +13400,10 @@ pub fn packDepth(depth: f32) Vec {
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>Start</code></td><td>—</td></tr>
 <tr><td><code>findStart</code></td><td>Where a new trail starts, and which way the hiker looks: over the lake to the mountain.</td></tr>
+<tr><td><code>ForestOpening</code></td><td>Scripted Stage 0 forest start: spawns back in the timber behind the trailhead clearing so trees hide the mountain until the hiker walks through the woods into the clearing.</td></tr>
+<tr><td><code>DistantPeak</code></td><td>A far mountain landmark chosen as a long-horizon expedition destination (<code>GoalAnchor</code>).</td></tr>
+<tr><td><code>findForestOpening</code></td><td>Find a dry wooded pocket 36..64 m behind the trailhead clearing (opposite the lake and peak) facing straight toward the clearing.</td></tr>
+<tr><td><code>findDistantPeak</code></td><td>Find a prominent far mountain peak 1.2..3.6 km away from <code>origin_xy</code> as the expedition <code>GoalAnchor</code>.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/felling.zig</code></strong></p>
@@ -12806,24 +13491,47 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>p2p_max_reassembled_bytes</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_hikers</code></td><td>—</td></tr>
 <tr><td><code>p2p_max_snapshot_bodies</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_snapshot_rabbits</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_thing_poses</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_things_per_delta</code></td><td>—</td></tr>
+<tr><td><code>p2p_max_removed_per_delta</code></td><td>—</td></tr>
+<tr><td><code>p2p_thing_wire_bytes</code></td><td>—</td></tr>
+<tr><td><code>isNewerSeq</code></td><td>Wrapping 32-bit sequence check (<code>seq</code> strictly newer than <code>last_seq</code> modulo 2^32).</td></tr>
 <tr><td><code>public_signal_server</code></td><td>The discovery server, through which players find each other wherever they have the game from: what hands out a plain web page knows nothing of games.</td></tr>
 <tr><td><code>JoinWait</code></td><td>How long a player has waited for the server, and then for the friend's game.</td></tr>
 <tr><td><code>P2pPacketKind</code></td><td>Packet tags carried over <code>z.net.Session</code> Channel 0 (unreliable 15 Hz) and Channel 1 (reliable).</td></tr>
 <tr><td><code>P2pHikerFlags</code></td><td>Compact player pose flags packed into one byte inside <code>P2pGuestPose</code> and <code>P2pHikerPose</code>.</td></tr>
-<tr><td><code>P2pGuestPose</code></td><td>44-byte unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>
+<tr><td><code>P2pGuestPose</code></td><td>Compact unreliable Channel 0 pose sent by each guest to the star host at 15 Hz.</td></tr>
 <tr><td><code>P2pHikerSnapshot</code></td><td>One hiker entry packed inside the host's coalesced Channel 0 snapshot.</td></tr>
-<tr><td><code>P2pBodySnapshot</code></td><td>Compact dynamic rigid-body pose (33 bytes) coalesced into the host's Channel 0 snapshot.</td></tr>
-<tr><td><code>P2pHostSnapshot</code></td><td>Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (<code>&lt;= 2.4 KiB</code>).</td></tr>
+<tr><td><code>P2pBodySnapshot</code></td><td>Dynamic rigid-body pose (45 bytes, full <code>f64</code> world precision) coalesced into the host's Channel 0 snapshot.</td></tr>
+<tr><td><code>P2pRabbitSnapshot</code></td><td>Compact live roaming rabbit pose (33 bytes) coalesced into the host's Channel 0 snapshot.</td></tr>
+<tr><td><code>P2pHostSnapshot</code></td><td>Single coalesced Channel 0 snapshot broadcast by the host to each guest at 15 Hz (<code>&lt;= 4 KiB</code>).</td></tr>
+<tr><td><code>P2pThingPoseEntry</code></td><td>One moving <code>Thing</code> pose entry streamed over Channel 0 (<code>P2pThingPoses</code>).</td></tr>
+<tr><td><code>P2pThingPoses</code></td><td>Unreliable Channel 0 batch of up to 48 moving <code>Thing</code> poses (<code>&lt;= 2.2 KiB</code>) for smooth motion.</td></tr>
 <tr><td><code>P2pWelcomeState</code></td><td>Authoritative Channel 1 welcome packet sent by host to each newly connected guest.</td></tr>
 <tr><td><code>P2pBackcountryActionKind</code></td><td>Authoritative backcountry action tags replicated reliably over Channel 1 in star P2P co-op.</td></tr>
 <tr><td><code>P2pBackcountryAction</code></td><td>Compact Channel 1 backcountry action message (guests -&gt; host -&gt; all guests but the one who did it).</td></tr>
-<tr><td><code>P2pCampSync</code></td><td>What the host tells each guest of its camp, twice a second.</td></tr>
+<tr><td><code>P2pCampSync</code></td><td>What the host tells each guest of its camp.</td></tr>
 <tr><td><code>encodeP2pBlockEdit</code></td><td>Encode a Channel 1 P2P packet with one edit of the blocks.</td></tr>
 <tr><td><code>decodeP2pBlockEdit</code></td><td>—</td></tr>
+<tr><td><code>P2pBlockOverride</code></td><td>Host-authoritative single-block override (<code>0x66</code>) guaranteeing total-order convergence even under concurrent conflicting <code>.put</code> / <code>.take</code> edits.</td></tr>
+<tr><td><code>P2pThingsDelta</code></td><td>Zero-copy decoded view of a Channel 1 <code>things_delta</code> (<code>0x67</code>) packet carrying up to 64 96-byte <code>Thing</code> records and up to 128 removed <code>ThingId</code>s.</td></tr>
+<tr><td><code>encodeP2pRabbitsSync</code></td><td>Encode a Channel 1 <code>rabbits_sync</code> (<code>0x68</code>) snapshot carrying host-authoritative <code>rabbits.bin</code> bytes.</td></tr>
+<tr><td><code>decodeP2pRabbitsSync</code></td><td>—</td></tr>
+<tr><td><code>P2pRabbitActionKind</code></td><td>Guest-to-host rabbit snare action tag (<code>0x69</code>).</td></tr>
+<tr><td><code>P2pRabbitAction</code></td><td>Channel 1 guest-to-host snare action (<code>0x69</code>).</td></tr>
+<tr><td><code>P2pSignUpdate</code></td><td>Channel 1 sign text update (<code>0x6A</code>) replicating carved wooden signs across peers.</td></tr>
+<tr><td><code>P2pDropBody</code></td><td>Channel 1 dropped physics body (<code>0x6B</code>) replicating hearth river stones, dropped item stacks, and dropped procedural tools across peers.</td></tr>
+<tr><td><code>encodeP2pTakeDrop</code></td><td>Channel 1 packet (<code>0x6C</code>) announcing that a replicated dropped stone/item body was picked up.</td></tr>
+<tr><td><code>decodeP2pTakeDrop</code></td><td>—</td></tr>
 <tr><td><code>encodeP2pChunkSync</code></td><td>Encode a Channel 1 P2P compressed chunk sync packet.</td></tr>
 <tr><td><code>decodeP2pChunkSync</code></td><td>—</td></tr>
 <tr><td><code>encodeP2pChat</code></td><td>Encode a Channel 1 P2P chat message (<code>sender_peer_id</code>, <code>text</code>).</td></tr>
 <tr><td><code>decodeP2pChat</code></td><td>—</td></tr>
+<tr><td><code>P2pQuestSync</code></td><td>Channel 1 reliable packet (<code>0x6D</code>) carrying host-authoritative quest/cutscene sync (<code>subkind = 0</code>) or a single guest-observed milestone <code>Fact</code> (<code>subkind = 1</code>) back to the star host (D5=A).</td></tr>
+<tr><td><code>encodeP2pQuestSyncHost</code></td><td>—</td></tr>
+<tr><td><code>encodeP2pQuestFactGuest</code></td><td>—</td></tr>
+<tr><td><code>decodeP2pQuestSync</code></td><td>—</td></tr>
 <tr><td><code>sendFragmentedP2p</code></td><td>Split <code>payload</code> into <code>&lt;= 8000 B</code> Channel 1 frames (zero-copy single frame when <code>&lt;= 8000 B</code>, otherwise 8-byte <code>0xF7</code> fragment headers capped at <code>32</code> fragments = <code>255 KiB</code>), invoking <code>sendFn(ctx, frame)</code> for each piece.</td></tr>
 <tr><td><code>P2pReassembler</code></td><td>Per-peer Channel 1 fragment reassembler supporting up to 16 simultaneous P2P peers cleanly.</td></tr>
 </table>
@@ -12969,6 +13677,11 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>camera_near_m</code></td><td>The world's picture begins this far before the eye: the camera shows nothing nearer (<code>WorldRenderer.renderWorld</code>).</td></tr>
 <tr><td><code>player_crouch_eye_drop</code></td><td>—</td></tr>
 <tr><td><code>player_step_height</code></td><td>How high a step the legs take without a jump: one block, and not two.</td></tr>
+<tr><td><code>player_walk_speed_mps</code></td><td>Flat-ground player locomotion speeds in meters per second (walk and run reduced 30% from 5.4 / 8.8 m/s).</td></tr>
+<tr><td><code>player_run_speed_mps</code></td><td>—</td></tr>
+<tr><td><code>player_crouch_speed_mps</code></td><td>—</td></tr>
+<tr><td><code>player_jump_vel_z</code></td><td>Initial upward speed of a jump, in meters per second (~1.92 m apex under <code>gravity_z</code>).</td></tr>
+<tr><td><code>jump_horiz_speed_scale</code></td><td>Maximum horizontal speed fraction while jumping or airborne (relative to flat walk/run speed), below steep-slope walking speed so bunny-hopping uphill is slower than walking or running.</td></tr>
 <tr><td><code>gravity_z</code></td><td>—</td></tr>
 <tr><td><code>floating_origin_threshold</code></td><td>—</td></tr>
 <tr><td><code>origin_step_m</code></td><td>The floating origin lies on the corner of a chunk and moves by whole chunks: as many meters as a chunk has blocks to a side are <code>voxel.blocks_per_m</code> chunks.</td></tr>
@@ -13045,17 +13758,35 @@ pub fn packDepth(depth: f32) Vec {
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>hold_distance_m</code></td><td>Distance in front of the chest where <code>Hold</code> pulls a carried thing (meters).</td></tr>
+<tr><td><code>min_hold_distance_m</code></td><td>Minimum scroll-adjusted carry distance (meters).</td></tr>
+<tr><td><code>max_hold_distance_m</code></td><td>Maximum scroll-adjusted carry distance (meters).</td></tr>
 <tr><td><code>hold_gain_per_sec</code></td><td>Proportional velocity gain (1/s) pulling a carried body toward the hold target.</td></tr>
 <tr><td><code>hold_max_speed_mps</code></td><td>Maximum pull speed (m/s) representing a hiker's arm strength.</td></tr>
 <tr><td><code>drop_lag_distance_m</code></td><td>Distance threshold (m) past which a snagged carried thing begins to slip from the hands.</td></tr>
 <tr><td><code>drop_lag_duration_sec</code></td><td>Duration (s) a carried thing may hang past <code>drop_lag_distance_m</code> before being let go.</td></tr>
+<tr><td><code>throw_tap_threshold_s</code></td><td>Hold time threshold (s) separating a gentle tap-drop from a charged throw on <code>RMB</code> / <code>Q</code>.</td></tr>
+<tr><td><code>throw_full_charge_s</code></td><td>Extra hold time (s) past <code>throw_tap_threshold_s</code> to reach <code>100%</code> throw charge.</td></tr>
+<tr><td><code>ThrowGesture</code></td><td>Pure tap-drop vs hold-to-charge-throw gesture tracker shared across mouse (<code>RMB</code>/<code>Q</code>) and touch (<code>USE</code>).</td></tr>
+<tr><td><code>throwSpeedForMass</code></td><td>Launch speed (m/s) for a thrown object of <code>weight_kg</code> at charge <code>charge</code> (<code>0..1</code>), tuned for <code>physics.gravity_z = -24 m/s^2</code> so twigs/tools throw crisply while 25 kg rock cubes heave short.</td></tr>
+<tr><td><code>throwVelocity</code></td><td>Compute 3D launch velocity along unit <code>aim_dir</code> with a natural upward loft scaled by <code>charge</code>.</td></tr>
+<tr><td><code>ThrowOutcome</code></td><td>Summary returned by <code>Hold.throwHeld</code> so callers can play audio and replicate P2P throws.</td></tr>
 <tr><td><code>PlacementTarget</code></td><td>Validated grid cell where a held building cube can weld into standing terrain.</td></tr>
-<tr><td><code>Hold</code></td><td>Single-thing physical carry handle (<code>things_work_plan.md</code> section 3).</td></tr>
+<tr><td><code>Hold</code></td><td>Single-object physical carry handle (<code>things_work_plan.md</code> section 3).</td></tr>
 <tr><td><code>validatePlacementCell</code></td><td>Validate a candidate placement cell (<code>target_block</code>, placed against <code>normal</code>) for welding a carried building cube.</td></tr>
 <tr><td><code>resolvedBlockType</code></td><td>Resolve the standing <code>Block.typ</code> represented by a building cube <code>thing</code>, falling back to a canonical material block for its <code>ThingKind</code> if <code>state.block_type</code> is unset (<code>0</code>).</td></tr>
 <tr><td><code>heldWeightKg</code></td><td>Total mass in kg currently carried in <code>hold</code> (<code>0.0</code> when hands are empty).</td></tr>
 <tr><td><code>heldCubeBlockType</code></td><td>If <code>hold</code> currently carries a weldable building cube, return its standing <code>Block.typ</code>.</td></tr>
 <tr><td><code>displayNameForThing</code></td><td>Clean short display name shown under the crosshair for any physical <code>Thing</code> (procedural, zero allocations).</td></tr>
+<tr><td><code>itemStackForThing</code></td><td>Map a stowable physical <code>Thing</code> to its 2D backpack <code>ItemStack</code>, or <code>null</code> for physical-only objects (<code>cube_*</code>, <code>pack_bag</code>, or kinds without a 2D item equivalent).</td></tr>
+<tr><td><code>thingKindForDroppedItem</code></td><td>Map a 2D inventory item ID to the <code>ThingKind</code> spawned when dropped or thrown physically as a unified <code>Thing</code>.</td></tr>
+<tr><td><code>isThingStowable</code></td><td>Return true if <code>thing</code> can be stowed into the 2D backpack (<code>E</code> / <code>BAG</code>).</td></tr>
+<tr><td><code>StowOutcome</code></td><td>—</td></tr>
+<tr><td><code>stowThingIntoInventory</code></td><td>Move a loose or hand-held physical <code>Thing</code> into <code>player_inventory</code>, removing it from <code>store</code> (and recording a P2P tombstone) if inserted cleanly.</td></tr>
+<tr><td><code>heldStriker</code></td><td>Return the active <code>hands.Striker</code> if <code>hold</code> physically carries a usable tool (a grabbed <code>ThingKind.machete</code>, <code>stone_axe</code>, <code>stone_knife</code>, <code>river_stone</code>, <code>hearth_stone</code>, or a grabbed player-dropped Forged Pickaxe <code>.item_drop</code>), or <code>null</code> if it is not a striking tool.</td></tr>
+<tr><td><code>isDroppableHotbarItem</code></td><td>Return true if <code>stack</code> in the active hotbar slot uses <code>RMB</code> tap-drop / hold-throw in free space (tools like Forged Pickaxe and Machete, firewood, stones, bark cord, raw meat).</td></tr>
+<tr><td><code>hotbarItemWeightKg</code></td><td>Realistic physical weight (kg) used when throwing an item directly from the active hotbar slot.</td></tr>
+<tr><td><code>weightForDynamicBodyKind</code></td><td>Nominal physical weight (kg) for grabbing a non-<code>ThingStore</code> dynamic body into <code>Hold</code>.</td></tr>
+<tr><td><code>displayNameForHeld</code></td><td>Short display name for whatever <code>hold</code> currently carries (a <code>ThingStore</code> <code>Thing</code> or grabbed dynamic body such as firewood, cooking food, river stone, or dropped Forged Pickaxe).</td></tr>
 <tr><td><code>spawnLoosenedCube</code></td><td>Spawn a loose <code>31 cm</code> building cube into <code>store</code> at the center of <code>block_pos</code> (normalizing grass/flowers to dirt) and immediately hydrate its live physics rigid body with <code>initial_vel</code> when under the live body cap so it pops smoothly out of the dug cavity on the exact frame it breaks.</td></tr>
 <tr><td><code>loosenStandingBlock</code></td><td>Strike a standing terrain block loose: removes it from <code>world</code>, wakes nearby physics bodies, and spawns a loose <code>31 cm</code> building cube in <code>store</code> remembering its normalized <code>block.typ</code>.</td></tr>
 <tr><td><code>finishWeldHeldCube</code></td><td>Consume the currently held cube after the terrain <code>.put</code> edit has succeeded (shared by <code>weldHeldCube</code> and <code>cubyz.zig</code>'s <code>applyEdit</code> + <code>sendEdit</code> path).</td></tr>
@@ -13099,19 +13830,22 @@ pub fn packDepth(depth: f32) Vec {
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>max_pitch_rad</code></td><td>Pitch clamp away from vertical singularities (~79 degrees).</td></tr>
-<tr><td><code>default_close_distance_m</code></td><td>Default close third-person distance behind the torso center, in meters.</td></tr>
+<tr><td><code>default_close_distance_m</code></td><td>Default close third-person distance behind the anchor, in meters.</td></tr>
+<tr><td><code>default_shoulder_offset_m</code></td><td>Default lateral right-shoulder offset so the hiker silhouette sits slightly left and the center reticle stays cleanly just to the right of the head, in meters.</td></tr>
 <tr><td><code>min_pullback_distance_m</code></td><td>Closest distance allowed under extreme wall/cave compression, in meters.</td></tr>
 <tr><td><code>wall_margin_m</code></td><td>Clearance kept between camera eye and solid voxel walls so the 0.05 m near plane never clips.</td></tr>
-<tr><td><code>chest_clearance_m</code></td><td>Forward offset past the torso center where interaction rays begin (clear of the chest).</td></tr>
-<tr><td><code>CameraConfig</code></td><td>Tuning parameters for the close centered third-person camera.</td></tr>
+<tr><td><code>chest_clearance_m</code></td><td>Forward offset past the anchor where interaction rays begin (clear of the hiker's shoulder/head).</td></tr>
+<tr><td><code>CameraConfig</code></td><td>Tuning parameters for the close third-person camera.</td></tr>
 <tr><td><code>AimRay</code></td><td>Center-screen interaction ray starting cleanly past the hiker's chest.</td></tr>
 <tr><td><code>CameraFrame</code></td><td>Complete solved camera pose for one frame, consumed by <code>renderer.zig</code>, <code>cubyz.zig</code>, and <code>hands.zig</code>.</td></tr>
 <tr><td><code>torsoHeightForStance</code></td><td>Nominal torso center height above the hiker's feet for each posture (meters).</td></tr>
+<tr><td><code>headHeightForStance</code></td><td>Nominal head center height above the hiker's feet for each posture (meters).</td></tr>
 <tr><td><code>desiredDistanceForStance</code></td><td>Desired close camera distance behind the torso for each posture (meters), scaled by user offset.</td></tr>
 <tr><td><code>CameraBasis</code></td><td>Orthonormal Z-up camera basis vectors matching <code>physics.zig</code> (<code>yaw = 0</code> looks <code>+Y</code> north).</td></tr>
 <tr><td><code>basisFromAngles</code></td><td>Unit Z-up look basis matching <code>physics.zig</code> (<code>yaw = 0, pitch = 0</code> looks along <code>+Y</code> north).</td></tr>
 <tr><td><code>probeUnobstructedDistance</code></td><td>Trace backwards from <code>anchor_world</code> along <code>back_dir</code> up to <code>max_distance_m</code>, returning the farthest unobstructed distance with binary refinement at the first solid contact.</td></tr>
-<tr><td><code>CloseThirdPersonCamera</code></td><td>Stateful close third-person camera keeping the center reticle rock-steady in the hiker's torso.</td></tr>
+<tr><td><code>probeUnobstructedShoulderOffset</code></td><td>Trace sideways from <code>spine_world</code> along <code>right_dir</code> up to <code>max_offset_m</code>, returning the farthest unobstructed lateral shoulder offset so hugging a wall on the right never pushes the camera anchor or aim ray inside solid terrain.</td></tr>
+<tr><td><code>CloseThirdPersonCamera</code></td><td>Stateful close third-person camera keeping the center reticle rock-steady just right of the head.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/hiker.zig</code></strong></p>
@@ -13232,6 +13966,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>InteractOutcome</code></td><td>Result of pressing <code>E</code> to interact with a backcountry object in front of the crosshair.</td></tr>
 <tr><td><code>TrapFound</code></td><td>A trap as the player found it who emptied it, set it again or took it up.</td></tr>
 <tr><td><code>FlagUntied</code></td><td>A trail flag that was untied, by its trunk and the side of it that the knot was on.</td></tr>
+<tr><td><code>PlaceFlagOutcome</code></td><td>Result of attempting to tie a trail flag onto a tree trunk or fence post.</td></tr>
 <tr><td><code>Taken</code></td><td>What a player took out of the world with their hands, or did to a trap, as every other game in the same world finds it (<code>BackcountryState.takeOut</code>).</td></tr>
 <tr><td><code>WoodPoint</code></td><td>A place on a piece of wood: which one of <code>BackcountryState.firewoods</code>, and where on it, in the wood's own frame.</td></tr>
 <tr><td><code>isFlagHostBlock</code></td><td>Check whether <code>block_type</code> is one of the natural tree trunks (or fence post) that can hold flags.</td></tr>
@@ -13271,6 +14006,9 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>UiAction</code></td><td>High-level request returned from <code>renderUiFrame</code> to <code>ClientApp.updateFrame</code> (<code>cubyz.zig</code>).</td></tr>
 <tr><td><code>LiveWorldView</code></td><td>Snapshot of live world, renderer, worker, audio, network, physics, and backcountry stats passed into <code>renderUiFrame</code> each frame by <code>ClientApp</code> (<code>cubyz.zig</code>).</td></tr>
 <tr><td><code>UiSkinAtlas</code></td><td>Procedural 256x64 pixel-art 9-slice UI atlas uploaded once at startup (<code>ClientApp.initState</code>).</td></tr>
+<tr><td><code>pointInRect</code></td><td>True when <code>pos</code> lies inside or on the border of <code>rect</code>.</td></tr>
+<tr><td><code>shouldCloseOnOutsideClick</code></td><td>True when a left click landed outside the active centered modal dialog and should close it cleanly back to gameplay (ignoring the opening frame and any active inventory drag).</td></tr>
+<tr><td><code>shouldDropDraggedSlot</code></td><td>True when a dragged Backpack slot was released outside the modal dialog without landing on another inventory slot, meaning its stack should be dropped physically into the world.</td></tr>
 <tr><td><code>UiState</code></td><td>Explicit, zero-global UI state owned by <code>ClientApp</code> in <code>cubyz.zig</code>.</td></tr>
 <tr><td><code>ItemVisual</code></td><td>Fallback color swatch and 2-letter tag shown in an item slot when its baked 3D icon is unavailable.</td></tr>
 <tr><td><code>visualForItemStack</code></td><td>Look up the fallback color swatch and short 2-letter code for an item stack.</td></tr>
@@ -13297,6 +14035,7 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>thing_kinds</code></td><td>—</td></tr>
 <tr><td><code>things</code></td><td>—</td></tr>
 <tr><td><code>building</code></td><td>—</td></tr>
+<tr><td><code>rabbits</code></td><td>—</td></tr>
 <tr><td><code>bag</code></td><td>—</td></tr>
 <tr><td><code>buttons</code></td><td>—</td></tr>
 <tr><td><code>camera</code></td><td>—</td></tr>
@@ -13326,7 +14065,13 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>felling</code></td><td>—</td></tr>
 <tr><td><code>hands</code></td><td>—</td></tr>
 <tr><td><code>needs</code></td><td>—</td></tr>
+<tr><td><code>stream_chute</code></td><td>—</td></tr>
+<tr><td><code>stream_fluid</code></td><td>—</td></tr>
+<tr><td><code>water_surface</code></td><td>—</td></tr>
 <tr><td><code>texture_levels</code></td><td>—</td></tr>
+<tr><td><code>quests</code></td><td>—</td></tr>
+<tr><td><code>cutscenes</code></td><td>—</td></tr>
+<tr><td><code>mpeg1</code></td><td>—</td></tr>
 <tr><td><code>film_look</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Launch parameters for a <code>ServerSession</code> (populated either from CLI flags via <code>parseServerArgs</code> or from a world selection card in <code>ClientApp.launchSelectedWorld</code>).</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting recipe registries.</td></tr>

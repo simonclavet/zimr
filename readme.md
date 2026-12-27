@@ -10,6 +10,8 @@ Works on windows, linux, android, webgpu.
 
 - Overview: https://simonclavet.github.io/zimr/readme.html
 
+- Presentation: https://simonclavet.github.io/zimr/presentation.html
+
 - Hundreds of live demos: https://simonclavet.github.io/zimr/
 
 ## Start a project

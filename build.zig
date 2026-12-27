@@ -46,6 +46,7 @@
 // that snapshot, and its behaviour is checked against it.
 
 const std = @import("std");
+const trim = std.mem.trim;
 const robotgpu_program = @import("src/robotgpu_program.zig");
 const zn_mlp_kernel_names = @import("src/gpu/zn_mlp_kernels.zig");
 /// The ABI checks' compiler flags (`addAbiCheckCompiles`), beside the code that writes the files they compile.
@@ -1382,7 +1383,11 @@ fn buildTools(
             .optimize = .ReleaseSafe,
         }),
     });
+    const demo_loader_mod: *Module = b.createModule(.{
+        .root_source_file = b.path("src/web/demo_loader.zig"),
+    });
     doc_gate_exe.root_module.addImport("cli", cli_mod);
+    doc_gate_exe.root_module.addImport("demo_loader", demo_loader_mod);
     // files_html: render src/notes/files.md as src/notes/files.html, the styled
     // per-file atlas.  Handles only the markdown the atlas uses; the mermaid
     // fence stays a <pre> because rendering it would mean shipping mermaid.js.
@@ -4715,6 +4720,18 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "trunk_cyl_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "flora_frond_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "flora_frond_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_drop_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_drop_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_ribbon_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_ribbon_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "video_yuv_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_mist_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_mist_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_smooth_splat_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_smooth_depth_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_smooth_thick_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_smooth_blur_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "stream_smooth_comp_fs", shader_dir);
     mod.addImport("cubyz_menu_bg_io", ctx.shader_cache.get("menu_background_fs").?.io_mod);
     mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
     mod.addImport("cubyz_chunk_opaque_vs_io", ctx.shader_cache.get("chunk_opaque_vs").?.io_mod);
@@ -4745,6 +4762,13 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_trunk_cyl_fs_io", ctx.shader_cache.get("trunk_cyl_fs").?.io_mod);
     mod.addImport("cubyz_flora_frond_vs_io", ctx.shader_cache.get("flora_frond_vs").?.io_mod);
     mod.addImport("cubyz_flora_frond_fs_io", ctx.shader_cache.get("flora_frond_fs").?.io_mod);
+    mod.addImport("cubyz_stream_drop_vs_io", ctx.shader_cache.get("stream_drop_vs").?.io_mod);
+    mod.addImport("cubyz_stream_ribbon_vs_io", ctx.shader_cache.get("stream_ribbon_vs").?.io_mod);
+    mod.addImport("cubyz_video_yuv_fs_io", ctx.shader_cache.get("video_yuv_fs").?.io_mod);
+    mod.addImport("cubyz_stream_mist_vs_io", ctx.shader_cache.get("stream_mist_vs").?.io_mod);
+    mod.addImport("cubyz_stream_smooth_splat_vs_io", ctx.shader_cache.get("stream_smooth_splat_vs").?.io_mod);
+    mod.addImport("cubyz_stream_smooth_blur_fs_io", ctx.shader_cache.get("stream_smooth_blur_fs").?.io_mod);
+    mod.addImport("cubyz_stream_smooth_comp_fs_io", ctx.shader_cache.get("stream_smooth_comp_fs").?.io_mod);
     const opts: *Options = b.addOptions();
     opts.addOption(bool, "enable_client", true);
     mod.addOptions("cubyz_opts", opts);
@@ -8095,6 +8119,8 @@ pub fn build(b: *std.Build) void {
         // The project landing page: live demos between the sections, started and stopped as the reader scrolls by
         // `demo_loader.js` (`demoLoaderJs`). Its plan: src/notes/readmev2_plan.md.
         .{ .source = b.path("src/web/readme.html"), .name = "readme.html" },
+        // Slide deck introducing zimr (pure Zig, zero C/C++, Zig shaders & WebGPU) with live embedded demos.
+        .{ .source = b.path("src/web/presentation.html"), .name = "presentation.html" },
         .{ .source = cheatsheet_html, .name = "cheatsheet.html" },
         // The from-scratch graphics tutorial readme.html links to.
         .{ .source = b.path("src/web/tutorial.html"), .name = "tutorial.html" },
@@ -9078,6 +9104,20 @@ pub fn build(b: *std.Build) void {
                     .source_path = "src/gpu/forest_light_kernels.zig",
                     .host = .{ .import_name = "forest_light_host", .source = "src/forest_light.zig" },
                     .entries = &.{ "listPoints", "updatePoints" },
+                },
+                // Local coarse 3D GPU waterfall & rocky stream fluid (OFT active streams, zero replication).
+                .{
+                    .basename = "stream_fluid_kernels",
+                    .entries = &.{
+                        "predict",     "countCells", "sumCells",      "placeInCells",
+                        "gather",      "density",    "pressure",      "viscosity",
+                        "countSlices", "sumSlices",  "placeInSlices",
+                    },
+                },
+                // Local toroidal 128x128 2D shallow-water lake ripple & advected foam solver (zero replication).
+                .{
+                    .basename = "water_surface_kernels",
+                    .entries = &.{ "clearShifted", "stepWave", "advectFoam" },
                 },
             },
             .configure = configureCubyzApp,
@@ -11365,6 +11405,16 @@ pub fn build(b: *std.Build) void {
             .says = "fluid_3d's 3D Clavet kernels, voxel river SDF, and GPU raft coupling",
         },
         .{
+            .step = "test-stream-fluid",
+            .root = "examples/cubyz/stream_fluid_kernels_tests.zig",
+            .says = "Outfirst Trails Z-up waterfall & stream kernels, voxel SDF damming, and obstacle wakes",
+        },
+        .{
+            .step = "test-water-surface",
+            .root = "examples/cubyz/water_surface_kernels_tests.zig",
+            .says = "Outfirst Trails toroidal 2D shallow-water ripple PDE, Neumann shores, and foam advection",
+        },
+        .{
             .step = "test-particle-life",
             .root = "examples/particle_life/life_kernels_tests.zig",
             .says = "particle_life's kernels against a look at everybody, and its rules",
@@ -12189,16 +12239,11 @@ pub fn build(b: *std.Build) void {
         });
         tools_test_step.dependOn(&b.addRunArtifact(tool_test).step);
     }
-    // The doc gate imports the command-line module, so its test is wired on its own.
-    const doc_gate_test: *Compile = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/doc_gate.zig"),
-            .target = host_target,
-            .optimize = .ReleaseSafe,
-        }),
-    });
-    doc_gate_test.root_module.addImport("cli", cli_mod);
+    // The doc gate and buildaux share their executable modules (so their imports stay in sync).
+    const doc_gate_test: *Compile = b.addTest(.{ .root_module = tools.doc_gate.root_module });
     tools_test_step.dependOn(&b.addRunArtifact(doc_gate_test).step);
+    const buildaux_test: *Compile = b.addTest(.{ .root_module = tools.buildaux.root_module });
+    tools_test_step.dependOn(&b.addRunArtifact(buildaux_test).step);
     // spv2wgsl_check's own tests - its scans of the WGSL spv2wgsl writes (unreachable code, bindings) - on the very
     // module its executable is built from: one source, one set of imports, one mode for the tool and its test.
     const spv2wgsl_check_test: *Compile = b.addTest(.{ .root_module = spv2wgsl_check_exe.root_module });
@@ -13159,6 +13204,56 @@ pub fn build(b: *std.Build) void {
         publish_run.has_side_effects = true;
         publish_run.step.dependOn(dist_step);
         publish_step.dependOn(&publish_run.step);
+    }
+
+    // ---- `zig build publish-only -Dmode=release -Dpublish-paths=demo_loader.js[,...]` ----
+    // Partial publish: overlays ONLY the comma-separated paths under `zig-out/web/` onto the live
+    // `pages` branch on `origin` using `buildaux publish-patch` (`--force-with-lease`), without
+    // rebuilding all 347 examples or duplicating `prebuilt/` on disk. Depends on `b.getInstallStep()`
+    // (static + doc pages + `demo_loader.js` + runtime) and `doc_gate_step`; to patch an example app
+    // (e.g. `cubyz`), build that app first with `-Dplatform=web -Dmode=release`, then run `publish-only`.
+    const publish_paths_opt: ?[]const u8 = b.option(
+        []const u8,
+        "publish-paths",
+        "Comma-separated paths under zig-out/web/ to patch onto the live `pages` branch (for `publish-only`).",
+    );
+    const publish_only_step: *Step = steps.writes(
+        "publish-only",
+        "Patch only -Dpublish-paths=... from zig-out/web/ onto the live `pages` branch (needs -Dmode=release)",
+    );
+    if (mode == .debug) {
+        publish_only_step.dependOn(&b.addFail(
+            "publish-only ships release outputs: pass -Dmode=release (or -Dmode=ship)",
+        ).step);
+    } else if (publish_paths_opt) |raw_paths| {
+        const patch_run: *Run = b.addRunArtifact(buildaux_exe);
+        patch_run.addArgs(&.{ "publish-patch", "--from", "zig-out/web", "origin" });
+        var added_any: bool = false;
+        var path_it = splitScalar(u8, raw_paths, ',');
+        while (path_it.next()) |piece| {
+            const trimmed: []const u8 = trim(u8, piece, " \t\r\n");
+            if (trimmed.len == 0) {
+                continue;
+            }
+            patch_run.addArg(trimmed);
+            added_any = true;
+        }
+        if (!added_any) {
+            publish_only_step.dependOn(&b.addFail(
+                "publish-only: -Dpublish-paths was empty (example: -Dpublish-paths=demo_loader.js)",
+            ).step);
+        } else {
+            patch_run.setCwd(b.path("."));
+            patch_run.has_side_effects = true;
+            patch_run.step.dependOn(b.getInstallStep());
+            patch_run.step.dependOn(doc_gate_step);
+            publish_only_step.dependOn(&patch_run.step);
+        }
+    } else {
+        publish_only_step.dependOn(&b.addFail(
+            "publish-only needs -Dpublish-paths=<path1,path2> relative to zig-out/web/ " ++
+                "(e.g. -Dpublish-paths=demo_loader.js)",
+        ).step);
     }
 
     // ============================================================================

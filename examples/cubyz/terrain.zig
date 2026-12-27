@@ -41,6 +41,7 @@ const metersAt = noise.metersAt;
 const sampleFbm2D = noise.sampleFbm2D;
 const sampleRidged2D = noise.sampleRidged2D;
 const sampleSmoothNoise2D = noise.sampleSmoothNoise2D;
+const stream_chute = @import("stream_chute.zig");
 const voxel = @import("voxel.zig");
 
 const Allocator = std.mem.Allocator;
@@ -781,8 +782,40 @@ pub const TerrainGenerator = struct {
         const lake_x: i32 = @floor(landmark.lake[0] * voxel.blocks_per_m);
         const lake_y: i32 = @floor(landmark.lake[1] * voxel.blocks_per_m);
         const climate: ClimateSample = climateInValley(self.sampleClimate(lake_x, lake_y), 1.0);
-        landmark.water_z = landmarks.waterLevelIn(meanHeight(climate, shapeOf(climate)));
+        landmark.attachWaterLevel(landmarks.waterLevelIn(meanHeight(climate, shapeOf(climate))));
         return landmark;
+    }
+
+    /// Nearest active waterfall/rapids `StreamSource` to `player_pos` (world meters, Z-up).
+    /// Checks the landmark chute of the enclosing cell first; Phase S3b plugs steep backcountry `is_stream`
+    /// cascades into this exact same `StreamSource` return type.
+    pub fn nearestStreamSource(
+        self: *const TerrainGenerator,
+        player_pos: Vec3,
+        box_half_xy_m: f32,
+    ) stream_chute.StreamSource {
+        const cell: [2]i32 = landmarks.cellOf(.{ player_pos[0], player_pos[1] });
+        if (self.landmarkIn(cell[0], cell[1])) |landmark| {
+            if (landmark.chute.active) {
+                return landmark.chute.buildStreamSource(player_pos, box_half_xy_m);
+            }
+        }
+        return .{};
+    }
+
+    /// Unified `WaterSample` query for active stream chutes at `world_pos` (world meters, Z-up).
+    /// Returns `.{}` (dry) outside any active waterfall/stream chute in O(1) via the chute AABB guard.
+    pub fn streamFlowAt(
+        self: *const TerrainGenerator,
+        world_pos: Vec3,
+    ) stream_chute.WaterSample {
+        const cell: [2]i32 = landmarks.cellOf(.{ world_pos[0], world_pos[1] });
+        if (self.landmarkIn(cell[0], cell[1])) |landmark| {
+            if (landmark.chute.active) {
+                return landmark.chute.flowAt(world_pos);
+            }
+        }
+        return .{};
     }
 
     /// Works out one column of blocks from its climate and its noises. `sampleColumn` and `ColumnPlan` both ask here,
@@ -1027,7 +1060,10 @@ pub const TerrainGenerator = struct {
             0.0;
         const is_strand: bool = from_shore_m > 0.0 and from_shore_m < 7.0 * patches - 2.2 + 0.5 * grain;
 
-        const top: TerrainSlot = if (column.is_stream)
+        const in_chute: bool = column.imprint.chute_bed > 0.05 or column.imprint.chute_cliff > 0.05;
+        const top: TerrainSlot = if (column.imprint.chute_cliff > 0.35)
+            .stone
+        else if (column.is_stream or column.imprint.chute_bed > 0.30)
             .river_pebbles
         else if (from_shore_m <= 0.0 and surface_z <= column.water_level_z)
             (if (patches + 0.1 * grain > 0.5) .river_pebbles else .sand)
@@ -1053,13 +1089,14 @@ pub const TerrainGenerator = struct {
         };
         const has_overhang: bool = voxel_size == 1 and
             !column.is_stream and
+            !in_chute and
             from_shore_m > 6.0 and
             slope >= 6 and
             surface_z >= inBlocks(10) and
             surface_z <= inBlocks(84) and
             sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, x_m, y_m, 44.0) > 0.77;
 
-        const allows_cave_mouth: bool = caves.allowsCaveMouth(
+        const allows_cave_mouth: bool = !in_chute and caves.allowsCaveMouth(
             column.isWet(),
             column.is_stream,
             from_shore_m,

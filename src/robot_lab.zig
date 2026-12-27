@@ -20770,6 +20770,51 @@ test "robot_lab: a follower who is helped is brought to where his leader is, who
     try expectEqual(@as(f32, 0), fleet.helped_shares[0]);
 }
 
+test "robot_lab: the game's network, on land high up and with the helping force, walks behind his leader for 8 s" {
+    // THE GAME's OWN SETTING, whole, and the shortest example of it: the network's file, a field of the land's tops, a
+    // leader, the force. A walking take leads, on level land five metres up; it waits for nobody.
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var player: dynaflow_trainer.Player = try .read(testing_allocator, assets.geno_policy_ground.bytes());
+    defer player.deinit(testing_allocator);
+    try expectEqual(dynaflow.AfterSites.input_on_ground, player.told);
+    const land_height: f32 = 5;
+    const tops: [256]f32 = @splat(land_height);
+    var options: robot_track.Fleet.Options = made.base();
+    options.task.ground = .{ .side_bits = 4, .heights = &tops };
+    const model: *rbt.Model = &made.imported.model;
+    const settings: dynaflow_learner.ActorSettings = ChunkShow.followingSettings(&player);
+    var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .land_height = land_height };
+    var show: ChunkShow = try .startFollowing(arena, model, take_leader.leader(), &player, options, settings);
+    defer show.end();
+    show.setHelp(.{ .most_share = 2, .joints_share = 0.5 });
+    var root: Vec = rootIn(show.fleet.data[0].joint_positions);
+    var way_walked: f32 = 0;
+    var most_pull: f32 = 0;
+    for (0..240) |_| {
+        show.decide();
+        const root_now: Vec = rootIn(show.fleet.data[0].joint_positions);
+        way_walked += length3(root_now - root);
+        root = root_now;
+        most_pull = @max(most_pull, show.fleet.helped_shares[0]);
+        try expect(!show.is_rising);
+    }
+    const leader_root: Vec = take_leader.roots[take_leader.frames_made - 1];
+    const from_leader: Vec = root - leader_root;
+    report.print("  {d:.2} m walked, {d:.2} m from his leader, pulled by at most {d:.2} of his weight\n", .{
+        way_walked,
+        length3(from_leader),
+        most_pull,
+    });
+    try expect(way_walked > 1);
+    try expect(length3(from_leader) < 0.5);
+    try expect(root[2] > land_height + 0.7);
+    try expect(take_leader.times_begun_again <= 1);
+}
+
 test "robot_lab: a follower handed its motion saves itself where its pose is off, and is led on where it is farther" {
     // It stands in its place, and how far its pose is from its leader's is set before each decision. TEN CENTIMETRES,
     // and it is handed its leader's motion. THIRTEEN, once: it draws a chunk from noise at once, every site told, plays

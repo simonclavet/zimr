@@ -6,8 +6,7 @@ he faces where one looks (`robot_oft_plan.md`, 5.6). The network it makes is ste
 
 TO START IT, on Simon's word or by his own hand: a double click on
 `C:\dev\zimr\zig-out\windows\ninth\run_night20_land.bat`, with the lab closed, the charger in and the lid open. Its
-window stays open, and closing it ends the night. It ends by itself at noon, whatever the hour it was
-started.
+window stays open, and closing it ends the night. It ends by itself at noon, whatever the hour it was started.
 
 | Run | What he learns | The ground | How long |
 |---|---|---|---|
@@ -72,3 +71,27 @@ THE RULE, written before it has run:
 3. On the flat floor he may fall 0.20 times a minute, led by hints; Dec 23's falls 0.16.
 4. On whole steps he falls at most twice as often as on the flat floor. Then he goes into the game.
 5. If he falls more from one judgement to the next, an earlier checkpoint is taken: there is one every 240 rounds.
+
+## Read, on Dec 26
+
+It ran from 22:39 to 11:41, 13 hours, when Simon ended it: `02_broad` 13,721 rounds, `05_hints` 11,492. Nine networks
+were judged alike, 64 characters for a minute each, behind motion matching on the game's own seven takes. A fall
+every:
+
+| | Flat, alone: handed the motion, six points | Steps of 33 cm, alone: the same | Steps, helped, calm and wild | It pulls |
+|---|---|---|---|---|
+| Dec 23's best | 352 s, 3838 s | 8 s, 8 s | 64 min, 21 min | 75 %, 83 % |
+| `02_broad`, round 8,640 | 85 s, 610 s | 11 s, 9 s | nobody, 10 min | 83 %, 86 % |
+| `04_following` | 171 s, 164 s | 12 s, 13 s | nobody, 10 min | 60 %, 75 % |
+| `05_hints`, round 5,760 | 130 s, 151 s | 9 s, 11 s | nobody, 21 min | 67 %, 76 % |
+| **`05_hints`, the last** | 202 s, 115 s | 10 s, 10 s | **nobody, 21 min** | **60 %, 74 %** |
+
+(Alone: behind a calm stick. Helped: the game's setting, `ragdoll_work_plan.md`, R4; "it pulls" as a share of his
+weight.)
+
+- BY THE RULE ABOVE HE FAILS, points 3 and 4: on the flat floor he falls more than Dec 23's, and on steps every ten
+  seconds. He did not learn to walk steps by himself, only a little better than one who never saw any.
+- WITH THE HELPING FORCE HE IS THE BETTER ONE: it pulls a fifth less behind a calm stick. As the game begins with the
+  force on, the last network is the game's (`geno_policy_ground`), and Dec 23's stays the lab's.
+- IT HAD STOPPED LEARNING early: in `02_broad` those on steps went down 7.9 % a round from 3:30 on, to its end. More
+  hours of this lesson are not what is missing.

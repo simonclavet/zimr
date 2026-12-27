@@ -58,6 +58,10 @@ pub const Ubo = struct {
     sun_light_vp: Mat,
     /// xy = where the floating origin lies in the world, in meters, less whole turns of `growth_tone.turn_m`.
     origin_in_turn: Vec,
+    /// x = active_water_local_z (m), y = shore wetness active weight [0, 1], zw = unused.
+    water_wet_shore: Vec,
+    /// xyz = active waterfall plunge floating-origin-local pos (m), w = wet spray radius (m, 0 = off).
+    waterfall_wet_spray: Vec,
     /// The way from a place here to the light's, which counts in blocks from a place of its own: times the blocks in a
     /// meter, and then xyz. w = the finest level of points.
     light_offset: Vec,

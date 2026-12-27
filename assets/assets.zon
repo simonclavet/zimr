@@ -130,6 +130,10 @@
         // The seventeenth night's policy, round 12,960 (robotgpu_plan.md v10), its player's file likewise: told the input
         // itself (v10's 4.5). What geno_lab's page plays.
         .{ .name = "geno_policy_input", .path = "assets/policies/geno_policy_input.znet" },
+        // The twentieth night's policy (05_hints, round 11,464), its player's file likewise: told the input, and how
+        // the ground lies around him. Made for the body in the game with the helping force on (ragdoll_work_plan.md,
+        // R6).
+        .{ .name = "geno_policy_ground", .path = "assets/policies/geno_policy_ground.znet" },
         // The fifteenth night's get-up policy (N15-3, round 4346), its player's file likewise; no page plays it now.
         .{ .name = "geno_policy_getup", .path = "assets/policies/geno_policy_getup.znet" },
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).

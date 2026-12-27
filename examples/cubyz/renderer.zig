@@ -46,11 +46,16 @@ const camera = @import("camera.zig");
 const hiker = @import("hiker.zig");
 const hiker_outline = @import("hiker_outline.zig");
 const weather_fx = @import("weather_fx.zig");
+const rabbits = @import("rabbits.zig");
 const flora_overlay = @import("flora_overlay.zig");
 const quality_scaler = @import("quality_scaler.zig");
+const stream_chute = @import("stream_chute.zig");
+const stream_fluid = @import("stream_fluid.zig");
+const water_surface = @import("water_surface.zig");
 const things = @import("things.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 const film_look = @import("shaders/film_look.zig");
+const cutscenes = @import("cutscenes.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
 const chunk_fs_io = @import("cubyz_chunk_opaque_fs_io");
@@ -70,6 +75,7 @@ const hdr_blur_fs_io = @import("cubyz_hdr_bloom_blur_fs_io");
 const god_rays_fs_io = @import("cubyz_god_rays_fs_io");
 const hdr_comp_fs_io = @import("cubyz_hdr_composite_fs_io");
 const sun_shadow_vs_io = @import("cubyz_sun_shadow_vs_io");
+const video_yuv_fs_io = @import("cubyz_video_yuv_fs_io");
 
 const chunk_vs_wgsl = @embedFile("chunk_opaque_vs.wgsl");
 const chunk_fs_wgsl = @embedFile("chunk_opaque_fs.wgsl");
@@ -91,6 +97,7 @@ const god_rays_fs_wgsl = @embedFile("god_rays_fs.wgsl");
 const hdr_comp_fs_wgsl = @embedFile("hdr_composite_fs.wgsl");
 const sun_shadow_vs_wgsl = @embedFile("sun_shadow_vs.wgsl");
 const sun_shadow_fs_wgsl = @embedFile("sun_shadow_fs.wgsl");
+const video_yuv_fs_wgsl = @embedFile("video_yuv_fs.wgsl");
 const cull_wgsl = @embedFile("buildChunkIndirectDraws_wgsl");
 
 const Allocator = std.mem.Allocator;
@@ -2285,6 +2292,223 @@ pub const FireOccupancyAtlas = struct {
     }
 };
 
+/// Lazy fullscreen BT.601 planar YUV 4:2:0 (`r8_unorm`) video overlay pass for rare MPEG-1 cutscenes (D2=A).
+/// Zero GPU resources are allocated until the first cutscene frame actually renders.
+const VideoOverlayPass = struct {
+    y_tex: z.WgpuTexture = .{},
+    u_tex: z.WgpuTexture = .{},
+    v_tex: z.WgpuTexture = .{},
+    fs_res: ?z.shader.Resources(video_yuv_fs_io) = null,
+    pipeline: CustomPipeline = .{},
+    luma_w: u32 = 0,
+    luma_h: u32 = 0,
+    chroma_w: u32 = 0,
+    chroma_h: u32 = 0,
+
+    fn createPlaneTex(
+        device: z.wgpu.DeviceHandle,
+        width: u32,
+        height: u32,
+        label: []const u8,
+    ) z.WgpuTexture {
+        const tex: z.wgpu.TextureHandle = z.wgpu.createTexture(device, .{
+            .width = width,
+            .height = height,
+            .format = .r8_unorm,
+            .usage = .{ .texture_binding = true, .copy_dst = true },
+            .label = label,
+        });
+        const view: z.wgpu.TextureViewHandle = z.wgpu.createTextureView(tex);
+        const sampler: z.wgpu.SamplerHandle = z.wgpu.createSampler(device, .{
+            .mag_filter_linear = true,
+            .min_filter_linear = true,
+            .address_mode = .clamp_to_edge,
+            .mipmap_filter_linear = false,
+        });
+        return .{
+            .handle = tex,
+            .view = view,
+            .sampler = sampler,
+            .width = width,
+            .height = height,
+        };
+    }
+
+    fn destroyPlaneTex(tex: *z.WgpuTexture) void {
+        if (tex.sampler != .invalid) {
+            z.wgpu.destroySampler(tex.sampler);
+            tex.sampler = .invalid;
+        }
+        if (tex.view != .invalid) {
+            z.wgpu.destroyTextureView(tex.view);
+            tex.view = .invalid;
+        }
+        if (tex.handle != .invalid) {
+            z.wgpu.destroyTexture(tex.handle);
+            tex.handle = .invalid;
+        }
+    }
+
+    fn deinit(self: *VideoOverlayPass) void {
+        self.pipeline.deinit();
+        if (self.fs_res) |*res| {
+            res.deinit();
+            self.fs_res = null;
+        }
+        destroyPlaneTex(&self.v_tex);
+        destroyPlaneTex(&self.u_tex);
+        destroyPlaneTex(&self.y_tex);
+        self.luma_w = 0;
+        self.luma_h = 0;
+        self.chroma_w = 0;
+        self.chroma_h = 0;
+    }
+
+    fn ensureSize(
+        self: *VideoOverlayPass,
+        allocator: Allocator,
+        gpu: *z.GpuFrame,
+        luma_w: u32,
+        luma_h: u32,
+        chroma_w: u32,
+        chroma_h: u32,
+    ) bool {
+        if (luma_w == 0 or luma_h == 0 or chroma_w == 0 or chroma_h == 0) {
+            return false;
+        }
+        if (self.fs_res != null and self.luma_w == luma_w and self.luma_h == luma_h and
+            self.chroma_w == chroma_w and self.chroma_h == chroma_h)
+        {
+            return true;
+        }
+        self.deinit();
+
+        const y_tex: z.WgpuTexture = createPlaneTex(gpu.device, luma_w, luma_h, "cubyz_video_y");
+        const u_tex: z.WgpuTexture = createPlaneTex(gpu.device, chroma_w, chroma_h, "cubyz_video_u");
+        const v_tex: z.WgpuTexture = createPlaneTex(gpu.device, chroma_w, chroma_h, "cubyz_video_v");
+        var fs_res: z.shader.Resources(video_yuv_fs_io) = z.shader.Resources(video_yuv_fs_io).init(allocator, gpu, .{
+            .initial_ubo = .{
+                .params = vec4(1.0, 1.0, 0.0, 1.0),
+                .bounds = vec4(0.0, 1.0, 0.0, 1.0),
+            },
+            .y_plane = y_tex,
+            .u_plane = u_tex,
+            .v_plane = v_tex,
+        }) catch {
+            var y_drop: z.WgpuTexture = y_tex;
+            var u_drop: z.WgpuTexture = u_tex;
+            var v_drop: z.WgpuTexture = v_tex;
+            destroyPlaneTex(&v_drop);
+            destroyPlaneTex(&u_drop);
+            destroyPlaneTex(&y_drop);
+            return false;
+        };
+        const pipe: CustomPipeline = CustomPipeline.init(
+            allocator,
+            gpu,
+            hdr_vs_wgsl,
+            video_yuv_fs_wgsl,
+            .{ .invalid, fs_res.bg_layouts[1], fs_res.bg_layouts[2], .invalid },
+            3,
+            .alpha,
+            .always,
+            .none,
+            gpu.backbuffer_format,
+            gpu.depth_format orelse .undefined_,
+            "cubyz_video_yuv",
+        ) catch {
+            fs_res.deinit();
+            var y_drop: z.WgpuTexture = y_tex;
+            var u_drop: z.WgpuTexture = u_tex;
+            var v_drop: z.WgpuTexture = v_tex;
+            destroyPlaneTex(&v_drop);
+            destroyPlaneTex(&u_drop);
+            destroyPlaneTex(&y_drop);
+            return false;
+        };
+        self.y_tex = y_tex;
+        self.u_tex = u_tex;
+        self.v_tex = v_tex;
+        self.fs_res = fs_res;
+        self.pipeline = pipe;
+        self.luma_w = luma_w;
+        self.luma_h = luma_h;
+        self.chroma_w = chroma_w;
+        self.chroma_h = chroma_h;
+        return true;
+    }
+
+    fn uploadAndDraw(
+        self: *VideoOverlayPass,
+        allocator: Allocator,
+        frame: *z.Frame,
+        video: cutscenes.VideoOverlayFrame,
+        fb_width: u32,
+        fb_height: u32,
+    ) void {
+        const f = video.frame;
+        if (!self.ensureSize(allocator, frame.gpu, f.luma_width, f.luma_height, f.chroma_width, f.chroma_height)) {
+            return;
+        }
+        if (f.y.len < @as(usize, f.luma_width) * @as(usize, f.luma_height) or
+            f.cb.len < @as(usize, f.chroma_width) * @as(usize, f.chroma_height) or
+            f.cr.len < @as(usize, f.chroma_width) * @as(usize, f.chroma_height))
+        {
+            return;
+        }
+        z.wgpu.queueWriteTexture(frame.gpu.queue, self.y_tex.handle, f.luma_width, f.luma_height, f.luma_width, f.y);
+        z.wgpu.queueWriteTexture(
+            frame.gpu.queue,
+            self.u_tex.handle,
+            f.chroma_width,
+            f.chroma_height,
+            f.chroma_width,
+            f.cb,
+        );
+        z.wgpu.queueWriteTexture(
+            frame.gpu.queue,
+            self.v_tex.handle,
+            f.chroma_width,
+            f.chroma_height,
+            f.chroma_width,
+            f.cr,
+        );
+
+        const screen_aspect: f32 = _f32(@max(fb_width, 1)) / _f32(@max(fb_height, 1));
+        const video_aspect: f32 = _f32(@max(f.width, 1)) / _f32(@max(f.height, 1));
+        var min_u: f32 = 0.0;
+        var max_u: f32 = 1.0;
+        var min_v: f32 = 0.0;
+        var max_v: f32 = 1.0;
+        if (screen_aspect > video_aspect) {
+            const half_w: f32 = 0.5 * (video_aspect / screen_aspect);
+            min_u = 0.5 - half_w;
+            max_u = 0.5 + half_w;
+        } else if (screen_aspect < video_aspect) {
+            const half_h: f32 = 0.5 * (screen_aspect / video_aspect);
+            min_v = 0.5 - half_h;
+            max_v = 0.5 + half_h;
+        }
+        const uv_scale_x: f32 = _f32(@max(f.width, 1)) / _f32(@max(f.luma_width, 1));
+        const uv_scale_y: f32 = _f32(@max(f.height, 1)) / _f32(@max(f.luma_height, 1));
+
+        if (self.fs_res) |*res| {
+            res.writeUbo(.{
+                .params = vec4(uv_scale_x, uv_scale_y, clamp01(video.opacity), screen_aspect / video_aspect),
+                .bounds = vec4(min_u, max_u, min_v, max_v),
+            });
+            const swapchain_pass: *z.PassState = frame.gl.pass;
+            frame.gl.flushBeforeMaterialSwap();
+            z.WgpuBackend.setPipelineHandle(swapchain_pass, self.pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(swapchain_pass);
+            res.bind(swapchain_pass);
+            z.wgpu.render_pass.draw(swapchain_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
+            z.WgpuBackend.invalidateBindGroups(swapchain_pass);
+            frame.gl.renderer().bindForPass(swapchain_pass);
+        }
+    }
+};
+
 /// THE SHADOWS OF WHAT MOVES: a map of its own beside the land's, drawn in every frame in which something throws one
 /// (`shaders/thing_shadow.zig`).
 const ThingShadows = struct {
@@ -2624,6 +2848,9 @@ pub const WorldRenderer = struct {
     hiker_outline: hiker_outline.HikerOutline,
     weather: weather_fx.WeatherRenderer,
     flora: flora_overlay.FloraOverlayRenderer,
+    stream_fluid: stream_fluid.StreamFluidRenderer,
+    water_surface: water_surface.WaterSurfaceRenderer,
+    video_overlay: VideoOverlayPass = .{},
 
     slots: []GpuChunkSlot,
     pos_to_slot: std.hash_map.Custom(voxel.ChunkPosition, u32, voxel.ChunkPosition.HashContext, 80) = .empty,
@@ -2892,15 +3119,21 @@ pub const WorldRenderer = struct {
         });
         errdefer chunk_trans_vs_res.deinit();
 
+        var water_surface_renderer: water_surface.WaterSurfaceRenderer = try .init(allocator, frame.gpu);
+        errdefer water_surface_renderer.deinit();
+        const ws_surface_f: z.DeviceField = water_surface_renderer.surfaceDeviceField();
+
         var chunk_trans_dual_fs_res: z.shader.Resources(chunk_trans_dual_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
             .block_atlas = block_atlas.ground_tex,
+            .water_surface = .{ .handle = ws_surface_f.buffer, .offset = 0, .size = ws_surface_f.bytes },
         });
         errdefer chunk_trans_dual_fs_res.deinit();
 
         var chunk_trans_alpha_fs_res: z.shader.Resources(chunk_trans_alpha_fs_io) = try .init(allocator, frame.gpu, .{
             .initial_ubo = null,
             .block_atlas = block_atlas.ground_tex,
+            .water_surface = .{ .handle = ws_surface_f.buffer, .offset = 0, .size = ws_surface_f.bytes },
         });
         errdefer chunk_trans_alpha_fs_res.deinit();
 
@@ -3245,6 +3478,8 @@ pub const WorldRenderer = struct {
             .hiker_outline = local_outline,
             .weather = weather_renderer,
             .flora = flora_renderer,
+            .stream_fluid = stream_fluid.StreamFluidRenderer.init(allocator),
+            .water_surface = water_surface_renderer,
             .slots = slots,
             .staging_origins = staging_origins,
             .staging_aabb_min = staging_aabb_min,
@@ -3434,9 +3669,11 @@ pub const WorldRenderer = struct {
     /// Destroy every pipeline, bind-group resource, staging buffer, GPU buffer, render target, and
     /// texture atlas in strict reverse dependency order. Called by `ClientApp.deinitState` (`cubyz.zig`).
     pub fn deinit(self: *WorldRenderer) void {
+        self.video_overlay.deinit();
         self.dropBouncedPicture();
         self.cull_pipe.deinit();
         self.flora.deinit();
+        self.stream_fluid.deinit();
         self.weather.deinit();
         self.hiker_outline.deinit();
         self.hdr_comp_pipe.deinit();
@@ -3464,6 +3701,7 @@ pub const WorldRenderer = struct {
         self.chunk_trans_dual_pipe.deinit();
         self.chunk_trans_alpha_fs_res.deinit();
         self.chunk_trans_dual_fs_res.deinit();
+        self.water_surface.deinit();
         self.chunk_trans_vs_res.deinit();
         self.chunk_pipeline.deinit();
         self.chunk_fs_res.deinit();
@@ -3529,6 +3767,8 @@ pub const WorldRenderer = struct {
         self.is_bounced_old = true;
         self.descriptors_dirty = true;
         self.last_stats = .{};
+        self.stream_fluid.resetWorld();
+        self.water_surface.resetWorld();
     }
 
     fn dropBouncedPicture(self: *WorldRenderer) void {
@@ -3923,6 +4163,17 @@ pub const WorldRenderer = struct {
         is_placement: bool = false,
     };
 
+    /// Per-frame local active waterfall/stream settings and dynamic splash obstacles passed into `renderWorld`.
+    pub const StreamViewOptions = struct {
+        detail: stream_fluid.StreamDetail = .auto,
+        is_phone: bool = false,
+        allow_auto_adapt: bool = true,
+        whole_frame_ms: f32 = 16.67,
+        obstacles: []const stream_chute.WaterObstacle = &.{},
+        player_vel: Vec3 = .{ 0.0, 0.0, 0.0 },
+        splash_bodies: []const water_surface.DynamicSplashBody = &.{},
+    };
+
     /// Called once per frame by `ClientApp.updateFrame` (`cubyz.zig`) whenever a 3D world is active.
     pub fn renderWorld(
         self: *WorldRenderer,
@@ -3933,6 +4184,8 @@ pub const WorldRenderer = struct {
         bc: *const backcountry.BackcountryState,
         falls: *const felling.Falls,
         things_store: *const things.ThingStore,
+        rabbit_world: *const rabbits.RabbitWorld,
+        aimed_snare_pile: ?rabbits.MakeSnarePile,
         held_stack: items.ItemStack,
         target_box: ?TargetBox,
         day_phase: f32,
@@ -3946,6 +4199,7 @@ pub const WorldRenderer = struct {
         changes: frame_costs.Changes,
         quality_budgets: quality_scaler.QualityBudgets,
         local_view: ?LocalViewOverride,
+        stream_opts: StreamViewOptions,
     ) void {
         if (self.is_bounced_old) {
             self.dropBouncedPicture();
@@ -4116,6 +4370,14 @@ pub const WorldRenderer = struct {
         things_store.emitWorldBoxes(
             world.block_registry,
             phys_world,
+            self.staging_world_boxes,
+            &world_box_count_usize,
+        );
+        rabbit_world.emitWorldBoxes(
+            world,
+            phys_world,
+            backcountry.worldTimeSec(world.world_time_ticks),
+            aimed_snare_pile,
             self.staging_world_boxes,
             &world_box_count_usize,
         );
@@ -4489,6 +4751,39 @@ pub const WorldRenderer = struct {
             light_settings.light_shown[1] = if (has_thing_shadow) 1.0 else 0.0;
         }
 
+        // 4e. Local active 3D GPU waterfall/stream & 2D toroidal lake SWE ripples (outside HDR pass,
+        // before opaque & transparent UBOs so wet shoreline/waterfall granite sheen and water grid match 1:1).
+        const player_world_f64: [3]f64 = phys_world.worldPositionF64();
+        const player_world_f32: Vec3 = .{
+            @floatCast(player_world_f64[0]),
+            @floatCast(player_world_f64[1]),
+            @floatCast(player_world_f64[2]),
+        };
+        self.stream_fluid.step(frame.gpu, .{
+            .world = world,
+            .player_world_pos = player_world_f32,
+            .cam_forward = look_forward3,
+            .detail = stream_opts.detail,
+            .is_phone = stream_opts.is_phone,
+            .allow_auto_adapt = stream_opts.allow_auto_adapt,
+            .whole_frame_ms = stream_opts.whole_frame_ms,
+            .time_sec = frame.time.time,
+            .dt = frame.time.delta_time,
+            .obstacles = stream_opts.obstacles,
+        });
+        self.water_surface.step(.{
+            .world = world,
+            .player_world_pos = player_world_f32,
+            .player_vel = stream_opts.player_vel,
+            .floating_origin = floating_origin,
+            .weather = weather_snap,
+            .quality_notch = self.stream_fluid.currentNotch(),
+            .stream_source = self.stream_fluid.activeSource(),
+            .dynamic_bodies = stream_opts.splash_bodies,
+            .time_sec = frame.time.time,
+            .dt = frame.time.delta_time,
+        });
+
         self.chunk_vs_res.writeUbo(.{
             .view_proj = view_proj,
             .camera_pos = vec4(eye_pos3[0], eye_pos3[1], eye_pos3[2], 0.0),
@@ -4496,6 +4791,23 @@ pub const WorldRenderer = struct {
             .wind_params = wind_params,
             .wind_origin = wind_origin,
         });
+        const ws_status: water_surface.HudStatus = self.water_surface.hudStatus();
+        const water_wet_shore: Vec = if (ws_status.active)
+            vec4(ws_status.active_water_z_m - _f32(floating_origin[2]), 1.0, 0.0, 0.0)
+        else
+            vec4(0.0, 0.0, 0.0, 0.0);
+        const active_stream_src: stream_chute.StreamSource = self.stream_fluid.activeSource();
+        const waterfall_wet_spray: Vec = if (active_stream_src.active) blk: {
+            const z_lift: f32 = if (active_stream_src.has_waterfall) 2.5 else 0.0;
+            const spray_r: f32 = if (active_stream_src.has_waterfall) 10.5 else 4.5;
+            break :blk vec4(
+                active_stream_src.plunge_pos_m[0] - _f32(floating_origin[0]),
+                active_stream_src.plunge_pos_m[1] - _f32(floating_origin[1]),
+                active_stream_src.plunge_pos_m[2] + z_lift - _f32(floating_origin[2]),
+                spray_r,
+            );
+        } else vec4(0.0, 0.0, 0.0, 0.0);
+
         const tone_turn_m: i32 = @trunc(growth_tone.turn_m);
         const land_settings: chunk_fs_io.Ubo = .{
             .sun_dir = active_sun_dir,
@@ -4516,6 +4828,8 @@ pub const WorldRenderer = struct {
                 weather_snap.wetness,
                 weather_snap.snow_frost,
             ),
+            .water_wet_shore = water_wet_shore,
+            .waterfall_wet_spray = waterfall_wet_spray,
         };
         if (bounced_settings) |light_settings| {
             self.bounced.?.land_res.writeUbo(BouncedPicture.settingsOf(
@@ -4546,6 +4860,11 @@ pub const WorldRenderer = struct {
                 weather_snap.wetness,
                 weather_snap.overcast_amount,
             );
+            const ws_u: water_surface.ShaderUniforms = self.water_surface.shaderUniforms(
+                floating_origin,
+                weather_snap,
+                eye_in_water,
+            );
             if (use_dual_source) {
                 self.chunk_trans_dual_fs_res.writeUbo(.{
                     .sun_dir = active_sun_dir,
@@ -4556,6 +4875,9 @@ pub const WorldRenderer = struct {
                     .view_axis = view_axis,
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = water_state,
+                    .water_grid = ws_u.water_grid,
+                    .water_env = ws_u.water_env,
+                    .water_weather = ws_u.water_weather,
                     .fire_pos_rad = fire_pos_rad,
                     .fire_col_int = fire_col_int,
                 });
@@ -4569,6 +4891,9 @@ pub const WorldRenderer = struct {
                     .view_axis = view_axis,
                     .params = vec4(fog_start, fog_end, atmosphere.day_brightness, frame.time.time),
                     .water_state = water_state,
+                    .water_grid = ws_u.water_grid,
+                    .water_env = ws_u.water_env,
+                    .water_weather = ws_u.water_weather,
                     .fire_pos_rad = fire_pos_rad,
                     .fire_col_int = fire_col_int,
                 });
@@ -4795,6 +5120,50 @@ pub const WorldRenderer = struct {
             }
         }
 
+        // 5d2. Local active 3D GPU waterfall & rocky stream (distant ribbon > 45 m + universal HDR droplets & mist).
+        const stream_light_dir: Vec = if (moon_active)
+            vec4(-atmosphere.sun_dir[0], -atmosphere.sun_dir[1], -atmosphere.sun_dir[2], active_sun_dir[3])
+        else
+            active_sun_dir;
+        const stream_light_color: Vec = if (moon_active)
+            vec4(0.32, 0.50, 0.98, 1.0)
+        else
+            active_sun_color;
+        const stream_draw_args: stream_fluid.StreamFluidRenderer.DrawArgs = .{
+            .view_proj = view_proj,
+            .eye_pos_local = eye_pos3,
+            .cam_right = cam_right,
+            .cam_up = cam_up,
+            .cam_forward = look_forward3,
+            .pixel_scale = pixel_at_one_metre,
+            .floating_origin = floating_origin,
+            .active_light_dir = stream_light_dir,
+            .active_light_color = stream_light_color,
+            .sky_ambient = atmosphere.sky_ambient,
+            .fog_color_glow = active_fog_color,
+            .fog_params = vec4(fog_start, fog_end, live_mist_density, live_mist_falloff),
+            .mist_info = vec4(
+                eye_above_mist_m,
+                mist_base_local_z,
+                _f32(floating_origin[0]),
+                _f32(floating_origin[1]),
+            ),
+            .day_brightness = atmosphere.day_brightness,
+            .sunset_amount = atmosphere.sunset_amount,
+            .moon_active = moon_active,
+            .weather = weather_snap,
+            .time_sec = frame.time.time,
+            .fire_pos_rad = fire_pos_rad[0],
+            .fire_col_int = fire_col_int[0],
+            .detail = stream_opts.detail,
+            .is_phone = stream_opts.is_phone,
+            .tan_half_fov = tan_half_fov,
+            .aspect = aspect,
+            .hdr_width = self.hdr_width,
+            .hdr_height = self.hdr_height,
+        };
+        self.stream_fluid.draw(frame.gpu, hdr_pass, stream_draw_args);
+
         // 5e. Smoke, steam and breath over all that, back to front.
         if (world_box_count > solid_box_count) {
             const haze_pipeline: CustomPipeline =
@@ -4867,6 +5236,8 @@ pub const WorldRenderer = struct {
             });
             z.wgpu.render_pass.setViewport(hdr_pass.pass, 0.0, 0.0, viewport_w, viewport_h, 0.0, 1.0);
         }
+        // 5g2. Desktop Rich zero-copy 2-pass narrow-range SSFR liquid curtain + plunge mist (no-op on lower tiers).
+        self.stream_fluid.drawSmooth(frame, self.hdr_scene_rt, stream_draw_args);
         // 5h. Two-channel local hiker silhouette mask sharing `hdr_scene_rt.depth_view` read-only.
         self.hiker_outline.renderMask(frame, self.hdr_scene_rt.depth_view);
         z.endTextureModeRaw(frame.gl);
@@ -5091,5 +5462,16 @@ pub const WorldRenderer = struct {
             .has_bounced_light = bounced_settings != null,
             .eye_in_water = eye_in_water,
         };
+    }
+
+    /// Upload and alpha-blend a decoded MPEG-1 YUV 4:2:0 cutscene frame onto the swapchain before UI overlay.
+    pub fn drawVideoOverlay(
+        self: *WorldRenderer,
+        frame: *z.Frame,
+        video: cutscenes.VideoOverlayFrame,
+        fb_width: u32,
+        fb_height: u32,
+    ) void {
+        self.video_overlay.uploadAndDraw(self.allocator, frame, video, fb_width, fb_height);
     }
 };

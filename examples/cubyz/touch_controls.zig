@@ -140,12 +140,17 @@ pub const Layout = struct {
         has_sink: bool = false,
         /// The settings let the player fly.
         has_fly: bool = false,
+        /// Tutorial gating (Stage 0 hides HIT/USE/PACK/hotbar until reaching the clearing).
+        has_actions: bool = true,
+        has_pack: bool = true,
+        has_hotbar: bool = true,
     };
 
     screen: Vec2 = .{ 0, 0 },
     /// Each button's place, or null for one not shown now. The stick, the view and the hotbar are not buttons.
     buttons: EnumArray(Role, ?Circle) = .initFill(null),
     hotbar: Hotbar = .{},
+    has_hotbar: bool = true,
     stick_radius: f32 = 66.0,
     /// Where the stick waits, faint, to show that the left thumb has one.
     stick_rest: Vec2 = .{ 0, 0 },
@@ -168,14 +173,45 @@ pub const Layout = struct {
         const bar_bottom: f32 = if (is_upright) height - page_corner else height - 6.0;
         hotbar.corner = .{ @round((width - bar[0]) / 2.0), @round(bar_bottom - bar[1]) };
 
-        // Everything the thumbs hold lies above this line. JUMP's radius is the measure of it all: it grows with the
-        // screen's shorter side, between what a thumb can hit and what it can reach.
+        // Everything the thumbs hold lies above this line on an upright phone, or above the corner fullscreen button
+        // when narrow landscape phones leave no bottom-row room beside the hotbar.
         const lowest: f32 = if (is_upright) hotbar.corner[1] - 4.0 else height - page_corner;
-        const thumb: f32 = clamp(0.11 * @min(width, height), 32.0, 56.0);
+        const thumb_scale: f32 = if (is_upright) 0.11 else 0.102;
+        const thumb: f32 = clamp(thumb_scale * @min(width, height), 32.0, 56.0);
         const unit: Vec2 = splat2(thumb);
-        const jump: Vec2 = .{ width - 1.5 * thumb, lowest - 1.3 * thumb };
-        // Beside HIT where the screen is wide; above USE where it is high, clear of the crosshair on a small phone.
-        const from_jump_to_take: Vec2 = if (is_upright) .{ -1.2, -4.9 } else .{ -4.65, -1.35 };
+
+        var jump: Vec2 = .{ width - 1.5 * thumb, lowest - 1.3 * thumb };
+        var hit: Vec2 = jump + Vec2{ -2.2, -1.35 } * unit;
+        var use: Vec2 = jump + Vec2{ 0.0, -2.7 } * unit;
+        var take_center: Vec2 = jump + Vec2{ -1.2, -4.9 } * unit;
+        var sink_center: Vec2 = jump + Vec2{ -1.9, 0.6 } * unit;
+        if (!is_upright) {
+            const bar_right: f32 = hotbar.corner[0] + bar[0];
+            const corner_left: f32 = width - page_corner;
+            if (corner_left - bar_right >= 2.0 * thumb + 10.0) {
+                // Wide horizontal phone / tablet: tuck JUMP into the bottom row beside the fullscreen button and bring
+                // USE, HIT, SINK, and TAKE down into the lower-right thumb arc.
+                jump = .{ corner_left - thumb - 4.0, height - thumb - 10.0 };
+                const use_x: f32 = width - 1.25 * thumb;
+                const dx_ju: f32 = use_x - jump[0];
+                const min_dy_ju: f32 = sqrt(@max(0.0, (2.22 * thumb) * (2.22 * thumb) - dx_ju * dx_ju));
+                use = .{ use_x, @min(lowest - 1.05 * thumb, jump[1] - min_dy_ju) };
+                hit = .{
+                    jump[0] - 1.95 * thumb,
+                    @min(jump[1] - 1.45 * thumb, hotbar.corner[1] - 1.15 * thumb - 4.0),
+                };
+                sink_center = .{ hit[0] - 2.05 * thumb, hotbar.corner[1] - 0.72 * thumb - 4.0 };
+                take_center = .{ hit[0] - 2.25 * thumb, sink_center[1] - 1.98 * thumb };
+            } else {
+                // Narrow horizontal phone where hotbar + corner fill the bottom row: seat JUMP right onto `lowest`
+                // and tighten HIT/USE/TAKE/SINK onto a lower compact arc.
+                jump = .{ width - 1.30 * thumb, lowest - 1.02 * thumb };
+                hit = jump + Vec2{ -2.35, -0.20 } * unit;
+                use = jump + Vec2{ 0.0, -2.25 } * unit;
+                take_center = jump + Vec2{ -4.55, -1.65 } * unit;
+                sink_center = jump + Vec2{ -4.35, 0.25 } * unit;
+            }
+        }
 
         // The small ones, out of the thumbs' way in the top right corner: a row, or a column on an upright screen,
         // whose width the day and the place need.
@@ -185,17 +221,21 @@ pub const Layout = struct {
 
         var buttons: EnumArray(Role, ?Circle) = .initFill(null);
         buttons.set(.jump, .{ .center = jump, .radius = thumb });
-        buttons.set(.hit, .{ .center = jump + Vec2{ -2.2, -1.35 } * unit, .radius = 1.1 * thumb });
-        buttons.set(.use, .{ .center = jump + Vec2{ 0, -2.7 } * unit, .radius = thumb });
-        const take: Circle = .{ .center = jump + from_jump_to_take * unit, .radius = thumb };
-        if (shown.has_take) {
+        if (shown.has_actions) {
+            buttons.set(.hit, .{ .center = hit, .radius = 1.1 * thumb });
+            buttons.set(.use, .{ .center = use, .radius = thumb });
+        }
+        const take: Circle = .{ .center = take_center, .radius = thumb };
+        if (shown.has_take and shown.has_actions) {
             buttons.set(.take, take);
         }
         if (shown.has_sink) {
-            buttons.set(.sink, .{ .center = jump + Vec2{ -1.9, 0.6 } * unit, .radius = 0.72 * thumb });
+            buttons.set(.sink, .{ .center = sink_center, .radius = 0.72 * thumb });
         }
         buttons.set(.menu, .{ .center = first_small, .radius = small });
-        buttons.set(.pack, .{ .center = first_small + next_small, .radius = small });
+        if (shown.has_pack) {
+            buttons.set(.pack, .{ .center = first_small + next_small, .radius = small });
+        }
         if (shown.has_fly) {
             buttons.set(.fly, .{ .center = first_small + next_small * splat2(2.0), .radius = small });
         }
@@ -205,6 +245,7 @@ pub const Layout = struct {
             .screen = screen,
             .buttons = buttons,
             .hotbar = hotbar,
+            .has_hotbar = shown.has_hotbar,
             .stick_radius = stick_radius,
             .stick_rest = .{ 14.0 + stick_radius, lowest - 4.0 - stick_radius },
             .prompt_bottom = @min(height / 2.0 - 28.0, take.center[1] - take.radius - 4.0),
@@ -227,7 +268,7 @@ pub const Layout = struct {
         if (nearest_button) |role| {
             return role;
         }
-        if (layout.hotbar.slotAt(point) != null) {
+        if (layout.has_hotbar and layout.hotbar.slotAt(point) != null) {
             return .hotbar;
         }
         const is_on_left_half: bool = point[0] < layout.screen[0] / 2.0;
@@ -373,6 +414,7 @@ const PromptKey = struct { key: []const u8, button: []const u8 };
 const prompt_keys = [_]PromptKey{
     .{ .key = "[E]", .button = "TAKE:" },
     .{ .key = "[RMB]", .button = "USE:" },
+    .{ .key = "[LMB]", .button = "HIT:" },
     .{ .key = "[LMB/RMB]", .button = "HIT:" },
     .{ .key = "[Hold LMB]", .button = "Hold HIT:" },
     .{ .key = "[Hold RMB]", .button = "Hold USE:" },
@@ -661,4 +703,17 @@ test "a phone draws the land with half its pixels, and a small screen with all o
     // The slider still counts, and a very large screen is not drawn from a handful of pixels.
     try expectEqual(phone * 1.5, resolutionScaleFor(1.5, 1080.0 * 2096.0));
     try expectEqual(0.5, resolutionScaleFor(1.0, 1.0e8));
+}
+
+test "on a horizontal phone, the right buttons sit low in the natural thumb arc" {
+    for ([_]Vec2{ .{ 800, 360 }, .{ 844, 390 }, .{ 915, 412 } }) |screen| {
+        const layout: Layout = .init(screen, .{ .has_take = true, .has_sink = true });
+        const jump: Circle = layout.buttons.get(.jump).?;
+        const hit: Circle = layout.buttons.get(.hit).?;
+        const use: Circle = layout.buttons.get(.use).?;
+        // All three main action buttons sit comfortably in the lower third rather than floating up into the top half.
+        try expect(jump.center[1] >= 0.80 * screen[1]);
+        try expect(hit.center[1] >= 0.65 * screen[1]);
+        try expect(use.center[1] >= 0.65 * screen[1]);
+    }
 }

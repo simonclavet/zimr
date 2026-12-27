@@ -407,6 +407,9 @@ pub const ThingStore = struct {
     live_body_count: usize = 0,
     /// Only the host evicts loose things at `max_things`; guests set this to `false`.
     allow_eviction: bool = true,
+    /// Local hiker authority index (`0` = host/solo, `1..2047` = guest) so `syncBodies` only bumps
+    /// outgoing revisions for things this peer currently owns (`mover == local_hiker_id`).
+    local_hiker_id: u16 = 0,
     /// Ring buffer of the last 1,024 removed `{id, rev}` tombstones for P2P delta sync.
     removed_log: [removed_log_capacity]RemovedRecord = @splat(.{}),
     removed_head: usize = 0,
@@ -432,6 +435,7 @@ pub const ThingStore = struct {
         self.next_id = 1;
         self.next_rev = 1;
         self.live_body_count = 0;
+        self.local_hiker_id = 0;
         self.removed_log = @splat(.{});
         self.removed_head = 0;
     }
@@ -502,6 +506,7 @@ pub const ThingStore = struct {
             .place = place,
             .turn = turn,
             .state = state,
+            .mover = self.local_hiker_id,
             .last_touched_tick = now_tick,
             .changed_rev = rev,
             .moved_rev = rev,
@@ -519,13 +524,38 @@ pub const ThingStore = struct {
         incoming: Thing,
         now_tick: u64,
     ) Allocator.Error!bool {
+        return self.applyInternal(phys_world_opt, incoming, now_tick, false, true);
+    }
+
+    /// Install or update a `Thing` received from a P2P peer without bumping local outgoing dirty
+    /// revisions (preventing echo loops). When `force_host_authority` is true (on guests), host
+    /// corrections override local ownership tie-breaks unconditionally.
+    pub fn applyFromNetwork(
+        self: *ThingStore,
+        phys_world_opt: ?*physics.VoxelPhysicsWorld,
+        incoming: Thing,
+        now_tick: u64,
+        force_host_authority: bool,
+    ) Allocator.Error!bool {
+        return self.applyInternal(phys_world_opt, incoming, now_tick, force_host_authority, false);
+    }
+
+    fn applyInternal(
+        self: *ThingStore,
+        phys_world_opt: ?*physics.VoxelPhysicsWorld,
+        incoming: Thing,
+        now_tick: u64,
+        force_host_authority: bool,
+        bump_rev: bool,
+    ) Allocator.Error!bool {
         if (incoming.id == invalid_id) {
             return false;
         }
         if (self.index_by_id.get(incoming.id)) |idx| {
             const cur: *Thing = &self.items.items[idx];
-            // Tie-break ownership: refuse stale record with lower `taken` (or equal `taken` and higher `mover`).
-            if (incoming.taken < cur.taken or (incoming.taken == cur.taken and incoming.mover > cur.mover)) {
+            if (!force_host_authority and
+                (incoming.taken < cur.taken or (incoming.taken == cur.taken and incoming.mover > cur.mover)))
+            {
                 return false;
             }
             const keep_body: ?u32 = cur.body_entity_id;
@@ -540,25 +570,67 @@ pub const ThingStore = struct {
             cur.mover = incoming.mover;
             cur.taken = incoming.taken;
             cur.body_entity_id = if (incoming.where == .loose) keep_body else null;
+            cur.was_moving = false;
             cur.last_touched_tick = now_tick;
-            const rev: u64 = self.next_rev;
-            self.next_rev += 1;
-            cur.changed_rev = rev;
-            cur.moved_rev = rev;
+            if (cur.where == .loose) {
+                if (cur.body_entity_id) |bid| {
+                    if (phys_world_opt) |phys_world| {
+                        phys_world.putBodyAt(bid, cur.place, cur.turn, 0.05);
+                    }
+                }
+            }
+            if (bump_rev) {
+                const rev: u64 = self.next_rev;
+                self.next_rev += 1;
+                cur.changed_rev = rev;
+                cur.moved_rev = rev;
+            } else {
+                cur.changed_rev = 0;
+                cur.moved_rev = 0;
+            }
             return true;
         }
-        const rev: u64 = self.next_rev;
-        self.next_rev += 1;
         var installed: Thing = incoming;
         installed.body_entity_id = null;
         installed.was_moving = false;
         installed.last_touched_tick = now_tick;
-        installed.changed_rev = rev;
-        installed.moved_rev = rev;
+        if (bump_rev) {
+            const rev: u64 = self.next_rev;
+            self.next_rev += 1;
+            installed.changed_rev = rev;
+            installed.moved_rev = rev;
+        } else {
+            installed.changed_rev = 0;
+            installed.moved_rev = 0;
+        }
         const idx: usize = self.items.items.len;
         try self.items.append(self.allocator, installed);
         errdefer _ = self.items.pop();
         try self.index_by_id.put(self.allocator, installed.id, idx);
+        return true;
+    }
+
+    /// Apply a best-effort Channel 0 motion pose update for a remotely moved/carried `Thing`
+    /// without bumping local outgoing revisions.
+    pub fn applyPoseFromNetwork(
+        self: *ThingStore,
+        phys_world_opt: ?*physics.VoxelPhysicsWorld,
+        id: ThingId,
+        place: [3]f64,
+        turn: Quat,
+        now_tick: u64,
+    ) bool {
+        const thing: *Thing = self.getMut(id) orelse return false;
+        thing.place = place;
+        thing.turn = turn;
+        thing.last_touched_tick = now_tick;
+        if (thing.where == .loose) {
+            if (thing.body_entity_id) |bid| {
+                if (phys_world_opt) |phys_world| {
+                    phys_world.putBodyAt(bid, place, turn, 0.05);
+                }
+            }
+        }
         return true;
     }
 
@@ -610,6 +682,24 @@ pub const ThingStore = struct {
         phys_world_opt: ?*physics.VoxelPhysicsWorld,
         id: ThingId,
     ) bool {
+        return self.removeInternal(phys_world_opt, id, true);
+    }
+
+    /// Remove `id` because another peer removed it, without emitting a duplicate outgoing tombstone.
+    pub fn removeFromNetwork(
+        self: *ThingStore,
+        phys_world_opt: ?*physics.VoxelPhysicsWorld,
+        id: ThingId,
+    ) bool {
+        return self.removeInternal(phys_world_opt, id, false);
+    }
+
+    fn removeInternal(
+        self: *ThingStore,
+        phys_world_opt: ?*physics.VoxelPhysicsWorld,
+        id: ThingId,
+        record_tombstone: bool,
+    ) bool {
         const idx: usize = self.index_by_id.get(id) orelse return false;
         self.dehydrateThingBody(phys_world_opt, &self.items.items[idx]);
         _ = self.index_by_id.remove(id);
@@ -620,11 +710,42 @@ pub const ThingStore = struct {
             self.index_by_id.putAssumeCapacity(moved.id, idx);
         }
         _ = self.items.pop();
-        const rev: u64 = self.next_rev;
-        self.next_rev += 1;
-        self.removed_log[self.removed_head] = .{ .id = id, .rev = rev };
-        self.removed_head = (self.removed_head + 1) % removed_log_capacity;
+        if (record_tombstone) {
+            const rev: u64 = self.next_rev;
+            self.next_rev += 1;
+            self.removed_log[self.removed_head] = .{ .id = id, .rev = rev };
+            self.removed_head = (self.removed_head + 1) % removed_log_capacity;
+        }
         return true;
+    }
+
+    /// Release every `.on_hiker` thing owned by `hiker` back to `.loose` at `drop_place` (called on
+    /// Host when a guest disconnects while carrying something so nothing stays stranded in limbo).
+    pub fn releaseHikerThings(
+        self: *ThingStore,
+        phys_world_opt: ?*physics.VoxelPhysicsWorld,
+        hiker: u16,
+        drop_place: [3]f64,
+        now_tick: u64,
+    ) usize {
+        var released: usize = 0;
+        for (self.items.items) |*thing| {
+            if (thing.where != .on_hiker or thing.where.on_hiker.hiker != hiker) {
+                continue;
+            }
+            self.dehydrateThingBody(phys_world_opt, thing);
+            thing.where = .loose;
+            thing.place = .{ drop_place[0], drop_place[1], drop_place[2] + 0.25 };
+            thing.mover = 0;
+            thing.taken +%= 1;
+            thing.last_touched_tick = now_tick;
+            const rev: u64 = self.next_rev;
+            self.next_rev += 1;
+            thing.changed_rev = rev;
+            thing.moved_rev = rev;
+            released += 1;
+        }
+        return released;
     }
 
     /// Collect all `ThingId`s whose `changed_rev > since_rev` (reliable P2P sync).
@@ -703,15 +824,19 @@ pub const ThingStore = struct {
                 const moved: bool = distSq3(thing.place, pose.world_pos) > 1e-8;
                 thing.place = pose.world_pos;
                 thing.turn = pose.rot;
-                if (moved) {
-                    thing.moved_rev = self.next_rev;
-                    self.next_rev += 1;
-                    thing.was_moving = true;
-                } else if (thing.was_moving and pose.asleep) {
-                    // Came to rest: bump reliable `changed_rev` once so peers lock in final spot.
+                if (thing.mover == self.local_hiker_id) {
+                    if (moved) {
+                        thing.moved_rev = self.next_rev;
+                        self.next_rev += 1;
+                        thing.was_moving = true;
+                    } else if (thing.was_moving and pose.asleep) {
+                        // Came to rest: bump reliable `changed_rev` once so peers lock in final spot.
+                        thing.was_moving = false;
+                        thing.changed_rev = self.next_rev;
+                        self.next_rev += 1;
+                    }
+                } else {
                     thing.was_moving = false;
-                    thing.changed_rev = self.next_rev;
-                    self.next_rev += 1;
                 }
             } else {
                 thing.body_entity_id = null;
@@ -801,7 +926,8 @@ pub const ThingStore = struct {
                 return;
             }
             const visible: bool = switch (thing.where) {
-                .loose, .fast => true,
+                .loose => true,
+                .fast => thing.kind != .rabbit_snare,
                 .on_hiker => |h| h.at == .left_hand or h.at == .right_hand or h.at == .both_hands,
                 .tied => false,
             };
@@ -1378,4 +1504,59 @@ test "emitWorldBoxes emits textured loose/held cubes, procedural parts, and skip
     try expect(out[0].color_layer[3] >= 0.0);
     try expectEqual(@as(f32, -1.0), out[1].color_layer[3]);
     try expectEqual(@as(f32, -1.0), out[2].color_layer[3]);
+}
+
+test "P2P ThingStore: applyFromNetwork prevents echo loops, enforces authority, releases hikers" {
+    const gpa: Allocator = testing_allocator;
+    var host: ThingStore = .init(gpa);
+    defer host.deinit();
+    host.local_hiker_id = 0;
+
+    var guest: ThingStore = .init(gpa);
+    defer guest.deinit();
+    guest.allow_eviction = false;
+    guest.local_hiker_id = 3;
+    guest.numberThingsFrom(0x8030_0000);
+
+    const id: ThingId = try host.spawn(
+        null,
+        .twig,
+        .loose,
+        .{ 12.0, 14.0, 10.0 },
+        quat_identity,
+        .{},
+        1,
+        &.{},
+    );
+    const host_rec: [thing_wire_bytes]u8 = encodeThing(host.get(id).?);
+    const decoded_on_guest: Thing = decodeThing(&host_rec).?;
+    try expect(try guest.applyFromNetwork(null, decoded_on_guest, 1, true));
+    // Receiving over network must not bump local outgoing revisions (prevents P2P echo loops).
+    try expectEqual(@as(u64, 0), guest.get(id).?.changed_rev);
+    try expectEqual(@as(u64, 0), guest.get(id).?.moved_rev);
+
+    // Guest picks up the twig -> `mover = 3, taken = 1` -> host accepts higher `taken`.
+    try expect(guest.moveTo(null, id, .{ .on_hiker = .{ .hiker = 3, .at = .right_hand } }, 2));
+    try expect(try host.applyFromNetwork(null, guest.get(id).?.*, 2, false));
+    try expectEqual(@as(u16, 3), host.get(id).?.mover);
+
+    // Stale lower-taken peer update is rejected on host; host override with `force_host_authority` wins on guest.
+    var stale: Thing = host.get(id).?.*;
+    stale.taken = 0;
+    stale.mover = 7;
+    try expect(!try host.applyFromNetwork(null, stale, 3, false));
+    var host_override: Thing = host.get(id).?.*;
+    host_override.where = .loose;
+    host_override.mover = 0;
+    try expect(try guest.applyFromNetwork(null, host_override, 4, true));
+    try expectEqual(Where.loose, guest.get(id).?.where);
+
+    // Re-attach to guest 3 on host, then simulate disconnect -> `releaseHikerThings` drops it loose and bumps rev.
+    try expect(host.moveTo(null, id, .{ .on_hiker = .{ .hiker = 3, .at = .right_hand } }, 5));
+    const released: usize = host.releaseHikerThings(null, 3, .{ 20.0, 22.0, 11.0 }, 6);
+    try expectEqual(@as(usize, 1), released);
+    const dropped: *const Thing = host.get(id).?;
+    try expectEqual(Where.loose, dropped.where);
+    try expectEqual(@as(u16, 0), dropped.mover);
+    try expect(dropped.changed_rev > 0);
 }

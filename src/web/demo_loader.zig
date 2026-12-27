@@ -155,8 +155,8 @@ fn callVoid2(
 
 // ---- The demos and which one makes room ----
 
-/// The most boxes a page may hold; the landing page has about fifteen.
-const most_demos: usize = 32;
+/// The most boxes a page may hold (`tools/doc_gate.zig` checks every published page against this limit).
+pub const most_demos: usize = 128;
 
 /// The most demos running at once where the pointer is fine (a mouse), and where it is coarse (a finger, a phone).
 const most_running_with_mouse: usize = 3;
