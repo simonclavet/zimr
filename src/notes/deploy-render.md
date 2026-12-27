@@ -1,19 +1,23 @@
 # What runs on Render and Netlify
 
-Two things are online on free plans: the discovery server and the page of *Outfirst Trails*, and the old demo of shared
+Two things are online on free plans: the discovery server and the page of *Just Hike*, and the old demo of shared
 cursors, which has a server of its own (second half of this file).
 
-## Outfirst Trails: a discovery server and a page
+## Just Hike: a discovery server and a page
+
+Until Dec 27, 2026 the game was called *Outfirst Trails* and was zimr's `examples/cubyz/`; both addresses still bear
+that name. Now it has a repository of its own, `simonclavet/JustHike`, which is private until the game is released. The
+server is zimr's, and knows nothing of the game but the codes its players say.
 
 | What | Address | Built from | Handed out by |
 |---|---|---|---|
 | Discovery server | `wss://outfirst-trails.onrender.com` | `tools/signal_server.zig` | Render, from `server/` |
-| The game | `https://outfirst-trails.netlify.app` | `examples/cubyz/` | Netlify, from `site/` |
+| The game | `https://outfirst-trails.netlify.app` | the repository JustHike | Netlify, from an upload |
 
 Two players say the same code to the server, and it introduces their games to each other. From then on the game goes
 from player to player; only where a network allows no direct way does the server pass it on. A phone that falls asleep
 meanwhile holds nobody else up (`websocket.Line` in `src/net_core.zig`). The game knows the server's address
-(`public_signal_server` in `examples/cubyz/net_protocol.zig`), so the page on GitHub Pages uses it too.
+(`public_signal_server` in its `src/net_protocol.zig`), so a page of it anywhere else, GitHub Pages say, uses it too.
 
 The branch `online` on GitHub holds nothing but what is built, and it shares no history with `main`:
 
@@ -21,23 +25,24 @@ The branch `online` on GitHub holds nothing but what is built, and it shares no 
     server/Dockerfile       takes the program and starts it
     server/signal_server    the program, for x86_64 Linux
     netlify.toml            tells Netlify to hand out `site/` as it is
-    site/index.html         the game as one page
+    site/index.html         the game as one page, of Dec 26; no upload is made from it any more
 
 ### To renew them
 
-1. The server, from the repository's root, in one line:
+1. The server needs it only when one of the three files named here has changed in what it says to a game. From zimr's
+   root, in one line:
 
        zig build-exe --name signal_server -O ReleaseSafe -target x86_64-linux-musl -fstrip --dep cli --dep net_core
            -Mroot=tools/signal_server.zig -Mcli=src/command_line.zig -Mnet_core=src/net_core.zig
 
-2. The page: `zbuild cubyz -Dplatform=web -Dmode=release`, then `zig-out/standalone/cubyz.html` is the new
-   `site/index.html`.
-3. One commit with these files on `online`, `server/signal_server` with mode 100755, and a push. Render takes a new
-   `server/` from there by itself.
-4. Netlify is not tied to the branch: each version costs credits, so one goes up only when it is wanted. `netlify.toml`
-   and `site/index.html` go into a zip (`git archive --format=zip -o site.zip online netlify.toml site/index.html`),
-   and the zip to Netlify. Simon's Netlify connector hands out the address for it (its operation `deploy-site`; the
-   project is `outfirst-trails`), good for half an hour and for this one project:
+   One commit with it on `online`, as `server/signal_server` with mode 100755, and a push: Render takes a new `server/`
+   from there by itself, and whoever plays at that moment is thrown out.
+2. The page, in JustHike's folder: `zbuild just_hike -Dplatform=web -Dmode=release`, then
+   `zig-out/standalone/just_hike.html` is the game in one file.
+3. Netlify is tied to no branch: each version costs credits, so one goes up only when it is wanted. That file as
+   `site/index.html`, with the `netlify.toml` of `online` beside `site/`, goes into a zip, and the zip to Netlify.
+   Simon's Netlify connector hands out the address for it (its operation `deploy-site`; the project is
+   `outfirst-trails`), good for half an hour and for this one project:
 
        curl -X POST "<address>/api/v1/sites/<project's id>/builds" -F "zip=@site.zip;type=application/zip"
 
