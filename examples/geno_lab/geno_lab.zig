@@ -121,6 +121,7 @@ const pi = zm.pi;
 const log10 = zm.log10;
 const normalize3 = zm.normalize3;
 const length3 = zm.length3;
+const lerpOverTime = zm.lerpOverTime;
 const _i32 = zm._i32;
 const CharacterInput = character_input.CharacterInput;
 const bufPrint = std.fmt.bufPrint;
@@ -1784,6 +1785,23 @@ fn drawRobot(
     }
 }
 
+/// WHAT HIS JOINTS SPEND, over about the last second (`drawEffort`): watts for each kilogram of him, and the mean of
+/// the torques' squares, in (N m)^2.
+const SpentLately = struct {
+    watts: f32 = 0,
+    torque_square: f32 = 0,
+
+    /// The decision that the show's character has just taken, counted in. What is older than a second is worth less
+    /// than a quarter.
+    fn see(lately: *SpentLately, fleet: *const track.Fleet) void {
+        const spent: track.Fleet.Spent = fleet.spentBy(0);
+        const seconds: f32 = _f32(fleet.options.decide_every) * fleet.m.opt.timestep;
+        const halvings_a_second: f32 = 2;
+        lately.watts = lerpOverTime(lately.watts, spent.work / seconds, halvings_a_second, seconds);
+        lately.torque_square = lerpOverTime(lately.torque_square, spent.torque_square, halvings_a_second, seconds);
+    }
+};
+
 /// Steps the show through the physics steps its clock gives the frame (`ppo_track.ShowClock`): real time at any frame
 /// rate and never faster, and slow motion rather than longer steps on a device that cannot keep up.
 fn stepShowForFrame(
@@ -1894,6 +1912,7 @@ const State = struct {
     /// outside for each m/s that it still misses (`motion_matching.BalanceSettings`). Who follows it is pushed so too.
     keeps_balance: bool,
     push_per_speed: f32,
+    spent_lately: SpentLately,
     /// The folder of the run whose policy `PolicyChoice.run` is (`pathIn`), and the round it was saved at.
     run_policy_folder: z.Str(path_capacity),
     run_policy_round: u64,
@@ -2872,6 +2891,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.is_helped = true;
     s.keeps_balance = false;
     s.push_per_speed = (motion_matching.BalanceSettings{}).help_share_per_speed;
+    s.spent_lately = .{};
     s.run_policy_folder = .print("", .{});
     s.run_policy_round = 0;
     s.chunk_arena = try gpa.create(ArenaAllocator);
@@ -3282,6 +3302,24 @@ fn drawBalance(s: *State, u: ui.Ui) void {
     u.text("pushed from outside: {d:.0} % of his weight", .{100 * length3(controller.help)});
 }
 
+/// WHAT IT COSTS HIM, IN THE PANEL (robotgpu_plan.md, 4.34): the power and the torque of his joints over about the last
+/// second, and how fast he has made the springs of each limb for it.
+fn drawEffort(s: *State, u: ui.Ui, fleet: *const track.Fleet) void {
+    const lately: SpentLately = s.spent_lately;
+    u.text("his joints: {d:.0} W for each kg, {d:.0} N m", .{ lately.watts, @sqrt(lately.torque_square) });
+    // The limbs in his model's order (`rbt.dofLimbs`): the back, the neck, the right arm, the left, the right leg, the
+    // left.
+    var springs: [6]f32 = undefined;
+    if (fleet.m.limb_count != springs.len) {
+        return;
+    }
+    for (&springs, 0..) |*spring, limb| {
+        spring.* = fleet.limbFrequency(0, limb) orelse return;
+    }
+    u.text("springs, Hz: back {d:.0}, neck {d:.0}", .{ springs[0], springs[1] });
+    u.text("  arms {d:.0} and {d:.0}, legs {d:.0} and {d:.0}", .{ springs[3], springs[2], springs[5], springs[4] });
+}
+
 /// WHAT HE WALKS ON, WHICH POLICY MOVES HIM AND WHETHER HE IS HELPED, IN THE PANEL: each where it says anything. The
 /// first two start him again; the force comes and goes while he walks.
 fn drawGroundAndHelp(s: *State, u: ui.Ui) void {
@@ -3322,6 +3360,7 @@ fn drawGroundAndHelp(s: *State, u: ui.Ui) void {
     } else {
         u.text("by himself", .{});
     }
+    drawEffort(s, u, show.fleet);
 }
 
 /// WHO MOVES HIM AND WHAT HE IS ASKED, IN THE PANEL (this file's head): "driven by", what he does while nobody sends
@@ -3726,6 +3765,7 @@ fn update(f: *z.Frame, s: *State) void {
         const decided: bool = show.stepForFrame(dt);
         if (decided) {
             s.chunk_timing.add(_f32(z.wgpu.nowMs() - started_ms), draws_chunk);
+            s.spent_lately.see(show.fleet);
         }
     }
 

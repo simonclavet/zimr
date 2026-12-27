@@ -11559,8 +11559,8 @@ test "robot_geno: the copy turned around - the get-up read back is the flow's ow
 /// decision began - its state and Newton's warm start, its physics-rate filter's state, its reference's clock - then
 /// moved to the start asked, the decision taken (`decideRecorded`), and what it ends with paired with its cotangents:
 /// the positions along their tangents from the unperturbed decision's end, the velocities, the action given, the
-/// filter's state after. A decision whose steps' solves kept other rows active than the unperturbed one's is refused:
-/// it straddles a jump no derivative describes.
+/// filter's state after - and what his joints spent on the way, at its price. A decision whose steps' solves kept other
+/// rows active than the unperturbed one's is refused: it straddles a jump no derivative describes.
 const DecisionProbe = struct {
     fleet: *robot_track.Fleet,
     start: *const rbt.State,
@@ -11608,6 +11608,7 @@ const DecisionProbe = struct {
         const d: *rbt.Data = &fleet.data[0];
         const width: usize = fleet.action_width;
         probe.putBack(positions, velocities, applied_before);
+        fleet.effort_sums[0] = .{};
         try fleet.decideRecorded(0, chosen, given_before, probe.shares, probe.record);
         for (probe.record.steps, probe.unperturbed.steps) |step_record, unperturbed_step| {
             const rows: u32 = unperturbed_step.row_count;
@@ -11628,18 +11629,33 @@ const DecisionProbe = struct {
         for (probe.end.applied, fleet.applied_actions[0..width]) |weight, applied| {
             total += weight * applied;
         }
+        const spent: rbt.EffortSums = fleet.effort_sums[0];
+        total += probe.end.effort.energy * spent.energy + probe.end.effort.torque_squares * spent.torque_squares;
         return total;
     }
 };
 
-/// N1D's DECISION WALKED BACKWARDS AND HELD AGAINST DIFFERENCES, on the floor or, with a `ground`, on its columns.
-/// `pushed`, a share of his weight along the world's axes, is what his leader's helping hand gives him all along.
-fn expectDecisionBackward(ground: ?robot_ground.Field, pushed: Vec) !void {
+/// WHERE AND HOW N1D's DECISION IS TAKEN (`expectDecisionBackward`).
+const DecidedOn = struct {
+    /// The columns he stands on; null, the floor.
+    ground: ?robot_ground.Field = null,
+    /// What his leader's helping hand gives him all along, a share of his weight along the world's axes.
+    pushed: Vec = splat(0),
+    /// What a unit of each of his effort's two sums is worth. Where one is worth something, nothing else is: not what
+    /// the decision ends with, whose derivatives would hide the effort's.
+    effort: rbt.EffortSums = .{},
+    /// By how many octaves a stiffness of 1 raises the frequency of a limb's springs.
+    stiffness_octaves: f32 = (robot_track.Gains{}).stiffness_octaves,
+};
+
+/// N1D's DECISION WALKED BACKWARDS AND HELD AGAINST DIFFERENCES.
+fn expectDecisionBackward(on: DecidedOn) !void {
     const gpa: Allocator = testing_allocator;
+    const ground: ?robot_ground.Field = on.ground;
     const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     task.clip.helps = try task.clip.gpa.alloc(Vec, task.clip.frame_count);
-    @memset(task.clip.helps, pushed);
+    @memset(task.clip.helps, on.pushed);
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
     m.opt.solver.max_iterations = 100;
@@ -11647,6 +11663,7 @@ fn expectDecisionBackward(ground: ?robot_ground.Field, pushed: Vec) !void {
     m.opt.solver.tolerance = 1.0e-10;
     var task_options: robot_track.Task = .{};
     task_options.gains.max_acceleration = 1.0e6;
+    task_options.gains.stiffness_octaves = on.stiffness_octaves;
     task_options.ground = ground;
     task_options.help.leaders_share = 1;
     const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
@@ -11751,6 +11768,12 @@ fn expectDecisionBackward(ground: ?robot_ground.Field, pushed: Vec) !void {
         position_weight.* = random.floatNorm(f32);
         velocity_weight.* = random.floatNorm(f32);
     }
+    const counts_effort: bool = on.effort.energy != 0 or on.effort.torque_squares != 0;
+    if (counts_effort) {
+        for ([_][]f32{ end_position_bar, end_velocity_bar, end_given_bar, end_applied_bar }) |end_bar| {
+            @memset(end_bar, 0);
+        }
+    }
     // The start, kept: the state with Newton's warm start, the filter's state, the reference's clock.
     @memcpy(fleet.applied_actions[0..width], applied_before);
     var start: rbt.State = try .init(gpa, m);
@@ -11818,6 +11841,7 @@ fn expectDecisionBackward(ground: ?robot_ground.Field, pushed: Vec) !void {
         .velocities = end_velocity_bar,
         .given = end_given_bar,
         .applied = end_applied_bar,
+        .effort = on.effort,
     };
     try fleet.decisionBackward(0, &unperturbed, shares, at_end, &scratch, .{
         .positions = position_bar,
@@ -11950,7 +11974,14 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
     // 3h as the floor's step test does), the velocities, the choice, the action given before and the filter's state
     // before - every step's active rows the same across each difference (`DecisionProbe`). And the record replays its
     // decision to the bit (`stepStartRemade`, then `rbt.step`).
-    try expectDecisionBackward(null, splat(0));
+    try expectDecisionBackward(.{});
+}
+
+test "robot_geno: what his joints spend backwards - work and torque, on springs whose stiffness has a real say" {
+    // N1d once more, worth nothing but what it costs: the work that his joints give and brake, and their torques
+    // squared (`rbt.EffortSums`), counted at each physics step - the part of a chunk's l that asks him to go softly
+    // (`robot_dynaflow.AuxWeights.torque` and `power`). His limbs' stiffnesses reach three octaves (`rbt.ServoLaw`).
+    try expectDecisionBackward(.{ .effort = .{ .energy = 0.1, .torque_squares = 1 }, .stiffness_octaves = 3 });
 }
 
 test "robot_geno: a force that helps him holds him by a share of his weight, and lets who keeps up alone" {
@@ -12274,7 +12305,7 @@ test "robot_geno: held by a share to his leader's pose, his joints settle that f
 test "robot_geno: a decision backwards under his leader's helping hand - a push that stays as it is while he moves" {
     // N1d once more, pushed along the floor and up by a third of his weight (`robot_track.Help.leaders_share`). What
     // the push asks of his root's turn and of every joint depends on how he stands, which the backward has to know.
-    try expectDecisionBackward(null, vec(0.25, -0.15, 0.1));
+    try expectDecisionBackward(.{ .pushed = vec(0.25, -0.15, 0.1) });
 }
 
 test "robot_geno: a decision backwards on uneven ground - his feet on columns of two heights" {
@@ -12285,7 +12316,7 @@ test "robot_geno: a decision backwards on uneven ground - his feet on columns of
         const is_high: bool = (index / 8 + index % 8) % 2 == 1;
         height.* = if (is_high) 0.004 else 0;
     }
-    try expectDecisionBackward(.{ .side_bits = 3, .heights = &heights }, splat(0));
+    try expectDecisionBackward(.{ .ground = .{ .side_bits = 3, .heights = &heights } });
 }
 
 test "robot_geno: on uneven ground whose steps have not grown a fleet is a fleet on the floor, to the bit" {
@@ -12799,12 +12830,24 @@ test "robot_geno: a window's action gradient - SuperMimic's tracking after each 
     const velocity_bar: []f32 = buffers.get(.velocity_bar);
     const given_before_bar: []f32 = buffers.get(.given_before_bar);
     const applied_before_bar: []f32 = buffers.get(.applied_before_bar);
-    try fleet.windowBackward(0, &unperturbed, end_positions, end_velocities, discount, shares, &window, choices_bar, .{
-        .positions = position_bar,
-        .velocities = velocity_bar,
-        .given_before = given_before_bar,
-        .applied_before = applied_before_bar,
-    });
+    const no_efforts: []const rbt.EffortSums = &.{};
+    try fleet.windowBackward(
+        0,
+        &unperturbed,
+        end_positions,
+        end_velocities,
+        no_efforts,
+        discount,
+        shares,
+        &window,
+        choices_bar,
+        .{
+            .positions = position_bar,
+            .velocities = velocity_bar,
+            .given_before = given_before_bar,
+            .applied_before = applied_before_bar,
+        },
+    );
     const probe: WindowProbe = .{
         .fleet = fleet,
         .start = &start,
@@ -13165,6 +13208,7 @@ test "robot_geno: a window of the fleet's own steps - kept, cut where episodes e
                 piece_records[0..count],
                 end_positions[0 .. count * dof_count],
                 end_velocities[0 .. count * dof_count],
+                &.{},
                 discount,
                 shares,
                 &adjoint,

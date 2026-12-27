@@ -194,6 +194,7 @@ const atan2Rad = zm.atan2Rad;
 const maxInt = zm.maxInt;
 const cosTurns = zm.cosTurns;
 const pi = zm.pi;
+const ln2 = zm.ln2;
 const assertf = zm.assertf;
 const pow = zm.pow;
 const _i32 = zm._i32;
@@ -10357,22 +10358,32 @@ pub fn differentiatePos(
     }
 }
 
-/// A servo's law: its spring's frequency in Hz and damping ratio (1 is critical), and the bound on the acceleration it
-/// may ask of a joint.
+/// A servo's law: its spring's frequency in Hz and damping ratio (1 is critical), the bound on the acceleration it
+/// may ask of a joint, and how far a limb's stiffness reaches (`limbSpringFrequency`).
 pub const ServoLaw = struct {
     frequency: f32 = 20.0,
     damping: f32 = 1.0,
     max_acceleration: f32 = 400.0,
+    /// HOW MANY OCTAVES A LIMB's STIFFNESS OF 1 RAISES ITS SPRING's FREQUENCY, and one of -1 lowers it: an octave is
+    /// twice as fast. By default 0.4: the frequency's square then spans a factor of 3 over [-1, 1], Spoljaric, Yan &
+    /// Lee's 20 to 60.
+    ///
+    /// *** WHAT A JOINT FEELS OF IT IS LESS. The spring is solved at the end of its step (`stableSpringAccelToward`):
+    /// of what is left of the way to its target, a joint goes (w / (1 + w))^2 in a step, w = 2 pi frequency dt. At 20
+    /// Hz and 60 steps a second that is 46 % already; from s = -1 to 1 by default it is 38 to 54 %, a factor of 1.4:
+    /// such a choice is hardly one. At 3 octaves it is 4 to 89 %: from a limb that gives way, at 2.5 Hz, to a rigid
+    /// one. A load that wants 20 rad/s^2 of a joint, a forearm held out level, moves it by 7 degrees or by 0.4
+    /// (robotgpu_plan.md, 4.34).
+    stiffness_octaves: f32 = a_factor_of_three_octaves,
+
+    const a_factor_of_three_octaves: f32 = @log2(@as(f32, 3.0)) / 4.0;
 };
 
-/// A LIMB's SPRING FREQUENCY at stiffness `stiffness` (s, in [-1, 1] as a squashed policy gives it):
-/// `frequency 3^(s/4)`.
-/// A spring's stiffness goes as its frequency squared, so over s in [-1, 1] the limb's stiffness spans a factor of 3 -
-/// Spoljaric, Yan & Lee's 20 to 60 - centred in the logarithm on `frequency`, the tuned law's; s = 0 is exactly it, as
-/// 2^0 is 1. Through `@exp2`, the device's and the CPU's both.
-pub fn limbSpringFrequency(frequency: f32, stiffness: f32) f32 {
-    const quarter_log2_three: f32 = comptime @log2(@as(f32, 3.0)) / 4.0;
-    return frequency * @exp2(stiffness * quarter_log2_three);
+/// A LIMB's SPRING FREQUENCY at stiffness `stiffness` (s, in [-1, 1] as a policy means it): `law`'s, s times its
+/// `stiffness_octaves` higher. s = 0 is exactly the tuned law, as 2^0 is 1. Through `@exp2`, the device's and the CPU's
+/// both.
+pub fn limbSpringFrequency(law: ServoLaw, stiffness: f32) f32 {
+    return law.frequency * @exp2(stiffness * law.stiffness_octaves);
 }
 
 /// THE LIMBS' STIFFNESS as the servo takes it: each dof's limb (`dofLimbs`) and each limb's stiffness - the number its
@@ -10382,12 +10393,12 @@ pub const LimbStiffness = struct {
     stiffness: []const f32,
 
     /// Dof `dof`'s spring frequency: its limb's (`limbSpringFrequency`), or the law's own for the free root's dofs.
-    pub fn dofFrequency(limbs: LimbStiffness, frequency: f32, dof: usize) f32 {
+    pub fn dofFrequency(limbs: LimbStiffness, law: ServoLaw, dof: usize) f32 {
         const limb: u32 = limbs.limb_of_dof[dof];
         if (limb == no_limb) {
-            return frequency;
+            return law.frequency;
         }
-        return limbSpringFrequency(frequency, limbs.stiffness[limb]);
+        return limbSpringFrequency(law, limbs.stiffness[limb]);
     }
 };
 
@@ -10440,7 +10451,7 @@ pub fn servoTorques(
         const moving_target: f32 = if (target_velocity) |moving| moving[k] else 0.0;
         // Each limb's spring at its own stiffness, where the limbs are given one.
         const frequency: f32 = if (limbs) |limb_stiffness|
-            limb_stiffness.dofFrequency(law.frequency, k)
+            limb_stiffness.dofFrequency(law, k)
         else
             law.frequency;
         const want: f32 = stableSpringAccelToward(
@@ -10598,7 +10609,6 @@ pub fn servoLawBackwardOf(
     acceleration_bar: f32,
 ) ServoLawCotangents {
     const radians_per_turn: f32 = 2.0 * pi;
-    const log_three_quarter: f32 = @log(@as(f32, 3.0)) / 4.0;
     const angular_frequency: f32 = radians_per_turn * frequency;
     const zeta: f32 = law.damping;
     const error_at_end: f32 = error_now - dt * velocity;
@@ -10620,8 +10630,9 @@ pub fn servoLawBackwardOf(
         const divisor_slope: f32 = 2.0 * zeta * dt + 2.0 * dt * dt * angular_frequency;
         const quotient_slope: f32 = numerator_slope * divisor - numerator * divisor_slope;
         const frequency_slope: f32 = quotient_slope / (divisor * divisor);
-        // w = 2 pi f, f = f0 3^(s/4): dw/ds = 2 pi f ln(3) / 4.
-        const stiffness_slope: f32 = frequency_slope * radians_per_turn * frequency * log_three_quarter;
+        // w = 2 pi f, f = f0 2^(s o), o the law's octaves: dw/ds = 2 pi f o ln(2).
+        const octaves_log: f32 = law.stiffness_octaves * ln2;
+        const stiffness_slope: f32 = frequency_slope * radians_per_turn * frequency * octaves_log;
         share.limb = limb;
         share.stiffness_bar = acceleration_bar * stiffness_slope;
     }
@@ -10643,7 +10654,7 @@ pub fn servoLawBackwardDof(
     acceleration_bar: f32,
 ) ServoLawCotangents {
     const frequency: f32 = if (limbs) |limb_stiffness|
-        limb_stiffness.dofFrequency(law.frequency, dof)
+        limb_stiffness.dofFrequency(law, dof)
     else
         law.frequency;
     const limb: u32 = if (limbs) |limb_stiffness| limb_stiffness.limb_of_dof[dof] else no_limb;
@@ -10742,7 +10753,7 @@ pub const ServoCotangents = struct {
 ///
 ///     e = log(q^-1 target) per joint             e's reach to q and the target (`ballErrorBackward`; a hinge's -1, +1)
 ///     a_k = clamp(spring(e_k, v_k, vt_k, w_k))   a clamped dof stops; else d/de, d/dv, d/dvt, and d/dw on to the
-///                                                 limb's stiffness, w = 2 pi f 3^(s/4)
+///                                                 limb's stiffness, w = 2 pi f 2^(s octaves)
 ///     a_root: M_rr a_r = -(c_r + M_rj a_j)       the implicit function theorem: M_rr mu = -M_rj tau-bar_j,
 ///     tau = (M a + c)_joints                     nu = [mu; tau-bar_j]; (q, v)-bar = grad[nu' ID(q, v, a)];
 ///                                                 a-bar_j = (M nu)_j
@@ -10768,7 +10779,7 @@ pub fn servoTorquesBackward(
     for (root..dof_count) |dof| {
         const moving_target: f32 = if (target_velocity) |moving| moving[dof] else 0.0;
         const frequency: f32 = if (limbs) |limb_stiffness|
-            limb_stiffness.dofFrequency(law.frequency, dof)
+            limb_stiffness.dofFrequency(law, dof)
         else
             law.frequency;
         const request: f32 = stableSpringAccelToward(
@@ -17050,6 +17061,24 @@ pub fn addDofEffort(
     sums.energy += @abs(torque * velocity) * timestep;
     const relative: f32 = torque / weight;
     sums.torque_squares += relative * relative;
+}
+
+/// ONE DOF's EFFORT OVER ONE PHYSICS STEP, BACKWARDS (`addDofEffort`): where a unit of each sum is worth `price`, what
+/// the dof's `torque` and `velocity` are worth, added into their cotangents. Where the dof passes from giving work to
+/// braking the energy has a corner, not a slope: either side's will do.
+pub fn addDofEffortBackward(
+    price: EffortSums,
+    torque: f32,
+    velocity: f32,
+    timestep: f32,
+    weight: f32,
+    torque_bar: *f32,
+    velocity_bar: *f32,
+) void {
+    const gives_work: bool = torque * velocity >= 0;
+    const power_price: f32 = if (gives_work) price.energy * timestep else -price.energy * timestep;
+    torque_bar.* += power_price * velocity + 2 * price.torque_squares * torque / (weight * weight);
+    velocity_bar.* += power_price * torque;
 }
 
 /// A character's mass: every body's but the world's.

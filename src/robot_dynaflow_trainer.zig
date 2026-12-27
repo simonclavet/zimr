@@ -63,6 +63,7 @@ const pi = zm.pi;
 const Quat = zm.Quat;
 const dot3 = zm.dot3;
 const inf = zm.inf;
+const isFinite = zm.isFinite;
 
 /// GENERATION's SAMPLER (12.6's 3a; 5.8, the paper's): from pure noise, t0 = 0, in five Euler steps - four
 /// look-aheads a chunk.
@@ -145,6 +146,12 @@ pub const Recipe = struct {
     /// `dynaflow.Lean.while_following`): he adds to it, as a tracker does, and has no pose to learn to make. Where he
     /// makes the motion up himself nothing changes. Commanded by pose (`command = .pose`).
     leans_on_leader: bool = false,
+    /// HOW MUCH SAY HIS STIFFNESSES HAVE (robotgpu_plan.md, 4.34; `track.Gains.stiffness_octaves`), where his action
+    /// has them: by how many octaves a stiffness of 1 raises the frequency of a limb's springs, and one of -1 lowers
+    /// it. The law's own by default, 0.4, is hardly a choice: 15 to 26 Hz. With 3 a limb goes from soft to rigid. A
+    /// policy started from a file that was trained with another reach takes its stiffnesses along in the new measure,
+    /// and moves as it did (`Run.readPolicy`).
+    stiffness_octaves: f32 = (track.Gains{}).stiffness_octaves,
     /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a;
     /// `learner.Options.policy_lambda`): below 1, the critic's value and its gradient at every decision of a piece,
     /// the far tracking weighted down by (discount lambda)^k - the paper's form - each decision's gradient its own
@@ -285,6 +292,20 @@ pub const Recipe = struct {
         const lambda_in_range: bool = recipe.policy_lambda > 0 and recipe.policy_lambda <= 1;
         if (!lambda_in_range) {
             return "learner.supertrack.dynaflow.policy_lambda: above 0, at most 1 (1: the objective as it was)";
+        }
+        const octaves_usable: bool = recipe.stiffness_octaves > 0 and recipe.stiffness_octaves <= 8;
+        if (!octaves_usable) {
+            return "learner.supertrack.dynaflow.stiffness_octaves: above 0, at most 8";
+        }
+        const effort_usable: bool = recipe.aux.torque >= 0 and recipe.aux.torque < 1.0e3 and recipe.aux.power >= 0 and
+            recipe.aux.power < 1.0e3;
+        if (!effort_usable) {
+            return "learner.supertrack.dynaflow.aux: torque and power are weights, 0 (off) or above";
+        }
+        const counts_effort: bool = recipe.aux.torque > 0 or recipe.aux.power > 0;
+        if (counts_effort and recipe.objective == .kernels) {
+            return "learner.supertrack.dynaflow.aux: torque and power are the chunk's terms - not under " ++
+                "objective = .kernels, which counts none of them";
         }
         if (recipe.times_ahead.len == 0) {
             return "learner.supertrack.dynaflow.times_ahead: one time ahead at least";
@@ -1315,9 +1336,10 @@ pub const policy_file_name: []const u8 = "chunk_policy.znet";
 ///     `mean_block`, `spread_block`   the features' normaliser the rows were made with - ADOPTED by a reader
 ///                                    (`Run.readPolicy`): a policy read under other clips reads its rows as it was
 ///                                    trained to, N4a's rule for a resumed run
-///     `rule_block`                   the numbers the rows and the choices were made under (`rule_names`, then the
-///                                    condition's times ahead) - COMPARED: a reader is refused by the first that
-///                                    differs (`Run.meaningProblem`)
+///     `rule_block`                   the numbers the rows and the choices were made under (`Rule`) - COMPARED: a
+///                                    reader is refused by the first that differs (`Run.meaningProblem`), but for how
+///                                    far a limb's stiffness reaches, in whose measure a reader takes the policy's
+///                                    numbers over (`Run.readPolicy`)
 ///     `boxes_block`                  every joint's rotation box (`track.Fleet.rotation_boxes`) - COMPARED where the
 ///                                    fleet is commanded by pose, a command being a place in them; a tracker's only
 ///                                    clamp its targets. A reader whose clips are a stream's makes its fleet in the
@@ -1332,12 +1354,7 @@ pub const Meaning = struct {
     pub const rule_block: []const u8 = "dynaflow_rule";
     pub const boxes_block: []const u8 = "dynaflow_boxes";
     pub const input_block: []const u8 = "dynaflow_input";
-    /// The rule's layout: the first number of its block's shape (the second, how many times ahead it holds). A policy
-    /// that leans on its leader's pose (`dynaflow.Lean`) has the lean's two flow times after the named numbers, and a
-    /// layout of its own: a build from before there was a lean refuses it, where it would have played it without one.
-    const rule_version: u32 = 1;
-    const leaning_rule_version: u32 = 2;
-    /// The rule's first numbers, in the block's order; the times ahead follow them.
+    /// The rule's first numbers, in the block's order (`Rule`).
     const rule_names: [5][]const u8 = .{
         "whether the root is a target",
         "the physics steps a decision holds",
@@ -1350,6 +1367,107 @@ pub const Meaning = struct {
         "the flow time up to which nothing of his leader's pose is under his choice",
         "the flow time from which all of his leader's pose is under his choice",
     };
+
+    /// WHICH NUMBERS A FILE's RULE HAS BESIDE THE NAMED ONES, as the first number of its block's shape says it: 1, and
+    /// 1 more for a policy that leans on its leader's pose (`dynaflow.Lean`), and 2 more for one whose limbs' stiffness
+    /// has another reach than the servo's law by default (`rbt.ServoLaw.stiffness_octaves`). A build from before there
+    /// was either refuses such a file, where it would have played it otherwise than it was trained.
+    const RuleLayout = struct {
+        leans: bool = false,
+        has_own_reach: bool = false,
+
+        fn version(layout: RuleLayout) u32 {
+            const for_lean: u32 = if (layout.leans) 1 else 0;
+            const for_reach: u32 = if (layout.has_own_reach) 2 else 0;
+            return 1 + for_lean + for_reach;
+        }
+
+        /// The layout that a block's version says; null for one no build has written.
+        fn of(version_said: u32) ?RuleLayout {
+            for ([_]bool{ false, true }) |leans| {
+                for ([_]bool{ false, true }) |has_own_reach| {
+                    const layout: RuleLayout = .{ .leans = leans, .has_own_reach = has_own_reach };
+                    if (layout.version() == version_said) {
+                        return layout;
+                    }
+                }
+            }
+            return null;
+        }
+
+        /// Where the reach stands, if it is there: after the lean's two.
+        fn reachAt(layout: RuleLayout) usize {
+            return if (layout.leans) rule_names.len + lean_names.len else rule_names.len;
+        }
+
+        /// Where the times ahead begin: after everything else.
+        fn timesAt(layout: RuleLayout) usize {
+            return if (layout.has_own_reach) layout.reachAt() + 1 else layout.reachAt();
+        }
+
+        /// What the number `index` is.
+        fn nameOf(layout: RuleLayout, index: usize) []const u8 {
+            if (index < rule_names.len) {
+                return rule_names[index];
+            }
+            if (index < layout.reachAt()) {
+                return lean_names[index - rule_names.len];
+            }
+            if (index < layout.timesAt()) {
+                return "how far a limb's stiffness reaches";
+            }
+            return "the condition's times ahead";
+        }
+    };
+
+    /// THE RULE's NUMBERS, as a file keeps them: the named ones (`rule_names`), the lean's two where the policy leans,
+    /// how many octaves a limb's stiffness reaches where that is not the law's own, and the condition's times ahead.
+    /// Memory: the `gpa` of whoever made it, the caller's.
+    const Rule = struct {
+        numbers: []f32,
+        layout: RuleLayout,
+
+        /// The block's shape: its layout, and how many times ahead it holds.
+        fn shape(rule: Rule) [2]u32 {
+            return .{ rule.layout.version(), @intCast(rule.timesAhead().len) };
+        }
+
+        fn lean(rule: Rule) dynaflow.Lean {
+            if (!rule.layout.leans) {
+                return .{};
+            }
+            return .{ .from = rule.numbers[rule_names.len], .whole_from = rule.numbers[rule_names.len + 1] };
+        }
+
+        fn stiffnessOctaves(rule: Rule) f32 {
+            return if (rule.layout.has_own_reach) rule.numbers[rule.layout.reachAt()] else law_octaves;
+        }
+
+        fn timesAhead(rule: Rule) []f32 {
+            return rule.numbers[rule.layout.timesAt()..];
+        }
+
+        /// The rule in a file's bytes: `error.BlockShapeDiffers` for a layout this build does not know.
+        fn read(gpa: Allocator, bytes: []const u8) !Rule {
+            var block_shape: [2]u32 = undefined;
+            try NetworkFile.readShape(bytes, rule_block, &block_shape);
+            const layout: RuleLayout = RuleLayout.of(block_shape[0]) orelse return error.BlockShapeDiffers;
+            const numbers: []f32 = try gpa.alloc(f32, layout.timesAt() + block_shape[1]);
+            errdefer gpa.free(numbers);
+            try NetworkFile.readBlock(bytes, rule_block, &block_shape, numbers);
+            return .{ .numbers = numbers, .layout = layout };
+        }
+    };
+
+    /// How many octaves a limb's stiffness reaches by the servo's law itself: what a file that says nothing of it
+    /// means.
+    const law_octaves: f32 = (rbt.ServoLaw{}).stiffness_octaves;
+
+    /// Whether a limb's stiffness can reach so many octaves.
+    fn isUsableReach(octaves: f32) bool {
+        return isFinite(octaves) and octaves > 0;
+    }
+
     /// A box's numbers: whether the joint has one (1 or 0), then its center, its low corner and its high one - zeros
     /// for a joint without.
     const box_numbers: usize = 1 + 4 + 3 + 3;
@@ -1367,19 +1485,17 @@ pub const Meaning = struct {
     /// The input block's shape: its layout's version, and how many numbers it holds.
     const input_shape: [2]u32 = .{ 1, input_numbers.len };
 
-    /// What the rule's number `index` is, the lean's two among them where the policy leans.
-    fn ruleName(index: usize, leans: bool) []const u8 {
-        if (index < rule_names.len) {
-            return rule_names[index];
-        }
-        const lean_index: usize = index - rule_names.len;
-        const is_the_leans: bool = leans and lean_index < lean_names.len;
-        return if (is_the_leans) lean_names[lean_index] else "the condition's times ahead";
-    }
-
     /// Whether a file's bytes say what its rows mean.
     pub fn isSaidBy(bytes: []const u8) !bool {
         return NetworkFile.hasBlock(bytes, rule_block);
+    }
+
+    /// How many octaves the policy's limbs' stiffnesses reach (`rbt.ServoLaw.stiffness_octaves`), by a file that says
+    /// what its rows mean. Memory: `gpa` holds the rule while it is read.
+    pub fn reachIn(gpa: Allocator, bytes: []const u8) !f32 {
+        const rule: Rule = try .read(gpa, bytes);
+        defer gpa.free(rule.numbers);
+        return rule.stiffnessOctaves();
     }
 
     /// EVERY JOINT's ROTATION BOX, as a file keeps them: null for a joint without. Memory: `gpa`'s, the caller's.
@@ -1580,6 +1696,8 @@ pub const Player = struct {
     /// times ahead, as trained.
     shares: track.DecisionShares,
     action_scale: f32,
+    /// How far each limb's stiffness reaches (`track.Gains.stiffness_octaves`), as trained.
+    stiffness_octaves: f32,
     times_ahead: []u32,
     /// What it is told after its sites, by its condition's width: nothing, an order, or the input.
     told: dynaflow.AfterSites,
@@ -1683,23 +1801,19 @@ pub const Player = struct {
         try NetworkFile.readBlock(bytes, Meaning.mean_block, &normalizer_shape, mean);
         try NetworkFile.readBlock(bytes, Meaning.spread_block, &normalizer_shape, spread);
         // The rule: its named numbers, then the condition's times ahead.
-        var rule_shape: [2]u32 = undefined;
-        try NetworkFile.readShape(bytes, Meaning.rule_block, &rule_shape);
-        const leans: bool = rule_shape[0] == Meaning.leaning_rule_version;
-        if (!leans and rule_shape[0] != Meaning.rule_version) {
-            return error.PlayerRefused;
-        }
-        const lean_count: usize = if (leans) Meaning.lean_names.len else 0;
-        const named_count: usize = Meaning.rule_names.len + lean_count;
-        const rule_numbers: []f32 = try gpa.alloc(f32, named_count + rule_shape[1]);
-        defer gpa.free(rule_numbers);
-        try NetworkFile.readBlock(bytes, Meaning.rule_block, &rule_shape, rule_numbers);
+        const rule: Meaning.Rule = Meaning.Rule.read(gpa, bytes) catch |err| {
+            return if (err == error.BlockShapeDiffers) error.PlayerRefused else err;
+        };
+        defer gpa.free(rule.numbers);
+        const rule_numbers: []const f32 = rule.numbers;
+        const stiffness_octaves: f32 = rule.stiffnessOctaves();
         const usable: bool = robot_critic.allFinite(weights) and robot_critic.allFinite(normalizer_numbers) and
-            robot_critic.allFinite(rule_numbers) and robot_critic.allFinite(&play_numbers);
+            robot_critic.allFinite(rule_numbers) and robot_critic.allFinite(&play_numbers) and
+            Meaning.isUsableReach(stiffness_octaves);
         if (!usable) {
             return error.PlayerRefused;
         }
-        const times_ahead_numbers: []const f32 = rule_numbers[named_count..];
+        const times_ahead_numbers: []const f32 = rule.timesAhead();
         const counts_whole: bool = isFlag(rule_numbers[0]) and isCount(rule_numbers[1]) and
             isCount(play_numbers[1]) and isFlag(play_numbers[2]) and isFlag(play_numbers[3]) and
             allCounts(times_ahead_numbers);
@@ -1713,10 +1827,7 @@ pub const Player = struct {
         }
         // His leader's pose under his choices, where the file's rule has the lean's two numbers.
         var played_layout: dynaflow.ChunkLayout = layout;
-        if (leans) {
-            const lean_at: usize = Meaning.rule_names.len;
-            played_layout.lean = .{ .from = rule_numbers[lean_at], .whole_from = rule_numbers[lean_at + 1] };
-        }
+        played_layout.lean = rule.lean();
         if (!played_layout.lean.isUsable()) {
             return error.PlayerRefused;
         }
@@ -1743,6 +1854,7 @@ pub const Player = struct {
             .command = @fromBackingInt(@intCast(command_number)),
             .shares = .{ .offsets = rule_numbers[2], .stiffnesses = rule_numbers[3] },
             .action_scale = rule_numbers[4],
+            .stiffness_octaves = stiffness_octaves,
             .times_ahead = times_ahead,
             .told = told,
             .boxes = boxes,
@@ -1842,14 +1954,15 @@ pub const Player = struct {
     }
 
     /// THE FLEET's OPTIONS AS THE JUDGE's (`Run.judge_options`): `base`'s - its characters, its task, its bodies -
-    /// with the player's action scale, decision length, command form, limbs' stiffness and rotation boxes, and the
-    /// heading and the path behind of what it is told (`dynaflow.AfterSites.fleetOptions`).
+    /// with the player's action scale, decision length, command form, limbs' stiffness and its reach, and rotation
+    /// boxes, and the heading and the path behind of what it is told (`dynaflow.AfterSites.fleetOptions`).
     pub fn fleetOptions(player: *const Player, base: track.Fleet.Options) track.Fleet.Options {
         var options: track.Fleet.Options = player.told.fleetOptions(base);
         options.action_scale = player.action_scale;
         options.decide_every = player.rule.decision_steps;
         options.command = player.command;
         options.limb_stiffness = player.limb_stiffness;
+        options.task.gains.stiffness_octaves = player.stiffness_octaves;
         options.rotation_boxes = player.boxes;
         return options;
     }
@@ -1959,8 +2072,9 @@ pub fn Run(comptime M: type) type {
         /// A run on the trainer's `fleet` - its characters, clips, task and threads as the recipe made them, its
         /// heading and its path kept as the policy reads them (`dynaflow.AfterSites.fleetOptions`) - its policy on
         /// `pipe`; `normalizer` the features' (the clips', as N4a's); `model` the fleet's, which the judge's fleets
-        /// share; `judge_task` the task N4a's judge reads (`robot_geno.tracking_task`). Null where the model lacks a
-        /// site the condition reads. Memory: `gpa`'s, freed by `deinit`.
+        /// share; `judge_task` the task N4a's judge reads (`robot_geno.tracking_task`), in which his stiffnesses reach
+        /// as far as in his training. Null where the model lacks a site the condition reads. Memory: `gpa`'s, freed by
+        /// `deinit`.
         pub fn init(
             gpa: Allocator,
             pipe: *compute_host.Compute(M),
@@ -1985,9 +2099,11 @@ pub fn Run(comptime M: type) type {
             // pose, a command is a place in them (dynaflow_plan.md 12.6, 2a); a tracker's targets are clamped into
             // them as its training clamped them (robotgpu_plan.md v9's D22, Dec 19 - before it, a tracker's judge
             // measured each clip's own).
+            var judged_task: track.Task = judge_task;
+            judged_task.gains.stiffness_octaves = fleet.options.task.gains.stiffness_octaves;
             const judge_options: track.Fleet.Options = options.draws.afterSites().fleetOptions(.{
                 .action_scale = fleet.options.action_scale,
-                .task = judge_task,
+                .task = judged_task,
                 .body_names = fleet.options.body_names,
                 .limb_stiffness = fleet.options.limb_stiffness,
                 .decide_every = fleet.options.decide_every,
@@ -2039,9 +2155,9 @@ pub fn Run(comptime M: type) type {
             const push_numbers: [2]f32 = kept_pushes.numbers();
             const normalizer: latent.Normalizer = chunk_learner.rule.normalizer;
             const normalizer_shape: [1]u32 = .{@intCast(normalizer.mean.len)};
-            const rule_numbers: []f32 = try self.ruleNumbers(gpa);
-            defer gpa.free(rule_numbers);
-            const rule_shape: [2]u32 = self.ruleShape();
+            const rule: Meaning.Rule = try self.ownRule(gpa);
+            defer gpa.free(rule.numbers);
+            const rule_shape: [2]u32 = rule.shape();
             const box_numbers: []f32 = try self.boxNumbers(gpa);
             defer gpa.free(box_numbers);
             const boxes_shape: [1]u32 = .{@intCast(chunk_learner.fleet.rotation_boxes.len)};
@@ -2061,7 +2177,7 @@ pub fn Run(comptime M: type) type {
                 .{ .name = KeptPushes.block_name, .shape = &KeptPushes.shape, .numbers = &push_numbers },
                 .{ .name = Meaning.mean_block, .shape = &normalizer_shape, .numbers = normalizer.mean },
                 .{ .name = Meaning.spread_block, .shape = &normalizer_shape, .numbers = normalizer.spread },
-                .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule_numbers },
+                .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule.numbers },
                 .{ .name = Meaning.boxes_block, .shape = &boxes_shape, .numbers = box_numbers },
             });
             if (self.readsInput()) {
@@ -2096,9 +2212,9 @@ pub fn Run(comptime M: type) type {
             const average_place: usize = 1;
             const normalizer: latent.Normalizer = chunk_learner.rule.normalizer;
             const normalizer_shape: [1]u32 = .{@intCast(normalizer.mean.len)};
-            const rule_numbers: []f32 = try self.ruleNumbers(gpa);
-            defer gpa.free(rule_numbers);
-            const rule_shape: [2]u32 = self.ruleShape();
+            const rule: Meaning.Rule = try self.ownRule(gpa);
+            defer gpa.free(rule.numbers);
+            const rule_shape: [2]u32 = rule.shape();
             const box_numbers: []f32 = try self.boxNumbers(gpa);
             defer gpa.free(box_numbers);
             const boxes_shape: [1]u32 = .{@intCast(chunk_learner.fleet.rotation_boxes.len)};
@@ -2110,7 +2226,7 @@ pub fn Run(comptime M: type) type {
                 policy_blocks[average_place],
                 .{ .name = Meaning.mean_block, .shape = &normalizer_shape, .numbers = normalizer.mean },
                 .{ .name = Meaning.spread_block, .shape = &normalizer_shape, .numbers = normalizer.spread },
-                .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule_numbers },
+                .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule.numbers },
                 .{ .name = Meaning.boxes_block, .shape = &boxes_shape, .numbers = box_numbers },
                 .{ .name = Player.play_block, .shape = &play_shape, .numbers = &play_numbers },
                 input_meaning,
@@ -2120,11 +2236,15 @@ pub fn Run(comptime M: type) type {
             return NetworkFile.encode(gpa, written);
         }
 
-        /// THE RULE's NUMBERS, as the file keeps them (`Meaning.rule_names`, then the condition's times ahead): what
-        /// this run makes its rows and plays its choices under. Memory: `gpa`'s, the caller's.
-        fn ruleNumbers(self: *const Self, gpa: Allocator) ![]f32 {
+        /// THE RULE THIS RUN MAKES ITS ROWS AND PLAYS ITS CHOICES UNDER, as its file keeps it (`Meaning.Rule`). Memory:
+        /// `gpa`'s, the caller's.
+        fn ownRule(self: *const Self, gpa: Allocator) !Meaning.Rule {
             const chunk_learner: *const Learner = self.chunk_learner;
             const options: *const learner.Options = &chunk_learner.options;
+            const layout: Meaning.RuleLayout = .{
+                .leans = options.lean.isOn(),
+                .has_own_reach = self.stiffnessOctaves() != Meaning.law_octaves,
+            };
             const root_target: f32 = if (chunk_learner.rule.root_target) 1 else 0;
             const named: [Meaning.rule_names.len]f32 = .{
                 root_target,
@@ -2134,23 +2254,24 @@ pub fn Run(comptime M: type) type {
                 chunk_learner.fleet.options.action_scale,
             };
             const lean_numbers: [Meaning.lean_names.len]f32 = .{ options.lean.from, options.lean.whole_from };
-            const told_lean: []const f32 = if (options.lean.isOn()) &lean_numbers else &.{};
-            const times_at: usize = named.len + told_lean.len;
-            const numbers: []f32 = try gpa.alloc(f32, times_at + options.times_ahead.len);
+            const numbers: []f32 = try gpa.alloc(f32, layout.timesAt() + options.times_ahead.len);
             @memcpy(numbers[0..named.len], &named);
-            @memcpy(numbers[named.len..times_at], told_lean);
-            for (numbers[times_at..], options.times_ahead) |*number, ahead| {
+            if (layout.leans) {
+                @memcpy(numbers[named.len..][0..lean_numbers.len], &lean_numbers);
+            }
+            if (layout.has_own_reach) {
+                numbers[layout.reachAt()] = self.stiffnessOctaves();
+            }
+            const rule: Meaning.Rule = .{ .numbers = numbers, .layout = layout };
+            for (rule.timesAhead(), options.times_ahead) |*number, ahead| {
                 number.* = _f32(ahead);
             }
-            return numbers;
+            return rule;
         }
 
-        /// The rule block's shape: its layout's version, and how many times ahead the condition looks.
-        fn ruleShape(self: *const Self) [2]u32 {
-            const options: *const learner.Options = &self.chunk_learner.options;
-            const version: u32 = if (options.lean.isOn()) Meaning.leaning_rule_version else Meaning.rule_version;
-            const shape: [2]u32 = .{ version, @intCast(options.times_ahead.len) };
-            return shape;
+        /// How far each limb's stiffness reaches in this run (`track.Gains.stiffness_octaves`).
+        fn stiffnessOctaves(self: *const Self) f32 {
+            return self.chunk_learner.fleet.options.task.gains.stiffness_octaves;
         }
 
         /// EVERY JOINT's ROTATION BOX AS NUMBERS (`Meaning.box_numbers` a joint), the fleet's. Memory: `gpa`'s, the
@@ -2177,7 +2298,8 @@ pub fn Run(comptime M: type) type {
         /// of the rule's numbers that differs, by its name; where this run's reads the input, one that does not read it
         /// so; a normaliser of another count of features; commanded by pose, rotation boxes that are not the fleet's.
         /// Null where nothing differs - and for a file that does not say what its rows mean (`Meaning.isSaidBy`), which
-        /// is read as this run's own. Memory: `gpa` holds the numbers compared, freed before the return.
+        /// is read as this run's own. Stiffnesses of another reach are none: `readPolicy` takes them over. Memory:
+        /// `gpa` holds the numbers compared, freed before the return.
         pub fn meaningProblem(
             self: *const Self,
             gpa: Allocator,
@@ -2187,21 +2309,31 @@ pub fn Run(comptime M: type) type {
             if (!try Meaning.isSaidBy(bytes)) {
                 return null;
             }
-            const own_rule: []f32 = try self.ruleNumbers(gpa);
-            defer gpa.free(own_rule);
-            const file_rule: []f32 = try gpa.alloc(f32, own_rule.len);
-            defer gpa.free(file_rule);
-            const rule_shape: [2]u32 = self.ruleShape();
-            NetworkFile.readBlock(bytes, Meaning.rule_block, &rule_shape, file_rule) catch |err| switch (err) {
-                error.BlockShapeDiffers => return "the rule's layout: whether he leans on his leader's pose " ++
-                    "(leans_on_leader), or how many times ahead his condition looks",
-                else => return err,
+            const other_layout: []const u8 = "the rule's layout: whether he leans on his leader's pose " ++
+                "(leans_on_leader), or how many times ahead his condition looks";
+            const own_rule: Meaning.Rule = try self.ownRule(gpa);
+            defer gpa.free(own_rule.numbers);
+            const file_rule: Meaning.Rule = Meaning.Rule.read(gpa, bytes) catch |err| {
+                return if (err == error.BlockShapeDiffers) other_layout else err;
             };
-            for (own_rule, file_rule, 0..) |own, stored, index| {
-                if (own == stored) {
-                    continue;
+            defer gpa.free(file_rule.numbers);
+            const own_times: []const f32 = own_rule.timesAhead();
+            const file_times: []const f32 = file_rule.timesAhead();
+            if (own_rule.layout.leans != file_rule.layout.leans or own_times.len != file_times.len) {
+                return other_layout;
+            }
+            // The named numbers and the lean's stand at the same places in both; then the times ahead.
+            const reach_at: usize = own_rule.layout.reachAt();
+            for (own_rule.numbers[0..reach_at], file_rule.numbers[0..reach_at], 0..) |own, stored, index| {
+                if (own != stored) {
+                    return own_rule.layout.nameOf(index);
                 }
-                return Meaning.ruleName(index, chunk_learner.options.lean.isOn());
+            }
+            if (!eql(f32, own_times, file_times)) {
+                return own_rule.layout.nameOf(own_rule.layout.timesAt());
+            }
+            if (!Meaning.isUsableReach(file_rule.stiffnessOctaves())) {
+                return file_rule.layout.nameOf(reach_at);
             }
             const input_agrees: bool = !self.readsInput() or try Meaning.readsThisInput(bytes);
             if (!input_agrees) {
@@ -2287,8 +2419,11 @@ pub fn Run(comptime M: type) type {
         /// what its rows mean (`Meaning`): a file whose rows were made otherwise is refused
         /// (`error.PolicyMeaningDiffers`; `meaningProblem` says by what), and THE FILE's NORMALISER IS ADOPTED - copied
         /// into the run's own, which the learner, its terms and the judge's actors all read - so the policy reads its
-        /// rows as it was trained to. Everything is read and checked before anything is written: a refused file
-        /// leaves the run as it was. Memory: `gpa` holds the file's numbers while they are checked.
+        /// rows as it was trained to. TRAINED WITH ANOTHER REACH OF ITS LIMBS' STIFFNESS (`Recipe.stiffness_octaves`),
+        /// it is taken into this run's (`ChunkPolicy.measureStiffnessesAnew`): each of its springs stays as fast as it
+        /// was, and what a step of the training does to one changes. Everything is read and checked before anything is
+        /// written: a refused file leaves the run as it was. Memory: `gpa` holds the file's numbers while they are
+        /// checked.
         pub fn readPolicy(self: *Self, gpa: Allocator, bytes: []const u8) !void {
             const chunk_learner: *Learner = self.chunk_learner;
             const difference: ?[]const u8 = try self.meaningProblem(gpa, bytes);
@@ -2301,6 +2436,8 @@ pub fn Run(comptime M: type) type {
             defer gpa.free(file_mean);
             const file_spread: []f32 = try gpa.alloc(f32, normalizer.spread.len);
             defer gpa.free(file_spread);
+            const own_octaves: f32 = self.stiffnessOctaves();
+            const file_octaves: f32 = if (adopts) try Meaning.reachIn(gpa, bytes) else own_octaves;
             if (adopts) {
                 const normalizer_shape: [1]u32 = .{@intCast(normalizer.mean.len)};
                 try NetworkFile.readBlock(bytes, Meaning.mean_block, &normalizer_shape, file_mean);
@@ -2311,6 +2448,10 @@ pub fn Run(comptime M: type) type {
                 }
             }
             try chunk_learner.policy.readFile(gpa, bytes, chunk_learner.fleet.options.command);
+            if (file_octaves != own_octaves) {
+                const joint_numbers: usize = rbt.actionSize(self.model);
+                chunk_learner.policy.measureStiffnessesAnew(joint_numbers, file_octaves / own_octaves);
+            }
             if (adopts) {
                 @memcpy(normalizer.mean, file_mean);
                 @memcpy(normalizer.spread, file_spread);

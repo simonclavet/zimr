@@ -85,6 +85,11 @@ pub const Options = struct {
     /// measures (`track.StepRecording.counts_joint_limit`), its slope through the walk back like the tracking's.
     action_rate_weight: f32 = 0,
     counts_joint_limit: bool = false,
+    /// WHAT HIS JOINTS' WORK AND TORQUE COST (robotgpu_plan.md, 4.34): what a unit of each of a decision's two sums
+    /// (`track.Fleet.effort_sums`) adds to its tracking, below zero for a cost. The value is in the tracking already,
+    /// where a learner's own measure counts it (`robot_dynaflow.ChunkTerms`); this is its slope, which the walk back
+    /// takes up at every physics step. 0: nothing.
+    effort_price: rbt.EffortSums = .{},
     /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a): below 1, each
     /// piece's objective is the lambda-return of `lambdaPieceWeights` - the critic's value and its gradient at every
     /// decision's end, where a learner kept them for every decision of the window (`Window.keepStartValues`) - and
@@ -239,6 +244,7 @@ const BackwardTask = struct {
     value_weights: []f32,
     end_positions: []f32,
     end_velocities: []f32,
+    end_efforts: []rbt.EffortSums,
     choices: []f32,
     start_positions: []f32,
     start_velocities: []f32,
@@ -596,6 +602,7 @@ pub const Window = struct {
                 .value_weights = try arena.alloc(f32, decisions),
                 .end_positions = try arena.alloc(f32, decisions * dof_count),
                 .end_velocities = try arena.alloc(f32, decisions * dof_count),
+                .end_efforts = try arena.alloc(rbt.EffortSums, decisions),
                 .choices = try arena.alloc(f32, decisions * width),
                 .start_positions = try arena.alloc(f32, dof_count),
                 .start_velocities = try arena.alloc(f32, dof_count),
@@ -890,7 +897,8 @@ pub const Window = struct {
     ///     the ends         each decision's end cotangents: its tracking's gradient at its discount and survival,
     ///                      plus its termination's gradient at that weight - and at the last decision, where a critic
     ///                      values the end, the value's own gradient at the discount past the last decision and the
-    ///                      survival past it, which is what the value is counted at
+    ///                      survival past it, which is what the value is counted at. And its effort's price
+    ///                      (`Options.effort_price`) at the tracking's weight, being a part of it
     ///     the walk back    `track.Fleet.windowBackward` over the piece's records, the ends already weighted - so
     ///                      at no further discount - into the window's gradients, a row a decision
     ///
@@ -959,6 +967,11 @@ pub const Window = struct {
             const row: usize = window.rowOf(first + step, character);
             const tracking_weight: f32 = task.tracking_weights[step];
             window.tracking_weights[row] = tracking_weight;
+            const effort_price: rbt.EffortSums = window.options.effort_price;
+            task.end_efforts[step] = .{
+                .energy = tracking_weight * effort_price.energy,
+                .torque_squares = tracking_weight * effort_price.torque_squares,
+            };
             const termination_weight: f32 = task.termination_gradients[step];
             const tracking_positions: []const f32 = rowNumbers(window.tracking_positions, row, dof_count);
             const tracking_velocities: []const f32 = rowNumbers(window.tracking_velocities, row, dof_count);
@@ -1013,6 +1026,7 @@ pub const Window = struct {
             task.records[0..count],
             task.end_positions[0 .. count * dof_count],
             task.end_velocities[0 .. count * dof_count],
+            task.end_efforts[0..count],
             no_further_discount,
             shares,
             &task.adjoint,

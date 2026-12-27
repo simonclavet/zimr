@@ -460,6 +460,37 @@ pub fn ChunkPolicy(comptime M: type) type {
             @memcpy(policy.average, averaged);
             policy.average_is_warm = true;
         }
+
+        /// THE LIMBS' STIFFNESSES IN ANOTHER MEASURE: each of them from now on `scale` times the number that it was,
+        /// the policy choosing the same springs as before. The stiffnesses stand after `joint_numbers` joints' numbers,
+        /// in each choice and in the action before, which the policy reads: what its last layer answers there is
+        /// multiplied, and what its first layer makes of it is divided. The trained weights and their average alike.
+        pub fn measureStiffnessesAnew(
+            policy: *Self,
+            joint_numbers: usize,
+            scale: f32,
+        ) void {
+            const layout: dynaflow.ChunkLayout = policy.layout;
+            const hidden: usize = policy.host.widths[1];
+            const output_width: usize = layout.outputWidth();
+            for ([_][]f32{ policy.mirror, policy.average }) |weights| {
+                for (joint_numbers..layout.action_width) |number| {
+                    const input: usize = layout.actionBeforeAt() + number;
+                    for (weights[input * hidden ..][0..hidden]) |*weight| {
+                        weight.* /= scale;
+                    }
+                }
+                // The last layer is the weights' end: a row of the outputs for each hidden number, then the biases.
+                const last_layer: []f32 = weights[weights.len - (hidden + 1) * output_width ..];
+                for (last_layer, 0..) |*weight, index| {
+                    const number: usize = (index % output_width) % layout.action_width;
+                    if (number >= joint_numbers) {
+                        weight.* *= scale;
+                    }
+                }
+            }
+            policy.network.setParameters(policy.mirror);
+        }
     };
 }
 
@@ -1659,6 +1690,11 @@ pub fn Learner(comptime M: type) type {
             );
             terms.floor_terms = options.floor_terms;
             terms.kernels_count_joint_limit = options.differentiates_penalties;
+            // His joints' torque and power: the terms count them in each decision's T, the window walks them back.
+            // Scored by N4a's kernels alone, no term is counted.
+            if (options.objective != .kernels) {
+                window.options.effort_price = terms.effortPrice();
+            }
             const scratch: dynaflow.BlockScratch = try blockScratch(arena, m, feature_count);
             // The critic's road to the joints, a task each of the fleet's physics tasks, where there is a critic.
             const road_tasks: usize = if (options.critic) @max(fleet.drive_scratches.len, 1) else 0;

@@ -1010,6 +1010,73 @@ pub const Gait = struct {
     }
 };
 
+/// WHAT HIS GOING COSTS HIS JOINTS, while he is on his feet and asked to go somewhere, and how stiff he makes himself
+/// for it: what no look at where his bodies are tells (`Gait`). Motion matching has neither, for nothing drives it.
+pub const Effort = struct {
+    /// How far he went the way he was asked, in metres, and for how long.
+    metres: f64 = 0,
+    seconds: f64 = 0,
+    /// The work of his joints for each kilogram of him, in joules: what they give and what they brake alike.
+    work: f64 = 0,
+    /// The mean square of the torques about his joints' axes, in (N m)^2, times how long.
+    torque_square_seconds: f64 = 0,
+    /// HOW FAST THE SPRINGS OF HIS LIMBS ARE, his own choice (`rbt.limbSpringFrequency`), by what a limb does.
+    leg_down: Springs = .{},
+    leg_up: Springs = .{},
+    arms: Springs = .{},
+    back: Springs = .{},
+
+    /// Springs seen decision after decision: their frequencies in Hz, summed as logarithms, for twice as fast and half
+    /// as fast are as far from each other.
+    pub const Springs = struct {
+        seen: f64 = 0,
+        octaves: f64 = 0,
+        octave_squares: f64 = 0,
+
+        fn see(springs: *Springs, frequency: f32) void {
+            const octave: f64 = @log2(@max(_f64(frequency), 1.0e-3));
+            springs.seen += 1;
+            springs.octaves += octave;
+            springs.octave_squares += octave * octave;
+        }
+
+        /// The middle of them, in Hz; 0 where none was seen.
+        pub fn middle(springs: Springs) f64 {
+            return if (springs.seen == 0) 0 else @exp2(springs.octaves / springs.seen);
+        }
+
+        /// How many times faster than the middle a fast one is, or slower a slow one: two of three lie within.
+        pub fn factor(springs: Springs) f64 {
+            const seen: f64 = @max(springs.seen, 1);
+            const mean: f64 = springs.octaves / seen;
+            return @exp2(@sqrt(@max(springs.octave_squares / seen - mean * mean, 0)));
+        }
+    };
+
+    /// Joules for each kilogram and metre. All that a person burns to walk is about 3.3, in food (Wikipedia, "Cost of
+    /// transport").
+    pub fn workAMetre(effort: Effort) f64 {
+        return effort.work / @max(effort.metres, 1.0e-9);
+    }
+
+    /// The torque about an axis of his joints, in N m: the root of its mean square.
+    pub fn torque(effort: Effort) f64 {
+        return @sqrt(effort.torque_square_seconds / @max(effort.seconds, 1.0e-9));
+    }
+
+    fn add(effort: *Effort, other: Effort) void {
+        inline for (@typeInfo(Effort).@"struct".field_names) |name| {
+            if (@TypeOf(@field(effort, name)) == Springs) {
+                inline for (@typeInfo(Springs).@"struct".field_names) |number| {
+                    @field(@field(effort, name), number) += @field(@field(other, name), number);
+                }
+            } else {
+                @field(effort, name) += @field(other, name);
+            }
+        }
+    }
+};
+
 /// WHAT IS ASKED, and for how long it has been the same.
 const AskedFor = struct {
     input: CharacterInput = .{},
@@ -1302,6 +1369,8 @@ pub const Reading = struct {
     /// HOW HE GOES, whoever leads him, and how motion matching does at the same moments.
     gait: Gait = .{},
     matched_gait: Gait = .{},
+    /// What it costs him.
+    effort: Effort = .{},
     /// How fast his limbs move, his bodies' mean speed beside his root's, and motion matching's at the same moments:
     /// asked to go somewhere, and asked to dance.
     travelling: Limbs = .{},
@@ -1343,6 +1412,7 @@ pub const Reading = struct {
         }
         reading.gait.add(other.gait);
         reading.matched_gait.add(other.matched_gait);
+        reading.effort.add(other.effort);
         reading.root_apart.add(other.root_apart);
         reading.bodies_apart.add(other.bodies_apart);
         reading.travelling.add(other.travelling);
@@ -1498,7 +1568,8 @@ pub const Reading = struct {
         "shoved,came_back,seconds_to_come_back,at_first_share,matched_at_first_share,going_share," ++
         "matched_going_share,step_cm,matched_step_cm,lift_cm,matched_lift_cm," ++
         "slide_cm_s,matched_slide_cm_s,dance_step_cm,matched_dance_step_cm,still_share,matched_still_share," ++
-        "impossible_share,matched_impossible_share,lacks\n";
+        "impossible_share,matched_impossible_share,work_j_kg_m,torque_nm,leg_down_hz,leg_up_hz,arms_hz,back_hz," ++
+        "lacks\n";
 
     /// What was read as a row of a file (`csv_header`).
     pub fn writeRow(
@@ -1562,6 +1633,15 @@ pub const Reading = struct {
             own.impossibleShare(),
             matched.impossibleShare(),
         });
+        const effort: Effort = reading.effort;
+        try writer.print("{d:.2},{d:.2},{d:.2},{d:.2},{d:.2},{d:.2},", .{
+            effort.workAMetre(),
+            effort.torque(),
+            effort.leg_down.middle(),
+            effort.leg_up.middle(),
+            effort.arms.middle(),
+            effort.back.middle(),
+        });
         // All he lacks in one column, a space between.
         const lacking: Lacks = reading.lacks();
         var between: []const u8 = "";
@@ -1619,6 +1699,7 @@ pub const Reading = struct {
                 100 * matched.impossibleShareLeft(),
             });
         }
+        try reading.writeEffort(writer);
         const lacking: Lacks = reading.lacks();
         var before: []const u8 = "; NOT AS IT GOES: ";
         for (std.enums.values(Lack)) |lack| {
@@ -1626,6 +1707,33 @@ pub const Reading = struct {
                 try writer.print("{s}{s}", .{ before, lack.text() });
                 before = ", ";
             }
+        }
+    }
+
+    /// WHAT IT COSTS HIM, in words, a semicolon before each: his joints' work and torques, and how he holds his limbs.
+    fn writeEffort(reading: Reading, writer: *Io.Writer) Io.Writer.Error!void {
+        const effort: Effort = reading.effort;
+        if (effort.metres <= 0) {
+            return;
+        }
+        try writer.print("; his joints work {d:.2} J for each kilogram and metre, at {d:.1} N m (root mean square)", .{
+            effort.workAMetre(),
+            effort.torque(),
+        });
+        if (effort.leg_down.seen == 0) {
+            return;
+        }
+        try writer.print("; his springs at", .{});
+        const names = [_][]const u8{ "a leg on the floor", "in the air", "the arms", "the back" };
+        const seen = [names.len]Effort.Springs{ effort.leg_down, effort.leg_up, effort.arms, effort.back };
+        for (names, seen, 0..) |name, springs, index| {
+            const between: []const u8 = if (index == 0) "" else ",";
+            try writer.print("{s} {d:.1} Hz ({s}, within {d:.2} times)", .{
+                between,
+                springs.middle(),
+                name,
+                springs.factor(),
+            });
         }
     }
 
@@ -2595,6 +2703,54 @@ const Seat = struct {
         matched_places.help = matched_clip.helpAt(frame);
         const reading: *Reading = &seat.reading;
         seat.gaits.see(&reading.gait, &reading.matched_gait, own_places, matched_places, input, seconds);
+        const is_up: bool = own_places.head[2] > up_share * seat.watched.standing_height;
+        if (is_up and seat.gaits.asked.isToGo()) {
+            seat.seeEffort(own_places, input, seconds);
+        }
+    }
+
+    /// WHAT THE DECISION JUST TAKEN COST HIM (`Effort`), at `places` now, asked to go by `input`.
+    fn seeEffort(
+        seat: *Seat,
+        places: GaitBodies.Places,
+        input: CharacterInput,
+        seconds: f32,
+    ) void {
+        const effort: *Effort = &seat.reading.effort;
+        const fleet: *const track.Fleet = seat.judging.fleet;
+        const model: *const rbt.Model = fleet.m;
+        const asked_way: Vec = dynaflow.toRobotWorld(input.velocity) / splat(length3(input.velocity));
+        effort.metres += dot3(seat.own.velocities[fleet.root], asked_way) * seconds;
+        effort.seconds += seconds;
+        const spent: track.Fleet.Spent = fleet.spentBy(0);
+        effort.work += spent.work;
+        effort.torque_square_seconds += spent.torque_square * seconds;
+        const bodies: GaitBodies = seat.gait_bodies;
+        const own: *const GaitReader = &seat.gaits.own;
+        for (0..model.limb_count) |limb| {
+            const frequency: f32 = fleet.limbFrequency(0, limb) orelse return;
+            const springs: *Effort.Springs = for (bodies.feet, bodies.hands, 0..) |foot, hand, side| {
+                if (limbOfBody(model, foot) == limb) {
+                    const heel_is_down: bool = own.isOnTheHeel(side, places.feet[side]);
+                    const is_down: bool = heel_is_down or own.isDown(side, places.toes[side]);
+                    break if (is_down) &effort.leg_down else &effort.leg_up;
+                }
+                if (limbOfBody(model, hand) == limb) {
+                    break &effort.arms;
+                }
+            } else &effort.back;
+            springs.see(frequency);
+        }
+    }
+
+    /// The limb that `body`'s own joint belongs to (`rbt.dofLimbs`).
+    fn limbOfBody(model: *const rbt.Model, body: usize) u32 {
+        for (model.joint_body, model.joint_first_dof) |joint_body, first_dof| {
+            if (joint_body == body) {
+                return model.dof_limb[first_dof];
+            }
+        }
+        return rbt.no_limb;
     }
 
     fn noteFall(seat: *Seat) void {
@@ -3144,6 +3300,17 @@ fn readingOf(number: u32) Reading {
         .danced_moments = number,
         .still_moments = number,
     };
+    const springs: Effort.Springs = .{ .seen = _f64(number), .octaves = _f64(number), .octave_squares = _f64(number) };
+    const effort: Effort = .{
+        .metres = _f64(number),
+        .seconds = _f64(number),
+        .work = _f64(number),
+        .torque_square_seconds = _f64(number),
+        .leg_down = springs,
+        .leg_up = springs,
+        .arms = springs,
+        .back = springs,
+    };
     var reading: Reading = .{};
     inline for (@typeInfo(Reading).@"struct".field_names) |name| {
         @field(reading, name) = switch (@TypeOf(@field(reading, name))) {
@@ -3152,6 +3319,7 @@ fn readingOf(number: u32) Reading {
             Reading.Limbs => limbs,
             Spread => spread,
             Gait => gait,
+            Effort => effort,
             else => @compileError("a kind of number this does not know: " ++ name),
         };
     }

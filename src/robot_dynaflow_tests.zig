@@ -1166,11 +1166,12 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
     // N4a's survival test's form (robot_geno.zig) on the chunk's terms. Geno lifted 0.29 m off the dance's floor - past
     // SuperMimic's fall height, so the soft termination is at work and every survival weight with it - and in flight,
     // where no contact row appears or leaves. Two chunks of three decisions of random choices; the aux terms on, the
-    // rate weighed so its slope is of the others' order; a choice before the window, so that the rate counts at both
-    // seams - the window's first decision and the second chunk's. The window's walk back, the rate's own gradient
-    // added at each decision's survival and discount (`ChunkTerms.addRateGradients`), against central differences of
-    // the objective taken again (`SurvivalChunkRoll`) along random directions in every choice at once, extrapolated
-    // from h and 3h - at N4a's step and bar.
+    // rate, the torque and the power weighed so that their slopes are of the others' order; a choice before the window,
+    // so that the rate counts at both seams - the window's first decision and the second chunk's. The window's walk
+    // back, what his joints spend walked with it (`ChunkTerms.effortPrice`) and the rate's own gradient added at each
+    // decision's survival and discount (`ChunkTerms.addRateGradients`), against central differences of the objective
+    // taken again (`SurvivalChunkRoll`) along random directions in every choice at once, extrapolated from h and 3h -
+    // at N4a's step and bar.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -1213,7 +1214,14 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
         .decision_steps = 2,
     };
     const chunk_decisions: usize = 3;
-    const aux: dynaflow.AuxWeights = .{ .world_positions = 1, .root_velocity = 1, .feet_slip = 1, .choice_rate = 1 };
+    const aux: dynaflow.AuxWeights = .{
+        .world_positions = 1,
+        .root_velocity = 1,
+        .feet_slip = 1,
+        .choice_rate = 1,
+        .torque = 0.1,
+        .power = 0.01,
+    };
     const root_weights: dynaflow.SpaceWeights = .{ .root_position = 2 };
     var terms: dynaflow.ChunkTerms = try .init(arena, fleet, rule, root_weights, aux, 4.5, chunk_decisions);
     const width: usize = fleet.action_width;
@@ -1226,7 +1234,11 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
         .tasks = 1,
     };
     const discount: f32 = 0.983;
-    const window_options: gradient.Options = .{ .decisions = decisions, .discount = discount };
+    const window_options: gradient.Options = .{
+        .decisions = decisions,
+        .discount = discount,
+        .effort_price = terms.effortPrice(),
+    };
     var window: gradient.Window = try .init(arena, m, window_sizes, window_options);
     defer window.deinit();
     var start: rbt.State = try .init(arena, m);
@@ -1266,6 +1278,8 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
     const exact_gradient: []const f32 = try arena.dupe(f32, window.gradients);
     roll.alive_value = window.aliveValue();
     const unperturbed: f64 = try roll.objective(choices);
+    const last_parts: dynaflow.TermParts = terms.parts[0];
+    try expect(last_parts.torque > 0.01 and last_parts.power > 0.01);
     const direction: []f32 = try arena.alloc(f32, choice_count);
     const moved: []f32 = try arena.alloc(f32, choice_count);
     const step_size: f32 = 1.0e-1;
@@ -1297,7 +1311,8 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
         difference.* = (9 * central[0] - central[1]) / 8;
     }
     report.print("\n  DF4 aux and survival: exact {d:.5} {d:.5}, differences {d:.5} {d:.5}; objective {d:.4}, " ++
-        "alive {d:.3}, {d} terminations at work", .{
+        "alive {d:.3}, {d} terminations at work; the last decision's rate {d:.4}, torque {d:.4}, power {d:.4}, of " ++
+        "l {d:.4}", .{
         exacts[0],
         exacts[1],
         differences[0],
@@ -1305,6 +1320,10 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
         unperturbed,
         roll.alive_value,
         terminations_at_work,
+        last_parts.choice_rate,
+        last_parts.torque,
+        last_parts.power,
+        last_parts.total(),
     });
     var largest: f64 = 0;
     for (differences) |value| {
@@ -4643,6 +4662,148 @@ test "robot_dynaflow_trainer: a policy's file says what its rows mean - its norm
         feature_count,
         difference.?,
     });
+}
+
+test "robot_dynaflow_trainer: a policy keeps its springs in a run whose stiffnesses reach further (4.34)" {
+    // A run whose limbs' stiffnesses reach as far as the servo's law has them, and one where they reach three octaves
+    // (`Recipe.stiffness_octaves`). The second begins from the first's file: told the same - the stiffnesses it chose
+    // before in the measure of each - both ask every limb for the same springs and every joint for the same place. The
+    // second's file says how far they reach, in a layout that a build from before this refuses, and so its player's
+    // servo is the run's; the first's file is what it always was. A reach of nothing, and a cost below nothing or of
+    // what is not counted, the recipe refuses.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    const model: *rbt.Model = &learning.task.imported.model;
+    const narrow_recipe: dynaflow_trainer.Recipe = .{ .enabled = true, .command = .pose };
+    var wide_recipe: dynaflow_trainer.Recipe = narrow_recipe;
+    wide_recipe.stiffness_octaves = 3;
+    const narrow_octaves: f32 = narrow_recipe.stiffness_octaves;
+    try expectEqual(narrow_octaves, fleet.options.task.gains.stiffness_octaves);
+    var narrow_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var narrow: Run = (try Run.init(
+        testing_allocator,
+        &narrow_pipe,
+        model,
+        fleet,
+        learning.rule.normalizer,
+        robot_geno.tracking_task,
+        narrow_recipe,
+        small_shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer narrow.deinit();
+    // Weights that choose something: a fresh policy's head is all but nothing.
+    var prng: Random.DefaultPrng = .init(434);
+    const random: Random = prng.random();
+    const drawn: []f32 = try arena.alloc(f32, narrow.chunk_learner.policy.mirror.len);
+    for (drawn) |*weight| {
+        weight.* = 0.05 * random.floatNorm(f32);
+    }
+    narrow.chunk_learner.policy.setWeights(drawn);
+    const narrow_file: []u8 = try narrow.encodePolicy(testing_allocator, 0.5);
+    defer testing_allocator.free(narrow_file);
+    // The second run, on a fleet whose servo is its recipe's.
+    fleet.options.task.gains.stiffness_octaves = wide_recipe.stiffness_octaves;
+    var wide_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var wide: Run = (try Run.init(
+        testing_allocator,
+        &wide_pipe,
+        model,
+        fleet,
+        learning.rule.normalizer,
+        robot_geno.tracking_task,
+        wide_recipe,
+        small_shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer wide.deinit();
+    try expect(try wide.meaningProblem(testing_allocator, narrow_file) == null);
+    try wide.readPolicy(testing_allocator, narrow_file);
+    const layout: dynaflow.ChunkLayout = wide.chunk_learner.policy.layout;
+    const joint_numbers: usize = rbt.actionSize(model);
+    const narrow_row: []f32 = try arena.alloc(f32, layout.inputWidth());
+    for (narrow_row) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const wide_row: []f32 = try arena.dupe(f32, narrow_row);
+    for (wide_row[layout.actionBeforeAt() + joint_numbers ..]) |*stiffness| {
+        stiffness.* *= narrow_octaves / wide_recipe.stiffness_octaves;
+    }
+    const narrow_law: rbt.ServoLaw = narrow.judge_options.task.gains.law();
+    const wide_law: rbt.ServoLaw = wide.judge_options.task.gains.law();
+    const narrow_chunk: []f32 = try arena.alloc(f32, layout.outputWidth());
+    const wide_chunk: []f32 = try arena.alloc(f32, layout.outputWidth());
+    var softest: f32 = inf(f32);
+    var stiffest: f32 = 0;
+    var farthest_apart: f32 = 0;
+    // The trained weights, then their average.
+    const narrow_policy: *const learner.ChunkPolicy(zn_mlp) = &narrow.chunk_learner.policy;
+    const wide_policy: *const learner.ChunkPolicy(zn_mlp) = &wide.chunk_learner.policy;
+    for ([_][2][]const f32{
+        .{ narrow_policy.mirror, wide_policy.mirror },
+        .{ narrow_policy.average, wide_policy.average },
+    }) |weights| {
+        narrow_policy.act(weights[0], narrow_row, narrow_chunk);
+        wide_policy.act(weights[1], wide_row, wide_chunk);
+        for (narrow_chunk, wide_chunk, 0..) |narrow_number, wide_number, index| {
+            const is_stiffness: bool = index % layout.action_width >= joint_numbers;
+            if (!is_stiffness) {
+                farthest_apart = @max(farthest_apart, @abs(wide_number - narrow_number));
+                continue;
+            }
+            const frequency: f32 = rbt.limbSpringFrequency(narrow_law, narrow_number);
+            const same_frequency: f32 = rbt.limbSpringFrequency(wide_law, wide_number);
+            farthest_apart = @max(farthest_apart, @abs(same_frequency / frequency - 1));
+            softest = @min(softest, frequency);
+            stiffest = @max(stiffest, frequency);
+        }
+    }
+    report.print("\n  the same springs by other numbers: from {d:.1} to {d:.1} Hz, {e:.1} apart at most", .{
+        softest,
+        stiffest,
+        farthest_apart,
+    });
+    try expect(stiffest > 1.05 * softest);
+    try expect(farthest_apart < 1.0e-5);
+    // Told the stiffnesses before in the first's measure, the second would choose otherwise: it reads them.
+    const misread_chunk: []f32 = narrow_chunk;
+    wide_policy.act(wide_policy.average, narrow_row, misread_chunk);
+    var farthest_misread: f32 = 0;
+    for (wide_chunk, misread_chunk) |chosen, misread| {
+        farthest_misread = @max(farthest_misread, @abs(misread - chosen));
+    }
+    try expect(farthest_misread > 0.01);
+    // The files: the first's layout is the one from before there was a reach, the second's another.
+    const wide_file: []u8 = try wide.encodePolicy(testing_allocator, 0.5);
+    defer testing_allocator.free(wide_file);
+    try expectEqual(wide_recipe.stiffness_octaves, try dynaflow_trainer.Meaning.reachIn(testing_allocator, wide_file));
+    for ([_][]const u8{ narrow_file, wide_file }, [_]u32{ 1, 3 }) |file, layout_version| {
+        var rule_shape: [2]u32 = undefined;
+        try kit_mlp.NetworkFile.readShape(file, dynaflow_trainer.Meaning.rule_block, &rule_shape);
+        try expectEqual(layout_version, rule_shape[0]);
+    }
+    const player_file: []u8 = try wide.encodePlayer(testing_allocator);
+    defer testing_allocator.free(player_file);
+    var player: dynaflow_trainer.Player = try .read(testing_allocator, player_file);
+    defer player.deinit(testing_allocator);
+    const base: track.Fleet.Options = .{ .task = robot_geno.tracking_task };
+    try expectEqualDeep(wide_law, player.fleetOptions(base).task.gains.law());
+    try expectEqualSlices(u32, wide.chunk_learner.options.times_ahead, player.times_ahead);
+    // What the recipe refuses.
+    try expect(wide_recipe.problem() == null);
+    var rigid: dynaflow_trainer.Recipe = narrow_recipe;
+    rigid.stiffness_octaves = 0;
+    try expect(startsWith(u8, rigid.problem().?, "learner.supertrack.dynaflow.stiffness_octaves"));
+    var paid: dynaflow_trainer.Recipe = narrow_recipe;
+    paid.aux.power = -1;
+    try expect(startsWith(u8, paid.problem().?, "learner.supertrack.dynaflow.aux: torque and power are weights"));
+    var uncounted: dynaflow_trainer.Recipe = narrow_recipe;
+    uncounted.aux.torque = 1;
+    uncounted.objective = .kernels;
+    try expect(startsWith(u8, uncounted.problem().?, "learner.supertrack.dynaflow.aux: torque and power are the"));
 }
 
 test "robot_dynaflow_trainer: a policy that leans on its leader's pose says so, in its file and its player's (4.26)" {

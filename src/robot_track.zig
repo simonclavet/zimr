@@ -696,6 +696,10 @@ pub const Gains = struct {
     /// same thing for a wrist and for a thigh - and it stays exact through the torque conversion,
     /// which a torque clamp would not.
     max_acceleration: f32 = 400.0,
+    /// HOW MUCH SAY A LIMB's STIFFNESS HAS, where the action gives one (`Fleet.Options.limb_stiffness`): by how many
+    /// octaves a stiffness of 1 raises its springs' frequency, and one of -1 lowers it (`rbt.ServoLaw`, whose
+    /// default is hardly a choice).
+    stiffness_octaves: f32 = (rbt.ServoLaw{}).stiffness_octaves,
     /// How much of a helping hand the ROOT gets, from 0 (none - the real task) to 1.
     ///
     /// The root of a floating character has no actuator: everything that keeps it up has to come
@@ -721,6 +725,7 @@ pub const Gains = struct {
             .frequency = gains.frequency,
             .damping = gains.damping,
             .max_acceleration = gains.max_acceleration,
+            .stiffness_octaves = gains.stiffness_octaves,
         };
         return servo_law;
     }
@@ -3071,12 +3076,14 @@ pub const DecisionRecord = struct {
 
 /// THE COTANGENTS AT A DECISION's END (`Fleet.decisionBackward`'s input): of the state it leaves - the positions along
 /// their tangents, the velocities - of the action given, which the next decision's blend reads, and of the
-/// physics-rate filter's state, which the next decision's first step starts from. Zero where nothing comes after.
+/// physics-rate filter's state, which the next decision's first step starts from. Zero where nothing comes after. And
+/// of what the decision's steps cost his joints: a unit of each of its two sums (`Fleet.effort_sums`).
 pub const DecisionEndCotangents = struct {
     positions: []const f32,
     velocities: []const f32,
     given: []const f32,
     applied: []const f32,
+    effort: rbt.EffortSums = .{},
 };
 
 /// THE COTANGENTS AT A DECISION's START (`Fleet.decisionBackward`'s output, each overwritten): of the state it began
@@ -6168,6 +6175,34 @@ pub const Fleet = struct {
         return limbs;
     }
 
+    /// WHAT A CHARACTER's JOINTS SPENT OVER ITS LAST DECISION (`spentBy`): `work` for each kilogram of it, in joules,
+    /// what they gave and what they braked alike; and the mean of the torques' squares over its axes and the decision's
+    /// physics steps, in (N m)^2.
+    pub const Spent = struct {
+        work: f32,
+        torque_square: f32,
+    };
+
+    /// `Spent` for character `env`, out of its effort's two sums (`rbt.EffortSums`).
+    pub fn spentBy(self: *const Fleet, env: usize) Spent {
+        const sums: rbt.EffortSums = self.effort_sums[env];
+        const axes: f32 = _f32(self.m.dof_count - rbt.rootDofCount(self.m));
+        const weight: f32 = self.character_weight;
+        const spent: Spent = .{
+            .work = sums.energy / rbt.characterMass(self.m),
+            .torque_square = sums.torque_squares * weight * weight / (axes * _f32(self.options.decide_every)),
+        };
+        return spent;
+    }
+
+    /// How fast the spring of character `env`'s limb `limb` is now, in Hz, by the action that its servo is driven with;
+    /// null where the action says nothing of it (`Options.limb_stiffness`).
+    pub fn limbFrequency(self: *const Fleet, env: usize, limb: usize) ?f32 {
+        const applied: []const f32 = self.applied_actions[env * self.action_width ..][0..self.action_width];
+        const limbs: rbt.LimbStiffness = self.limbsOf(applied) orelse return null;
+        return rbt.limbSpringFrequency(self.options.task.gains.law(), limbs.stiffness[limb]);
+    }
+
     /// THE SERVO's TORQUES FOR ONE PHYSICS STEP, APPLIED (`d.applied_joint_forces`): the body made current where
     /// something left it stale, the contacts made from its pose - the floor's, or the collision world's - its bias
     /// forces, and the servo toward `drive.targets` at the limbs' stiffness the applied action `applied` carries
@@ -6404,6 +6439,7 @@ pub const Fleet = struct {
     /// again (`stepStartRemade`):
     ///
     ///     the step       `rbt.stepBackward`: the state's cotangent before it, and the applied torques'
+    ///     the effort     `rbt.addDofEffortBackward`: what the step's torques and speeds cost, at `at_end.effort`
     ///     the servo      `rbt.servoTorquesBackward`: its own reach to the state, the targets' and the stiffnesses'
     ///     the targets    the holds reversed, then the offsets (`trackerTargetsBackward`); a pose command's through
     ///                    its joints' ranges (`commandTargetsBackward`)
@@ -6458,6 +6494,19 @@ pub const Fleet = struct {
                 scratch.torques,
             );
             Help.leadersBackward(m, d, step_record.pushed, scratch.torques, &scratch.step, scratch.before_positions);
+            // The effort: `driveOnce` counts the servo's torques, which the start made again has left in its scratch,
+            // at the velocities the step begins with.
+            for (rbt.rootDofCount(m)..m.dof_count) |dof| {
+                rbt.addDofEffortBackward(
+                    at_end.effort,
+                    drive.torque[dof],
+                    step_record.velocities[dof],
+                    m.opt.timestep,
+                    self.character_weight,
+                    &scratch.torques[dof],
+                    &scratch.before_velocities[dof],
+                );
+            }
             // The servo: its own reach to the state, the targets' and the limbs' stiffnesses'.
             const moving: ?[]const f32 = if (gains.velocity_feedforward) step_record.target_velocity else null;
             rbt.servoTorquesBackward(
@@ -6736,13 +6785,15 @@ pub const Fleet = struct {
     /// window's start into `out_start`, each overwritten. Each decision backwards in reverse (`decisionBackward`),
     /// handing the one before it the cotangents of what it began from: the state, the action given before it, the
     /// filter's state. The open-loop gradient: how a choice would change the policy's later choices is not followed.
-    /// Character `env` is left at the window's start, forward-current.
+    /// WHERE A DECISION's EFFORT COUNTS, `end_efforts` says what a unit of each of its two sums adds to its T_k, one a
+    /// decision; empty: nowhere. Character `env` is left at the window's start, forward-current.
     pub fn windowBackward(
         self: *Fleet,
         env: usize,
         records: []const DecisionRecord,
         end_positions: []const f32,
         end_velocities: []const f32,
+        end_efforts: []const rbt.EffortSums,
         discount: f32,
         shares: DecisionShares,
         scratch: *WindowAdjointScratch,
@@ -6760,6 +6811,12 @@ pub const Fleet = struct {
             end_velocities.len,
             out_choices.len,
         });
+        const counts_effort: bool = end_efforts.len > 0;
+        const every_effort_priced: bool = !counts_effort or end_efforts.len == decision_count;
+        assertf(every_effort_priced, @src(), "a window of {d} decisions, {d} efforts' prices", .{
+            decision_count,
+            end_efforts.len,
+        });
         // After the window's last decision nothing comes: its end's cotangents are its tracking's alone.
         @memset(scratch.numbers, 0);
         var decision: usize = decision_count;
@@ -6774,11 +6831,13 @@ pub const Fleet = struct {
             for (scratch.end_velocities, tracking_velocities) |*bar, gradient| {
                 bar.* += weight * gradient;
             }
+            const effort: rbt.EffortSums = if (counts_effort) end_efforts[decision] else .{};
             const at_end: DecisionEndCotangents = .{
                 .positions = scratch.end_positions,
                 .velocities = scratch.end_velocities,
                 .given = scratch.end_given,
                 .applied = scratch.end_applied,
+                .effort = .{ .energy = weight * effort.energy, .torque_squares = weight * effort.torque_squares },
             };
             try self.decisionBackward(env, &records[decision], shares, at_end, &scratch.decision, .{
                 .positions = out_start.positions,
@@ -7029,6 +7088,10 @@ pub const Fleet = struct {
         const is_helped: bool = task.gains.assist > 0 or task.help.isOn();
         const plain_servo: bool = !task.gains.velocity_feedforward and !is_helped;
         assertf(plain_servo, @src(), "trackingSettings: a device's servo has no velocity feedforward, no help", .{});
+        const own_octaves: f32 = task.gains.stiffness_octaves;
+        const has_the_devices_octaves: bool = own_octaves == (rbt.ServoLaw{}).stiffness_octaves;
+        assertf(has_the_devices_octaves, @src(), "trackingSettings: a limb's stiffness reaches {d} octaves - a " ++
+            "device's springs have the default law's alone", .{own_octaves});
         // The characters that live on through an aftermath are the first ones (`keepsAftermath`): their count.
         var living_on: u32 = 0;
         for (0..self.options.envs) |env| {

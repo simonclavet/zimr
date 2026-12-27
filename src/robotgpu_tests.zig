@@ -1476,8 +1476,8 @@ test "robotgpu: a limb's stiffness of zero is the servo without it, to the bit; 
     defer fixtures.deinit();
     const model: *const robot.Model = &fixtures.geno.model;
     // The spring's frequency: exactly the law's at 0; its square - the stiffness - three times as large at 1 as at -1.
-    const tuned: f32 = 20.0;
-    try expectEqual(tuned, robot.limbSpringFrequency(tuned, 0.0));
+    const tuned: robot.ServoLaw = .{ .frequency = 20.0 };
+    try expectEqual(tuned.frequency, robot.limbSpringFrequency(tuned, 0.0));
     const stiffest: f32 = robot.limbSpringFrequency(tuned, 1.0);
     const softest: f32 = robot.limbSpringFrequency(tuned, -1.0);
     try expectApproxEqAbs(@as(f32, 3.0), (stiffest * stiffest) / (softest * softest), 1.0e-5);
@@ -1516,7 +1516,7 @@ test "robotgpu: a limb's stiffness of zero is the servo without it, to the bit; 
     defer for (scratches) |scratch| gpa.free(scratch);
     const without_limbs: []f32 = try gpa.alloc(f32, model.dof_count);
     defer gpa.free(without_limbs);
-    const law: robot.ServoLaw = .{ .frequency = tuned, .damping = 1.0, .max_acceleration = 3000.0 };
+    const law: robot.ServoLaw = .{ .frequency = tuned.frequency, .damping = 1.0, .max_acceleration = 3000.0 };
     const dt: f32 = model.opt.timestep;
     robot.servoTorques(
         model,

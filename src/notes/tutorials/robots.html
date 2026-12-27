@@ -9612,14 +9612,11 @@ on the tuned 20 Hz: from 15.2 Hz to 26.3 Hz. At s = 0 the servo is exactly the o
 stays 1, critical, for every joint: the spring acts on accelerations and the mass matrix supplies each joint's own
 inertia.</p>
 
-<details class="src-fold" data-src="src/robot.zig" data-decl="pub fn limbSpringFrequency("><summary><code>limbSpringFrequency</code></summary><pre><code class="zig">/// A LIMB's SPRING FREQUENCY at stiffness `stiffness` (s, in [-1, 1] as a squashed policy gives it):
-/// `frequency 3^(s/4)`.
-/// A spring's stiffness goes as its frequency squared, so over s in [-1, 1] the limb's stiffness spans a factor of 3 -
-/// Spoljaric, Yan &amp; Lee's 20 to 60 - centred in the logarithm on `frequency`, the tuned law's; s = 0 is exactly it, as
-/// 2^0 is 1. Through `@exp2`, the device's and the CPU's both.
-pub fn limbSpringFrequency(frequency: f32, stiffness: f32) f32 {
-    const quarter_log2_three: f32 = comptime @log2(@as(f32, 3.0)) / 4.0;
-    return frequency * @exp2(stiffness * quarter_log2_three);
+<details class="src-fold" data-src="src/robot.zig" data-decl="pub fn limbSpringFrequency("><summary><code>limbSpringFrequency</code></summary><pre><code class="zig">/// A LIMB's SPRING FREQUENCY at stiffness `stiffness` (s, in [-1, 1] as a policy means it): `law`'s, s times its
+/// `stiffness_octaves` higher. s = 0 is exactly the tuned law, as 2^0 is 1. Through `@exp2`, the device's and the CPU's
+/// both.
+pub fn limbSpringFrequency(law: ServoLaw, stiffness: f32) f32 {
+    return law.frequency * @exp2(stiffness * law.stiffness_octaves);
 }</code></pre></details>
 
 <p>On the device the model carries each dof's limb as a table. A world's action has room for one more number per limb
@@ -9640,7 +9637,7 @@ fn dofSpringFrequency(world: u32, dof: u32) f32 {
     }
     const joint_numbers: u32 = params.counts.action_count - params.counts.limb_count;
     const stiffness: f32 = params.layout.world_f.applied_actions.load(world, joint_numbers + limb);
-    return robot.limbSpringFrequency(options.servo_frequency, stiffness);
+    return robot.limbSpringFrequency(.{ .frequency = options.servo_frequency }, stiffness);
 }</code></pre></details>
 
 <h3 id="servo-observation">The observation</h3>
@@ -12907,13 +12904,15 @@ is. Each hands the one before it the cotangents of the state, the action it was 
 /// window's start into `out_start`, each overwritten. Each decision backwards in reverse (`decisionBackward`),
 /// handing the one before it the cotangents of what it began from: the state, the action given before it, the
 /// filter's state. The open-loop gradient: how a choice would change the policy's later choices is not followed.
-/// Character `env` is left at the window's start, forward-current.
+/// WHERE A DECISION's EFFORT COUNTS, `end_efforts` says what a unit of each of its two sums adds to its T_k, one a
+/// decision; empty: nowhere. Character `env` is left at the window's start, forward-current.
 pub fn windowBackward(
     self: *Fleet,
     env: usize,
     records: []const DecisionRecord,
     end_positions: []const f32,
     end_velocities: []const f32,
+    end_efforts: []const rbt.EffortSums,
     discount: f32,
     shares: DecisionShares,
     scratch: *WindowAdjointScratch,
@@ -12931,6 +12930,12 @@ pub fn windowBackward(
         end_velocities.len,
         out_choices.len,
     });
+    const counts_effort: bool = end_efforts.len &gt; 0;
+    const every_effort_priced: bool = !counts_effort or end_efforts.len == decision_count;
+    assertf(every_effort_priced, @src(), "a window of {d} decisions, {d} efforts' prices", .{
+        decision_count,
+        end_efforts.len,
+    });
     // After the window's last decision nothing comes: its end's cotangents are its tracking's alone.
     @memset(scratch.numbers, 0);
     var decision: usize = decision_count;
@@ -12945,11 +12950,13 @@ pub fn windowBackward(
         for (scratch.end_velocities, tracking_velocities) |*bar, gradient| {
             bar.* += weight * gradient;
         }
+        const effort: rbt.EffortSums = if (counts_effort) end_efforts[decision] else .{};
         const at_end: DecisionEndCotangents = .{
             .positions = scratch.end_positions,
             .velocities = scratch.end_velocities,
             .given = scratch.end_given,
             .applied = scratch.end_applied,
+            .effort = .{ .energy = weight * effort.energy, .torque_squares = weight * effort.torque_squares },
         };
         try self.decisionBackward(env, &amp;records[decision], shares, at_end, &amp;scratch.decision, .{
             .positions = out_start.positions,

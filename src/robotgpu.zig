@@ -4504,7 +4504,7 @@ fn dofSpringFrequency(world: u32, dof: u32) f32 {
     }
     const joint_numbers: u32 = params.counts.action_count - params.counts.limb_count;
     const stiffness: f32 = params.layout.world_f.applied_actions.load(world, joint_numbers + limb);
-    return robot.limbSpringFrequency(options.servo_frequency, stiffness);
+    return robot.limbSpringFrequency(.{ .frequency = options.servo_frequency }, stiffness);
 }
 
 /// The dofs a free root owns - six, if joint 0 is a free joint - which the servo does not drive (`robot.rootDofCount`).

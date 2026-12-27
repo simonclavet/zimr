@@ -15418,6 +15418,7 @@ fn probeActionGradients(
                     rollouts.recordsOf(character, first_decision, length),
                     rollouts.end_positions[at * dof_count ..][0 .. length * dof_count],
                     rollouts.end_velocities[at * dof_count ..][0 .. length * dof_count],
+                    &.{},
                     discount,
                     shares,
                     &window_scratch,
@@ -16675,6 +16676,12 @@ fn startChunkPolicyFromFile(
         named_by,
         rows_note,
     });
+    const own_octaves: f32 = dynaflow_run.judge_options.task.gains.stiffness_octaves;
+    const file_octaves: f32 = if (says_meaning) try dynaflow_trainer.Meaning.reachIn(gpa, file_bytes) else own_octaves;
+    if (file_octaves != own_octaves) {
+        say(io, "geno_trainer: its limbs' stiffnesses, trained to reach {d:.2} octaves, taken into this run's " ++
+            "{d:.2}: the same springs, by other numbers", .{ file_octaves, own_octaves });
+    }
     return kept_progress;
 }
 
@@ -17660,6 +17667,22 @@ fn runDynaFlow(
                 reference_l.choice_rate,
             });
         }
+        // What his joints spent in those chunks, where the recipe charges it: as the course reads it, and its share of
+        // l.
+        const aux: dynaflow.AuxWeights = dynaflow_run.recipe.aux;
+        if (aux.torque > 0 or aux.power > 0) {
+            const reference_l: dynaflow.TermParts = measures.reference_parts.mean();
+            const mass: f32 = rbt.characterMass(dynaflow_run.model);
+            const torque_a_kilogram: f32 = if (aux.torque > 0) @sqrt(reference_l.torque / aux.torque) else 0;
+            const power_a_kilogram: f32 = if (aux.power > 0) reference_l.power / aux.power else 0;
+            say(io, "geno_trainer: what his joints spent there - {d:.1} N m an axis (root mean square) and {d:.2} W " ++
+                "a kilogram, {d:.4} and {d:.4} of their l", .{
+                mass * torque_a_kilogram,
+                power_a_kilogram,
+                reference_l.torque,
+                reference_l.power,
+            });
+        }
         // The critic's line, N4a's (`saySimulatorGradientLine`), where the window's end is valued by one.
         // And its explained variance of the round's targets; the window walked as a lambda-return where it was (D30a).
         if (dynaflow_run.chunk_learner.critic) |window_critic| {
@@ -17973,6 +17996,8 @@ fn runSuperTrack(
         // Its episodes carried on, on the bodies others left (`Recipe.carry_on`); its pushes' brake
         // (`Recipe.brake_counts_falls`).
         fleet_options.carry_on = settings.dynaflow.carry_on;
+        // How far his limbs' stiffnesses reach (`Recipe.stiffness_octaves`).
+        fleet_options.task.gains.stiffness_octaves = settings.dynaflow.stiffness_octaves;
         fleet_options.brake_counts_falls = settings.dynaflow.brake_counts_falls;
         // The heading and the path behind each character, as its policy reads them after its sites.
         fleet_options = settings.dynaflow.draws.afterSites().fleetOptions(fleet_options);
