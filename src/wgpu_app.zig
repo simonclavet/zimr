@@ -957,8 +957,24 @@ pub const App = struct {
         // frame ran out of room (it cannot happen mid-frame: quads already
         // recorded this frame still point into the atlas).
         self.renderer_2d.?.glyph_cache.beginFrame();
-        _ = Backend.beginFrame(&self.gpu_frame);
+        {
+            // Natively the frame may have to wait here, for the card to be done with an older one or for the display to
+            // give an image back. A page never does: its frames are only called when there is an image.
+            const zone_name: []const u8 = "take the screen's image";
+            const image: profiler.Zone = if (comptime host.is_browser)
+                profiler.zoneNamed(@src(), zone_name)
+            else
+                profiler.zoneWait(@src(), zone_name);
+            defer image.end();
+            _ = Backend.beginFrame(&self.gpu_frame);
+        }
         self.frame_begun = true;
+    }
+
+    /// Every pass over the screen has this name in the profiler: the engine begins the screen's again after each
+    /// picture of its own that a program draws, and the last of them holds what comes after all of those.
+    fn screenZone() profiler.Zone {
+        return profiler.zoneNamed(@src(), "the screen");
     }
 
     /// Open a 2D drawing frame: acquire the surface + encoder, begin a render
@@ -993,6 +1009,8 @@ pub const App = struct {
         }
         try self.ensureFrame();
 
+        const screen: profiler.Zone = screenZone();
+        defer screen.end();
         self.pass = Backend.beginRenderPass(self.frameEncoder(), .{
             .color_view = self.gpu_frame.surface_view,
             .clear = .{ .r = clear_color.r, .g = clear_color.g, .b = clear_color.b, .a = clear_color.a },
@@ -1324,6 +1342,8 @@ pub fn endShaderMode(gl: *WgpuGl) void {
 /// the 2D renderer's ortho + pass binding. Shared by endTextureMode (after
 /// offscreen rendering) and endMode3D (after the depth-isolated 3D pass).
 fn reopen2DPass(app: *App) void {
+    const screen: profiler.Zone = App.screenZone();
+    defer screen.end();
     Backend.endRenderPass(&app.pass);
     app.pass = Backend.beginRenderPass(app.frameEncoder(), .{
         .color_view = app.gpu_frame.surface_view,
@@ -3739,6 +3759,15 @@ pub fn registerTexture(gl: *WgpuGl, tex: WgpuTexture) u32 {
     return renderer.registerTexture(tex);
 }
 
+/// Leaves the screen's pass for one into a picture. What the program has drawn on the screen so far may still wait in
+/// the batch, and is drawn here: it is the screen's work, whatever zone the program has open by now.
+fn leaveScreenPass(app: *App) void {
+    const screen: profiler.Zone = App.screenZone();
+    defer screen.end();
+    Backend.flushBatch(&app.pass);
+    Backend.endRenderPass(&app.pass);
+}
+
 /// Redirect 2D drawing to the offscreen `rt`. Flushes the current pass, opens a fresh
 /// pass targeting the render texture, and sets the 2D ortho to the render texture's size.
 /// `clear` is explicit: a color clears the texture on entry; `null` PRESERVES last frame's
@@ -3771,8 +3800,7 @@ pub fn beginTextureMode(
     // (3D INTO a render texture) works whether or not the screen was open.
     app.enterFrame2D();
     if (app.drawing_active) {
-        Backend.flushBatch(&app.pass);
-        Backend.endRenderPass(&app.pass);
+        leaveScreenPass(app);
     }
     app.pass = Backend.beginRenderPass(app.frameEncoder(), .{
         .color_view = rt.color_view,
@@ -3853,8 +3881,7 @@ pub fn beginTextureModeRaw(gl: *WgpuGl, rt: WgpuRenderTexture, clear: ?Color) vo
     // (3D INTO a render texture) works whether or not the screen was open.
     app.enterFrame2D();
     if (app.drawing_active) {
-        Backend.flushBatch(&app.pass);
-        Backend.endRenderPass(&app.pass);
+        leaveScreenPass(app);
     }
     openRawPass(app, rt, clear);
 }
@@ -3934,8 +3961,7 @@ pub fn beginTextureModeMrtRaw(
     app.rtt_reopen_screen = app.drawing_active;
     app.enterFrame2D();
     if (app.drawing_active) {
-        Backend.flushBatch(&app.pass);
-        Backend.endRenderPass(&app.pass);
+        leaveScreenPass(app);
     }
     var views: [8]wgpu.TextureViewHandle = undefined;
     const n: usize = @min(rts.len, views.len);
@@ -4374,6 +4400,8 @@ pub const UiHost = struct {
         if (self.ctx.text_input_wish) |wish| {
             input.wantTextInput(f.input, wish.options, wish.area);
         }
+        const drawing: profiler.Zone = profiler.zoneNamed(@src(), "draw the interface");
+        defer drawing.end();
         ui.uiRenderNow(&self.ctx, f.gl, &self.window, &self.shapes, &self.font_cache);
     }
 };
@@ -5437,6 +5465,27 @@ fn readGamepads(app: *App) void {
     }
 }
 
+/// Hands the profiler the times of the passes the graphics card has finished since the last frame.
+fn takeGpuTimes() void {
+    if (profiler.isRecording()) {
+        var rows: [1024]profiler.GpuRow = undefined;
+        profiler.recordGpuSpans(wgpu.takeGpuRows(&rows));
+    }
+}
+
+/// Hands the profiler the times of the jobs that a page's workers have ended since the last frame. The threads of a
+/// native program hand theirs over with the result (`jobs.zig`).
+fn takeJobTimes() void {
+    if (profiler.isRecording()) {
+        var rows: [128]web.jobs.JobTime = undefined;
+        for (web.jobs.takeTimes(&rows)) |row| {
+            const worker: u16 = @trunc(row.worker);
+            const name_id: u32 = @trunc(row.name_id);
+            profiler.recordWorkerSpan(worker, name_id, row.began_ms, row.ended_ms);
+        }
+    }
+}
+
 /// The frame driver's call, once per frame - the browser's frame tick, the native window's loop, a headless run's
 /// script - with `frame_ms`, the frame's time in milliseconds on the driver's clock. Frame time is given, not read:
 /// the engine's own clock (`wgpu.nowMs`) measures work, and a headless run's frames happen at the times its script
@@ -5456,7 +5505,8 @@ pub export fn update(frame_ms: f64) void {
 
     // Close the previous frame / open this one, then wrap the whole tick.
     profiler.frameMark();
-    profiler.recordGpuMs(wgpu.gpuMs()); // GPU pass time from the last readback
+    takeGpuTimes();
+    takeJobTimes();
     const zframe: profiler.Zone = profiler.zoneNamed(@src(), "frame");
     defer zframe.end();
 
@@ -5475,7 +5525,11 @@ pub export fn update(frame_ms: f64) void {
         defer zu.end();
         thunk(&frame, app.state);
     }
-    app.mixer.mixFrame();
+    {
+        const mixing: profiler.Zone = profiler.zoneNamed(@src(), "mix the sound");
+        defer mixing.end();
+        app.mixer.mixFrame();
+    }
     sound.audio_device.reportToDiagnostics(&app.audio_device);
     showWantedCursor(app);
     applyTextInputWish(app);

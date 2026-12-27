@@ -1138,19 +1138,74 @@ const BridgeGlobals = struct {
         /// The page's TextEncoder, made once at boot (`main`'s long-lived handles): made lazily, the first use could
         /// fall inside a frame's handle scope, or a listener's, and the handle would be reclaimed when it closed.
         text_encoder: Value = .{ .h = 0 },
-        // GPU timing (profiler): a timestamp query set + a QUERY_RESOLVE|COPY_SRC
-        // resolve buffer + a COPY_DST|MAP_READ readback buffer. Created once at
-        // device init when 'timestamp-query' is supported; inert otherwise.
-        ts_query_set: Value = .{ .h = 0 },
-        ts_resolve_buf: Value = .{ .h = 0 },
-        ts_read_buf: Value = .{ .h = 0 },
-        ts_ready: bool = false, // infra created and usable
-        ts_cursor: u32 = 0, // timestamp slots written on the current encoder
-        ts_resolve_pairs: u32 = 0, // pass pairs queued for resolve at finish
-        ts_pending: bool = false, // a mapAsync readback is in flight (read buf busy)
-        ts_pid: u32 = 0, // promise id of the in-flight mapAsync
-        ts_pairs_inflight: u32 = 0, // pass count of the in-flight readback
-        gpu_ms_last: f64 = 0, // most recent summed GPU pass time (ms)
+        pass_times: PassTimes = .{},
+    };
+    /// HOW LONG THE CARD TAKES FOR EACH PASS OF A FRAME. A page may ask for the card's clock at the two ends of a pass
+    /// (a pass's `timestampWrites`; the device feature 'timestamp-query') and nowhere else. The card writes the two
+    /// stamps into a query set, and the page gets them in three steps:
+    ///
+    ///     the frame's passes        stamps 0, 1 | 2, 3 | 4, 5 ...      in the query set
+    ///     the frame's last commands resolve them into `resolve_buffer`, copy that into a buffer the page can map
+    ///     a frame or two later      the map is ready: read, and the buffer is free for another frame
+    ///
+    /// One query set serves every frame, for the card runs a frame's last commands before the next frame's passes. The
+    /// mappable buffers take turns, since each is busy until it has been read (`FrameStamps`). A frame that finds none
+    /// free is not timed.
+    ///
+    /// The stamps are the frame's, not an encoder's: a program that dispatches a kernel by itself makes an encoder for
+    /// it, submits it, and goes on with the frame. So the stamps are counted from the frame's start to the finish of
+    /// the encoder that was made for the screen, whatever encoders came between.
+    ///
+    /// Without its developer flag, Chrome rounds the stamps to 0.1 ms, against pages that would tell visitors apart by
+    /// them: a pass shorter than that reads as 0 or as 0.1, and only the mean over many frames says how long it is.
+    const PassTimes = struct {
+        /// The passes of one frame that are timed; those after them are not.
+        const most_passes: u32 = 256;
+        /// How many frames may be on their way at once: a card that is behind has more than one or two of them.
+        const frame_places: u32 = 8;
+        /// The rows kept until the module takes them (`jsGpuRowsTake`).
+        const most_rows: u32 = 1024;
+
+        /// One pass's time, as the module's `profiler.GpuRow` lays it out.
+        const Row = extern struct { tag: f64, depth: f64, submitted_ms: f64, begin_ms: f64, end_ms: f64 };
+
+        /// A frame's stamps on their way from the card to the page.
+        const FrameStamps = struct {
+            const State = enum { free, recording, resolved, mapping };
+            state: State = .free,
+            read_buffer: Value = .{ .h = 0 },
+            map_promise: u32 = 0,
+            /// The display frame the passes belong to: a program may draw the screen twice in one.
+            page_frame: u32 = 0,
+            pass_count: u32 = 0,
+            tags: [most_passes]u32 = undefined,
+            kernels: [most_passes]u32 = undefined,
+            encoders: [most_passes]u32 = undefined,
+            submitted_ms: [most_passes]f64 = undefined,
+        };
+
+        ready: bool = false, // the device keeps time, and what follows is made
+        query_set: Value = .{ .h = 0 },
+        resolve_buffer: Value = .{ .h = 0 },
+        /// JS Array: by its place in the frame, a pass's `timestampWrites`. The same objects serve every frame.
+        stamp_writes: Value = .{ .h = 0 },
+        frames: [frame_places]FrameStamps = @splat(.{}),
+        /// Which of `frames` the passes are written into now, and null when none was free as the frame began.
+        open: ?u32 = null,
+        /// The one resolved by the last finished commands, to be mapped once they are submitted.
+        to_map: ?u32 = null,
+        page_frame: u32 = 0,
+        /// The next encoder made is the screen's: the module has just asked for the screen's texture. And that encoder.
+        screen_encoder_is_next: bool = false,
+        screen_encoder: u32 = 0,
+        /// The name of the passes begun from now on, as a number that is only kept, and their kernel's (`jsGpuTag`).
+        tag: u32 = 0,
+        kernel: u32 = 0,
+        rows: [most_rows]Row = undefined,
+        row_count: u32 = 0,
+        /// How long the card was busy with the last frame that was read, and which frame that was.
+        last_ms: f64 = 0,
+        last_page_frame: u32 = 0,
     };
     /// Text-input overlay state (the DOM <input> shared across show/poll/hide).
     const Overlay = struct {
@@ -1224,6 +1279,13 @@ const BridgeGlobals = struct {
         kernel_errors: Value = undefined,
         abandoned: Value = undefined, // JS Set of handles whose owner gave up; late replies are dropped
         next_handle: u32 = 1,
+        /// When the jobs that ended lately ran, until the module takes them (`takeTimes`).
+        times: [most_times]Time = undefined,
+        time_count: u32 = 0,
+
+        const most_times: u32 = 256;
+        /// One job's time on the page's clock, as the module's `web.jobs.JobTime` lays it out.
+        const Time = extern struct { name_id: f64, worker: f64, began_ms: f64, ended_ms: f64 };
     };
 
     boot: Boot = .{},
@@ -2146,6 +2208,7 @@ const ZimrWgpu = struct {
         }
     }
     fn jsSurfaceGetCurrentTexture(_: f64) f64 {
+        g.wgpu.pass_times.screen_encoder_is_next = true;
         const view: Value = g.wgpu.context.call("getCurrentTexture", .{}).call("createView", .{});
         return @floatFromInt(tblInsert(view));
     }
@@ -3181,11 +3244,30 @@ const ZimrWgpu = struct {
     fn jsTzOffsetMin() f64 {
         return js_to_num(global().get("Date").new(.{}).call("getTimezoneOffset", .{}).h);
     }
-    /// Most recent summed GPU pass time (ms) from the timestamp-query readback,
-    /// or 0 when GPU timing is unsupported/not yet sampled. The profiler reads
-    /// this each frame (see wgpu_app) and records it alongside CPU frame time.
+    /// How long the card was busy with the passes of the last frame that has been read, in milliseconds; 0 when the
+    /// device keeps no time, or none has been read yet (`BridgeGlobals.PassTimes`).
     fn jsGpuMsLast() f64 {
-        return g.wgpu.gpu_ms_last;
+        return g.wgpu.pass_times.last_ms;
+    }
+    /// The name of the passes begun from now on, as a number: the profiler's (`profiler.openTag`), 0 for none. And that
+    /// of the one kernel they run (`profiler.tagNamed`), 0 where there is not one.
+    fn jsGpuTag(tag: f64, kernel: f64) void {
+        g.wgpu.pass_times.tag = @trunc(tag);
+        g.wgpu.pass_times.kernel = @trunc(kernel);
+    }
+    /// Hands over the times read since the last call, of the passes that have a name: at most `capacity` rows, written
+    /// at `ptr` in the module's memory, and the number of them.
+    fn jsGpuRowsTake(ptr: f64, capacity: f64) f64 {
+        const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
+        const most: u32 = @trunc(capacity);
+        const count: u32 = @min(times.row_count, most);
+        times.row_count = 0;
+        if (count > 0) {
+            const byte_count: u32 = count * @sizeOf(BridgeGlobals.PassTimes.Row);
+            const rows: Value = .{ .h = js_bytes(@ptrCast(&times.rows[0]), byte_count) };
+            _ = modBytes(ptr, @floatFromInt(byte_count)).call("set", .{rows});
+        }
+        return @floatFromInt(count);
     }
 
     // ---- buffers -----------------------------------------------------------
@@ -3352,29 +3434,88 @@ const ZimrWgpu = struct {
 
     // ---- command encoding (the 3a slice; passes land in 3d) ---------------
     fn jsDeviceCreateCommandEncoder(_: f64) f64 {
-        g.wgpu.ts_cursor = 0; // fresh encoder: restart timestamp slot allocation
-        return @floatFromInt(tblInsert(g.boot.gpu_device.call("createCommandEncoder", .{})));
+        const id: u32 = tblInsert(g.boot.gpu_device.call("createCommandEncoder", .{}));
+        const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
+        if (times.screen_encoder_is_next) {
+            times.screen_encoder_is_next = false;
+            times.screen_encoder = id;
+        }
+        return @floatFromInt(id);
     }
+
+    /// The `timestampWrites` of the pass that is about to begin in `encoder`, or null when it is not timed.
+    fn stampWritesOfNextPass(encoder: f64) ?Value {
+        const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
+        const open: u32 = times.open orelse return null;
+        const frame: *BridgeGlobals.PassTimes.FrameStamps = &times.frames[open];
+        const pass: u32 = frame.pass_count;
+        if (pass >= BridgeGlobals.PassTimes.most_passes) {
+            return null;
+        }
+        frame.pass_count += 1;
+        frame.tags[pass] = times.tag;
+        frame.kernels[pass] = times.kernel;
+        frame.encoders[pass] = @trunc(encoder);
+        frame.submitted_ms[pass] = 0;
+        return .{ .h = js_get_index(times.stamp_writes.h, pass) };
+    }
+
+    /// The commands of `encoder` are complete, and go to the card next: the moment is kept with each of its passes.
+    /// When they are the screen's, they end with the frame's stamps on their way to the page.
+    fn finishStamps(encoder: f64, enc: Value) void {
+        const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
+        const open: u32 = times.open orelse return;
+        const frame: *BridgeGlobals.PassTimes.FrameStamps = &times.frames[open];
+        if (frame.pass_count == 0) {
+            return;
+        }
+        const encoder_id: u32 = @trunc(encoder);
+        const now_ms: f64 = jsNowMs();
+        for (0..frame.pass_count) |pass| {
+            if (frame.encoders[pass] == encoder_id) {
+                frame.submitted_ms[pass] = now_ms;
+                frame.encoders[pass] = 0;
+            }
+        }
+        if (encoder_id != times.screen_encoder) {
+            return;
+        }
+        const stamp_count: f64 = @floatFromInt(frame.pass_count * 2);
+        _ = enc.call("resolveQuerySet", .{
+            times.query_set,      numValue(0), numValue(stamp_count),
+            times.resolve_buffer, numValue(0),
+        });
+        _ = enc.call("copyBufferToBuffer", .{
+            times.resolve_buffer,      numValue(0),
+            frame.read_buffer,         numValue(0),
+            numValue(stamp_count * 8),
+        });
+        frame.state = .resolved;
+        frame.page_frame = times.page_frame;
+        times.to_map = open;
+        times.open = null;
+        openFrameStamps(); // for what the program still does in this frame, after the screen
+    }
+
+    /// Finds a free place for the stamps of the passes that come next.
+    fn openFrameStamps() void {
+        const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
+        if (!times.ready or times.open != null) {
+            return;
+        }
+        for (&times.frames, 0..) |*frame, place| {
+            if (frame.state == .free) {
+                frame.state = .recording;
+                frame.pass_count = 0;
+                times.open = @intCast(place);
+                return;
+            }
+        }
+    }
+
     fn jsCommandEncoderFinish(encoder: f64) f64 {
         const enc: Value = tblGet(encoder);
-        // GPU timing: if this encoder recorded timed passes and no readback is in
-        // flight, resolve the timestamps into the resolve buffer and copy them to
-        // the mappable read buffer (both within this command buffer).
-        g.wgpu.ts_resolve_pairs = 0;
-        if (g.wgpu.ts_ready and !g.wgpu.ts_pending and g.wgpu.ts_cursor > 0) {
-            const count: u32 = g.wgpu.ts_cursor;
-            const bytes: u32 = count * 8;
-            _ = enc.call("resolveQuerySet", .{
-                g.wgpu.ts_query_set,   numValue(0), numValue(@floatFromInt(count)),
-                g.wgpu.ts_resolve_buf, numValue(0),
-            });
-            _ = enc.call("copyBufferToBuffer", .{
-                g.wgpu.ts_resolve_buf,          numValue(0),
-                g.wgpu.ts_read_buf,             numValue(0),
-                numValue(@floatFromInt(bytes)),
-            });
-            g.wgpu.ts_resolve_pairs = count / 2;
-        }
+        finishStamps(encoder, enc);
         const cmd: Value = enc.call("finish", .{});
         tblRelease(encoder);
         return @floatFromInt(tblInsert(cmd));
@@ -3388,19 +3529,19 @@ const ZimrWgpu = struct {
         _ = list.call("push", .{cmd});
         _ = g.boot.gpu_queue.call("submit", .{list});
         tblRelease(cmd_buffer);
-        // GPU timing: the timestamps copied into ts_read_buf by this submit become
-        // readable once the GPU finishes; mapAsync resolves then. One in flight at
-        // a time - the tick poll completes + unmaps before the next is started.
-        if (g.wgpu.ts_resolve_pairs > 0 and !g.wgpu.ts_pending) {
-            const bytes: f64 = @floatFromInt(g.wgpu.ts_resolve_pairs * 2 * 8);
-            const mode_read: Value = numValue(1);
-            const zero_off: Value = numValue(0);
-            const size_v: Value = numValue(bytes);
-            const promise: Value = g.wgpu.ts_read_buf.call("mapAsync", .{ mode_read, zero_off, size_v });
-            g.wgpu.ts_pid = js_promise_register(promise.h);
-            g.wgpu.ts_pairs_inflight = g.wgpu.ts_resolve_pairs;
-            g.wgpu.ts_pending = true;
-            g.wgpu.ts_resolve_pairs = 0;
+        // The stamps these commands copied can be read once the card has run them: the map waits for that.
+        const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
+        if (times.to_map) |place| {
+            const frame: *BridgeGlobals.PassTimes.FrameStamps = &times.frames[place];
+            const byte_count: f64 = @floatFromInt(frame.pass_count * 2 * 8);
+            const map_read: f64 = 1; // GPUMapMode.READ
+            const promise: Value = frame.read_buffer.call(
+                "mapAsync",
+                .{ numValue(map_read), numValue(0), numValue(byte_count) },
+            );
+            frame.map_promise = js_promise_register(promise.h);
+            frame.state = .mapping;
+            times.to_map = null;
         }
     }
 
@@ -3463,18 +3604,8 @@ const ZimrWgpu = struct {
                 desc.set("depthStencilAttachment", datt);
             }
         }
-        // GPU timing: tag this pass with begin/end timestamp slots when timing is
-        // live and the read buffer is free. Skipped while a readback is pending
-        // (the read buffer is mapped) and when the 64-slot set would overflow.
-        if (g.wgpu.ts_ready and !g.wgpu.ts_pending and g.wgpu.ts_cursor + 2 <= 64) {
-            const tsw: Value = global().get("Object").new(.{});
-            tsw.set("querySet", g.wgpu.ts_query_set);
-            const begin_idx: f64 = @floatFromInt(g.wgpu.ts_cursor);
-            const end_idx: f64 = @floatFromInt(g.wgpu.ts_cursor + 1);
-            tsw.set("beginningOfPassWriteIndex", Value{ .h = js_num(begin_idx) });
-            tsw.set("endOfPassWriteIndex", Value{ .h = js_num(end_idx) });
-            desc.set("timestampWrites", tsw);
-            g.wgpu.ts_cursor += 2;
+        if (stampWritesOfNextPass(encoder)) |stamp_writes| {
+            desc.set("timestampWrites", stamp_writes);
         }
         return @floatFromInt(tblInsert(enc.call("beginRenderPass", .{desc})));
     }
@@ -3559,16 +3690,8 @@ const ZimrWgpu = struct {
                 desc.set("depthStencilAttachment", datt);
             }
         }
-        // Same GPU-timing tagging as the single-attachment pass.
-        if (g.wgpu.ts_ready and !g.wgpu.ts_pending and g.wgpu.ts_cursor + 2 <= 64) {
-            const tsw: Value = global().get("Object").new(.{});
-            tsw.set("querySet", g.wgpu.ts_query_set);
-            const begin_idx: f64 = @floatFromInt(g.wgpu.ts_cursor);
-            const end_idx: f64 = @floatFromInt(g.wgpu.ts_cursor + 1);
-            tsw.set("beginningOfPassWriteIndex", Value{ .h = js_num(begin_idx) });
-            tsw.set("endOfPassWriteIndex", Value{ .h = js_num(end_idx) });
-            desc.set("timestampWrites", tsw);
-            g.wgpu.ts_cursor += 2;
+        if (stampWritesOfNextPass(encoder)) |stamp_writes| {
+            desc.set("timestampWrites", stamp_writes);
         }
         return @floatFromInt(tblInsert(enc.call("beginRenderPass", .{desc})));
     }
@@ -3741,7 +3864,12 @@ const ZimrWgpu = struct {
         if (enc.isNull()) {
             return 0;
         }
-        return @floatFromInt(tblInsert(enc.call("beginComputePass", .{})));
+        const stamp_writes: Value = stampWritesOfNextPass(encoder) orelse {
+            return @floatFromInt(tblInsert(enc.call("beginComputePass", .{})));
+        };
+        const desc: Value = global().get("Object").new(.{});
+        desc.set("timestampWrites", stamp_writes);
+        return @floatFromInt(tblInsert(enc.call("beginComputePass", .{desc})));
     }
     fn jsComputePassSetPipeline(pass: f64, pipeline: f64) void {
         const p: Value = tblGet(pass);
@@ -4687,6 +4815,8 @@ const ZimrWgpu = struct {
         ns.set("js_surface_get_css_size", funcNum(&jsSurfaceGetCssSize));
         ns.set("js_now_ms", funcNum(&jsNowMs));
         ns.set("js_gpu_ms_last", funcNum(&jsGpuMsLast));
+        ns.set("js_gpu_tag", funcNum(&jsGpuTag));
+        ns.set("js_gpu_rows_take", funcNum(&jsGpuRowsTake));
         ns.set("js_device_create_buffer", funcNum(&jsDeviceCreateBuffer));
         ns.set("js_buffer_destroy", funcNum(&jsBufferDestroy));
         ns.set("js_queue_write_buffer", funcNum(&jsQueueWriteBuffer));
@@ -5467,8 +5597,40 @@ const ZimrJobs = struct {
         }
 
         const slot: u32 = @trunc(js_to_num(worker_idx_h));
+        keepTime(slot, data);
         g.jobs.busy_with.setAt(slot, num(0)); // this worker is free again
         pump();
+    }
+
+    /// Keeps when a job ran, if its reply says so. The worker counts from 1970, and the page from its own start.
+    fn keepTime(worker_slot: u32, data: Value) void {
+        const name_id: f64 = data.getNum("name_id");
+        const is_timed: bool = name_id >= 1; // NaN, where there is none, is not
+        if (!is_timed or g.jobs.time_count >= BridgeGlobals.Jobs.most_times) {
+            return;
+        }
+        const page_start_ms: f64 = global().get("performance").getNum("timeOrigin");
+        g.jobs.times[g.jobs.time_count] = .{
+            .name_id = name_id,
+            .worker = @floatFromInt(worker_slot + 1),
+            .began_ms = data.getNum("began_ms") - page_start_ms,
+            .ended_ms = data.getNum("ended_ms") - page_start_ms,
+        };
+        g.jobs.time_count += 1;
+    }
+
+    /// Hands over the times kept since the last call: at most `capacity` rows, written at `ptr` in the module's memory,
+    /// and the number of them.
+    fn takeTimes(ptr: f64, capacity: f64) f64 {
+        const most: u32 = @trunc(capacity);
+        const count: u32 = @min(g.jobs.time_count, most);
+        g.jobs.time_count = 0;
+        if (count > 0) {
+            const byte_count: u32 = count * @sizeOf(BridgeGlobals.Jobs.Time);
+            const rows: Value = .{ .h = js_bytes(@ptrCast(&g.jobs.times[0]), byte_count) };
+            _ = ZimrWgpu.modBytes(ptr, @floatFromInt(byte_count)).call("set", .{rows});
+        }
+        return @floatFromInt(count);
     }
 
     /// Prints the log lines a worker's reply carries (`log`: what the kernel wrote through `Registry.workerLogFn`), one
@@ -5541,6 +5703,7 @@ const ZimrJobs = struct {
             msg.set("handle", num(handle));
             msg.set("kernel", job.get("kernel"));
             msg.set("bytes", job.get("bytes"));
+            msg.set("name_id", job.get("name_id"));
 
             // TRANSFER the payload rather than let postMessage structured-CLONE it.
             // A transfer hands the ArrayBuffer over and detaches it here: O(1), however
@@ -5585,6 +5748,7 @@ const ZimrJobs = struct {
         header_len: f64,
         payload_ptr: f64,
         payload_len: f64,
+        name_id: f64,
     ) f64 {
         if (!g.jobs.usable) {
             return 0;
@@ -5608,6 +5772,7 @@ const ZimrJobs = struct {
         job.set("handle", num(@floatFromInt(handle)));
         job.set("kernel", ZimrWgpu.modString(name_ptr, name_len)); // the kernel's NAME
         job.set("bytes", joined.get("buffer"));
+        job.set("name_id", num(name_id));
         _ = g.jobs.queue.call("push", .{job});
 
         pump();
@@ -5751,6 +5916,7 @@ const ZimrJobs = struct {
         ns.set("js_jobs_poll", funcNum(&poll));
         ns.set("js_jobs_take", funcNum(&take));
         ns.set("js_jobs_cancel", funcNum(&cancel));
+        ns.set("js_jobs_times_take", funcNum(&takeTimes));
     }
 };
 
@@ -7654,29 +7820,128 @@ const ZimrBoot = struct {
     }
 
     // ---- boot state machine ----------------------------------------------
-    // GPU timing: complete the in-flight timestamp readback if the GPU has
-    // finished. Runs once per frame (top of stage 4). When the map resolves,
-    // sum the per-pass (end-begin) deltas via __zimrGpuMs, stash ms, unmap.
-    fn pollGpuTiming() void {
-        if (!g.wgpu.ts_pending) {
+    /// Reads the stamps whose frames the card has finished, and gives the frame that begins a place for its own. Runs
+    /// before each frame of the module.
+    fn readPassTimes() void {
+        const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
+        if (!times.ready) {
             return;
         }
-        const status: u32 = js_promise_status(g.wgpu.ts_pid);
-        if (status == 0) {
-            return; // still mapping
+        times.page_frame += 1;
+        for (&times.frames) |*frame| {
+            if (frame.state != .mapping) {
+                continue;
+            }
+            const status: u32 = js_promise_status(frame.map_promise);
+            if (status == 0) {
+                continue; // the card is not there yet
+            }
+            _ = js_promise_take(frame.map_promise);
+            frame.state = .free;
+            const is_mapped: bool = status == 1;
+            if (is_mapped) {
+                readFrameStamps(frame);
+            }
         }
-        _ = js_promise_take(g.wgpu.ts_pid);
-        if (status == 1) {
-            const bytes: f64 = @floatFromInt(g.wgpu.ts_pairs_inflight * 2 * 8);
-            const zero_v: Value = .{ .h = js_num(0) };
-            const bytes_v: Value = .{ .h = js_num(bytes) };
-            const ab: Value = g.wgpu.ts_read_buf.call("getMappedRange", .{ zero_v, bytes_v });
-            const pairs_f: f64 = @floatFromInt(g.wgpu.ts_pairs_inflight);
-            const ms: f64 = js_to_num(global().call("__zimrGpuMs", .{ ab, Value{ .h = js_num(pairs_f) } }).h);
-            g.wgpu.gpu_ms_last = ms;
-            _ = g.wgpu.ts_read_buf.call("unmap", .{});
+        ZimrWgpu.openFrameStamps();
+    }
+
+    /// Reads one frame's stamps out of its mapped buffer: 64-bit nanoseconds, two for each pass.
+    fn readFrameStamps(frame: *BridgeGlobals.PassTimes.FrameStamps) void {
+        const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
+        const byte_count: u32 = frame.pass_count * 2 * 8;
+        const mapped: Value = frame.read_buffer.call(
+            "getMappedRange",
+            .{ Value{ .h = js_num(0) }, Value{ .h = js_num(@floatFromInt(byte_count)) } },
+        );
+        const bytes: Value = global().get("Uint8Array").new(.{mapped});
+        js_read_into(@intFromPtr(&g.scratch.read_staging[0]), bytes.h, 0, byte_count);
+        _ = frame.read_buffer.call("unmap", .{});
+        const words: [*]const u32 = @ptrCast(@alignCast(&g.scratch.read_staging[0]));
+        // A nanosecond count since the machine started fits a 64-bit float without loss for a hundred days.
+        const high_word: f64 = 4294967296.0;
+        var busy_ms: f64 = 0;
+        var busy_until: f64 = 0;
+        for (0..frame.pass_count) |pass| {
+            const at: usize = pass * 4;
+            const begin_low: f64 = @floatFromInt(words[at]);
+            const begin_high: f64 = @floatFromInt(words[at + 1]);
+            const end_low: f64 = @floatFromInt(words[at + 2]);
+            const end_high: f64 = @floatFromInt(words[at + 3]);
+            const begin_ns: f64 = begin_high * high_word + begin_low;
+            const end_ns: f64 = end_high * high_word + end_low;
+            const was_submitted: bool = frame.submitted_ms[pass] > 0;
+            const has_run: bool = begin_ns > 0 and end_ns >= begin_ns;
+            if (!was_submitted or !has_run) {
+                continue; // its stamps were not written before they were read, and are an older pass's, or none
+            }
+            const begin_ms: f64 = begin_ns / 1.0e6;
+            const end_ms: f64 = end_ns / 1.0e6;
+            // The card may run passes side by side: time that two of them share counts once.
+            busy_ms += @max(0, end_ms - @max(begin_ms, busy_until));
+            busy_until = @max(busy_until, end_ms);
+            const has_room: bool = times.row_count + 2 <= BridgeGlobals.PassTimes.most_rows;
+            if (frame.tags[pass] == 0 or !has_room) {
+                continue;
+            }
+            const row: BridgeGlobals.PassTimes.Row = .{
+                .tag = @floatFromInt(frame.tags[pass]),
+                .depth = 0,
+                .submitted_ms = frame.submitted_ms[pass],
+                .begin_ms = begin_ms,
+                .end_ms = end_ms,
+            };
+            times.rows[times.row_count] = row;
+            times.row_count += 1;
+            if (frame.kernels[pass] != 0) {
+                // Its kernel is all of the pass.
+                times.rows[times.row_count] = row;
+                times.rows[times.row_count].tag = @floatFromInt(frame.kernels[pass]);
+                times.rows[times.row_count].depth = 1;
+                times.row_count += 1;
+            }
         }
-        g.wgpu.ts_pending = false;
+        // A program that draws the screen twice in one display frame has two sets of stamps for it.
+        const is_the_same_frame: bool = times.last_page_frame == frame.page_frame;
+        times.last_ms = if (is_the_same_frame) times.last_ms + busy_ms else busy_ms;
+        times.last_page_frame = frame.page_frame;
+    }
+
+    /// Makes what the passes are timed with, once the device is there and keeps time.
+    fn preparePassTimes(device: Value) void {
+        const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
+        const stamp_count: f64 = @floatFromInt(BridgeGlobals.PassTimes.most_passes * 2);
+        const byte_count: f64 = stamp_count * 8;
+
+        const query_set_descriptor: Value = global().get("Object").new(.{});
+        query_set_descriptor.set("type", str("timestamp"));
+        query_set_descriptor.set("count", Value{ .h = js_num(stamp_count) });
+        times.query_set = device.call("createQuerySet", .{query_set_descriptor}).keep();
+
+        const resolve_usage: f64 = 0x0200 | 0x0004; // QUERY_RESOLVE | COPY_SRC
+        const resolve_descriptor: Value = global().get("Object").new(.{});
+        resolve_descriptor.set("size", Value{ .h = js_num(byte_count) });
+        resolve_descriptor.set("usage", Value{ .h = js_num(resolve_usage) });
+        times.resolve_buffer = device.call("createBuffer", .{resolve_descriptor}).keep();
+
+        const read_usage: f64 = 0x0008 | 0x0001; // COPY_DST | MAP_READ
+        for (&times.frames) |*frame| {
+            const read_descriptor: Value = global().get("Object").new(.{});
+            read_descriptor.set("size", Value{ .h = js_num(byte_count) });
+            read_descriptor.set("usage", Value{ .h = js_num(read_usage) });
+            frame.read_buffer = device.call("createBuffer", .{read_descriptor}).keep();
+        }
+
+        times.stamp_writes = global().get("Array").new(.{}).keep();
+        for (0..BridgeGlobals.PassTimes.most_passes) |pass| {
+            const first_stamp: f64 = @floatFromInt(pass * 2);
+            const writes: Value = global().get("Object").new(.{});
+            writes.set("querySet", times.query_set);
+            writes.set("beginningOfPassWriteIndex", Value{ .h = js_num(first_stamp) });
+            writes.set("endOfPassWriteIndex", Value{ .h = js_num(first_stamp + 1) });
+            _ = times.stamp_writes.call("push", .{writes});
+        }
+        times.ready = true;
     }
 
     /// The one rAF callback that drives everything. While booting (stages 1-3)
@@ -7824,9 +8089,7 @@ const ZimrBoot = struct {
             },
             // Running: drive exactly one frame of the instantiated module.
             4 => {
-                // Finish any in-flight GPU-timestamp readback before this frame
-                // records the next one (it reuses the same read buffer).
-                pollGpuTiming();
+                readPassTimes();
                 g.jobs.frames_since_spawned +|= 1;
                 // Backing store = CSS box x DPR, applied BEFORE the module
                 // renders so the whole frame sees one surface size.
@@ -7882,7 +8145,7 @@ const ZimrBoot = struct {
                 // forced this adapter-dependent request. A plain requestDevice
                 // works everywhere now.
                 //
-                // GPU timing (profiler): the 'timestamp-query' feature lets us
+                // GPU timing (`PassTimes`): the 'timestamp-query' feature lets us
                 // measure GPU-side pass durations. It's optional and absent on
                 // many mobile drivers, so we feature-check the adapter and only
                 // request it when present - requesting an unsupported feature
@@ -7995,48 +8258,8 @@ const ZimrBoot = struct {
                 // And the device itself going away, which no error event reports.
                 reportDeviceLoss(device);
 
-                // ---- GPU-timing infra (only when 'timestamp-query' was granted) ----
-                // Build the timestamp query set + its two staging buffers once,
-                // now that the device exists. 64 slots = up to 32 timed passes per
-                // frame. Left entirely inert (ts_ready stays false) otherwise.
                 if (g.boot.timestamp_supported) {
-                    const slot_count: u32 = 64;
-                    const buffer_bytes: u32 = slot_count * 8; // one u64 timestamp per slot
-
-                    // The query set the render passes write begin/end stamps into.
-                    const query_desc: Value = global().get("Object").new(.{});
-                    query_desc.set("type", str("timestamp"));
-                    query_desc.set("count", Value{ .h = js_num(@floatFromInt(slot_count)) });
-                    g.wgpu.ts_query_set = device.call("createQuerySet", .{query_desc});
-
-                    // GPU-side resolve target: resolveQuerySet writes the raw u64s here.
-                    const resolve_usage: u32 = 0x0200 | 0x0004; // QUERY_RESOLVE | COPY_SRC
-                    const resolve_desc: Value = global().get("Object").new(.{});
-                    resolve_desc.set("size", Value{ .h = js_num(@floatFromInt(buffer_bytes)) });
-                    resolve_desc.set("usage", Value{ .h = js_num(@floatFromInt(resolve_usage)) });
-                    g.wgpu.ts_resolve_buf = device.call("createBuffer", .{resolve_desc});
-
-                    // CPU-mappable readback: we copy the resolved data here, then mapAsync it.
-                    const read_usage: u32 = 0x0008 | 0x0001; // COPY_DST | MAP_READ
-                    const read_desc: Value = global().get("Object").new(.{});
-                    read_desc.set("size", Value{ .h = js_num(@floatFromInt(buffer_bytes)) });
-                    read_desc.set("usage", Value{ .h = js_num(@floatFromInt(read_usage)) });
-                    g.wgpu.ts_read_buf = device.call("createBuffer", .{read_desc});
-
-                    g.wgpu.ts_ready = true;
-
-                    // Summing helper: the mapped buffer holds u64 ns timestamps
-                    // (begin,end per pass). Reconstruct each as hi*2^32+lo in f64
-                    // (ns-since-boot fits < 2^53, so exact) and sum (end-begin) ->
-                    // ms. Built via the Function constructor to avoid a separate
-                    // page-template script; deltas are small so no BigInt needed.
-                    const helper_body: []const u8 =
-                        "const a=new Uint32Array(ab);let s=0;for(let i=0;i<pairs;i++){" ++
-                        "const b=a[i*4+1]*4294967296+a[i*4];" ++
-                        "const e=a[i*4+3]*4294967296+a[i*4+2];s+=e-b;}return s/1e6;";
-                    const function_ctor: Value = global().get("Function");
-                    const ms_helper: Value = function_ctor.new(.{ str("ab"), str("pairs"), str(helper_body) });
-                    global().set("__zimrGpuMs", ms_helper);
+                    preparePassTimes(device);
                 }
 
                 // ---- the wasm import object ----

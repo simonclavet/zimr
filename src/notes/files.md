@@ -2,7 +2,7 @@
 
 *Generated 2026-12-27 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1079 .zig files, 1,058,332 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1079 .zig files, 1,061,123 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -815,7 +815,7 @@ FrameArena - an `ArenaAllocator` that enforces its own per-frame reset.
 
 src/jobs_worker.zig - THE WEB WORKER, WRITTEN IN ZIG.
 
-*L1 · 711 lines · 43 fns*  
+*L1 · 728 lines · 44 fns*  
 **Deps:** `src/jobs_abi.zig`  
 **Dependents:** `build.zig (wired)`
 
@@ -861,9 +861,9 @@ lint:alias plot_core plot_core.zig - machinery shared by implot.zig and implot3d
 
 ### `src/profiler.zig`
 
-lint:alias profiler profiler.zig - zimr's integrated, in-process profiler (Tracy-inspired).
+lint:alias profiler profiler.zig - zimr's integrated, in-process profiler (Tracy-inspired): where a frame's time goes, on the app's own thread, on the graphics card and on the workers.
 
-*L1 · 739 lines · 41 fns · 3 tests*  
+*L1 · 1,744 lines · 80 fns · 19 tests*  
 **Deps:** `build_options` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -991,7 +991,7 @@ VK_HELLO - a window that clears, through Vulkan, with no engine.
 
 The dom namespace: log/now_ms/canvas-size externs with host fallbacks, plus fetch/file-loading glue. The function-pointer sinks runtime.effects route through live here.
 
-*L1 · 2,027 lines · 142 fns*  
+*L1 · 2,054 lines · 143 fns*  
 **Deps:** `src/host.zig`, `src/page_audio.zig`, `src/web.zig`, `zm` (module)  
 **Dependents:** `src/codecs.zig`, `src/errors.zig`, `src/jobs.zig`, `src/net.zig`, `src/platform/web.zig`, `src/runtime.zig`, `src/sound.zig`, `src/tests.zig`, `src/ui.zig`, `src/web.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -1135,7 +1135,7 @@ src/raytracer.zig - Reusable host driver for `zimr`'s pure-Zig Embree-class GPU 
 
 The browser runtime for the wgpu path: WASI shim, DOM/input glue, the WebGPU bridge (integer-registry handle protocol, encoder ops incl. copyTextureToBuffer), audio, and zimrRun boot. Bundled per-example and inlined by the standalone baker.
 
-*L4 · 8,348 lines · 611 fns*  
+*L4 · 8,571 lines · 620 fns*  
 **Deps:** `src/dom_input.zig`, `src/page_audio.zig`, `wz` (module)  
 **Dependents:** `build.zig (wired)`
 
@@ -1167,8 +1167,8 @@ lint:alias plot plot.zig - a native-Zig plotting library for zimr, in the spirit
 
 THE VULKAN HOST - the native twin of `bridge.zig`: the same GPU calls, answered by Vulkan.
 
-*L4 · 5,904 lines · 217 fns*  
-**Deps:** `src/gpu_abi.zig`, `src/native_os.zig`, `src/native_window.zig`, `src/spv_vulkan.zig`, `src/vk.zig`, `build_options` (module), `zm` (module)  
+*L4 · 6,339 lines · 231 fns*  
+**Deps:** `src/gpu_abi.zig`, `src/native_os.zig`, `src/native_window.zig`, `src/spv_vulkan.zig`, `src/vk.zig`, `build_options` (module), `profiler` (module), `zm` (module)  
 **Dependents:** `src/native_loop.zig`, `src/wgpu.zig`
 
 ### `src/codecs.zig`
@@ -1207,8 +1207,8 @@ Engine runtime services, all backend-agnostic since P5: core (WindowState, scree
 
 The WebGPU handle layer: typed handles (BufferHandle, TextureHandle, BindGroupHandle, PipelineHandle...) over the JS bridge's integer registry, the extern js_* bridge declarations (comptime-gated for wasm), device/queue/encoder operations, buffer mapping, copyTextureToBuffer, and createShaderModuleWgsl. Host builds get inert fallbacks so the same code analyzes everywhere.
 
-*L5 · 2,436 lines · 106 fns · 2 tests*  
-**Deps:** `src/gpu_abi.zig`, `src/host.zig`, `src/wgpu_vulkan.zig`, `zm` (module)  
+*L5 · 2,494 lines · 111 fns · 2 tests*  
+**Deps:** `src/gpu_abi.zig`, `src/host.zig`, `src/wgpu_vulkan.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `src/bind_group_cache.zig`, `src/compute_host.zig`, `src/draw3d.zig`, `src/effects2d.zig`, `src/gpu.zig`, `src/gpu_iface.zig`, `src/jobs.zig`, `src/light_canvas.zig`, `src/material.zig`, `src/renderer_2d.zig`, `src/robot_latent_kit.zig`, `src/robot_track_resident.zig`, `src/shader2d.zig`, `src/shader_introspect.zig`, `src/shader_runtime_wgpu.zig`, `src/sw_runtime.zig`, `src/tests.zig`, `src/tests/features_test.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/wgpu_smoke_test.zig`, `src/wgpu_texture.zig`, `src/zimr.zig`
 
 ### `src/bind_group_cache.zig`
@@ -1239,8 +1239,8 @@ The shared error sets: LoadError, ImageGenError, GpuError and friends, plus erro
 
 lint:alias jobs src/jobs.zig - run a PURE kernel off the main thread, on a Web Worker.
 
-*L6 · 1,954 lines · 65 fns · 21 tests*  
-**Deps:** `src/host.zig`, `src/jobs_abi.zig`, `src/web.zig`, `src/wgpu.zig`, `zm` (module)  
+*L6 · 1,992 lines · 66 fns · 21 tests*  
+**Deps:** `src/host.zig`, `src/jobs_abi.zig`, `src/web.zig`, `src/wgpu.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `src/compute_host.zig`, `src/zimr.zig`
 
 ### `src/shader_introspect.zig`
@@ -1343,8 +1343,8 @@ compute_host.zig - `z.Compute(M)`: run a kompute kernel module `M` on the CPU (a
 
 WgpuBackend — the backend handle the app/frame layer threads through draw3d, renderer_2d and friends; device/queue access plus PassState.
 
-*L8 · 1,008 lines · 29 fns · 4 tests*  
-**Deps:** `src/gpu.zig`, `src/wgpu.zig`, `zm` (module)  
+*L8 · 1,012 lines · 29 fns · 4 tests*  
+**Deps:** `src/gpu.zig`, `src/wgpu.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `src/draw3d.zig`, `src/effects2d.zig`, `src/material.zig`, `src/renderer_2d.zig`, `src/shader_runtime_wgpu.zig`, `src/sw_runtime.zig`, `src/tests.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/wgpu_smoke_test.zig`, `src/zimr.zig`
 
 ### `src/matched_character.zig`
@@ -1383,7 +1383,7 @@ lint:alias sprite Sprite - a portable, pixel-owning 2D image handle drawable on 
 
 lint:alias text2d src/text2d.zig - the backend-generic 2D text stack, MOVED VERBATIM out of drawing.zig (GL retirement P1, t1173): FontCache, TTF atlas bake (`bakeFontAtlas`), `drawWithFont`/`measureWithFont` over `gl: anytype`. Both backends draw text through this file (wgpu_app builds its Font on `bakeFontAtlas`; ui renders through `drawWithFont`). GL-free since GL-retirement P5d.
 
-*L8 · 3,452 lines · 78 fns · 55 tests*  
+*L8 · 3,492 lines · 78 fns · 56 tests*  
 **Deps:** `src/codecs.zig`, `src/errors.zig`, `src/glyph_atlas.zig`, `src/host.zig`, `src/image.zig`, `src/memwatch.zig`, `src/runtime.zig`, `src/types.zig`, `zm` (module)  
 **Dependents:** `src/canvas.zig`, `src/sw_adapter.zig`, `src/test_font_render.zig`, `src/tests.zig`, `src/tests/snapshot_regression_test.zig`, `src/tests/ui_dock_screenshot_test.zig`, `src/tests/ui_screenshot_test.zig`, `src/ui.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/zimr.zig`
 
@@ -1615,7 +1615,7 @@ robot_track.zig - TRACKING ON THE CPU: what a tracker sees and how a predicted s
 
 The immediate-mode UI — the Dear ImGui port, and the largest file in the tree. UiContext + Ui frame handles, the full widget set (windows, docking, tables, plots, drag-drop, text editing, multiselect, style editor), the DrawList replay over a generic `gl: anytype` renderer trait, layout, persistence (typed state storage + disk), and the raster-based screenshot/snapshot pipeline (renderToBytes/renderToPng/snapshotPng). The Gl selector picks WgpuGl in wasm builds and the inert TestGlStub (alias of shapes2d.TestGl) in host-test builds.
 
-*L12 · 48,367 lines · 815 fns · 718 tests*  
+*L12 · 48,381 lines · 815 fns · 719 tests*  
 **Deps:** `src/codecs.zig`, `src/draw2d.zig`, `src/easings.zig`, `src/frame_arena.zig`, `src/host.zig`, `src/platform.zig`, `src/raster.zig`, `src/runtime.zig`, `src/shapes2d.zig`, `src/sprite.zig`, `src/text2d.zig`, `src/types.zig`, `src/utils.zig`, `src/web.zig`, `src/wgpu_gl.zig`, `build_options` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `src/plot3d.zig`, `src/plot_ui.zig`, `src/profiler_ui.zig`, `src/tests.zig`, `src/tests/snapshot_regression_test.zig`, `src/tests/ui_dock_builder_test.zig`, `src/tests/ui_dock_screenshot_test.zig`, `src/tests/ui_screenshot_test.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -1637,9 +1637,9 @@ lint:alias plot_ui plot_ui.zig - the `ui.zig` adapter for `plot.zig`.
 
 ### `src/profiler_ui.zig`
 
-lint:alias profiler_ui profiler_ui.zig - app-callable views for the integrated profiler.
+lint:alias profiler_ui profiler_ui.zig - the profiler's window: one frame as a flamegraph, the last seconds as a strip of frames, and a table of what every named place costs.
 
-*L13 · 380 lines · 7 fns*  
+*L13 · 965 lines · 26 fns · 1 tests*  
 **Deps:** `src/ui.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `src/zimr.zig`
 
@@ -1687,7 +1687,7 @@ HOW GOOD A MOTION IS ON GENO, BEFORE ANY TRAINING (`src/notes/robotgpu_plan.md` 
 
 lint:alias wgpu_app src/wgpu_app.zig - the WebGPU `App` + `Frame` run-loop.
 
-*L13 · 5,891 lines · 275 fns · 1 tests*  
+*L13 · 5,945 lines · 279 fns · 1 tests*  
 **Deps:** `src/bind_group_cache.zig`, `src/codecs.zig`, `src/dom_input.zig`, `src/draw3d.zig`, `src/frame_pacer.zig`, `src/gpu.zig`, `src/gpu_iface.zig`, `src/host.zig`, `src/image.zig`, `src/leakwatch.zig`, `src/memwatch.zig`, `src/native_loop.zig`, `src/native_os.zig`, `src/platform.zig`, `src/platform/console.zig`, `src/raster.zig`, `src/renderer_2d.zig`, `src/runtime.zig`, `src/shader2d.zig`, `src/shader_introspect.zig`, `src/shader_runtime_wgpu.zig`, `src/shapes2d.zig`, `src/sound.zig`, `src/text2d.zig`, `src/types.zig`, `src/ui.zig`, `src/web.zig`, `src/wgpu.zig`, `src/wgpu_gl.zig`, `src/wgpu_texture.zig`, `profiler` (module), `shader_interface` (module), `zm` (module)  
 **Dependents:** `src/effects2d.zig`, `src/light_canvas.zig`, `src/tests.zig`, `src/zimr.zig`
 
@@ -1911,7 +1911,7 @@ robot_track_resident_tests - the resident learner's tests, in a file of their ow
 
 lint:alias z ============================================================================ zimr WebGPU architecture - THE reference doc for the wgpu stack ============================================================================
 
-*L19 · 1,123 lines · 5 fns · 1 tests*  
+*L19 · 1,124 lines · 5 fns · 1 tests*  
 **Deps:** `src/bind_group_cache.zig`, `src/canvas.zig`, `src/character_flow.zig`, `src/character_flow_kit.zig`, `src/character_input.zig`, `src/codecs.zig`, `src/compute_host.zig`, `src/draw3d.zig`, `src/easings.zig`, `src/effects2d.zig`, `src/entities.zig`, `src/fastest_clock.zig`, `src/fixed_clock.zig`, `src/gpu.zig`, `src/gpu_iface.zig`, `src/host.zig`, `src/image.zig`, `src/jobs.zig`, `src/kit_host.zig`, `src/kit_mlp.zig`, `src/light_canvas.zig`, `src/matched_character.zig`, `src/material.zig`, `src/mjcf.zig`, `src/motion_code.zig`, `src/motion_matching.zig`, `src/native_os.zig`, `src/net.zig`, `src/physics_common.zig`, `src/platform.zig`, `src/plot.zig`, `src/plot3d.zig`, `src/plot_core.zig`, `src/plot_ui.zig`, `src/profiler_ui.zig`, `src/raster.zig`, `src/raster_shader.zig`, `src/renderer_2d.zig`, `src/renderer_trait.zig`, `src/robot_climb.zig`, `src/robot_control.zig`, `src/robot_course.zig`, `src/robot_critic.zig`, `src/robot_dance.zig`, `src/robot_dynaflow.zig`, `src/robot_dynaflow_learner.zig`, `src/robot_dynaflow_trainer.zig`, `src/robot_geno.zig`, `src/robot_geno_shapes.zig`, `src/robot_ground.zig`, `src/robot_gym.zig`, `src/robot_imaginer.zig`, `src/robot_lab.zig`, `src/robot_latent.zig`, `src/robot_latent_kit.zig`, `src/robot_maximal.zig`, `src/robot_mjcf.zig`, `src/robot_mpc.zig`, `src/robot_physics.zig`, `src/robot_policy.zig`, `src/robot_ppo_track.zig`, `src/robot_scene.zig`, `src/robot_stream.zig`, `src/robot_supertrack.zig`, `src/robot_track.zig`, `src/robot_track_gradient.zig`, `src/robot_track_resident.zig`, `src/runtime.zig`, `src/serialize.zig`, `src/shader2d.zig`, `src/shader_connect.zig`, `src/shader_introspect.zig`, `src/shader_runtime_wgpu.zig`, `src/shaders/cel_fs.zig`, `src/shaders/decal_fs.zig`, `src/shaders/decal_vs.zig`, `src/shaders/default_shapes_fs.zig`, `src/shaders/default_shapes_vs.zig`, `src/shaders/deferred_shading_fs.zig`, `src/shaders/deferred_shading_vs.zig`, `src/shaders/depth_fs.zig`, `src/shaders/depth_vs.zig`, `src/shaders/depth_write_fs.zig`, `src/shaders/effect_ascii_fs.zig`, `src/shaders/effect_cubes_fs.zig`, `src/shaders/effect_grade_fs.zig`, `src/shaders/effect_mask_fs.zig`, `src/shaders/effect_outline_fs.zig`, `src/shaders/effect_palette_fs.zig`, `src/shaders/effect_sieve_fs.zig`, `src/shaders/effect_spotlight_fs.zig`, `src/shaders/effect_tiling_fs.zig`, `src/shaders/effect_wave_fs.zig`, `src/shaders/fog_fs.zig`, `src/shaders/gbuffer_fs.zig`, `src/shaders/gbuffer_vs.zig`, `src/shaders/hybrid_raymarch_fs.zig`, `src/shaders/lit_shadow_fs.zig`, `src/shaders/lit_shadow_vs.zig`, `src/shaders/maze_fs.zig`, `src/shaders/outline_hull_vs.zig`, `src/shaders/pbr_fs.zig`, `src/shaders/pbr_vs.zig`, `src/shaders/points3d_vs.zig`, `src/shaders/terrain_fs.zig`, `src/shapes2d.zig`, `src/sound.zig`, `src/sprite.zig`, `src/spv2wgsl.zig`, `src/stream_measures.zig`, `src/sw_adapter.zig`, `src/tests/fixtures/robot/sites_and_activations_arm.zig`, `src/text2d.zig`, `src/types.zig`, `src/ui.zig`, `src/utils.zig`, `src/web.zig`, `src/wgpu.zig`, `src/wgpu_app.zig`, `src/wgpu_gl.zig`, `src/wgpu_texture.zig`, `src/zimrphysics.zig`, `src/zimrphysics2d.zig`, `bvtree` (module), `profiler` (module), `robot` (module), `zimr` (module)  
 **Dependents:** `build.zig (wired)`, `src/tests.zig`, `src/tests/ext_storage_test.zig`, `src/tests/features_test.zig`
 
@@ -3013,9 +3013,9 @@ Note: zimr profiler â design & status (ACTIVE PLAN)
 
 ### `src/notes/profiler_ui_plan.md`
 
-Note: The profiler, v2: more useful, and one call away from any example (PLAN - UNDER REVIEW)
+Note: The profiler, v2: more useful, and one call away from any example (PLAN - BUILT, but for the rest named below)
 
-*268 lines*  
+*292 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3615,7 +3615,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*7,317 lines*  
+*7,341 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -54755,7 +54755,7 @@ procgen_noise - port of the GL `procgen_noise`: three procedurally- generated no
 
 profiler_flamegraph - the integrated profiler's flamegraph on the simplest workload there is.
 
-*184 lines · 13 fns*  
+*180 lines · 13 fns*  
 **Deps:** `zimr` (module)  
 **Dependents:** —
 
@@ -56603,7 +56603,7 @@ render.zig - draw a `zimrphysics` World with zimr's 3D immediate-mode API.
 
 zimrphysics_demo - switchable physics scenes driven by the `zimrphysics` (Jolt port) World and drawn with `render.drawWorld`, the pure-ECS render pass over `world.bodies` (see render.zig). Six scenes inspired by Jolt's samples: showcase (mixed shape rain), pyramid, stack (alternating yaw), restitution (0..1), friction ramp (0..1), and a funnel/bowl. TAB cycles scenes (rebuilding the World via `World.deinit`), R…
 
-*3,000 lines · 60 fns*  
+*2,962 lines · 60 fns*  
 **Deps:** `examples/zimrphysics_demo/render.zig`, `example_common` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -58106,7 +58106,7 @@ THE VULKAN BINDING GENERATOR - writes the generated part of `src/vk.zig` from th
 
 THE VULKAN HOST, HEADLESS - the native host driven through `wgpu.zig` exactly as the engine drives it, but without a window, on whatever Vulkan driver the machine has: a GPU, or Mesa's software driver (lavapipe) where there is none. Every run has the Khronos validation layer on, and passes only with no error and no warning from it - a run without the layer fails, since silence from a layer that is not there…
 
-*16,101 lines · 243 fns · 110 tests*  
+*16,433 lines · 249 fns · 113 tests*  
 **Deps:** `assets` (module), `constant_index` (module), `double_it` (module), `fluid` (module), `fluid_3d` (module), `life` (module), `robotgpu` (module), `robotgpu_host` (module), `robotgpu_probe` (module), `sort_min` (module), `vk_host_test_options` (module), `zimr` (module), `zm` (module), `zn` (module), `zn_binary` (module), `zn_conformance` (module), `zn_matmul` (module), `zn_mlp` (module), `zn_train` (module), `zn_unary` (module), `zrl_binary` (module)  
 **Dependents:** `build.zig (wired)`
 
