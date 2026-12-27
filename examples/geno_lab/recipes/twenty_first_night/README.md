@@ -84,8 +84,10 @@ WHAT THE NIGHT HAD LEARNED BY THEN, told where six points of him go, 32 characte
 | of the speed asked, wild, after it | 66 % | 72 % | 76 % | 94 % |
 
 THE REHEARSAL IS WHAT MAKES HIS STEPS SHORT. For 45 % of the long run's practice he makes up his motion alone, and what
-that teaches is the middle of all that could come (`robotgpu_plan.md`, 4.23). Without it, three and a half minutes were
-enough for a third more on his step behind the wild stick.
+that teaches is the middle of all that could come (`robotgpu_plan.md`, 4.23). Without it, three and a half minutes gave
+longer steps than any of the long run's four tests, behind six sticks of seven; strafes stayed as they were. Two other
+things differed: each chunk drew a flow time of its own, and the shoves began again from soft ones, up to 2.5 m/s. The
+shoves are not it: under no more than 1.6 m/s, at the long run's first test, his steps were 114 and 70 cm.
 
 A RUN TURNED BACK IS MOSTLY BRAKING. A body that changes its speed by 4.5 m/s2 makes -3 % of the way asked in the first
 second, by 5.9, motion matching's own setting, 18 %. So the 5 % of the rule above asks for half of gravity and more.
