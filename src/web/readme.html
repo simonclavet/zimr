@@ -1292,7 +1292,7 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
             <h3 id="toolbox">The rest of the box</h3>
 
             <ul class="tut-index">
-                <li><code>z.profiler</code> &mdash; two lines at the top of a function time it. The panel draws the longest frame of the last two seconds as a flame graph: the hitch, not the average (<a href="index.html#profiler_flamegraph">demo</a>)</li>
+                <li><code>z.profiler</code> &mdash; two lines at the top of a function time it. Its window, <code>z.ProfilerView</code>, draws one frame as a flame graph, with the main thread, the graphics card and the workers under one ruler. It begins with the longest frame of the last two seconds: the hitch, not the average (<a href="index.html#profiler_flamegraph">demo</a>)</li>
                 <li><code>z.codecs</code> &mdash; files, by zimr's own code. PNG, JPEG, WAV and BVH, read and written; GIF, Ogg Vorbis, TrueType, glTF, OBJ, STL, FBX and XML, read; and the robots' URDF and MJCF (<a href="index.html#mocap_viewer">demo</a>: drop a BVH or an FBX on it)</li>
                 <li><code>z.net</code> &mdash; a few friends in one room, browser to browser over WebRTC. A small server, Zig too, introduces them, and carries the game only for those who cannot reach each other (<a href="index.html#net_cursors">demo</a>, with that server running)</li>
                 <li><code>z.serialize</code> &mdash; a plain struct to bytes and back, an old save still read after a field is added (<a href="index.html#state_persistence">demo</a>)</li>

@@ -89,6 +89,7 @@ const _u32 = zm._u32;
 // lint:off browser-call: the browser's workers - where a page's jobs run (`job_host`)
 const web = @import("web.zig");
 const jobs_abi = @import("jobs_abi.zig");
+const profiler = @import("profiler");
 const wgpu = @import("wgpu.zig");
 
 const Allocator = std.mem.Allocator;
@@ -213,6 +214,12 @@ const native_jobs = struct {
         /// Whether the job works in globals its app lends it (`Globals.lent_to_one_job`): such jobs take turns, one on
         /// a thread at a time (`isLentJobRunning`).
         works_in_lent_globals: bool = false,
+        /// For the profiler: the kernel's name as a number, 0 when the job is not timed; the number of the worker that
+        /// runs it (`freeWorker`), 0 when the app's own thread did; and when the kernel ran, on the profiler's clock.
+        name_id: u32 = 0,
+        worker: u16 = 0,
+        began_ms: f64 = 0,
+        ended_ms: f64 = 0,
     };
 
     // lint:off module-var: the program's job table, one for every registry - a handle names a slot of it
@@ -273,10 +280,13 @@ const native_jobs = struct {
     }
 
     /// Frees a slot whose job has landed, or never started: its future awaited - it has returned, or is returning -
-    /// its buffers released, its generation moved on.
+    /// its time handed to the profiler, its buffers released, its generation moved on.
     fn release(slot: *Slot) void {
         if (slot.future) |*future| {
             future.await(jobIo());
+        }
+        if (slot.worker != 0) {
+            profiler.recordWorkerSpan(slot.worker, slot.name_id, slot.began_ms, slot.ended_ms);
         }
         job_allocator.free(slot.input);
         job_allocator.free(slot.output);
@@ -304,6 +314,23 @@ const native_jobs = struct {
             }
         }
         return count;
+    }
+
+    /// The lowest number from 1 that no job on a thread has. A pool's threads have no numbers of their own; these serve
+    /// the profiler, which draws a row for each worker.
+    fn freeWorker() u16 {
+        var is_taken: [slot_count + 1]bool = @splat(false);
+        for (&slots) |*slot| {
+            const is_on_thread: bool = slot.state == .running or slot.state == .abandoned;
+            if (is_on_thread and !slot.is_done.load(.acquire)) {
+                is_taken[slot.worker] = true;
+            }
+        }
+        var worker: u16 = 1;
+        while (worker < slot_count and is_taken[worker]) {
+            worker += 1;
+        }
+        return worker;
     }
 
     /// Whether a job working in lent globals is on a thread now: started, and not yet landed - its globals still in
@@ -347,9 +374,13 @@ const native_jobs = struct {
         var running_count: usize = runningCount();
         while (running_count < runningLimit()) {
             const slot: *Slot = oldestStartable() orelse return;
+            slot.worker = freeWorker();
             slot.state = .running;
             running_count += 1;
             slot.future = jobIo().concurrent(runSlot, .{slot}) catch inline_run: {
+                slot.worker = 0;
+                const zone: profiler.Zone = profiler.zoneNamed(@src(), slot.kernel_name);
+                defer zone.end();
                 runSlot(slot);
                 running_count -= 1;
                 break :inline_run null;
@@ -361,6 +392,8 @@ const native_jobs = struct {
     /// output is allocated here, as the job starts, so that a waiting job holds none.
     fn runSlot(slot: *Slot) void {
         defer slot.is_done.store(true, .release);
+        slot.began_ms = profiler.nowMs();
+        defer slot.ended_ms = profiler.nowMs();
         const output: []u8 = job_allocator.alloc(u8, slot.max_output) catch {
             recordFailure(slot, "OutOfMemory");
             return;
@@ -400,6 +433,7 @@ const native_jobs = struct {
         payload: []const u8,
         max_output: usize,
         works_in_lent_globals: bool,
+        name_id: u32,
     ) u32 {
         reapAbandoned();
         const free_index: usize = for (slots, 0..) |slot, slot_index| {
@@ -426,6 +460,7 @@ const native_jobs = struct {
             .input = input,
             .header_length = header_bytes.len,
             .works_in_lent_globals = works_in_lent_globals,
+            .name_id = name_id,
         };
         const handle: u32 = handleOf(free_index);
         startQueuedJobs();
@@ -1190,6 +1225,7 @@ pub fn Registry(comptime kernels: anytype, comptime opts: Options) type {
                     payload,
                     opts.max_output,
                     works_in_lent_globals,
+                    profiler.nameId(name),
                 );
                 if (native_handle == 0) {
                     return Error.QueueFull;
@@ -1200,7 +1236,7 @@ pub fn Registry(comptime kernels: anytype, comptime opts: Options) type {
                 return runInline(gpa, name, kernel, header_bytes, payload);
             }
 
-            const handle: u32 = web.jobs.submit(name, header_bytes, payload);
+            const handle: u32 = web.jobs.submit(name, header_bytes, payload, profiler.nameId(name));
             if (handle == 0) {
                 return Error.QueueFull;
             }
@@ -1242,6 +1278,8 @@ pub fn Registry(comptime kernels: anytype, comptime opts: Options) type {
             header_bytes: []const u8,
             payload: []const u8,
         ) Error!Job {
+            const zone: profiler.Zone = profiler.zoneNamed(@src(), name);
+            defer zone.end();
             const HeaderType: type = HeaderOf(kernel);
             if (header_bytes.len != @sizeOf(HeaderType)) {
                 return Error.KernelFailed; // only reachable if `submit` and this disagree
