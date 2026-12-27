@@ -3,8 +3,9 @@
 STATUS (Dec 24 2026, 09:50): UNDER WAY. Two networks play him since Dec 23 (D36 a: decided by Simon at 11:52 that day,
 after the step back he asked for, 4.23): THE IMAGINER makes up his motion half a second at a time (4.24), and DynaFlow+,
 THE FOLLOWER, carries it in physics (4.25). The eighteenth night trained them from nothing and ended at 09:06 (4.26).
-WHAT IS NEXT (Dec 26, 23:45): 4.31, walking first: ten ideas in their order, the first three of them the twenty-first
-night, on Simon's own takes. All else that is open: 4.26 i, the one list.
+WHAT IS NEXT (Dec 27, 08:30): 4.31 f 4, a target that a body can do, which begins its turns at once. The first three of
+the ten ideas ran in the twenty-first night: big steps and speed came, the first second after a new wish did not (4.31
+i). All else that is open: 4.26 i, the one list.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -1998,6 +1999,17 @@ THE WHOLE
   h  READ FOR IT: motion matching as the target of a parkour robot (arxiv.org/html/2602.15827), motion made for tracking
      (2604.17335), PARC (2505.04002), footholds as a reward on stairs (2601.10365), stairs with the imitation loosened
      (2612.11355).
+  i  WHAT THE NIGHT GAVE (the README's last section has the numbers). His steps are big now: 161 cm behind a calm
+     stick, 166 behind a wild one, 105 in a strafe, where Dec 23's best made 135, 138 and 57 and the target makes 158,
+     184 and 139. He comes to 83 to 99 % of the speed asked, for 58 to 88. What gave them: no rehearsal, and a learning
+     rate that falls at the end. What did not come is the first second: 22 % of a strafe, nothing of a run turned back.
+     And he falls twice as often as Dec 23's best where the stick is wild.
+     WHY 4 IS NEXT. The rule written before the night says so, and the first second was then looked at by the tenth. In
+     a run turned back motion matching itself waits a quarter of a second, and then changes its speed by 12 m/s2, which
+     no feet can push; he begins when it does and gets 6 to 8. In a strafe he begins a tenth of a second after it. So 4
+     has two halves: the target BEGINS AT ONCE, and asks for no more than about 6 m/s2, leaning into it. A body that
+     did so would make 63 % of a strafe's first second and 32 % of a 2 m/s run's. The tenth of a second in a strafe is
+     for 5.
 
 ## 5. The day
 
@@ -2531,3 +2543,10 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   TWO THINGS I HAD SAID AND TAKE BACK: that his steps shrank under the harder shoves (91 cm at round 8,640, but 113 at
   the end: the scatter of one judgement), and that he had not learned to turn back at a run (-2 % is mostly braking; a
   body at half of gravity makes about that). NEXT TIME: no rehearsal in the long run, or little of it.
+- Dec 27, 08:01 to 08:30: THE NIGHT IS OVER, by itself, no error in any log (4.31 i; the recipes' README). The steps
+  grew, the first second did not. Its last network: `night21_steps/06_big_steps/chunk_policy.znet`, in
+  `zig-out/windows/ninth`. Simon was sent a page that plays Dec 23's best, this one and motion matching behind the same
+  stick.
+  MET ON THE WAY: a curve of motion matching read from the way `from_noise` holds jumps, for it is set back beside him
+  every 1.1 s; without them it makes 51 to 57 % of a strafe's first second, as the judge says, and not the 36 % first
+  read.

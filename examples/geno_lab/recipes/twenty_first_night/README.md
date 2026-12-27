@@ -98,3 +98,56 @@ tenth from the 78th minute to the 120th, so that the last network is a settled o
 
 ITS BARS, written before its first test: a step of 160 cm behind the wild stick and of 70 in a strafe; 85 % of the speed
 asked after the first second; and, unshoved, a fall every five minutes at most.
+
+## What it came to
+
+`06_big_steps` ran from 05:48:20 to 08:01:32, 5,744 rounds, and ended by itself. Its last network beside Dec 23's best
+and motion matching, told where six points of him go, 64 characters on the flat floor, behind motion matching on
+Simon's takes:
+
+| The stick | A step | Of the speed asked, after the first second | Of the way asked, in the first second | A fall every |
+|---|---|---|---|---|
+| calm | 135 -> **161** cm, target 158 | 88 -> **99** %, target 102 | 70 -> **80** %, target 90 | 3,812 -> 3,790 s |
+| wild | 138 -> **166** cm, target 184 | 67 -> **85** %, target 94 | 30 -> **38** %, target 57 | 733 -> **310** s |
+| a run turned back | 139 -> **168** cm, target 184 | 63 -> **83** %, target 99 | -4 -> -6 %, target 17 | 390 -> **214** s |
+| strafes | 57 -> **105** cm, target 139 | 58 -> **87** %, target 105 | 7 -> **22** %, target 54 | none in 1,598 s, both |
+
+THE BARS OF `06_big_steps`. Met: the steps, the speed behind the wild stick and in strafes, and five minutes between
+falls behind three sticks of four. Not met: a run turned back, at 83 % of the speed where 85 was asked, and a fall
+every 214 s.
+
+THE RULE OF THE FIRST RUN: not quicker. 22 % of a strafe in the first second, where 25 was asked, and nothing of a run
+turned back. So, by the same rule, more practice is not what is missing, and a target that a body can follow comes
+next.
+
+WHAT IT COST. He falls about twice as often as Dec 23's best where the stick is wild or turns him about, and his toes
+slide faster on the floor: 68 cm/s in a strafe, where they slid at 45. The target's own slide at 108. Shoves were not
+measured: he had none in these two hours.
+
+WHAT HELPED: no rehearsal, as above; and the falling rate. In the last 40 minutes, while it fell, his falls went from
+1.74 to 0.94 a round, after an hour in which they had hardly changed.
+
+BEHIND LAFAN1'S TAKES he does it too, told the six points: steps of 130 cm behind the calm stick (Dec 23's best 114,
+the target 134) and 53 in a strafe (42, the target 73). Handed the whole of a motion he has never seen, he shuffles, 50
+cm a step.
+
+### Where the first second goes
+
+The speed of the hips along the new way, from the wish on, 8 characters, 28 to 56 wishes a line (20 for him at 3 m/s).
+The change is from the speed he had to nine tenths of what is asked:
+
+| | 15 % of the change after | Half | 80 % | Its steepest |
+|---|---|---|---|---|
+| a strafe at 1.4 m/s turned by 135 degrees: he | 0.23 s | 0.40 s | 0.73 s | 5.0 m/s2 |
+| motion matching | 0.17 s | 0.27 s | 0.33 s | 7.7 m/s2 |
+| a run at 2 m/s turned back: he | 0.30 s | 0.53 s | 0.77 s | 5.8 m/s2 |
+| motion matching | 0.30 s | 0.40 s | 0.50 s | 12.0 m/s2 |
+| a run at 3 m/s turned back: he | 0.33 s | 0.60 s | 1.03 s | 8.0 m/s2 |
+| motion matching | 0.27 s | 0.43 s | 0.60 s | 11.5 m/s2 |
+
+IN A RUN TURNED BACK HE IS NOT LATE: the target itself waits a quarter of a second, and then asks for more than feet
+can push. IN A STRAFE he is a tenth of a second late and pushes two thirds as hard. A body that pushed at 5.9 m/s2 from
+the wish on would make 63 % of the strafe's first second, and 32 % of the 2 m/s run's.
+
+(To read motion matching by itself, take the way `answered` with `--course-strayed=inf --course-apart=inf`: in the way
+`from_noise` it is set back beside him every 1.1 s, and those jumps count as way lost.)
