@@ -867,6 +867,7 @@ pub const BackcountryState = struct {
     bow_drill_target_wood_id: u32 = 0,
     held_cook_progress: f32 = 0.0,
     held_cook_item_id: items.ItemId = 0,
+    held_cook_completions: u32 = 0,
 
     // Environmental state driven continuously by `stepWeather`.
     rain_intensity: f32 = 0.0,
@@ -2214,6 +2215,7 @@ pub const BackcountryState = struct {
             }
             if (self.held_cook_progress >= 1.0) {
                 self.held_cook_progress = 0.0;
+                self.held_cook_completions +|= 1;
                 const cooked_id: items.ItemId = if (held_item_id == bi.raw_rabbit)
                     bi.cooked_rabbit
                 else

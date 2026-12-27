@@ -160,6 +160,206 @@ pub fn findStart(generator: *const terrain.TerrainGenerator) Start {
     return .{ .feet = feetOn(generator, column), .look_yaw = atan2Rad(to_peak[0], to_peak[1]) };
 }
 
+/// Scripted Stage 0 forest start: spawns back in the timber behind the trailhead clearing so trees hide the
+/// mountain until the hiker walks through the woods into the clearing.
+pub const ForestOpening = struct {
+    spawn: Start,
+    clearing_xy: [2]f64,
+    clearing_z: f32,
+    clearing_radius_m: f32,
+    peak_xy: [2]f64,
+    peak_z: f32,
+};
+
+/// A far mountain landmark chosen as a long-horizon expedition destination (`GoalAnchor`).
+pub const DistantPeak = struct {
+    pos_xy: [2]f64,
+    summit_z: f32,
+    distance_m: f32,
+};
+
+/// Count nearby trees around a meter coordinate so Stage 0 picks a genuinely wooded opening behind the clearing.
+fn countTreesAround(
+    generator: *const terrain.TerrainGenerator,
+    center: Vec2,
+    radius_m: i32,
+) u32 {
+    const base_x: i32 = @floor(center[0]);
+    const base_y: i32 = @floor(center[1]);
+    var count: u32 = 0;
+    var dy: i32 = -radius_m;
+    while (dy <= radius_m) : (dy += 1) {
+        var dx: i32 = -radius_m;
+        while (dx <= radius_m) : (dx += 1) {
+            if (dx * dx + dy * dy > radius_m * radius_m) {
+                continue;
+            }
+            if (generator.plantAt(base_x + dx, base_y + dy, false) != null) {
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+/// Find a dry wooded pocket 36..64 m behind the trailhead clearing (opposite the lake and peak) facing straight
+/// toward the clearing. Falls back to `findStart` if no landmark exists nearby.
+pub fn findForestOpening(generator: *const terrain.TerrainGenerator) ForestOpening {
+    const landmark: landmarks.Landmark = nearestPlace(generator) orelse {
+        const fallback_start: Start = findStart(generator);
+        const fallback_xy: Vec2 = middleOf(fallback_start.feet[0..2].*);
+        const fallback_z: f32 = _f32(fallback_start.feet[2]) * voxel.block_m;
+        return .{
+            .spawn = fallback_start,
+            .clearing_xy = .{ @floatCast(fallback_xy[0]), @floatCast(fallback_xy[1]) },
+            .clearing_z = fallback_z,
+            .clearing_radius_m = 16.0,
+            .peak_xy = .{ @floatCast(fallback_xy[0]), @floatCast(fallback_xy[1] - 200.0) },
+            .peak_z = fallback_z + 100.0,
+        };
+    };
+
+    const clearing_mid_block: [2]i32 = blockAt(landmark.clearing);
+    const clearing_col: [2]i32 = standNear(
+        generator,
+        clearing_mid_block,
+        generator.logInClearing(&landmark),
+        8,
+    ) orelse clearing_mid_block;
+    const clearing_feet: [3]i32 = feetOn(generator, clearing_col);
+    const clearing_pos: Vec2 = middleOf(clearing_col);
+    const clearing_z: f32 = _f32(clearing_feet[2]) * voxel.block_m;
+
+    const peak_col: [2]i32 = blockAt(landmark.peak);
+    const peak_ground: terrain.ColumnSample = generator.sampleColumn(peak_col[0], peak_col[1]);
+    const peak_z: f32 = _f32(peak_ground.surface_height + 1) * voxel.block_m;
+
+    // Step behind the clearing away from the lake and mountain so the forest initially frames the walk.
+    const back_dir: Vec2 = .{ -landmark.toward_peak[0], -landmark.toward_peak[1] };
+    const base_angle: f32 = atan2Rad(back_dir[0], back_dir[1]);
+    const distances_m = [_]f32{ 44.0, 52.0, 38.0, 60.0, 32.0 };
+    const angle_offsets_rad = [_]f32{ 0.0, 0.35, -0.35, 0.70, -0.70, 1.15, -1.15, 1.65, -1.65 };
+
+    var best_col: ?[2]i32 = null;
+    var best_trees: u32 = 0;
+    const min_dist_m: f32 = @max(landmark.clearing_radius_m + 10.0, 28.0);
+    for (distances_m) |dist_m| {
+        for (angle_offsets_rad) |ang_off| {
+            const ang: f32 = base_angle + ang_off;
+            const dir: Vec2 = .{ sinRad(ang), cosRad(ang) };
+            const candidate_pos: Vec2 = clearing_pos + dir * splat2(dist_m);
+            const candidate_block: [2]i32 = blockAt(candidate_pos);
+            const found_col: [2]i32 = standNear(generator, candidate_block, null, 7) orelse continue;
+            const found_pos: Vec2 = middleOf(found_col);
+            const dist_from_clearing: f32 = zm.distance(found_pos, clearing_pos);
+            if (dist_from_clearing < min_dist_m or dist_from_clearing > 72.0) {
+                continue;
+            }
+            const sample: terrain.ColumnSample = generator.sampleColumn(found_col[0], found_col[1]);
+            if (sample.isWet() or sample.is_stream) {
+                continue;
+            }
+            const mid_trees: u32 = countTreesAround(generator, (found_pos + clearing_pos) * splat2(0.5), 14);
+            const local_trees: u32 = countTreesAround(generator, found_pos, 12);
+            const score: u32 = mid_trees + local_trees;
+            if (best_col == null or score > best_trees) {
+                best_col = found_col;
+                best_trees = score;
+                if (score >= 8) {
+                    break;
+                }
+            }
+        }
+        if (best_col != null and best_trees >= 8) {
+            break;
+        }
+    }
+
+    // Fallback under dense unbroken canopy: pick any dry trunk-free column 36..58 m behind the clearing.
+    if (best_col == null) {
+        for (distances_m) |dist_m| {
+            for (angle_offsets_rad) |ang_off| {
+                const ang: f32 = base_angle + ang_off;
+                const dir: Vec2 = .{ sinRad(ang), cosRad(ang) };
+                const candidate_pos: Vec2 = clearing_pos + dir * splat2(dist_m);
+                const col: [2]i32 = blockAt(candidate_pos);
+                const sample: terrain.ColumnSample = generator.sampleColumn(col[0], col[1]);
+                if (sample.isWet() or sample.is_stream) {
+                    continue;
+                }
+                const col_m_x: i32 = @divFloor(col[0], voxel.blocks_per_m);
+                const col_m_y: i32 = @divFloor(col[1], voxel.blocks_per_m);
+                if (generator.plantAt(col_m_x, col_m_y, true) != null) {
+                    continue;
+                }
+                best_col = col;
+                break;
+            }
+            if (best_col != null) {
+                break;
+            }
+        }
+    }
+
+    const spawn_col: [2]i32 = best_col orelse clearing_col;
+    const spawn_pos: Vec2 = middleOf(spawn_col);
+    const to_clearing: Vec2 = clearing_pos - spawn_pos;
+    const look_yaw: f32 = if (zm.distance(spawn_pos, clearing_pos) > 1.0)
+        atan2Rad(to_clearing[0], to_clearing[1])
+    else
+        atan2Rad(landmark.peak[0] - spawn_pos[0], landmark.peak[1] - spawn_pos[1]);
+
+    return .{
+        .spawn = .{ .feet = feetOn(generator, spawn_col), .look_yaw = look_yaw },
+        .clearing_xy = .{ @floatCast(clearing_pos[0]), @floatCast(clearing_pos[1]) },
+        .clearing_z = clearing_z,
+        .clearing_radius_m = landmark.clearing_radius_m,
+        .peak_xy = .{ @floatCast(landmark.peak[0]), @floatCast(landmark.peak[1]) },
+        .peak_z = peak_z,
+    };
+}
+
+/// Find a prominent far mountain peak 1.2..3.6 km away from `origin_xy` as the expedition `GoalAnchor`.
+pub fn findDistantPeak(generator: *const terrain.TerrainGenerator, origin_xy: [2]f64) ?DistantPeak {
+    const origin_f32: Vec2 = .{ @floatCast(origin_xy[0]), @floatCast(origin_xy[1]) };
+    const origin_cell: [2]i32 = .{
+        @floor(origin_f32[0] / landmarks.cell_m),
+        @floor(origin_f32[1] / landmarks.cell_m),
+    };
+    var best: ?DistantPeak = null;
+    const search_rings: i32 = 3;
+    var dy: i32 = -search_rings;
+    while (dy <= search_rings) : (dy += 1) {
+        var dx: i32 = -search_rings;
+        while (dx <= search_rings) : (dx += 1) {
+            if (dx == 0 and dy == 0) {
+                continue;
+            }
+            const landmark: landmarks.Landmark = generator.landmarkIn(origin_cell[0] + dx, origin_cell[1] + dy) orelse
+                continue;
+            if (!landmark.hasMountain()) {
+                continue;
+            }
+            const dist_m: f32 = zm.distance(landmark.peak, origin_f32);
+            if (dist_m < 1200.0 or dist_m > 3600.0) {
+                continue;
+            }
+            const peak_col: [2]i32 = blockAt(landmark.peak);
+            const summit_z: f32 = _f32(generator.sampleColumn(peak_col[0], peak_col[1]).surface_height + 1) *
+                voxel.block_m;
+            const is_higher: bool = if (best) |prev| summit_z > prev.summit_z else true;
+            if (is_higher) {
+                best = .{
+                    .pos_xy = .{ @floatCast(landmark.peak[0]), @floatCast(landmark.peak[1]) },
+                    .summit_z = summit_z,
+                    .distance_m = dist_m,
+                };
+            }
+        }
+    }
+    return best;
+}
+
 // ============================================================================
 // Unit Tests
 // ============================================================================
@@ -290,5 +490,25 @@ test "in the clearing lies a log to sit on, whole and on the ground, a few steps
         // Eleven blocks long, and two by two but for what the ground hides of them.
         try expect(wood >= 28 and wood <= 60);
         try expect(nearest_m >= room_m and nearest_m <= 10.0);
+    }
+}
+
+test "Stage 0 forest opening spawns dry in the woods behind the clearing and distant peak resolves 1.2..3.6 km away" {
+    var registry: voxel.BlockRegistry = try .initDefault(testing_allocator);
+    defer registry.deinit();
+    for (0..8) |which| {
+        const generator: terrain.TerrainGenerator = .init(seedOf(which), &registry);
+        const opening: ForestOpening = findForestOpening(&generator);
+        const ground: terrain.ColumnSample = generator.sampleColumn(opening.spawn.feet[0], opening.spawn.feet[1]);
+        try expect(!ground.isWet());
+        const spawn_xy: Vec2 = middleOf(opening.spawn.feet[0..2].*);
+        const clear_xy: Vec2 = .{ @floatCast(opening.clearing_xy[0]), @floatCast(opening.clearing_xy[1]) };
+        const dist_to_clearing: f32 = zm.distance(spawn_xy, clear_xy);
+        try expect(dist_to_clearing >= 25.0 and dist_to_clearing <= 75.0);
+
+        const far_peak: DistantPeak = findDistantPeak(&generator, opening.clearing_xy) orelse
+            return error.NoDistantPeak;
+        try expect(far_peak.distance_m >= 1200.0 and far_peak.distance_m <= 3600.0);
+        try expect(far_peak.summit_z > opening.clearing_z + 40.0);
     }
 }

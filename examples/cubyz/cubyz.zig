@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const bufPrint = std.fmt.bufPrint;
+const startsWith = std.mem.startsWith;
 const cubyz_opts = @import("cubyz_opts");
 const zm = @import("zm");
 const _f32 = zm._f32;
@@ -28,6 +29,7 @@ const clamp = zm.clamp;
 const floori = zm.floori;
 const roundi = zm.roundi;
 const dot = zm.dot;
+const normalize = zm.normalize;
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 
 pub const voxel = @import("voxel.zig");
@@ -73,6 +75,9 @@ pub const needs = @import("needs.zig");
 pub const stream_chute = @import("stream_chute.zig");
 pub const stream_fluid = @import("stream_fluid.zig");
 pub const texture_levels = @import("texture_levels.zig");
+pub const quests = @import("quests.zig");
+pub const cutscenes = @import("cutscenes.zig");
+pub const mpeg1 = @import("mpeg1.zig");
 const block_size = @import("shaders/block_size.zig");
 const closed_seams = @import("shaders/closed_seams.zig");
 const bounced_light_land = @import("bounced_light_land.zig");
@@ -98,6 +103,7 @@ const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const fromInt = std.enums.fromInt;
+const tanRad = zm.tanRad;
 const indexOf = std.mem.indexOf;
 const refAllDecls = std.testing.refAllDecls;
 const testing_allocator = std.testing.allocator;
@@ -1572,6 +1578,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         quality: quality_scaler.QualityScaler = .{},
         frame_counter: u32 = 0,
         e_interact_consumed: bool = false,
+        /// Scripted first-hour tutorial, capability gating, expedition anchor, and rare cutscene/video director.
+        quests: quests.QuestState = .{},
+        director: cutscenes.EventDirector = .{},
+        quest_step_accum_s: f32 = 0.0,
+        last_crafted_count: u32 = 0,
+        last_cook_completions: u32 = 0,
+        quest_rim_whisper_s: f32 = 0.0,
     };
 
     fn complain(app_state: *AppState, words: []const u8) void {
@@ -1763,6 +1776,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         } else |err| {
             std.log.warn("cubyz rabbits.bin encode failed: {s}", .{@errorName(err)});
         }
+        if (app_state.quests.encodeQuestsBin(app_state.allocator)) |quests_bytes| {
+            defer app_state.allocator.free(quests_bytes);
+            active.vfs.writeFile("quests.bin", quests_bytes) catch |err| {
+                std.log.warn("cubyz quests.bin write failed: {s}", .{@errorName(err)});
+            };
+        } else |err| {
+            std.log.warn("cubyz quests.bin encode failed: {s}", .{@errorName(err)});
+        }
         writePlayer(app_state, active) catch |err| {
             std.log.warn("cubyz player not saved: {s}", .{@errorName(err)});
         };
@@ -1845,6 +1866,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     fn tearDownActiveWorld(app_state: *AppState) void {
         keepByItself(app_state);
         forgetOpening(app_state);
+        app_state.director.deinit(app_state.allocator, &app_state.voxel_audio.audio);
+        app_state.quests = .{};
+        app_state.quest_step_accum_s = 0.0;
+        app_state.quest_rim_whisper_s = 0.0;
         app_state.is_archive_current = false;
         cancelChunkJobs(app_state);
         app_state.falls.clear();
@@ -1914,6 +1939,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             allocator.free(app_state.ws_recv_buf);
             app_state.ws_recv_buf = &.{};
         }
+        app_state.director.deinit(allocator, &app_state.voxel_audio.audio);
         app_state.voxel_audio.deinit();
         app_state.bc.deinit();
         app_state.fx.deinit();
@@ -2091,10 +2117,32 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         player.gamemode = gamemode;
         // `addPlayer` has put the player at the trailhead.
         const saved: ?saved_player.SavedPlayer = restorePlayer(app_state.allocator, &new_session, player);
+        const is_fresh_survival_tutorial: bool = saved == null and joins_at == null and gamemode == .survival;
+        const opening: trailhead.ForestOpening = trailhead.findForestOpening(&new_session.world.terrain_generator);
+        const distant_peak: ?trailhead.DistantPeak = trailhead.findDistantPeak(
+            &new_session.world.terrain_generator,
+            opening.clearing_xy,
+        );
+        const resolved_goal: quests.GoalAnchor = if (distant_peak) |peak| .{
+            .pos_xy = peak.pos_xy,
+            .summit_z = peak.summit_z,
+            .arrive_radius_m = 42.0,
+            .valid = true,
+        } else .{
+            .pos_xy = opening.peak_xy,
+            .summit_z = opening.peak_z,
+            .arrive_radius_m = 42.0,
+            .valid = true,
+        };
+
         if (saved) |before| {
             app_state.ui_state.selected_hotbar_slot = @min(before.slot_in_hand, 8);
-        } else if (new_session.world.inventories.get(player.inventory_id)) |inventory| {
-            game_ui.populateStarterInventory(inventory, &new_session.assets.items_reg);
+        } else if (!is_fresh_survival_tutorial) {
+            if (new_session.world.inventories.get(player.inventory_id)) |inventory| {
+                game_ui.populateStarterInventory(inventory, &new_session.assets.items_reg);
+            }
+        } else {
+            app_state.ui_state.selected_hotbar_slot = 0;
         }
 
         const mesh_storage_in: meshing.MeshStorage = meshing.MeshStorage.init(app_state.allocator) catch {
@@ -2102,9 +2150,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             return;
         };
 
-        const spawn_pos: [3]f64 = joins_at orelse player.position;
+        const opening_feet_m: [3]f64 = voxel.floorOf(opening.spawn.feet);
+        const spawn_pos: [3]f64 = if (joins_at) |join_pos|
+            join_pos
+        else if (is_fresh_survival_tutorial)
+            .{ opening_feet_m[0], opening_feet_m[1], opening_feet_m[2] + 2.0 }
+        else
+            player.position;
         const look_yaw: f32 = if (saved) |before|
             before.look_yaw
+        else if (is_fresh_survival_tutorial)
+            opening.spawn.look_yaw
         else if (joins_at == null)
             trailhead.findStart(&new_session.world.terrain_generator).look_yaw
         else
@@ -2117,6 +2173,33 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const mesh_storage: *meshing.MeshStorage = &app_state.mesh_storage.?;
         app_state.phys_world = physics.VoxelPhysicsWorld.init(app_state.allocator, &active.world, spawn_pos) catch null;
         app_state.bc.resetForWorld(active.world.world_seed, spawn_pos);
+
+        // Initialize or restore scripted quest & tutorial state (`quests.bin`; older saves stay fully open).
+        if (is_fresh_survival_tutorial) {
+            app_state.quests = quests.QuestState.initNewTutorial(
+                .{ spawn_pos[0], spawn_pos[1] },
+                opening.clearing_xy,
+                opening.clearing_z,
+                opening.clearing_radius_m,
+                resolved_goal,
+            );
+        } else if (active.vfs.readFileAlloc(app_state.allocator, "quests.bin") catch null) |quests_bytes| {
+            defer app_state.allocator.free(quests_bytes);
+            if (quests.QuestState.decodeQuestsBin(quests_bytes)) |decoded_quests| {
+                app_state.quests = decoded_quests;
+                app_state.quests.clearing_z = opening.clearing_z;
+                app_state.quests.clearing_radius_m = opening.clearing_radius_m;
+            } else |_| {
+                app_state.quests = quests.QuestState.initOpenWorld(opening.clearing_xy, resolved_goal);
+            }
+        } else {
+            app_state.quests = quests.QuestState.initOpenWorld(opening.clearing_xy, resolved_goal);
+        }
+        app_state.quests.hints_enabled = app_state.ui_state.settings.show_tutorial_hints;
+        app_state.quest_step_accum_s = 0.0;
+        app_state.quest_rim_whisper_s = 0.0;
+        app_state.last_crafted_count = app_state.ui_state.crafted_count;
+        app_state.last_cook_completions = app_state.bc.held_cook_completions;
         buildLandAround(app_state, active, mesh_storage, spawn_pos) catch |err| {
             std.log.warn("cubyz first land failed: {s}", .{@errorName(err)});
         };
@@ -2878,6 +2961,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             };
             if (is_falling) {
                 app_state.voxel_audio.playWildernessSfx(.branch_snap, app_state.ui_state.settings, 0.55);
+                noteQuestFact(app_state, .felled_tree);
             }
         }
         const changed: u32 = app_state.land.apply(&active.world, &active.vfs, mesh_storage, edit) catch |err| {
@@ -3174,6 +3258,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         defer app_state.allocator.free(welcome_pkt);
         app_state.p2p.sendCh1Peer(guest.peer_id, welcome_pkt);
         guest.welcomed = true;
+        broadcastP2pQuestSync(app_state, .none, guest.peer_id);
 
         // Every chunk that was changed follows, a few at a time.
         guest.chunks_to_send.clearRetainingCapacity();
@@ -3286,6 +3371,358 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
         return room[0..count];
+    }
+
+    fn isSessionCreative(app_state: *const AppState) bool {
+        const active: *const ServerSession = &(app_state.session orelse return true);
+        if (active.world.players.items.len == 0) {
+            return true;
+        }
+        return active.world.players.items[0].gamemode == .creative;
+    }
+
+    fn currentCapabilities(app_state: *const AppState) quests.Capabilities {
+        return app_state.quests.capabilities(isSessionCreative(app_state));
+    }
+
+    /// Record a milestone fact locally and notify the host when playing as a P2P guest (D5=A).
+    fn noteQuestFact(app_state: *AppState, fact: quests.Fact) void {
+        if (!app_state.quests.noteFact(fact)) {
+            return;
+        }
+        if (app_state.p2p.role == .guest and app_state.p2p.welcome_received and
+            app_state.p2p.authoritative_host_id != 0)
+        {
+            if (net_protocol.encodeP2pQuestFactGuest(app_state.allocator, @backingInt(fact))) |pkt| {
+                defer app_state.allocator.free(pkt);
+                app_state.p2p.sendCh1Peer(app_state.p2p.authoritative_host_id, pkt);
+            } else |_| {}
+        }
+    }
+
+    /// Broadcast host-authoritative quest/stage/cutscene state to one guest or all guests over Channel 1 (D5=A).
+    fn broadcastP2pQuestSync(
+        app_state: *AppState,
+        event: quests.SpecialEventId,
+        target_peer: ?u32,
+    ) void {
+        if (app_state.p2p.role != .host) {
+            return;
+        }
+        var raw_buf: [quests.p2p_sync_bytes]u8 = undefined;
+        const payload: []const u8 = app_state.quests.encodeP2pSync(event, &raw_buf) catch return;
+        const pkt: []u8 = net_protocol.encodeP2pQuestSyncHost(app_state.allocator, payload) catch return;
+        defer app_state.allocator.free(pkt);
+        if (target_peer) |peer_id| {
+            app_state.p2p.sendCh1Peer(peer_id, pkt);
+        } else {
+            app_state.p2p.broadcastCh1(pkt);
+        }
+    }
+
+    fn ensureItemCount(
+        inventory: *items.Inventory,
+        item_registry: *const items.ItemRegistry,
+        item_id: items.ItemId,
+        min_count: u16,
+    ) void {
+        const have: u32 = inventory.countBaseItem(item_id);
+        if (have < min_count) {
+            const add_n: u16 = @intCast(min_count - have);
+            _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(item_id, add_n));
+        }
+    }
+
+    /// Equip camp gear progressively as the scripted first-hour tutorial unlocks each survival craft (D3).
+    fn grantQuestKitTier(app_state: *AppState, tier: u8) void {
+        if (tier == 0 or isSessionCreative(app_state)) {
+            return;
+        }
+        const active: *ServerSession = &(app_state.session orelse return);
+        if (active.world.players.items.len == 0) {
+            return;
+        }
+        const inv: *items.Inventory = active.world.inventories.get(active.world.players.items[0].inventory_id) orelse
+            return;
+        const reg: *const items.ItemRegistry = &active.assets.items_reg;
+        const bi: items.BuiltInItems = reg.built_ins;
+        if (tier >= 1) {
+            ensureItemCount(inv, reg, bi.machete, 1);
+            ensureItemCount(inv, reg, bi.brass_compass, 1);
+        }
+        if (tier >= 2) {
+            ensureItemCount(inv, reg, bi.matches, 24);
+            ensureItemCount(inv, reg, bi.firewood_twig, 4);
+            ensureItemCount(inv, reg, bi.firewood_branch, 2);
+            ensureItemCount(inv, reg, bi.raw_rabbit, 1);
+            ensureItemCount(inv, reg, bi.raw_trout, 1);
+        }
+        if (tier >= 3) {
+            var has_tool: bool = false;
+            for (inv.slots) |slot| {
+                if (slot.payload == .procedural_tool) {
+                    has_tool = true;
+                    break;
+                }
+            }
+            if (!has_tool) {
+                const pickaxe: items.ProceduralTool = reg.forgeTool(0xC0B12, bi.iron_ingot, bi.stick, bi.stick);
+                _ = inv.insertStack(reg, items.ItemStack.fromTool(pickaxe));
+            }
+            ensureItemCount(inv, reg, bi.oak_planks, 24);
+            ensureItemCount(inv, reg, bi.oak_log, 12);
+            ensureItemCount(inv, reg, bi.stone, 24);
+        }
+        if (tier >= 4) {
+            ensureItemCount(inv, reg, bi.trail_flag, 12);
+            ensureItemCount(inv, reg, bi.river_stone, 6);
+            ensureItemCount(inv, reg, bi.fish_trap, 1);
+            ensureItemCount(inv, reg, bi.plant_fiber, 4);
+        }
+    }
+
+    fn buildEventContext(app_state: *const AppState) cutscenes.EventContext {
+        const player_pos: [3]f64 = if (app_state.phys_world) |*pw|
+            pw.worldPositionF64()
+        else
+            .{ app_state.quests.clearing_xy[0], app_state.quests.clearing_xy[1], _f64(app_state.quests.clearing_z) };
+        const player_yaw: f32 = if (app_state.phys_world) |*pw| pw.yaw_rad else 0.0;
+        return .{
+            .player_pos = player_pos,
+            .player_yaw = player_yaw,
+            .clearing_pos = .{
+                app_state.quests.clearing_xy[0],
+                app_state.quests.clearing_xy[1],
+                _f64(app_state.quests.clearing_z),
+            },
+            .goal_pos = .{
+                app_state.quests.goal_anchor.pos_xy[0],
+                app_state.quests.goal_anchor.pos_xy[1],
+                _f64(app_state.quests.goal_anchor.summit_z),
+            },
+            .goal_valid = app_state.quests.goal_anchor.valid,
+        };
+    }
+
+    fn triggerSpecialEvent(
+        app_state: *AppState,
+        frame: *z.Frame,
+        event: quests.SpecialEventId,
+    ) void {
+        if (event == .none) {
+            return;
+        }
+        const vol: f32 = clamp(
+            app_state.ui_state.settings.master_volume * app_state.ui_state.settings.music_volume,
+            0.0,
+            1.0,
+        );
+        var native_io_box: Io.Threaded = .init_single_threaded;
+        const host_io: ?Io = if (comptime z.host.kind == .web) null else native_io_box.io();
+        app_state.director.start(
+            app_state.allocator,
+            host_io,
+            &app_state.voxel_audio.audio,
+            frame.audio_device,
+            event,
+            buildEventContext(app_state),
+            vol,
+        );
+    }
+
+    const ProjectedMarker = struct {
+        pos: [2]f32,
+        clamped: bool,
+    };
+
+    /// Project a 3D objective marker into screen space, clamping smoothly to the viewport edge when looking away.
+    fn projectQuestMarker(
+        app_state: *const AppState,
+        phys_world: *const physics.VoxelPhysicsWorld,
+        screen: Vec2,
+        marker: quests.ObjectiveMarker,
+    ) ProjectedMarker {
+        const eye_pos: [3]f64 = if (app_state.camera_frame) |cam| cam.eye_world else phys_world.eyePositionWorldF64();
+        const forward: Vec3 = if (app_state.camera_frame) |cam| cam.look_dir else phys_world.lookForward();
+        const right: Vec3 = normalize(Vec3{ forward[1], -forward[0], 0.0 });
+        const up: Vec3 = .{
+            right[1] * forward[2],
+            -right[0] * forward[2],
+            right[0] * forward[1] - right[1] * forward[0],
+        };
+        const away: Vec3 = .{
+            _f32(marker.world_pos[0] - eye_pos[0]),
+            _f32(marker.world_pos[1] - eye_pos[1]),
+            _f32(marker.world_pos[2] - eye_pos[2]),
+        };
+        const depth: f32 = dot(away, forward);
+        const rx: f32 = dot(away, right);
+        const ry: f32 = -dot(away, up);
+        const half_w: f32 = screen[0] * 0.5;
+        const half_h: f32 = screen[1] * 0.5;
+        const margin: f32 = 38.0;
+        const aspect: f32 = screen[0] / @max(screen[1], 1.0);
+        const fov_y: f32 = physics.verticalFov(app_state.ui_state.settings.fov_degrees, aspect);
+        if (depth >= 0.25) {
+            const px_per_m: f32 = half_h / (depth * tanRad(0.5 * fov_y));
+            const sx: f32 = half_w + rx * px_per_m;
+            const sy: f32 = half_h + ry * px_per_m;
+            if (sx >= margin and sx <= screen[0] - margin and sy >= margin and sy <= screen[1] - margin) {
+                return .{ .pos = .{ sx, sy }, .clamped = false };
+            }
+        }
+        // Behind camera or offscreen: project direction onto viewport border.
+        const dir_len: f32 = @max(sqrt(rx * rx + ry * ry), 0.001);
+        const ux: f32 = rx / dir_len;
+        const uy: f32 = if (depth < 0.0) @max(ry / dir_len, 0.25) else ry / dir_len;
+        const max_x: f32 = @max(half_w - margin, 16.0);
+        const max_y: f32 = @max(half_h - margin, 16.0);
+        const scale_x: f32 = if (@abs(ux) > 0.001) max_x / @abs(ux) else 1e6;
+        const scale_y: f32 = if (@abs(uy) > 0.001) max_y / @abs(uy) else 1e6;
+        const s: f32 = @min(scale_x, scale_y);
+        return .{
+            .pos = .{
+                clamp(half_w + ux * s, margin, screen[0] - margin),
+                clamp(half_h + uy * s, margin, screen[1] - margin),
+            },
+            .clamped = true,
+        };
+    }
+
+    fn stepQuestStateForFrame(
+        app_state: *AppState,
+        frame: *z.Frame,
+        delta_seconds: f32,
+    ) void {
+        const active: *ServerSession = &(app_state.session orelse return);
+        const phys_world: *const physics.VoxelPhysicsWorld = &(app_state.phys_world orelse return);
+        app_state.quests.hints_enabled = app_state.ui_state.settings.show_tutorial_hints;
+        if (app_state.quest_rim_whisper_s > 0.0) {
+            app_state.quest_rim_whisper_s = @max(0.0, app_state.quest_rim_whisper_s - delta_seconds);
+        }
+
+        // Observe passive completions from UI crafting, held cooking, and backpack open.
+        if (app_state.ui_state.screen == .inventory) {
+            noteQuestFact(app_state, .opened_pack);
+        }
+        if (app_state.ui_state.crafted_count > app_state.last_crafted_count) {
+            app_state.last_crafted_count = app_state.ui_state.crafted_count;
+            noteQuestFact(app_state, .crafted_recipe);
+        }
+        if (app_state.bc.held_cook_completions > app_state.last_cook_completions) {
+            app_state.last_cook_completions = app_state.bc.held_cook_completions;
+            noteQuestFact(app_state, .cooked_food);
+        }
+
+        // Advance QuestState at 4 Hz (smooth display timers use full step delta).
+        app_state.quest_step_accum_s += delta_seconds;
+        if (app_state.quest_step_accum_s < 0.25) {
+            return;
+        }
+        const step_dt: f32 = app_state.quest_step_accum_s;
+        app_state.quest_step_accum_s = 0.0;
+
+        const world_pos: [3]f64 = phys_world.worldPositionF64();
+        const chest_pos: [3]f64 = .{ world_pos[0], world_pos[1], world_pos[2] + 1.1 };
+        const shelter_val: f32 = backcountry.computeOverheadShelter(&active.world, chest_pos);
+        if (shelter_val >= 0.80) {
+            noteQuestFact(app_state, .entered_solid_shelter);
+        }
+
+        const clock: backcountry.BackcountryClock =
+            backcountry.evaluateBackcountryClock(active.world.world_time_ticks);
+        const is_night: bool = clock.is_night;
+        const is_golden: bool = clock.ticks_in_day >= 15600 and clock.ticks_in_day < 18000;
+        const near_water: bool = phys_world.in_water or app_state.world_renderer.stream_fluid.activeAudioBoost() > 0.08;
+        const sample: quests.WorldSample = .{
+            .player_pos = world_pos,
+            .day_number = clock.day_number,
+            .is_golden_hour = is_golden,
+            .is_night = is_night,
+            .is_raining = app_state.bc.rain_intensity > 0.15,
+            .is_cold = app_state.bc.vitals.needs.cold.isShown(),
+            .is_hungry = app_state.bc.vitals.needs.hunger.isShown(),
+            .has_lit_fire_near = app_state.bc.vitals.fire_warmth > 0.08,
+            .is_near_shallow_water = near_water,
+            .sees_rabbit_tracks = app_state.targeted_trace != null,
+            .is_creative = isSessionCreative(app_state),
+            .cutscene_active = app_state.director.isBlocking(),
+            .is_co_op_guest = app_state.p2p.role == .guest and app_state.p2p.welcome_received,
+        };
+        const outcome: quests.StepOutcome = app_state.quests.step(sample, step_dt);
+        if (outcome.grant_kit_tier > 0) {
+            grantQuestKitTier(app_state, outcome.grant_kit_tier);
+        }
+        if (outcome.trigger_event != .none) {
+            triggerSpecialEvent(app_state, frame, outcome.trigger_event);
+        }
+        if (outcome.sync_needed or outcome.stage_changed or outcome.trigger_event != .none) {
+            broadcastP2pQuestSync(app_state, outcome.trigger_event, null);
+        }
+    }
+
+    fn handleQuestSlashCommand(
+        app_state: *AppState,
+        frame: *z.Frame,
+        raw_cmd: []const u8,
+    ) void {
+        var reply_buf: [160]u8 = undefined;
+        var reply: []const u8 = "Usage: /quest | /stage <0..4> | /cutscene <1..4>";
+        if (eql(u8, raw_cmd, "/quest")) {
+            const beat_name: []const u8 = if (app_state.quests.active_beat) |b| @tagName(b) else "quiet";
+            const dist_m: f32 = if (app_state.phys_world) |*pw| blk: {
+                const pos: [3]f64 = pw.worldPositionF64();
+                break :blk app_state.quests.goal_anchor.horizontalDistanceM(.{ pos[0], pos[1] });
+            } else 0.0;
+            reply = bufPrint(
+                &reply_buf,
+                "Stage {d} ({s}) | beat={s} | t={d:.0}s | goal={d:.0}m",
+                .{
+                    @backingInt(app_state.quests.stage),
+                    @tagName(app_state.quests.stage),
+                    beat_name,
+                    app_state.quests.play_time_s,
+                    dist_m,
+                },
+            ) catch "Quest state";
+        } else if (startsWith(u8, raw_cmd, "/stage ")) {
+            const arg: []const u8 = trim(u8, raw_cmd["/stage ".len..], " \t\r\n");
+            if (parseInt(u8, arg, 10)) |stage_num| {
+                if (std.enums.fromInt(quests.TutorialStage, stage_num)) |st| {
+                    app_state.quests.stage = st;
+                    app_state.quests.active_beat = null;
+                    app_state.quests.phase = .quiet;
+                    app_state.quests.quiet_timer_s = 0.0;
+                    const kit_tier: u8 = @min(stage_num, 4);
+                    if (kit_tier > app_state.quests.granted_kit_tier) {
+                        app_state.quests.granted_kit_tier = kit_tier;
+                        grantQuestKitTier(app_state, kit_tier);
+                    }
+                    broadcastP2pQuestSync(app_state, .none, null);
+                    reply = bufPrint(&reply_buf, "Quest stage set to {d} ({s})", .{
+                        stage_num,
+                        @tagName(st),
+                    }) catch "Stage updated";
+                }
+            } else |_| {}
+        } else if (startsWith(u8, raw_cmd, "/cutscene ")) {
+            const arg: []const u8 = trim(u8, raw_cmd["/cutscene ".len..], " \t\r\n");
+            if (parseInt(u16, arg, 10)) |ev_num| {
+                const ev: quests.SpecialEventId = .fromU16(ev_num);
+                if (ev != .none) {
+                    triggerSpecialEvent(app_state, frame, ev);
+                    broadcastP2pQuestSync(app_state, ev, null);
+                    reply = bufPrint(&reply_buf, "Triggered cutscene {d} ({s})", .{
+                        ev_num,
+                        @tagName(ev),
+                    }) catch "Cutscene triggered";
+                }
+            } else |_| {}
+        }
+        var chat_buf: [192]u8 = undefined;
+        const formatted: []const u8 = bufPrint(&chat_buf, "#7cd6ff[Quest]## {s}", .{reply}) catch reply;
+        app_state.ui_state.pushChat(formatted);
+        app_state.ui_state.pushToast(reply, .{ .r = 104, .g = 186, .b = 248, .a = 255 });
     }
 
     /// Drive the 16-player `.star` P2P session each frame (`z.net.Session.poll`), enforcing the
@@ -3546,6 +3983,30 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 app_state.ui_state.pushChat(chat_pkt.message);
                                 if (app_state.p2p.role == .host) {
                                     app_state.p2p.relayCh1(full, msg.peer);
+                                }
+                            } else |_| {}
+                        } else if (tag_byte == @backingInt(net_protocol.P2pPacketKind.quest_sync)) {
+                            if (net_protocol.decodeP2pQuestSync(full)) |qsync| {
+                                switch (qsync) {
+                                    .host_state => |payload| {
+                                        if (app_state.p2p.role == .guest) {
+                                            if (app_state.quests.applyP2pSync(payload)) |outcome| {
+                                                if (outcome.grant_kit_tier > 0) {
+                                                    grantQuestKitTier(app_state, outcome.grant_kit_tier);
+                                                }
+                                                if (outcome.trigger_event != .none) {
+                                                    triggerSpecialEvent(app_state, frame, outcome.trigger_event);
+                                                }
+                                            } else |_| {}
+                                        }
+                                    },
+                                    .guest_fact => |fact_raw| {
+                                        if (app_state.p2p.role == .host) {
+                                            if (std.enums.fromInt(quests.Fact, fact_raw)) |fact| {
+                                                _ = app_state.quests.noteFact(fact);
+                                            }
+                                        }
+                                    },
                                 }
                             } else |_| {}
                         }
@@ -4022,6 +4483,42 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         };
     }
 
+    fn actAllowedByCaps(
+        act: hands.Act,
+        caps: quests.Capabilities,
+        is_holding: bool,
+    ) bool {
+        return switch (act.kind) {
+            .blow => caps.can_swing_tool,
+            .strike_match => caps.can_lay_fire,
+            .set_cube => caps.can_build,
+            .lay_down => is_holding or caps.can_lay_fire or caps.can_pick_up,
+            .take => caps.can_pick_up,
+            .eat => caps.can_cook_eat,
+            .tie_flag => caps.can_place_flags_cairns,
+            .set_trap => caps.can_place_fish_trap,
+            .make_snare, .dismantle_snare, .strip_bark, .twist_cord => caps.can_strip_bark_and_snare,
+        };
+    }
+
+    fn filterAsksByCaps(
+        asks_in: hands.Asks,
+        caps: quests.Capabilities,
+        is_holding: bool,
+    ) hands.Asks {
+        var asks: hands.Asks = asks_in;
+        for (std.enums.values(hands.Button)) |btn| {
+            const ask: *hands.Ask = asks.getPtr(btn);
+            if (ask.act) |act| {
+                if (!actAllowedByCaps(act, caps, is_holding)) {
+                    ask.act = null;
+                    ask.goes_on = false;
+                }
+            }
+        }
+        return asks;
+    }
+
     /// What HIT, USE and TAKE would have the hands do now, with the thing in hand and what is before the eyes.
     fn asksOfHands(
         app_state: *const AppState,
@@ -4029,28 +4526,30 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         player_inventory: ?*const items.Inventory,
         held: items.ItemStack,
     ) hands.Asks {
-        if (app_state.hold.isHolding()) {
+        const caps: quests.Capabilities = currentCapabilities(app_state);
+        const is_holding: bool = app_state.hold.isHolding();
+        if (is_holding) {
             const use_act: ?hands.Act = if (app_state.cube_placement != null) .set_cube else null;
-            return hands.Asks.init(.{
+            return filterAsksByCaps(hands.Asks.init(.{
                 .hit = .{ .act = .lay_down, .goes_on = false },
                 .use = .{ .act = use_act, .goes_on = false },
                 .take = .{ .act = .lay_down, .goes_on = false },
-            });
+            }), caps, true);
         }
         if (app_state.targeted_snare_id) |snare_tid| {
             if (app_state.rabbit_world.findSnareByThingId(snare_tid)) |snare| {
                 if (snare.state == .caught) {
-                    return hands.Asks.init(.{
+                    return filterAsksByCaps(hands.Asks.init(.{
                         .hit = .{ .act = .take, .goes_on = false },
                         .use = .{ .act = null, .goes_on = false },
                         .take = .{ .act = .take, .goes_on = false },
-                    });
+                    }), caps, false);
                 }
-                return hands.Asks.init(.{
+                return filterAsksByCaps(hands.Asks.init(.{
                     .hit = .{ .act = null, .goes_on = false },
                     .use = .{ .act = .dismantle_snare, .goes_on = false },
                     .take = .{ .act = null, .goes_on = false },
-                });
+                }), caps, false);
             }
         }
         if (app_state.targeted_snare_pile != null or targetedLooseThing(app_state) != null) {
@@ -4059,11 +4558,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .make_snare
             else
                 actOfUse(app_state, active, held);
-            return hands.Asks.init(.{
+            return filterAsksByCaps(hands.Asks.init(.{
                 .hit = .{ .act = if (has_direct_loose) .take else null, .goes_on = false },
                 .use = .{ .act = use_act, .goes_on = false },
                 .take = .{ .act = .take, .goes_on = false },
-            });
+            }), caps, false);
         }
         const items_reg: *const items.ItemRegistry = &active.assets.items_reg;
         const held_item_id: ?items.ItemId = switch (held.payload) {
@@ -4092,11 +4591,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .strip_bark
         else
             raw_use_act;
-        return hands.Asks.init(.{
+        return filterAsksByCaps(hands.Asks.init(.{
             .hit = hit,
             .use = .{ .act = use_act, .goes_on = has_cube and use_act != null and use_act.?.kind == .set_cube },
             .take = .{ .act = .take },
-        });
+        }), caps, false);
     }
 
     /// Says why the trap in hand cannot be set where the player aims: with the press, not after the work.
@@ -4564,11 +5063,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             touch_controls.canSink(phys_world.flying, phys_world.submersion_fraction, is_down_shown)
         else
             false;
+        const caps: quests.Capabilities = currentCapabilities(app_state);
         const screen: Vec2 = .{ frame.window.widthf(), frame.window.heightf() };
         app_state.touch.layout = touch_controls.Layout.init(screen, .{
-            .has_take = app_state.has_take_prompt,
+            .has_take = app_state.has_take_prompt and caps.can_pick_up,
             .has_sink = can_sink,
             .has_fly = app_state.ui_state.settings.dev_cheats,
+            .has_actions = caps.can_pick_up or caps.can_swing_tool,
+            .has_pack = caps.can_open_pack,
+            .has_hotbar = caps.show_hotbar,
         });
     }
 
@@ -4611,7 +5114,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         phys_world: *physics.VoxelPhysicsWorld,
         delta_seconds: f32,
     ) void {
-        const playing: bool = app_state.ui_state.screen == .in_game and !app_state.ui_state.chat_open;
+        const quest_caps: quests.Capabilities = currentCapabilities(app_state);
+        const playing: bool = app_state.ui_state.screen == .in_game and
+            !app_state.ui_state.chat_open and !app_state.director.isBlocking();
         const pointer_locked: bool = z.isPointerLocked(frame.input);
 
         // The mouse or the fingers, never both: a browser reports every finger as the mouse's left button too.
@@ -4721,8 +5226,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 move_right -= 1.0;
             }
             const goes_up: bool = z.isKeyDown(frame.input, .space) or thumbs.held.contains(.jump);
-            const goes_down: bool = z.isKeyDown(frame.input, .c) or thumbs.held.contains(.sink);
-            const shift_held: bool = z.isKeyDown(frame.input, .left_shift) or z.isKeyDown(frame.input, .right_shift);
+            const goes_down: bool = quest_caps.can_crouch_sit and
+                (z.isKeyDown(frame.input, .c) or thumbs.held.contains(.sink));
+            const shift_held: bool = quest_caps.can_sprint and
+                (z.isKeyDown(frame.input, .left_shift) or z.isKeyDown(frame.input, .right_shift));
             app_state.input_assembler.sampleFrame(.{
                 .key_forward = key_w,
                 .key_back = key_s,
@@ -4732,7 +5239,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .key_lower = !phys_world.flying and goes_down,
                 .key_jump = goes_up,
                 .touch_walk = thumbs.move,
-                .touch_sprint = thumbs.is_running,
+                .touch_sprint = quest_caps.can_sprint and thumbs.is_running,
                 .touch_jump = thumbs.held.contains(.jump),
             }, delta_seconds);
             input = .{
@@ -4740,7 +5247,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .move_right = move_right + thumbs.move[0],
                 .jump_held = goes_up,
                 .jump_pressed = z.isKeyPressed(frame.input, .space) or thumbs.pressed.contains(.jump),
-                .sprint_held = shift_held or thumbs.is_running,
+                .sprint_held = shift_held or (quest_caps.can_sprint and thumbs.is_running),
                 .crouch_held = goes_down,
                 .fly_up_held = goes_up,
                 .fly_down_held = goes_down,
@@ -4810,6 +5317,35 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.phys_accum_sec = 0.0;
                 break;
             };
+            if (!phys_world.flying) {
+                if (quest_caps.zone_bound) |bound| {
+                    const p_world: [3]f64 = phys_world.worldPositionF64();
+                    const vx: f32 = phys_world.player.linear_velocity[0];
+                    const vy: f32 = phys_world.player.linear_velocity[1];
+                    const clamp_res: quests.ZoneClampResult = quests.evaluateZoneClamp(
+                        bound,
+                        .{ p_world[0], p_world[1] },
+                        .{ vx, vy },
+                    );
+                    if (clamp_res.near_rim) {
+                        app_state.quest_rim_whisper_s = 2.0;
+                    }
+                    if (clamp_res.outward_scale < 0.999 or clamp_res.overshoot_m > 0.0) {
+                        // Project velocity onto inward normal: damp outward component cleanly without sticky walls.
+                        const in_dot: f32 = vx * clamp_res.inward_xy[0] + vy * clamp_res.inward_xy[1];
+                        if (in_dot < 0.0) {
+                            const remove: f32 = in_dot * (1.0 - clamp_res.outward_scale);
+                            phys_world.player.linear_velocity[0] -= clamp_res.inward_xy[0] * remove;
+                            phys_world.player.linear_velocity[1] -= clamp_res.inward_xy[1] * remove;
+                        }
+                        if (clamp_res.overshoot_m > 0.05) {
+                            const pull: f32 = @min(clamp_res.overshoot_m * 0.35, 0.25);
+                            phys_world.player.position[0] += clamp_res.inward_xy[0] * pull;
+                            phys_world.player.position[1] += clamp_res.inward_xy[1] * pull;
+                        }
+                    }
+                }
+            }
             app_state.local_hiker.ask(asked);
             app_state.local_hiker.syncFromPhysicsOnWorld(phys_world, &active.world, phys_step_sec);
             input.jump_pressed = false;
@@ -5185,12 +5721,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             .none => {},
                             .picked_up_item => |picked| {
                                 app_state.e_interact_consumed = true;
+                                noteQuestFact(app_state, .picked_up_item);
                                 app_state.voxel_audio.playSfx(
                                     app_state.voxel_audio.pickup_sfx,
                                     app_state.ui_state.settings,
                                     1.12,
                                 );
                                 if (stripped_bush) |edit| {
+                                    noteQuestFact(app_state, .foraged_berries);
                                     _ = applyEdit(app_state, edit);
                                     sendEdit(app_state, edit);
                                 }
@@ -5261,6 +5799,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     delta_seconds,
                 );
                 if (bow_ignited) {
+                    noteQuestFact(app_state, .lit_fire);
                     app_state.voxel_audio.playWildernessSfx(.match_strike, app_state.ui_state.settings, 0.88);
                     app_state.ui_state.pushToast("#ffb854Bow drill ember caught!##", .{
                         .r = 248,
@@ -5278,6 +5817,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
             if (landed == .blow) {
                 const striker: hands.Striker = strikerOf(&active.assets.items_reg, held_stack);
+                if (held_item_id == bi.machete) {
+                    noteQuestFact(app_state, .swung_machete);
+                }
                 const stuff: ?hands.Stuff = stuffBeforeBlow(app_state, active);
                 if (news.is_first) {
                     app_state.blade_put_to = stuff orelse .growth;
@@ -5304,7 +5846,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 if (landed == .set_cube) {
                     if (app_state.hold.isHolding()) {
                         if (app_state.cube_placement) |place| {
-                            _ = weldHeldCubeAt(app_state, place);
+                            if (weldHeldCubeAt(app_state, place)) {
+                                noteQuestFact(app_state, .welded_cube);
+                            }
                         }
                     } else if (app_state.target_block) |target| {
                         const has_cube: bool =
@@ -5323,6 +5867,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         const res: backcountry.MatchIgniteResult =
                             app_state.bc.igniteWoodAtWorldHit(phys_world, wood, 0.34, 0.45);
                         if (res == .ignited or res == .fizzled_wet_or_thick) {
+                            if (res == .ignited) {
+                                noteQuestFact(app_state, .lit_fire);
+                            }
                             tellOfFire(app_state, wood, res == .ignited);
                             consumed_item = true;
                             app_state.voxel_audio.playWildernessSfx(
@@ -5348,6 +5895,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             &.{world_pos},
                         ) catch null;
                         if (snare_id_opt != null) {
+                            noteQuestFact(app_state, .armed_rabbit_snare);
                             app_state.is_kept = false;
                             app_state.targeted_snare_pile = null;
                             app_state.voxel_audio.playWildernessSfx(
@@ -5405,6 +5953,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 &.{world_pos},
                             ) catch null;
                             if (cord_id_opt != null) {
+                                noteQuestFact(app_state, .made_bark_cord);
                                 app_state.is_kept = false;
                                 app_state.voxel_audio.playWildernessSfx(
                                     .flag_tie,
@@ -5436,6 +5985,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             &.{world_pos},
                         ) catch null;
                         if (cord_id_opt != null) {
+                            noteQuestFact(app_state, .made_bark_cord);
                             consumed_item = true;
                             app_state.is_kept = false;
                             app_state.voxel_audio.playWildernessSfx(
@@ -5530,6 +6080,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 dry_moisture,
                             );
                             if (is_down) {
+                                noteQuestFact(app_state, .dropped_firewood);
                                 consumed_item = true;
                                 app_state.voxel_audio.playWildernessSfx(
                                     .branch_clatter,
@@ -5585,6 +6136,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         else
                             7.0;
                         app_state.bc.vitals.needs.eat(fills_for_min);
+                        noteQuestFact(app_state, .ate_food);
                         consumed_item = true;
                         app_state.voxel_audio.playWildernessSfx(
                             .eat_crunch,
@@ -5601,6 +6153,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     target.normal,
                                     day_num,
                                 )) {
+                                    noteQuestFact(app_state, .tied_trail_flag);
                                     app_state.fx.triggerSwing();
                                     consumed_item = true;
                                     app_state.voxel_audio.playWildernessSfx(
@@ -5627,6 +6180,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             }
                         }
                         if (stacked_cairn) {
+                            noteQuestFact(app_state, .stacked_cairn);
                             consumed_item = true;
                             app_state.voxel_audio.playWildernessSfx(
                                 .cairn_clink,
@@ -5671,6 +6225,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                     now_sec,
                                     0,
                                 )) {
+                                    noteQuestFact(app_state, .placed_fish_trap);
                                     app_state.fx.triggerSwing();
                                     consumed_item = true;
                                     app_state.voxel_audio.playWildernessSfx(
@@ -5743,15 +6298,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 rabbit_player_count += 1;
             }
         }
-        const rabbit_events: rabbits.StepEvents = app_state.rabbit_world.step(
-            &active.world.terrain_generator,
-            world_time_sec,
-            delta_seconds,
-            rabbit_players_buf[0..rabbit_player_count],
-        ) catch |err| blk: {
-            std.log.warn("cubyz rabbit_world step failed: {s}", .{@errorName(err)});
-            break :blk .{};
-        };
+        const rabbit_events: rabbits.StepEvents = if (quest_caps.show_world_rabbits_and_tracks)
+            app_state.rabbit_world.step(
+                &active.world.terrain_generator,
+                world_time_sec,
+                delta_seconds,
+                rabbit_players_buf[0..rabbit_player_count],
+            ) catch |err| blk: {
+                std.log.warn("cubyz rabbit_world step failed: {s}", .{@errorName(err)});
+                break :blk .{};
+            }
+        else
+            .{};
         if (rabbit_events.live_catches > 0) {
             app_state.is_kept = false;
             app_state.voxel_audio.playWildernessSfx(.snare_snap, app_state.ui_state.settings, 0.94);
@@ -5928,7 +6486,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
 
         // The mouse steers only while one plays. Every menu lets go of it, also one that stops the world.
-        const is_steering: bool = app_state.ui_state.screen == .in_game and !app_state.ui_state.chat_open;
+        const is_steering: bool = app_state.ui_state.screen == .in_game and
+            !app_state.ui_state.chat_open and !app_state.director.isBlocking();
         if (!is_steering and (z.isPointerLocked(frame.input) or z.isCursorHidden(frame.input))) {
             z.enableCursor(frame.input);
         }
@@ -5936,12 +6495,34 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             app_state.hands.letGo();
         }
 
+        // Advance active title splash / in-engine cutscene / MPEG-1 video clip & 1.2 s hold-to-skip (D4=A).
+        const cutscene_skip_held: bool = app_state.director.isBlocking() and !app_state.ui_state.chat_open and
+            (z.isKeyDown(frame.input, .escape) or z.isKeyDown(frame.input, .space) or
+                (app_state.touch.is_in_use and (z.getTouchPointCount(frame.input) > 0 or
+                    z.isMouseButtonDown(frame.input, .left))));
+        const cutscene_music_vol: f32 = clamp(
+            app_state.ui_state.settings.master_volume * app_state.ui_state.settings.music_volume,
+            0.0,
+            1.0,
+        );
+        app_state.director.step(
+            app_state.allocator,
+            &app_state.voxel_audio.audio,
+            frame.audio_device,
+            delta_seconds,
+            cutscene_skip_held,
+            cutscene_music_vol,
+        );
+
         var ambient_targets: wilderness_audio.AmbientMixTargets = .{ .wind_level = 0.25 };
         if (app_state.session) |*active| {
             // Whoever is alone looks for friends while the page is hidden, and grows neither hungry nor cold meanwhile.
             const has_friends: bool = app_state.p2p.playerCount() > 1;
             const is_lived_in: bool = has_friends or !frame.window.hidden;
-            if (is_lived_in and app_state.ui_state.screen.worldGoesOn(has_friends)) {
+            const world_active: bool = is_lived_in and
+                app_state.ui_state.screen.worldGoesOn(has_friends) and
+                !app_state.director.freezeWorldSim(has_friends);
+            if (world_active) {
                 if (app_state.ui_state.screen != .pause) {
                     app_state.is_archive_current = false;
                 }
@@ -5983,11 +6564,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         );
                     }
                 }
+                stepQuestStateForFrame(app_state, frame, delta_seconds);
             }
         }
+        const audio_duck: f32 = app_state.director.audioDuckScale();
         app_state.voxel_audio.wilderness.stepAmbient(
             &app_state.voxel_audio.audio.sounds,
-            app_state.ui_state.settings.master_volume,
+            app_state.ui_state.settings.master_volume * audio_duck,
             app_state.ui_state.settings.music_volume,
             ambient_targets,
             delta_seconds,
@@ -6004,7 +6587,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             const held_stack: items.ItemStack = selectedHotbarStack(app_state, active);
             const atmosphere: renderer.AtmospherePalette = renderer.evaluateAtmosphere(app_state.ui_state.day_phase);
             const toward_sun: [3]f32 = .{ atmosphere.sun_dir[0], atmosphere.sun_dir[1], atmosphere.sun_dir[2] };
-            app_state.eye.step(&active.world, phys_world.eyePositionWorldF64(), toward_sun, delta_seconds);
+            const cutscene_view: ?cutscenes.LocalViewOverride =
+                app_state.director.localViewOverride(app_state.ui_state.settings.fov_degrees);
+            const adapt_eye_pos: [3]f64 = if (cutscene_view) |cv|
+                cv.camera_frame.eye_world
+            else
+                phys_world.eyePositionWorldF64();
+            app_state.eye.step(&active.world, adapt_eye_pos, toward_sun, delta_seconds);
             const stroke: ?world_sim.Edit = if (app_state.target_block) |target|
                 active.world.strokeAt(target.hit_block)
             else
@@ -6034,11 +6623,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 }
             }
             var local_outline_buf: [hiker.max_outline_segments]hiker.OutlineSegment = undefined;
-            const local_view: ?renderer.WorldRenderer.LocalViewOverride = if (app_state.camera_frame) |cam_frame| .{
+            const local_view: ?renderer.WorldRenderer.LocalViewOverride = if (cutscene_view) |cv| .{
+                .camera = cv.camera_frame,
+                .hiker_segments = &.{},
+            } else if (app_state.camera_frame) |cam_frame| .{
                 .camera = cam_frame,
                 .hiker_segments = app_state.local_hiker.emitOutlineSegments(&local_outline_buf),
             } else null;
-            const target_box: ?renderer.WorldRenderer.TargetBox = if (app_state.hold.isHolding())
+            const render_fov: f32 = if (cutscene_view) |cv| cv.fov_degrees else app_state.ui_state.settings.fov_degrees;
+            const target_box: ?renderer.WorldRenderer.TargetBox = if (app_state.director.isBlocking())
+                null
+            else if (app_state.hold.isHolding())
                 if (app_state.cube_placement) |place|
                     .{ .box = voxel.BlockBox.around(place.block_pos, 0), .is_placement = true }
                 else
@@ -6072,7 +6667,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 held_stack,
                 target_box,
                 app_state.ui_state.day_phase,
-                app_state.ui_state.settings.fov_degrees,
+                render_fov,
                 streaming.viewDistanceM(app_state.ui_state.settings.render_distance),
                 resolution_scale * changes.resolution,
                 app_state.ui_state.settings.bloom_enabled and changes.has_bloom,
@@ -6084,6 +6679,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 local_view,
                 stream_opts,
             );
+            if (app_state.director.currentVideoFrame()) |video_frame| {
+                app_state.world_renderer.drawVideoOverlay(
+                    frame,
+                    video_frame,
+                    frame.gpu.depth_width,
+                    frame.gpu.depth_height,
+                );
+            }
             app_state.last_frame.drawing_ms = @floatCast(z.monotonicMilliseconds() - drawing_began_ms);
             app_state.frames_in_world +|= 1;
             // Decode the 4 starter LAFAN1 takes in background jobs AFTER the first picture has rendered.
@@ -6298,8 +6901,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 }
             }
         }
+        var quest_prompt_buf: [160]u8 = undefined;
+        const hud_caps: quests.Capabilities = currentCapabilities(app_state);
+        view.show_hotbar = hud_caps.show_hotbar;
+        view.can_open_pack = hud_caps.can_open_pack;
+        view.allowed_recipe_tier = hud_caps.allowed_recipe_tier;
+        view.cutscene = app_state.director.overlay();
+        if (!hud_caps.can_pick_up) {
+            view.interact_prompt = "";
+            view.has_e_interact = false;
+            app_state.has_take_prompt = false;
+        }
         if (app_state.phys_world) |*phys_world| {
-            view.player_world_pos = phys_world.worldPositionF64();
+            const p_pos: [3]f64 = phys_world.worldPositionF64();
+            view.player_world_pos = p_pos;
             view.floating_origin = phys_world.floating_origin;
             view.player_grounded = phys_world.player.ground_state == .on_ground;
             view.player_flying = phys_world.flying;
@@ -6307,6 +6922,21 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             view.phys_telemetry = phys_world.telemetry;
             const screen: Vec2 = .{ @max(frame.window.widthf(), 1.0), @max(frame.window.heightf(), 1.0) };
             view.friend_labels = labelFriends(app_state, phys_world, screen, &label_room);
+            view.quest_prompt = app_state.quests.displayPrompt(
+                .{ p_pos[0], p_pos[1] },
+                app_state.touch.is_in_use,
+                isSessionCreative(app_state),
+                &quest_prompt_buf,
+            );
+            if (app_state.quests.objectiveMarker(p_pos, isSessionCreative(app_state))) |marker| {
+                const proj: ProjectedMarker = projectQuestMarker(app_state, phys_world, screen, marker);
+                view.quest_marker_screen = proj.pos;
+                view.quest_marker_alpha = marker.alpha;
+                view.quest_marker_clamped = proj.clamped;
+            }
+            if (app_state.quest_rim_whisper_s > 0.0) {
+                view.quest_rim_whisper = "The forest thickens ahead -- stay near the clearing for now.";
+            }
         }
         if (app_state.target_block) |target| {
             view.target_block = target.hit_block;
@@ -6329,6 +6959,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             const chat_len: usize = app_state.ui_state.pending_p2p_chat_len;
             app_state.ui_state.pending_p2p_chat_len = 0;
             sendP2pChat(app_state, app_state.ui_state.pending_p2p_chat_buf[0..chat_len]);
+        }
+        if (app_state.ui_state.pending_quest_cmd_len > 0) {
+            const cmd_len: usize = app_state.ui_state.pending_quest_cmd_len;
+            app_state.ui_state.pending_quest_cmd_len = 0;
+            handleQuestSlashCommand(app_state, frame, app_state.ui_state.pending_quest_cmd_buf[0..cmd_len]);
         }
 
         // Synchronize `/time`, `/tp`, and `/waterfall` slash-command mutations into the renderer and physics engine.
@@ -6490,6 +7125,9 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
     refAllDecls(film_look);
+    refAllDecls(quests);
+    refAllDecls(cutscenes);
+    refAllDecls(mpeg1);
 }
 
 test "cubyz_compute buildChunkIndirectDraws passes visible, culls behind/outside, and protects near-camera AABB" {
@@ -6756,7 +7394,6 @@ test "a pixel's span of texels is what the camera's own projection gives, on eve
     const perspectiveFovRh = zm.perspectiveFovRh;
     const splat2 = zm.splat2;
     const splat3 = zm.splat3;
-    const tanRad = zm.tanRad;
     const vec = zm.vec;
     const vec3 = zm.vec3;
     const vec4 = zm.vec4;
@@ -6842,7 +7479,6 @@ test "a face is drawn a 64th of a pixel beyond its edges, but a side not beyond 
     const perspectiveFovRh = zm.perspectiveFovRh;
     const splat2 = zm.splat2;
     const splat3 = zm.splat3;
-    const tanRad = zm.tanRad;
     const vec = zm.vec;
     const vec3 = zm.vec3;
     const vec4 = zm.vec4;

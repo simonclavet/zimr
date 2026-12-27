@@ -28,6 +28,8 @@ const frame_costs = @import("frame_costs.zig");
 const player_names = @import("player_names.zig");
 const touch_controls = @import("touch_controls.zig");
 const stream_fluid = @import("stream_fluid.zig");
+const quests = @import("quests.zig");
+const cutscenes = @import("cutscenes.zig");
 const world_list = @import("world_list.zig");
 const WorldSummary = world_list.WorldSummary;
 
@@ -102,6 +104,8 @@ pub const ClientSettings = struct {
     sfx_volume: f32 = 0.85,
     mouse_sensitivity: f32 = 1.0,
     invert_y: bool = false,
+    /// Whether scripted tutorial & sparse expedition whispers are shown.
+    show_tutorial_hints: bool = true,
     /// Whether dev HUD info, relay settings, and flight cheats are shown.
     dev_cheats: bool = false,
 };
@@ -231,6 +235,16 @@ pub const LiveWorldView = struct {
     live_firewood_count: usize = 0,
     interact_prompt: []const u8 = "",
     has_e_interact: bool = false,
+    // Scripted first-hour tutorial, capability gating, and rare cutscene overlays.
+    quest_prompt: quests.DisplayPrompt = .none,
+    quest_marker_screen: ?[2]f32 = null,
+    quest_marker_alpha: f32 = 0.0,
+    quest_marker_clamped: bool = false,
+    quest_rim_whisper: []const u8 = "",
+    show_hotbar: bool = true,
+    can_open_pack: bool = true,
+    allowed_recipe_tier: u8 = 3,
+    cutscene: cutscenes.CutsceneOverlay = .{},
 };
 
 /// Procedural 256x64 pixel-art 9-slice UI atlas uploaded once at startup (`ClientApp.initState`).
@@ -580,7 +594,8 @@ fn drawShadowedText(
     font_size: f32,
     color: Color,
 ) void {
-    list.addText(text, pos + Vec2{ 1, 1 }, font_size, .{ .r = 0, .g = 0, .b = 0, .a = 200 });
+    const shadow_a: u8 = @intCast((@as(u16, color.a) * 200) / 255);
+    list.addText(text, pos + Vec2{ 1, 1 }, font_size, .{ .r = 0, .g = 0, .b = 0, .a = shadow_a });
     list.addText(text, pos, font_size, color);
 }
 
@@ -650,6 +665,9 @@ pub const UiState = struct {
     chat: chat_log.ChatLog = .{},
     pending_p2p_chat_buf: [192]u8 = @splat(0),
     pending_p2p_chat_len: usize = 0,
+    pending_quest_cmd_buf: [64]u8 = @splat(0),
+    pending_quest_cmd_len: usize = 0,
+    crafted_count: u32 = 0,
 
     // Sign editor text (4 lines).
     sign_lines: [4][40]u8 = @splat(@splat(0)),
@@ -1081,6 +1099,10 @@ pub fn handleShortcuts(
     }
 
     if (z.isKeyPressed(frame.input, .escape)) {
+        // During a blocking cutscene, holding Escape skips the cutscene instead of popping the pause menu.
+        if (state.screen == .in_game and !state.chat_open and view.cutscene.can_skip) {
+            return;
+        }
         // When a text input inside a modal screen is focused, let the input widget defocus first
         // rather than discarding the whole modal screen on a single Escape press.
         if (state.screen != .in_game and keyboard_captured) {
@@ -1110,9 +1132,12 @@ pub fn handleShortcuts(
     }
 
     if (state.screen == .in_game) {
+        if (view.cutscene.can_skip) {
+            return;
+        }
         const open_inv_direct: bool = z.isKeyPressed(frame.input, .i) or z.isKeyPressed(frame.input, .tab);
         const open_inv_e: bool = z.isKeyPressed(frame.input, .e) and !view.has_e_interact;
-        if (open_inv_direct or open_inv_e) {
+        if (view.can_open_pack and (open_inv_direct or open_inv_e)) {
             state.screen = .inventory;
             return;
         }
@@ -1120,22 +1145,24 @@ pub fn handleShortcuts(
             openChat(state);
             return;
         }
-        // Hotbar 1..9 keys + mouse wheel.
-        const number_keys: [9]z.KeyboardKey = .{
-            .one, .two, .three, .four, .five, .six, .seven, .eight, .nine,
-        };
-        for (number_keys, 0..) |key, slot_index| {
-            if (z.isKeyPressed(frame.input, key)) {
-                state.selected_hotbar_slot = slot_index;
+        if (view.show_hotbar) {
+            // Hotbar 1..9 keys + mouse wheel.
+            const number_keys: [9]z.KeyboardKey = .{
+                .one, .two, .three, .four, .five, .six, .seven, .eight, .nine,
+            };
+            for (number_keys, 0..) |key, slot_index| {
+                if (z.isKeyPressed(frame.input, key)) {
+                    state.selected_hotbar_slot = slot_index;
+                }
             }
-        }
-        // While Shift is held, and whoever runs holds it, a browser turns the wheel sideways: down becomes right.
-        const wheel: Vec2 = frame.input.mouse.current_wheel;
-        const wheel_delta: f32 = wheel[1] - wheel[0];
-        if (wheel_delta > 0.1) {
-            state.selected_hotbar_slot = (state.selected_hotbar_slot + 8) % 9;
-        } else if (wheel_delta < -0.1) {
-            state.selected_hotbar_slot = (state.selected_hotbar_slot + 1) % 9;
+            // While Shift is held, and whoever runs holds it, a browser turns the wheel sideways: down becomes right.
+            const wheel: Vec2 = frame.input.mouse.current_wheel;
+            const wheel_delta: f32 = wheel[1] - wheel[0];
+            if (wheel_delta > 0.1) {
+                state.selected_hotbar_slot = (state.selected_hotbar_slot + 8) % 9;
+            } else if (wheel_delta < -0.1) {
+                state.selected_hotbar_slot = (state.selected_hotbar_slot + 1) % 9;
+            }
         }
     } else if (state.screen == .inventory) {
         if (z.isKeyPressed(frame.input, .e) or z.isKeyPressed(frame.input, .i) or z.isKeyPressed(frame.input, .tab)) {
@@ -1639,6 +1666,7 @@ fn drawSettingsScreen(
                 .fmt = "{d:.2}x",
             });
             edgedCheckbox(ui, "Invert Y Axis", &state.settings.invert_y);
+            edgedCheckbox(ui, "Tutorial Hints", &state.settings.show_tutorial_hints);
             edgedCheckbox(ui, "Dev Cheats", &state.settings.dev_cheats);
             ui.separator();
             ui.richText("#ffd264**Keybinds**##");
@@ -1789,6 +1817,15 @@ fn submitChatLine(state: *UiState, view: LiveWorldView) void {
         return;
     }
     if (startsWith(u8, raw_input, "/")) {
+        if (startsWith(u8, raw_input, "/quest") or
+            startsWith(u8, raw_input, "/stage") or
+            startsWith(u8, raw_input, "/cutscene"))
+        {
+            copyIntoBuf(&state.pending_quest_cmd_buf, &state.pending_quest_cmd_len, raw_input);
+            state.chat_input_len = 0;
+            state.chat_open = false;
+            return;
+        }
         if (view.world) |world| {
             var reply_buf: [160]u8 = undefined;
             const reply: []const u8 = world.executeCommand(0, raw_input, &reply_buf);
@@ -2025,6 +2062,157 @@ fn drawNeeds(
     }
 }
 
+/// Minimal glowing warm-ivory 3D->2D beacon guiding the player from the Stage 0 forest opening to the clearing.
+fn drawQuestMarker(ui: Ui, view: LiveWorldView) void {
+    const pos_arr: [2]f32 = view.quest_marker_screen orelse return;
+    if (view.quest_marker_alpha <= 0.02 or view.cutscene.can_skip) {
+        return;
+    }
+    const list: z.ui_real.DrawListHandle = ui.getBackgroundDrawList();
+    const a: f32 = clamp(view.quest_marker_alpha, 0.0, 1.0);
+    const center: Vec2 = .{ pos_arr[0], pos_arr[1] };
+    const outer_r: f32 = if (view.quest_marker_clamped) 10.5 else 13.0;
+    const inner_r: f32 = if (view.quest_marker_clamped) 4.0 else 4.8;
+    list.addCircleFilled(center, outer_r + 3.0, .{ .r = 12, .g = 15, .b = 20, .a = @trunc(92.0 * a) });
+    list.addCircle(center, outer_r, .{ .r = 250, .g = 232, .b = 186, .a = @trunc(220.0 * a) }, 2.0);
+    list.addCircleFilled(center, inner_r, .{ .r = 255, .g = 246, .b = 216, .a = @trunc(245.0 * a) });
+}
+
+/// D1=A Dual-Phase Whisper prompt: brief upper-middle reveal (~4.6 s) settling into a quiet single corner line.
+fn drawQuestPrompt(
+    ui: Ui,
+    state: *const UiState,
+    view: LiveWorldView,
+    canvas_w: f32,
+    canvas_h: f32,
+    is_touch: bool,
+) void {
+    if (view.cutscene.can_skip or state.screen != .in_game) {
+        return;
+    }
+    const list: z.ui_real.DrawListHandle = ui.getBackgroundDrawList();
+    switch (view.quest_prompt) {
+        .none => {},
+        .middle_reveal => |rev| {
+            if (rev.text.len > 0 and rev.alpha > 0.02) {
+                const font_size: f32 = if (is_touch) 16.5 else 20.5;
+                const measured: Vec2 = drawnTextSize(ui, rev.text, font_size);
+                const corner: Vec2 = .{ (canvas_w - measured[0]) * 0.5, canvas_h * 0.22 };
+                const alpha_u8: u8 = @trunc(248.0 * clamp(rev.alpha, 0.0, 1.0));
+                const col: Color = if (rev.is_expedition)
+                    .{ .r = 252, .g = 228, .b = 166, .a = alpha_u8 }
+                else
+                    .{ .r = 246, .g = 242, .b = 232, .a = alpha_u8 };
+                drawShadowedText(list, rev.text, corner, font_size, col);
+            }
+        },
+        .corner_whisper => |whisp| {
+            if (whisp.text.len > 0 and whisp.alpha > 0.02) {
+                const font_size: f32 = if (is_touch) 13.5 else 15.0;
+                const measured: Vec2 = drawnTextSize(ui, whisp.text, font_size);
+                const y_pos: f32 = if (is_touch)
+                    (if (state.settings.dev_cheats) panel_margin + 92.0 else panel_margin + 28.0)
+                else
+                    15.0;
+                const corner: Vec2 = .{ (canvas_w - measured[0]) * 0.5, y_pos };
+                const alpha_u8: u8 = @trunc(232.0 * clamp(whisp.alpha, 0.0, 1.0));
+                drawShadowedText(list, whisp.text, corner, font_size, .{ .r = 236, .g = 232, .b = 220, .a = alpha_u8 });
+            }
+        },
+    }
+    if (view.quest_rim_whisper.len > 0) {
+        const font_size: f32 = if (is_touch) 14.0 else 15.5;
+        const measured: Vec2 = drawnTextSize(ui, view.quest_rim_whisper, font_size);
+        const corner: Vec2 = .{ (canvas_w - measured[0]) * 0.5, canvas_h * 0.78 };
+        drawShadowedText(list, view.quest_rim_whisper, corner, font_size, .{ .r = 228, .g = 224, .b = 212, .a = 218 });
+    }
+}
+
+/// Foreground cinematic overlays: letterbox bars, "OUTFIRST TRAILS" title splash, captions, and 1.2 s hold-to-skip bar.
+fn drawCutsceneOverlay(ui: Ui, view: LiveWorldView) void {
+    const ov: cutscenes.CutsceneOverlay = view.cutscene;
+    const canvas_w: f32 = _f32(@max(ui.ctx.canvas_w, 1));
+    const canvas_h: f32 = _f32(@max(ui.ctx.canvas_h, 1));
+    const is_touch: bool = view.thumbs != null;
+    const fg: z.ui_real.DrawListHandle = ui.getForegroundDrawList();
+
+    if (ov.letterbox_frac > 0.01) {
+        const bar_h: f32 = canvas_h * 0.11 * clamp(ov.letterbox_frac, 0.0, 1.0);
+        const bar_col: Color = .{ .r = 4, .g = 5, .b = 8, .a = 248 };
+        fg.addRectFilled(.{ .x = 0.0, .y = 0.0, .width = canvas_w, .height = bar_h }, bar_col);
+        fg.addRectFilled(.{ .x = 0.0, .y = canvas_h - bar_h, .width = canvas_w, .height = bar_h + 1.0 }, bar_col);
+    }
+
+    if (ov.title_text.len > 0 and ov.title_alpha > 0.01) {
+        const a: f32 = clamp(ov.title_alpha, 0.0, 1.0);
+        const title_size: f32 = if (is_touch) 28.0 else 44.0;
+        const title_dim: Vec2 = drawnTextSize(ui, ov.title_text, title_size);
+        const title_y: f32 = canvas_h * 0.27;
+        const title_pos: Vec2 = .{ (canvas_w - title_dim[0]) * 0.5, title_y };
+        const title_a: u8 = @trunc(252.0 * a);
+        drawShadowedText(fg, ov.title_text, title_pos, title_size, .{ .r = 250, .g = 244, .b = 230, .a = title_a });
+
+        const rule_w: f32 = @min(title_dim[0] * 0.85, canvas_w * 0.55);
+        const rule_y: f32 = title_y + title_dim[1] + 8.0;
+        fg.addRectFilled(
+            .{ .x = (canvas_w - rule_w) * 0.5, .y = rule_y, .width = rule_w, .height = 1.5 },
+            .{ .r = 238, .g = 214, .b = 158, .a = @trunc(195.0 * a) },
+        );
+        if (ov.subtitle_text.len > 0) {
+            const sub_size: f32 = if (is_touch) 13.0 else 15.5;
+            const sub_dim: Vec2 = drawnTextSize(ui, ov.subtitle_text, sub_size);
+            const sub_pos: Vec2 = .{ (canvas_w - sub_dim[0]) * 0.5, rule_y + 10.0 };
+            drawShadowedText(
+                fg,
+                ov.subtitle_text,
+                sub_pos,
+                sub_size,
+                .{ .r = 232, .g = 224, .b = 204, .a = @trunc(215.0 * a) },
+            );
+        }
+    }
+
+    if (ov.caption_text.len > 0 and ov.caption_alpha > 0.01) {
+        const a: f32 = clamp(ov.caption_alpha, 0.0, 1.0);
+        const cap_size: f32 = if (is_touch) 15.0 else 18.0;
+        const cap_dim: Vec2 = drawnTextSize(ui, ov.caption_text, cap_size);
+        const cap_y: f32 = canvas_h * 0.91 - cap_dim[1] * 0.5;
+        drawShadowedText(
+            fg,
+            ov.caption_text,
+            .{ (canvas_w - cap_dim[0]) * 0.5, cap_y },
+            cap_size,
+            .{ .r = 244, .g = 238, .b = 224, .a = @trunc(240.0 * a) },
+        );
+    }
+
+    if (ov.can_skip and ov.skip_progress > 0.01) {
+        const bar_w: f32 = 128.0;
+        const bar_h: f32 = 6.0;
+        const margin: f32 = 24.0;
+        const bx: f32 = canvas_w - margin - bar_w;
+        const by: f32 = canvas_h - margin - bar_h;
+        const label: []const u8 = "Skipping...";
+        const lsize: f32 = 13.0;
+        const ldim: Vec2 = drawnTextSize(ui, label, lsize);
+        drawShadowedText(
+            fg,
+            label,
+            .{ bx + bar_w - ldim[0], by - ldim[1] - 5.0 },
+            lsize,
+            .{ .r = 238, .g = 232, .b = 216, .a = 235 },
+        );
+        fg.addRectFilled(
+            .{ .x = bx, .y = by, .width = bar_w, .height = bar_h },
+            .{ .r = 24, .g = 28, .b = 36, .a = 190 },
+        );
+        fg.addRectFilled(
+            .{ .x = bx, .y = by, .width = bar_w * clamp(ov.skip_progress, 0.0, 1.0), .height = bar_h },
+            .{ .r = 246, .g = 212, .b = 126, .a = 245 },
+        );
+    }
+}
+
 /// Draw the full gameplay HUD: center reticle, borderless contextual prompt, minimal top-left
 /// whisper (full world/biome/elevation banner only when `dev_cheats` is enabled), hunger/cold lines,
 /// translucent 9-slot hotbar, auto-hiding chat, and a subtle top-right desktop `Menu` button.
@@ -2043,6 +2231,12 @@ fn drawInGameHud(
     const bg_list: z.ui_real.DrawListHandle = ui.getBackgroundDrawList();
 
     drawFriendLabels(ui, view);
+    drawQuestMarker(ui, view);
+    drawQuestPrompt(ui, state, view, canvas_w, canvas_h, is_touch);
+
+    if (view.cutscene.can_skip) {
+        return;
+    }
 
     // 1. Center reticle + quiet borderless contextual prompt directly beneath it.
     if (state.screen == .in_game and !state.chat_open) {
@@ -2216,99 +2410,101 @@ fn drawInGameHud(
         drawNeeds(ui, view, canvas_w * 0.5, needs_bottom, if (is_touch) touch_font_size else ui.style().font_size);
     }
 
-    // 4. Clean 9-Slot Hotbar at bottom-center with a soft translucent backing (zero heavy slab).
-    var slot_size: f32 = 50.0;
-    var hotbar_size: Vec2 = .{ slot_size * 9.0 + 8.0 * 8.0 + 28.0, 76.0 };
-    var hotbar_pos: Vec2 = z.ui_real.hudAnchorOrigin(canvas_w, canvas_h, hotbar_size, .bottom_center, .{ 0, 14 });
-    var hotbar_padding: Vec2 = ui.style().window_padding;
-    var slot_spacing: Vec2 = ui.style().item_spacing;
-    if (view.thumbs) |thumbs| {
-        slot_size = thumbs.layout.hotbar.slot_size;
-        hotbar_size = thumbs.layout.hotbar.size();
-        hotbar_pos = thumbs.layout.hotbar.corner;
-        hotbar_padding = splat2(touch_controls.Hotbar.padding);
-        slot_spacing = splat2(touch_controls.Hotbar.gap);
-    }
-    const hotbar_rect: z.Rectangle = .{
-        .x = hotbar_pos[0],
-        .y = hotbar_pos[1],
-        .width = hotbar_size[0],
-        .height = hotbar_size[1],
-    };
-    bg_list.addRectFilled(hotbar_rect, .{ .r = 12, .g = 16, .b = 24, .a = 94 });
-    bg_list.addRectOutline(hotbar_rect, .{ .r = 196, .g = 208, .b = 224, .a = 54 });
+    // 4. Clean 9-Slot Hotbar at bottom-center with a soft translucent backing (hidden in Stage 0 opening).
+    if (view.show_hotbar) {
+        var slot_size: f32 = 50.0;
+        var hotbar_size: Vec2 = .{ slot_size * 9.0 + 8.0 * 8.0 + 28.0, 76.0 };
+        var hotbar_pos: Vec2 = z.ui_real.hudAnchorOrigin(canvas_w, canvas_h, hotbar_size, .bottom_center, .{ 0, 14 });
+        var hotbar_padding: Vec2 = ui.style().window_padding;
+        var slot_spacing: Vec2 = ui.style().item_spacing;
+        if (view.thumbs) |thumbs| {
+            slot_size = thumbs.layout.hotbar.slot_size;
+            hotbar_size = thumbs.layout.hotbar.size();
+            hotbar_pos = thumbs.layout.hotbar.corner;
+            hotbar_padding = splat2(touch_controls.Hotbar.padding);
+            slot_spacing = splat2(touch_controls.Hotbar.gap);
+        }
+        const hotbar_rect: z.Rectangle = .{
+            .x = hotbar_pos[0],
+            .y = hotbar_pos[1],
+            .width = hotbar_size[0],
+            .height = hotbar_size[1],
+        };
+        bg_list.addRectFilled(hotbar_rect, .{ .r = 12, .g = 16, .b = 24, .a = 94 });
+        bg_list.addRectOutline(hotbar_rect, .{ .r = 196, .g = 208, .b = 224, .a = 54 });
 
-    const hotbar_interactive: bool = state.screen == .in_game and !is_touch;
-    ui.pushStyle("window_padding", hotbar_padding);
-    ui.pushStyle("item_spacing", slot_spacing);
-    ui.setNextWindowPos(hotbar_pos, .{ .once = false });
-    ui.setNextWindowSize(hotbar_size, .{ .once = false });
+        const hotbar_interactive: bool = state.screen == .in_game and !is_touch;
+        ui.pushStyle("window_padding", hotbar_padding);
+        ui.pushStyle("item_spacing", slot_spacing);
+        ui.setNextWindowPos(hotbar_pos, .{ .once = false });
+        ui.setNextWindowSize(hotbar_size, .{ .once = false });
 
-    if (ui.window("##hud_hotbar", .{
-        .flags = .{
-            .no_title_bar = true,
-            .no_resize = true,
-            .no_move = true,
-            .no_scrollbar = true,
-            .no_saved_settings = true,
-            .no_background = true,
-            .no_inputs = !hotbar_interactive,
-        },
-    })) |window| {
-        defer window.close();
+        if (ui.window("##hud_hotbar", .{
+            .flags = .{
+                .no_title_bar = true,
+                .no_resize = true,
+                .no_move = true,
+                .no_scrollbar = true,
+                .no_saved_settings = true,
+                .no_background = true,
+                .no_inputs = !hotbar_interactive,
+            },
+        })) |window| {
+            defer window.close();
 
-        // 9 hotbar slots bound directly to the active player's real `items.Inventory`.
-        const maybe_inventory: ?*items.Inventory = activePlayerInventory(view);
-        const maybe_item_reg: ?*const items.ItemRegistry = view.items_reg;
-        var slot_index: usize = 0;
-        while (slot_index < 9) : (slot_index += 1) {
-            if (slot_index > 0) {
-                ui.sameLine(.{});
-            }
-            var id_buf: [24]u8 = undefined;
-            const slot_id: []const u8 = bufPrint(&id_buf, "hb_{d}", .{slot_index}) catch "hb";
-            var tip_buf: [96]u8 = undefined;
-            var visual: ItemVisual = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 0 }, .code = "" };
-            var icon: BakedIconUv = .{};
-            var count: u32 = 0;
-            var durability: f32 = -1.0;
-            var tooltip: []const u8 = "";
+            // 9 hotbar slots bound directly to the active player's real `items.Inventory`.
+            const maybe_inventory: ?*items.Inventory = activePlayerInventory(view);
+            const maybe_item_reg: ?*const items.ItemRegistry = view.items_reg;
+            var slot_index: usize = 0;
+            while (slot_index < 9) : (slot_index += 1) {
+                if (slot_index > 0) {
+                    ui.sameLine(.{});
+                }
+                var id_buf: [24]u8 = undefined;
+                const slot_id: []const u8 = bufPrint(&id_buf, "hb_{d}", .{slot_index}) catch "hb";
+                var tip_buf: [96]u8 = undefined;
+                var visual: ItemVisual = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 0 }, .code = "" };
+                var icon: BakedIconUv = .{};
+                var count: u32 = 0;
+                var durability: f32 = -1.0;
+                var tooltip: []const u8 = "";
 
-            if (maybe_inventory) |inventory| {
-                if (maybe_item_reg) |item_registry| {
-                    if (slot_index < inventory.slots.len) {
-                        const stack: items.ItemStack = inventory.slots[slot_index];
-                        visual = visualForItemStack(stack, item_registry);
-                        icon = bakedIconForStack(view, stack);
-                        count = stack.count;
-                        tooltip = formatItemTooltip(stack, item_registry, &tip_buf);
-                        if (stack.payload == .procedural_tool) {
-                            const tool: items.ProceduralTool = stack.payload.procedural_tool;
-                            durability = _f32(tool.durability) / _f32(@max(tool.max_durability, 1));
+                if (maybe_inventory) |inventory| {
+                    if (maybe_item_reg) |item_registry| {
+                        if (slot_index < inventory.slots.len) {
+                            const stack: items.ItemStack = inventory.slots[slot_index];
+                            visual = visualForItemStack(stack, item_registry);
+                            icon = bakedIconForStack(view, stack);
+                            count = stack.count;
+                            tooltip = formatItemTooltip(stack, item_registry, &tip_buf);
+                            if (stack.payload == .procedural_tool) {
+                                const tool: items.ProceduralTool = stack.payload.procedural_tool;
+                                durability = _f32(tool.durability) / _f32(@max(tool.max_durability, 1));
+                            }
                         }
                     }
                 }
-            }
 
-            const event: ItemSlotEvent = ui.itemSlot(slot_id, .{
-                .size = slot_size,
-                .tex_id = icon.tex_id,
-                .uv0 = icon.uv0,
-                .uv1 = icon.uv1,
-                .fallback_color = visual.color,
-                .fallback_label = if (icon.tex_id != 0) "" else visual.code,
-                .count = count,
-                .durability = durability,
-                .selected = slot_index == state.selected_hotbar_slot,
-                .tooltip = tooltip,
-            });
-            if (event.left_clicked) {
-                state.selected_hotbar_slot = slot_index;
+                const event: ItemSlotEvent = ui.itemSlot(slot_id, .{
+                    .size = slot_size,
+                    .tex_id = icon.tex_id,
+                    .uv0 = icon.uv0,
+                    .uv1 = icon.uv1,
+                    .fallback_color = visual.color,
+                    .fallback_label = if (icon.tex_id != 0) "" else visual.code,
+                    .count = count,
+                    .durability = durability,
+                    .selected = slot_index == state.selected_hotbar_slot,
+                    .tooltip = tooltip,
+                });
+                if (event.left_clicked) {
+                    state.selected_hotbar_slot = slot_index;
+                }
             }
         }
+        ui.popStyle();
+        ui.popStyle();
     }
-    ui.popStyle();
-    ui.popStyle();
 
     // 5. Auto-hiding chat log & interactive slash command bar on both desktop and touch.
     // Quiet when nobody spoke recently; recent messages float borderlessly for 8 s; full panel while typing.
@@ -2686,7 +2882,27 @@ fn drawInventoryModal(
                 }
             }
         } else if (maybe_recipes) |recipe_book| {
+            const bi: items.BuiltInItems = item_registry.built_ins;
             for (recipe_book.recipes.items, 0..) |recipe, recipe_index| {
+                const recipe_tier: u8 = switch (recipe.output.payload) {
+                    .base_item => |item_id| blk: {
+                        if (item_id == bi.oak_planks or item_id == bi.stick or item_id == bi.plant_fiber or
+                            item_id == bi.firewood_branch or item_id == bi.firewood_twig or item_id == bi.torch)
+                        {
+                            break :blk 1;
+                        }
+                        if (item_id == bi.bow_drill or item_id == bi.trail_flag or
+                            item_id == bi.river_stone or item_id == bi.fish_trap)
+                        {
+                            break :blk 2;
+                        }
+                        break :blk 3;
+                    },
+                    else => 3,
+                };
+                if (recipe_tier > view.allowed_recipe_tier) {
+                    continue;
+                }
                 ui.pushIdInt(@intCast(recipe_index));
                 defer ui.popId();
                 const craftable: bool = recipe_book.canCraft(recipe_index, inventory);
@@ -2715,6 +2931,7 @@ fn drawInventoryModal(
                 ui.beginDisabled(!craftable);
                 if (ui.button(button_label, .{ .size = .{ panel_width - 36.0, 34 } })) {
                     if (recipe_book.craftOnce(recipe_index, item_registry, inventory)) {
+                        state.crafted_count +|= 1;
                         var msg_buf: [96]u8 = undefined;
                         const toast_msg: []const u8 = bufPrint(
                             &msg_buf,
@@ -3163,6 +3380,7 @@ pub fn renderUiFrame(
             action = phys_action;
         }
     }
+    drawCutsceneOverlay(ui, view);
     drawLiveToasts(ui, state, view);
 
     return action;

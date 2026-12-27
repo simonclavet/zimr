@@ -4724,6 +4724,7 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "stream_drop_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "stream_ribbon_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "stream_ribbon_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "video_yuv_fs", shader_dir);
     mod.addImport("cubyz_menu_bg_io", ctx.shader_cache.get("menu_background_fs").?.io_mod);
     mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
     mod.addImport("cubyz_chunk_opaque_vs_io", ctx.shader_cache.get("chunk_opaque_vs").?.io_mod);
@@ -4756,6 +4757,7 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_flora_frond_fs_io", ctx.shader_cache.get("flora_frond_fs").?.io_mod);
     mod.addImport("cubyz_stream_drop_vs_io", ctx.shader_cache.get("stream_drop_vs").?.io_mod);
     mod.addImport("cubyz_stream_ribbon_vs_io", ctx.shader_cache.get("stream_ribbon_vs").?.io_mod);
+    mod.addImport("cubyz_video_yuv_fs_io", ctx.shader_cache.get("video_yuv_fs").?.io_mod);
     const opts: *Options = b.addOptions();
     opts.addOption(bool, "enable_client", true);
     mod.addOptions("cubyz_opts", opts);

@@ -1,0 +1,71 @@
+// Outfirst Trails visual audit: scripted first-hour tutorial, Stage 0 forest opening,
+// clearing mountain reveal + "OUTFIRST TRAILS" title splash, in-engine cutscenes, and Stage 4 open world.
+//   1. quests_01_forest_opening.png  - Stage 0 wooded opening (no hotbar, clearing marker, middle whisper)
+//   2. quests_02_corner_whisper.png  - Dual-Phase Whisper settled into quiet top-center corner line
+//   3. quests_03_title_splash.png    - Mountain reveal + "OUTFIRST TRAILS" title splash (`/cutscene 1`)
+//   4. quests_04_dawn_cutscene.png   - Blocking in-engine dawn horizon camera pan + letterbox (`/cutscene 2`)
+//   5. quests_05_far_peak_vision.png - Far peak vision cutscene / offline camera fallback (`/cutscene 3`)
+//   6. quests_06_open_expedition.png - Stage 4 open expedition with full hotbar restored (`/stage 4`)
+.{ .move = .{ .x = 640, .y = 360 } }
+.{ .advance = 130 }
+.{ .capture_to = "quests_01_forest_opening.png" }
+.{ .advance = 240 }
+.{ .capture_to = "quests_02_corner_whisper.png" }
+// Trigger Clearing Mountain Reveal + "OUTFIRST TRAILS" live title splash.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/cutscene 1" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 80 }
+.{ .capture_to = "quests_03_title_splash.png" }
+// Trigger blocking Day 2 dawn in-engine 3D horizon camera rail.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/cutscene 2" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 95 }
+.{ .capture_to = "quests_04_dawn_cutscene.png" }
+// Hold Space for 1.3 s (~80 frames) to verify hold-to-skip cancels cleanly.
+.{ .key_down = .space }
+.{ .advance = 85 }
+.{ .key_up = .space }
+.{ .advance = 10 }
+// Trigger Far Peak Vision clip (seamless in-engine overlook fallback when .zvid is offline).
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/cutscene 3" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 95 }
+.{ .capture_to = "quests_05_far_peak_vision.png" }
+.{ .key_down = .space }
+.{ .advance = 85 }
+.{ .key_up = .space }
+.{ .advance = 10 }
+// Jump to Stage 4 open expedition and verify full hotbar & world restored.
+.{ .key_down = .t }
+.{ .advance = 1 }
+.{ .key_up = .t }
+.{ .advance = 2 }
+.{ .text = "/stage 4" }
+.{ .advance = 1 }
+.{ .key_down = .enter }
+.{ .advance = 1 }
+.{ .key_up = .enter }
+.{ .advance = 20 }
+.{ .capture_to = "quests_06_open_expedition.png" }
+.quit

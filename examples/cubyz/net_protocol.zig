@@ -1598,6 +1598,7 @@ pub const P2pPacketKind = enum(u8) {
     backcountry_sync = 0x63,
     backcountry_action = 0x64,
     chat = 0x65,
+    quest_sync = 0x66,
 };
 
 /// Compact player pose flags packed into one byte inside `P2pGuestPose` and `P2pHikerPose`.
@@ -2085,6 +2086,45 @@ pub fn decodeP2pChat(bytes: []const u8) BinaryReader.ReadError!ChatPacket {
     return .{ .sender_id = sender, .message = msg };
 }
 
+/// Channel 1 reliable packet (`0x66`) carrying host-authoritative quest/cutscene sync (`subkind = 0`)
+/// or a single guest-observed milestone `Fact` (`subkind = 1`) back to the star host (D5=A).
+pub const P2pQuestSync = union(enum) {
+    host_state: []const u8,
+    guest_fact: u8,
+};
+
+pub fn encodeP2pQuestSyncHost(allocator: Allocator, quest_payload: []const u8) Allocator.Error![]u8 {
+    var w: BinaryWriter = .{};
+    errdefer w.deinit(allocator);
+    try w.writeU8(allocator, @backingInt(P2pPacketKind.quest_sync));
+    try w.writeU8(allocator, 0);
+    try w.writeLenPrefixedBytes(allocator, quest_payload);
+    return w.bytes.toOwnedSlice(allocator);
+}
+
+pub fn encodeP2pQuestFactGuest(allocator: Allocator, fact_id: u8) Allocator.Error![]u8 {
+    var w: BinaryWriter = .{};
+    errdefer w.deinit(allocator);
+    try w.writeU8(allocator, @backingInt(P2pPacketKind.quest_sync));
+    try w.writeU8(allocator, 1);
+    try w.writeU8(allocator, fact_id);
+    return w.bytes.toOwnedSlice(allocator);
+}
+
+pub fn decodeP2pQuestSync(bytes: []const u8) BinaryReader.ReadError!P2pQuestSync {
+    var r: BinaryReader = .init(bytes);
+    const tag: P2pPacketKind = try r.readEnum(P2pPacketKind);
+    if (tag != .quest_sync) {
+        return error.InvalidEnumTag;
+    }
+    const subkind: u8 = try r.readU8();
+    return switch (subkind) {
+        0 => .{ .host_state = try r.readLenPrefixedBytes(256) },
+        1 => .{ .guest_fact = try r.readU8() },
+        else => error.InvalidEnumTag,
+    };
+}
+
 /// Split `payload` into `<= 8000 B` Channel 1 frames (zero-copy single frame when `<= 8000 B`,
 /// otherwise 8-byte `0xF7` fragment headers capped at `32` fragments = `255 KiB`), invoking
 /// `sendFn(ctx, frame)` for each piece.
@@ -2463,4 +2503,17 @@ test "whoever joins waits for a server that wakes up, and for a friend who looks
         _ = without_server.step(1.0, false);
     }
     try expectEqual(JoinWait.Stage.no_server, without_server.step(1.0, false));
+}
+
+test "P2pQuestSync host state and guest fact packets round-trip cleanly" {
+    const sample = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    const host_pkt: []u8 = try encodeP2pQuestSyncHost(testing_allocator, &sample);
+    defer testing_allocator.free(host_pkt);
+    const decoded_host: P2pQuestSync = try decodeP2pQuestSync(host_pkt);
+    try expectEqualStrings(&sample, decoded_host.host_state);
+
+    const guest_pkt: []u8 = try encodeP2pQuestFactGuest(testing_allocator, 11);
+    defer testing_allocator.free(guest_pkt);
+    const decoded_guest: P2pQuestSync = try decodeP2pQuestSync(guest_pkt);
+    try expectEqual(@as(u8, 11), decoded_guest.guest_fact);
 }

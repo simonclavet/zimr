@@ -5559,6 +5559,7 @@ pub fn renderUiFrame(
             action = phys_action;
         }
     }
+    drawCutsceneOverlay(ui, view);
     drawLiveToasts(ui, state, view);
 
     return action;
@@ -13019,6 +13020,10 @@ pub fn packDepth(depth: f32) Vec {
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>Start</code></td><td>—</td></tr>
 <tr><td><code>findStart</code></td><td>Where a new trail starts, and which way the hiker looks: over the lake to the mountain.</td></tr>
+<tr><td><code>ForestOpening</code></td><td>Scripted Stage 0 forest start: spawns back in the timber behind the trailhead clearing so trees hide the mountain until the hiker walks through the woods into the clearing.</td></tr>
+<tr><td><code>DistantPeak</code></td><td>A far mountain landmark chosen as a long-horizon expedition destination (<code>GoalAnchor</code>).</td></tr>
+<tr><td><code>findForestOpening</code></td><td>Find a dry wooded pocket 36..64 m behind the trailhead clearing (opposite the lake and peak) facing straight toward the clearing.</td></tr>
+<tr><td><code>findDistantPeak</code></td><td>Find a prominent far mountain peak 1.2..3.6 km away from <code>origin_xy</code> as the expedition <code>GoalAnchor</code>.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/felling.zig</code></strong></p>
@@ -13124,6 +13129,10 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>decodeP2pChunkSync</code></td><td>—</td></tr>
 <tr><td><code>encodeP2pChat</code></td><td>Encode a Channel 1 P2P chat message (<code>sender_peer_id</code>, <code>text</code>).</td></tr>
 <tr><td><code>decodeP2pChat</code></td><td>—</td></tr>
+<tr><td><code>P2pQuestSync</code></td><td>Channel 1 reliable packet (<code>0x66</code>) carrying host-authoritative quest/cutscene sync (<code>subkind = 0</code>) or a single guest-observed milestone <code>Fact</code> (<code>subkind = 1</code>) back to the star host (D5=A).</td></tr>
+<tr><td><code>encodeP2pQuestSyncHost</code></td><td>—</td></tr>
+<tr><td><code>encodeP2pQuestFactGuest</code></td><td>—</td></tr>
+<tr><td><code>decodeP2pQuestSync</code></td><td>—</td></tr>
 <tr><td><code>sendFragmentedP2p</code></td><td>Split <code>payload</code> into <code>&lt;= 8000 B</code> Channel 1 frames (zero-copy single frame when <code>&lt;= 8000 B</code>, otherwise 8-byte <code>0xF7</code> fragment headers capped at <code>32</code> fragments = <code>255 KiB</code>), invoking <code>sendFn(ctx, frame)</code> for each piece.</td></tr>
 <tr><td><code>P2pReassembler</code></td><td>Per-peer Channel 1 fragment reassembler supporting up to 16 simultaneous P2P peers cleanly.</td></tr>
 </table>
@@ -13641,6 +13650,9 @@ pub fn packDepth(depth: f32) Vec {
 <tr><td><code>stream_chute</code></td><td>—</td></tr>
 <tr><td><code>stream_fluid</code></td><td>—</td></tr>
 <tr><td><code>texture_levels</code></td><td>—</td></tr>
+<tr><td><code>quests</code></td><td>—</td></tr>
+<tr><td><code>cutscenes</code></td><td>—</td></tr>
+<tr><td><code>mpeg1</code></td><td>—</td></tr>
 <tr><td><code>film_look</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Launch parameters for a <code>ServerSession</code> (populated either from CLI flags via <code>parseServerArgs</code> or from a world selection card in <code>ClientApp.launchSelectedWorld</code>).</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting recipe registries.</td></tr>

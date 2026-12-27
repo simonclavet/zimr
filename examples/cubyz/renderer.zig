@@ -54,6 +54,7 @@ const stream_fluid = @import("stream_fluid.zig");
 const things = @import("things.zig");
 const thing_shadow = @import("shaders/thing_shadow.zig");
 const film_look = @import("shaders/film_look.zig");
+const cutscenes = @import("cutscenes.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
 const chunk_fs_io = @import("cubyz_chunk_opaque_fs_io");
@@ -73,6 +74,7 @@ const hdr_blur_fs_io = @import("cubyz_hdr_bloom_blur_fs_io");
 const god_rays_fs_io = @import("cubyz_god_rays_fs_io");
 const hdr_comp_fs_io = @import("cubyz_hdr_composite_fs_io");
 const sun_shadow_vs_io = @import("cubyz_sun_shadow_vs_io");
+const video_yuv_fs_io = @import("cubyz_video_yuv_fs_io");
 
 const chunk_vs_wgsl = @embedFile("chunk_opaque_vs.wgsl");
 const chunk_fs_wgsl = @embedFile("chunk_opaque_fs.wgsl");
@@ -94,6 +96,7 @@ const god_rays_fs_wgsl = @embedFile("god_rays_fs.wgsl");
 const hdr_comp_fs_wgsl = @embedFile("hdr_composite_fs.wgsl");
 const sun_shadow_vs_wgsl = @embedFile("sun_shadow_vs.wgsl");
 const sun_shadow_fs_wgsl = @embedFile("sun_shadow_fs.wgsl");
+const video_yuv_fs_wgsl = @embedFile("video_yuv_fs.wgsl");
 const cull_wgsl = @embedFile("buildChunkIndirectDraws_wgsl");
 
 const Allocator = std.mem.Allocator;
@@ -2288,6 +2291,223 @@ pub const FireOccupancyAtlas = struct {
     }
 };
 
+/// Lazy fullscreen BT.601 planar YUV 4:2:0 (`r8_unorm`) video overlay pass for rare MPEG-1 cutscenes (D2=A).
+/// Zero GPU resources are allocated until the first cutscene frame actually renders.
+const VideoOverlayPass = struct {
+    y_tex: z.WgpuTexture = .{},
+    u_tex: z.WgpuTexture = .{},
+    v_tex: z.WgpuTexture = .{},
+    fs_res: ?z.shader.Resources(video_yuv_fs_io) = null,
+    pipeline: CustomPipeline = .{},
+    luma_w: u32 = 0,
+    luma_h: u32 = 0,
+    chroma_w: u32 = 0,
+    chroma_h: u32 = 0,
+
+    fn createPlaneTex(
+        device: z.wgpu.DeviceHandle,
+        width: u32,
+        height: u32,
+        label: []const u8,
+    ) z.WgpuTexture {
+        const tex: z.wgpu.TextureHandle = z.wgpu.createTexture(device, .{
+            .width = width,
+            .height = height,
+            .format = .r8_unorm,
+            .usage = .{ .texture_binding = true, .copy_dst = true },
+            .label = label,
+        });
+        const view: z.wgpu.TextureViewHandle = z.wgpu.createTextureView(tex);
+        const sampler: z.wgpu.SamplerHandle = z.wgpu.createSampler(device, .{
+            .mag_filter_linear = true,
+            .min_filter_linear = true,
+            .address_mode = .clamp_to_edge,
+            .mipmap_filter_linear = false,
+        });
+        return .{
+            .handle = tex,
+            .view = view,
+            .sampler = sampler,
+            .width = width,
+            .height = height,
+        };
+    }
+
+    fn destroyPlaneTex(tex: *z.WgpuTexture) void {
+        if (tex.sampler != .invalid) {
+            z.wgpu.destroySampler(tex.sampler);
+            tex.sampler = .invalid;
+        }
+        if (tex.view != .invalid) {
+            z.wgpu.destroyTextureView(tex.view);
+            tex.view = .invalid;
+        }
+        if (tex.handle != .invalid) {
+            z.wgpu.destroyTexture(tex.handle);
+            tex.handle = .invalid;
+        }
+    }
+
+    fn deinit(self: *VideoOverlayPass) void {
+        self.pipeline.deinit();
+        if (self.fs_res) |*res| {
+            res.deinit();
+            self.fs_res = null;
+        }
+        destroyPlaneTex(&self.v_tex);
+        destroyPlaneTex(&self.u_tex);
+        destroyPlaneTex(&self.y_tex);
+        self.luma_w = 0;
+        self.luma_h = 0;
+        self.chroma_w = 0;
+        self.chroma_h = 0;
+    }
+
+    fn ensureSize(
+        self: *VideoOverlayPass,
+        allocator: Allocator,
+        gpu: *z.GpuFrame,
+        luma_w: u32,
+        luma_h: u32,
+        chroma_w: u32,
+        chroma_h: u32,
+    ) bool {
+        if (luma_w == 0 or luma_h == 0 or chroma_w == 0 or chroma_h == 0) {
+            return false;
+        }
+        if (self.fs_res != null and self.luma_w == luma_w and self.luma_h == luma_h and
+            self.chroma_w == chroma_w and self.chroma_h == chroma_h)
+        {
+            return true;
+        }
+        self.deinit();
+
+        const y_tex: z.WgpuTexture = createPlaneTex(gpu.device, luma_w, luma_h, "cubyz_video_y");
+        const u_tex: z.WgpuTexture = createPlaneTex(gpu.device, chroma_w, chroma_h, "cubyz_video_u");
+        const v_tex: z.WgpuTexture = createPlaneTex(gpu.device, chroma_w, chroma_h, "cubyz_video_v");
+        var fs_res: z.shader.Resources(video_yuv_fs_io) = z.shader.Resources(video_yuv_fs_io).init(allocator, gpu, .{
+            .initial_ubo = .{
+                .params = vec4(1.0, 1.0, 0.0, 1.0),
+                .bounds = vec4(0.0, 1.0, 0.0, 1.0),
+            },
+            .y_plane = y_tex,
+            .u_plane = u_tex,
+            .v_plane = v_tex,
+        }) catch {
+            var y_drop: z.WgpuTexture = y_tex;
+            var u_drop: z.WgpuTexture = u_tex;
+            var v_drop: z.WgpuTexture = v_tex;
+            destroyPlaneTex(&v_drop);
+            destroyPlaneTex(&u_drop);
+            destroyPlaneTex(&y_drop);
+            return false;
+        };
+        const pipe: CustomPipeline = CustomPipeline.init(
+            allocator,
+            gpu,
+            hdr_vs_wgsl,
+            video_yuv_fs_wgsl,
+            .{ .invalid, fs_res.bg_layouts[1], fs_res.bg_layouts[2], .invalid },
+            3,
+            .alpha,
+            .always,
+            .none,
+            gpu.backbuffer_format,
+            gpu.depth_format orelse .undefined_,
+            "cubyz_video_yuv",
+        ) catch {
+            fs_res.deinit();
+            var y_drop: z.WgpuTexture = y_tex;
+            var u_drop: z.WgpuTexture = u_tex;
+            var v_drop: z.WgpuTexture = v_tex;
+            destroyPlaneTex(&v_drop);
+            destroyPlaneTex(&u_drop);
+            destroyPlaneTex(&y_drop);
+            return false;
+        };
+        self.y_tex = y_tex;
+        self.u_tex = u_tex;
+        self.v_tex = v_tex;
+        self.fs_res = fs_res;
+        self.pipeline = pipe;
+        self.luma_w = luma_w;
+        self.luma_h = luma_h;
+        self.chroma_w = chroma_w;
+        self.chroma_h = chroma_h;
+        return true;
+    }
+
+    fn uploadAndDraw(
+        self: *VideoOverlayPass,
+        allocator: Allocator,
+        frame: *z.Frame,
+        video: cutscenes.VideoOverlayFrame,
+        fb_width: u32,
+        fb_height: u32,
+    ) void {
+        const f = video.frame;
+        if (!self.ensureSize(allocator, frame.gpu, f.luma_width, f.luma_height, f.chroma_width, f.chroma_height)) {
+            return;
+        }
+        if (f.y.len < @as(usize, f.luma_width) * @as(usize, f.luma_height) or
+            f.cb.len < @as(usize, f.chroma_width) * @as(usize, f.chroma_height) or
+            f.cr.len < @as(usize, f.chroma_width) * @as(usize, f.chroma_height))
+        {
+            return;
+        }
+        z.wgpu.queueWriteTexture(frame.gpu.queue, self.y_tex.handle, f.luma_width, f.luma_height, f.luma_width, f.y);
+        z.wgpu.queueWriteTexture(
+            frame.gpu.queue,
+            self.u_tex.handle,
+            f.chroma_width,
+            f.chroma_height,
+            f.chroma_width,
+            f.cb,
+        );
+        z.wgpu.queueWriteTexture(
+            frame.gpu.queue,
+            self.v_tex.handle,
+            f.chroma_width,
+            f.chroma_height,
+            f.chroma_width,
+            f.cr,
+        );
+
+        const screen_aspect: f32 = _f32(@max(fb_width, 1)) / _f32(@max(fb_height, 1));
+        const video_aspect: f32 = _f32(@max(f.width, 1)) / _f32(@max(f.height, 1));
+        var min_u: f32 = 0.0;
+        var max_u: f32 = 1.0;
+        var min_v: f32 = 0.0;
+        var max_v: f32 = 1.0;
+        if (screen_aspect > video_aspect) {
+            const half_w: f32 = 0.5 * (video_aspect / screen_aspect);
+            min_u = 0.5 - half_w;
+            max_u = 0.5 + half_w;
+        } else if (screen_aspect < video_aspect) {
+            const half_h: f32 = 0.5 * (screen_aspect / video_aspect);
+            min_v = 0.5 - half_h;
+            max_v = 0.5 + half_h;
+        }
+        const uv_scale_x: f32 = _f32(@max(f.width, 1)) / _f32(@max(f.luma_width, 1));
+        const uv_scale_y: f32 = _f32(@max(f.height, 1)) / _f32(@max(f.luma_height, 1));
+
+        if (self.fs_res) |*res| {
+            res.writeUbo(.{
+                .params = vec4(uv_scale_x, uv_scale_y, clamp01(video.opacity), screen_aspect / video_aspect),
+                .bounds = vec4(min_u, max_u, min_v, max_v),
+            });
+            const swapchain_pass: *z.PassState = frame.gl.pass;
+            frame.gl.flushBeforeMaterialSwap();
+            z.WgpuBackend.setPipelineHandle(swapchain_pass, self.pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(swapchain_pass);
+            res.bind(swapchain_pass);
+            z.wgpu.render_pass.draw(swapchain_pass.pass, .{ .vertex_count = 3, .instance_count = 1 });
+            z.WgpuBackend.invalidateBindGroups(swapchain_pass);
+            frame.gl.renderer().bindForPass(swapchain_pass);
+        }
+    }
+};
+
 /// THE SHADOWS OF WHAT MOVES: a map of its own beside the land's, drawn in every frame in which something throws one
 /// (`shaders/thing_shadow.zig`).
 const ThingShadows = struct {
@@ -2628,6 +2848,7 @@ pub const WorldRenderer = struct {
     weather: weather_fx.WeatherRenderer,
     flora: flora_overlay.FloraOverlayRenderer,
     stream_fluid: stream_fluid.StreamFluidRenderer,
+    video_overlay: VideoOverlayPass = .{},
 
     slots: []GpuChunkSlot,
     pos_to_slot: std.hash_map.Custom(voxel.ChunkPosition, u32, voxel.ChunkPosition.HashContext, 80) = .empty,
@@ -3439,6 +3660,7 @@ pub const WorldRenderer = struct {
     /// Destroy every pipeline, bind-group resource, staging buffer, GPU buffer, render target, and
     /// texture atlas in strict reverse dependency order. Called by `ClientApp.deinitState` (`cubyz.zig`).
     pub fn deinit(self: *WorldRenderer) void {
+        self.video_overlay.deinit();
         self.dropBouncedPicture();
         self.cull_pipe.deinit();
         self.flora.deinit();
@@ -5172,5 +5394,16 @@ pub const WorldRenderer = struct {
             .has_bounced_light = bounced_settings != null,
             .eye_in_water = eye_in_water,
         };
+    }
+
+    /// Upload and alpha-blend a decoded MPEG-1 YUV 4:2:0 cutscene frame onto the swapchain before UI overlay.
+    pub fn drawVideoOverlay(
+        self: *WorldRenderer,
+        frame: *z.Frame,
+        video: cutscenes.VideoOverlayFrame,
+        fb_width: u32,
+        fb_height: u32,
+    ) void {
+        self.video_overlay.uploadAndDraw(self.allocator, frame, video, fb_width, fb_height);
     }
 };

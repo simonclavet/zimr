@@ -140,12 +140,17 @@ pub const Layout = struct {
         has_sink: bool = false,
         /// The settings let the player fly.
         has_fly: bool = false,
+        /// Tutorial gating (Stage 0 hides HIT/USE/PACK/hotbar until reaching the clearing).
+        has_actions: bool = true,
+        has_pack: bool = true,
+        has_hotbar: bool = true,
     };
 
     screen: Vec2 = .{ 0, 0 },
     /// Each button's place, or null for one not shown now. The stick, the view and the hotbar are not buttons.
     buttons: EnumArray(Role, ?Circle) = .initFill(null),
     hotbar: Hotbar = .{},
+    has_hotbar: bool = true,
     stick_radius: f32 = 66.0,
     /// Where the stick waits, faint, to show that the left thumb has one.
     stick_rest: Vec2 = .{ 0, 0 },
@@ -216,17 +221,21 @@ pub const Layout = struct {
 
         var buttons: EnumArray(Role, ?Circle) = .initFill(null);
         buttons.set(.jump, .{ .center = jump, .radius = thumb });
-        buttons.set(.hit, .{ .center = hit, .radius = 1.1 * thumb });
-        buttons.set(.use, .{ .center = use, .radius = thumb });
+        if (shown.has_actions) {
+            buttons.set(.hit, .{ .center = hit, .radius = 1.1 * thumb });
+            buttons.set(.use, .{ .center = use, .radius = thumb });
+        }
         const take: Circle = .{ .center = take_center, .radius = thumb };
-        if (shown.has_take) {
+        if (shown.has_take and shown.has_actions) {
             buttons.set(.take, take);
         }
         if (shown.has_sink) {
             buttons.set(.sink, .{ .center = sink_center, .radius = 0.72 * thumb });
         }
         buttons.set(.menu, .{ .center = first_small, .radius = small });
-        buttons.set(.pack, .{ .center = first_small + next_small, .radius = small });
+        if (shown.has_pack) {
+            buttons.set(.pack, .{ .center = first_small + next_small, .radius = small });
+        }
         if (shown.has_fly) {
             buttons.set(.fly, .{ .center = first_small + next_small * splat2(2.0), .radius = small });
         }
@@ -236,6 +245,7 @@ pub const Layout = struct {
             .screen = screen,
             .buttons = buttons,
             .hotbar = hotbar,
+            .has_hotbar = shown.has_hotbar,
             .stick_radius = stick_radius,
             .stick_rest = .{ 14.0 + stick_radius, lowest - 4.0 - stick_radius },
             .prompt_bottom = @min(height / 2.0 - 28.0, take.center[1] - take.radius - 4.0),
@@ -258,7 +268,7 @@ pub const Layout = struct {
         if (nearest_button) |role| {
             return role;
         }
-        if (layout.hotbar.slotAt(point) != null) {
+        if (layout.has_hotbar and layout.hotbar.slotAt(point) != null) {
             return .hotbar;
         }
         const is_on_left_half: bool = point[0] < layout.screen[0] / 2.0;
