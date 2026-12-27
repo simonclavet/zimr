@@ -1,5 +1,8 @@
 # Outfirst Trails (`examples/cubyz/`) — Local Active Waterfall & Stream Plan
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 Author: Neon3 (fluid sim programmer, Dec 2026)  
 Status: **FINALIZED — All 5 decisions confirmed by Simon; awaiting explicit go to start Phase S0**
 

@@ -1,5 +1,8 @@
 # Outfirst Trails — Upstream Cubyz Gap-Bridging Plan
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 **Status:** Draft 1 (Dec 25, 2026) — written by `neon1oft` on Simon's Dec 24 request (*"Merge and investigate the status of our game and plan for outfirst trails. Study again cubyz. What do they have that we dont have. Make a separate plan for bridging the gap. We want to go much further than cubyz but we need to make sure we are not forgetting important pieces."*).
 **Nothing here starts before Simon's explicit go.** Open decisions are in §6, to be asked one at a time.
 **Locked architectural rule (Simon, Dec 25):** *"Contrairy to cubyz, we wont have data driven biomes or textures or meshes. Everything is made procedurally in normal understandable code."* Every biome, cave, flora shape, block texture, sound, and gameplay rule is plain, readable Zig code — never `.zon`/JSON data tables or external asset files.

@@ -1,5 +1,8 @@
 # Robot oft - our simulated character in Outfirst Trails
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 **Status:** draft 4, Dec 24: Simon's answers of 22:15 worked in, and the work cut into parts, as he asked at 22:51.
 Nothing of it is built. What is still open stands in section 4, each with a proposal; since Dec 25, 07:25 he answers
 them one at a time. **What the game is changed on Dec 25, at 14:44 and 15:37 (R12, R28 to R32): nobody dies and nobody

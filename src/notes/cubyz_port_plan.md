@@ -1,5 +1,8 @@
 # Cubyz → `zimr` Port Plan (Zero External Dependencies, WebGPU Web Build & Native Physics)
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 **Status:** FINAL (v11) — approved by Simon (Dec 21, 2026: "Lets work directly in zimr and merge and push often. This will be the biggest zimr example. Add to the plan the creation of an interesting tutorial on multiplayer voxel games, like all the other tutorials in zimr. Write the tutorial at the same time as the code. Write beautiful simple code. Proceed").
 **Date:** 2026-12-21
 **Target location:** `examples/cubyz/` inside `simonclavet/zimr` (D2 = d); reference fork `https://github.com/simonclavet/Cubyz` cloned at `/home/antigravity/simonclavet/Cubyz` (`upstream` → `https://github.com/PixelGuys/Cubyz`)

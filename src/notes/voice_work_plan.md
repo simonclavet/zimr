@@ -1,5 +1,8 @@
 # Voices: a work plan of its own (Dec 25, 2026)
 
+**CLOSED on Dec 27, 2026.** The game has a repository of its own now, and this plan goes on there. Nothing is changed
+here any more; this copy goes when `examples/cubyz` goes.
+
 How players talk to each other in the forest game (`robot_oft_plan.md`, R27 and 5.8), laid out so that an agent who
 knows nothing of our talk can do it alone, in the cloud too. Written by Alex. **Nothing of it starts before Simon has
 said yes to it.** What he said stands in quotation marks; the rest is a proposal, and numbers marked (A) are guesses
