@@ -228,9 +228,9 @@ test "a licence is shown as it reads, its markup escaped" {
     const gpa: Allocator = arena.allocator();
     const licence: []const u8 = "Copyright (C) 2007 <https://fsf.org/>\nif, for & while\n";
     const as_it_reads: []const u8 = "Copyright (C) 2007 &lt;https://fsf.org/&gt;\nif, for &amp; while\n";
-    try expect(eql(u8, try shown(gpa, "examples/cubyz/LICENSE", licence), as_it_reads));
+    try expect(eql(u8, try shown(gpa, "examples/ported/LICENSE", licence), as_it_reads));
     // The same words in a Zig file are keywords.
-    try expect(indexOf(u8, try shown(gpa, "examples/cubyz/cubyz.zig", "for"), "<span") != null);
+    try expect(indexOf(u8, try shown(gpa, "examples/ported/ported.zig", "for"), "<span") != null);
 }
 
 test "a span left open across a newline is caught" {

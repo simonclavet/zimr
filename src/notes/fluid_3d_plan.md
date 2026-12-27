@@ -6,8 +6,7 @@ Author: Neon3 (fluid sim programmer, Dec 2026)
 
 1. Build `examples/fluid_3d/`: a 3D Clavet, Beaudoin & Poulin (2005) double-density relaxation viscoelastic fluid demo
    that starts in a 3D glass tank (`dam_break`, `double_wave`, `water_drop`, `zero_g_orb`) and scales seamlessly to a
-   **moving local box around the player** for local (non-networked) 60 fps phone whitewater rafting in Outfirst Trails
-   (`examples/cubyz/`).
+   **moving local box around the player** for local (non-networked) 60 fps phone whitewater rafting in a game.
 2. Upgrade `src/kompute.zig` with reusable GPU primitives that benefit every particle and physics simulation in zimr.
 3. Upgrade `src/notes/tutorials/gpu-compute-tutorial.html` with a live `fluid_3d/` opening embed, inline SVG diagrams,
    7 captured screenshots (`src/notes/tutorials/fluid_3d_pictures/`), 3D fluid & moving-box rafting chapters, real

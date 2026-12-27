@@ -3,7 +3,7 @@
 **Status:** BEGUN, Dec 25, 10:08, on Simon's go: "start with trees. Coordinate with frank and alex to land changes inside oft". In work: step 1, and with it the way into the game (section 15), which moved forward. A second reader laid draft 2 beside the code; draft 3 took in the game's new day and mountain, this morning's measurements, and what Frank's plan for the raytracer teaches (section 20).  
 **Asked for** (Simon, Dec 24, 22:45, after he got a list of next steps and ideas): "Make a detailed plan for all your suggestions."  
 **What it goes on from:** `cubyz_light_plan.md`, version 4, decided and built: light from the sun, the sky and fires that bounces, on the web and natively ([the page](https://simonclavet.github.io/zimr/forest_light/)). This file takes the place of its section 7.  
-**Where:** in the lab, `examples/forest_light`, and in `src/forest_light*` and `src/gpu/`. What a step brings the game goes into Outfirst Trails too (oft, today `examples/cubyz`), behind a switch: section 15.  
+**Where:** in the lab, `examples/forest_light`, and in `src/forest_light*` and `src/gpu/`. What a step brings the game goes into the game too (in a repository of its own since Dec 27, 2026), behind a switch: section 15.  
 **Who:** Bob3.
 
 **Words.** *The copy*: the cubes as the rays see them. *A point*: a place in the air that keeps the light that bounces. *A square*: a sixteenth of a cube's side, 2 cm wide, that keeps which share of the sun and of a fire arrives there. *The truth*: whole light paths, a few hundred for each pixel, the picture all others are laid beside. *The Radeon* is the small graphics card in the laptop's processor, *the RTX* the large one.
