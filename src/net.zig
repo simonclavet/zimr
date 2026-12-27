@@ -147,13 +147,20 @@
 //!     falls back to relaying through the signaling server (base64-framed so
 //!     binary survives the text channel) and you're told `peer_state = relayed`.
 //!     Same broadcast()/sendTo() API; it just keeps working. Direct is always
-//!     preferred; relay only starts when the direct path gives up.
+//!     preferred; relay only starts when the direct path gives up: when the
+//!     browser says that it failed, or when nothing has opened ten seconds after
+//!     the two browsers heard of each other, for some never say anything.
 //!
 //!   * No direct connections at all -- a native app has no WebRTC (it exists
-//!     only in the browser), so its session relays every peer from the start,
-//!     and tells each peer so with a `relay` signal. A browser in the same room
-//!     switches that peer to relay at once, rather than offer a connection that
-//!     will never be answered, or wait for an offer that will never come.
+//!     only in the browser), and in a browser a privacy add-on can switch it off:
+//!     such a session relays every peer from the start. Where the add-on hides
+//!     the browser's address, no way leads there: such a session relays a peer as
+//!     soon as the browser has looked for its own addresses and found none, which
+//!     takes it a tenth of a second.
+//!
+//!   * Whoever gives up says so -- with a `relay` signal, and the peer switches
+//!     to relay at once. By itself it might never know: its own browser may be
+//!     fine, and wait for an offer, an answer or an address that will not come.
 //!
 //!   * Reconnection -- if the signaling socket itself drops (the free server went
 //!     to sleep during a lull, a phone changed networks), the session reopens it
