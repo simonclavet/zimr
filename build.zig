@@ -2109,7 +2109,7 @@ fn projectHas(b: *std.Build, sub_path: []const u8) bool {
 ///   5. for each of `kernel_deps` (`App.kernel_deps`), examples/<d>/kernels.zig,
 ///      which this one's kernels.zig imports as `k_<d>`;
 ///   6. examples/<name>/LICENSE, where there is one: ported code is shown with the
-///      licence it is used under (cubyz's GPL).
+///      licence it is used under (the GPL, say).
 ///
 /// Measured over all 304 gallery examples, that is exactly what each one imports
 /// from examples/, except gltf_textured's quad_glb_data.zig, a generated 1 KB byte
@@ -4699,99 +4699,6 @@ fn configureFluid3d(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "fluid_drop_fs", shader_dir);
 }
 
-/// Cubyz GUI client app: wires its custom shaders under `examples/cubyz/shaders/` and turns on
-/// `cubyz_opts.enable_client` (while `cubyz-server` and `test-cubyz` keep it false and stay zero-C).
-fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
-    const b: *std.Build = ctx.b;
-    const shader_dir: LazyPath = b.path("examples/cubyz/shaders");
-    ctx.addShaderDepFrom(mod, "menu_background_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "chunk_opaque_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "chunk_opaque_fs", shader_dir);
-    ctx.addShaderDepWith(mod, "chunk_bounced_fs", shader_dir, &.{
-        .{ .name = "light_points", .path = "src/gpu/forest_light_points.zig" },
-    });
-    ctx.addShaderDepFrom(mod, "chunk_transparent_dual_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "chunk_transparent_alpha_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "entity_box_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "entity_box_fs", shader_dir);
-    ctx.addShaderDepWith(mod, "entity_bounced_fs", shader_dir, &.{
-        .{ .name = "light_points", .path = "src/gpu/forest_light_points.zig" },
-    });
-    ctx.addShaderDepFrom(mod, "thing_shadow_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "sky_dome_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "sky_dome_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "block_selection_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "block_selection_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "hdr_fullscreen_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "hdr_bloom_bright_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "hdr_bloom_blur_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "god_rays_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "hdr_composite_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "sun_shadow_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "sun_shadow_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "hiker_capsule_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "hiker_mask_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "hiker_outline_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "weather_particle_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "weather_particle_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "trunk_cyl_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "trunk_cyl_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "flora_frond_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "flora_frond_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_drop_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_drop_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_ribbon_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_ribbon_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "video_yuv_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_mist_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_mist_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_smooth_splat_vs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_smooth_depth_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_smooth_thick_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_smooth_blur_fs", shader_dir);
-    ctx.addShaderDepFrom(mod, "stream_smooth_comp_fs", shader_dir);
-    mod.addImport("cubyz_menu_bg_io", ctx.shader_cache.get("menu_background_fs").?.io_mod);
-    mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
-    mod.addImport("cubyz_chunk_opaque_vs_io", ctx.shader_cache.get("chunk_opaque_vs").?.io_mod);
-    mod.addImport("cubyz_chunk_opaque_fs_io", ctx.shader_cache.get("chunk_opaque_fs").?.io_mod);
-    mod.addImport("cubyz_chunk_bounced_fs_io", ctx.shader_cache.get("chunk_bounced_fs").?.io_mod);
-    mod.addImport("cubyz_chunk_trans_dual_fs_io", ctx.shader_cache.get("chunk_transparent_dual_fs").?.io_mod);
-    mod.addImport("cubyz_chunk_trans_alpha_fs_io", ctx.shader_cache.get("chunk_transparent_alpha_fs").?.io_mod);
-    mod.addImport("cubyz_entity_box_vs_io", ctx.shader_cache.get("entity_box_vs").?.io_mod);
-    mod.addImport("cubyz_entity_box_fs_io", ctx.shader_cache.get("entity_box_fs").?.io_mod);
-    mod.addImport("cubyz_entity_bounced_fs_io", ctx.shader_cache.get("entity_bounced_fs").?.io_mod);
-    mod.addImport("cubyz_thing_shadow_fs_io", ctx.shader_cache.get("thing_shadow_fs").?.io_mod);
-    mod.addImport("cubyz_sky_dome_vs_io", ctx.shader_cache.get("sky_dome_vs").?.io_mod);
-    mod.addImport("cubyz_sky_dome_fs_io", ctx.shader_cache.get("sky_dome_fs").?.io_mod);
-    mod.addImport("cubyz_block_selection_vs_io", ctx.shader_cache.get("block_selection_vs").?.io_mod);
-    mod.addImport("cubyz_block_selection_fs_io", ctx.shader_cache.get("block_selection_fs").?.io_mod);
-    mod.addImport("cubyz_hdr_fullscreen_vs_io", ctx.shader_cache.get("hdr_fullscreen_vs").?.io_mod);
-    mod.addImport("cubyz_hdr_bloom_bright_fs_io", ctx.shader_cache.get("hdr_bloom_bright_fs").?.io_mod);
-    mod.addImport("cubyz_hdr_bloom_blur_fs_io", ctx.shader_cache.get("hdr_bloom_blur_fs").?.io_mod);
-    mod.addImport("cubyz_god_rays_fs_io", ctx.shader_cache.get("god_rays_fs").?.io_mod);
-    mod.addImport("cubyz_hdr_composite_fs_io", ctx.shader_cache.get("hdr_composite_fs").?.io_mod);
-    mod.addImport("cubyz_sun_shadow_vs_io", ctx.shader_cache.get("sun_shadow_vs").?.io_mod);
-    mod.addImport("cubyz_sun_shadow_fs_io", ctx.shader_cache.get("sun_shadow_fs").?.io_mod);
-    mod.addImport("cubyz_hiker_capsule_vs_io", ctx.shader_cache.get("hiker_capsule_vs").?.io_mod);
-    mod.addImport("cubyz_hiker_mask_fs_io", ctx.shader_cache.get("hiker_mask_fs").?.io_mod);
-    mod.addImport("cubyz_hiker_outline_fs_io", ctx.shader_cache.get("hiker_outline_fs").?.io_mod);
-    mod.addImport("cubyz_weather_particle_vs_io", ctx.shader_cache.get("weather_particle_vs").?.io_mod);
-    mod.addImport("cubyz_trunk_cyl_vs_io", ctx.shader_cache.get("trunk_cyl_vs").?.io_mod);
-    mod.addImport("cubyz_trunk_cyl_fs_io", ctx.shader_cache.get("trunk_cyl_fs").?.io_mod);
-    mod.addImport("cubyz_flora_frond_vs_io", ctx.shader_cache.get("flora_frond_vs").?.io_mod);
-    mod.addImport("cubyz_flora_frond_fs_io", ctx.shader_cache.get("flora_frond_fs").?.io_mod);
-    mod.addImport("cubyz_stream_drop_vs_io", ctx.shader_cache.get("stream_drop_vs").?.io_mod);
-    mod.addImport("cubyz_stream_ribbon_vs_io", ctx.shader_cache.get("stream_ribbon_vs").?.io_mod);
-    mod.addImport("cubyz_video_yuv_fs_io", ctx.shader_cache.get("video_yuv_fs").?.io_mod);
-    mod.addImport("cubyz_stream_mist_vs_io", ctx.shader_cache.get("stream_mist_vs").?.io_mod);
-    mod.addImport("cubyz_stream_smooth_splat_vs_io", ctx.shader_cache.get("stream_smooth_splat_vs").?.io_mod);
-    mod.addImport("cubyz_stream_smooth_blur_fs_io", ctx.shader_cache.get("stream_smooth_blur_fs").?.io_mod);
-    mod.addImport("cubyz_stream_smooth_comp_fs_io", ctx.shader_cache.get("stream_smooth_comp_fs").?.io_mod);
-    const opts: *Options = b.addOptions();
-    opts.addOption(bool, "enable_client", true);
-    mod.addOptions("cubyz_opts", opts);
-}
-
 // ============================================================================
 // Project: the build of an application that depends on zimr.
 // ============================================================================
@@ -5520,6 +5427,7 @@ pub const Project = struct {
         );
         const standalone_path: []const u8 = b.fmt("standalone/{s}.html", .{app.name});
         const standalone_install: *InstallFile = b.addInstallFile(standalone, standalone_path);
+        b.getInstallStep().dependOn(&standalone_install.step);
         // A machine zimr has no platform for builds nothing it would have to guess at.
         if (p.platform == null) {
             const message: []const u8 = b.fmt("zimr has no platform for this machine yet: build {s} with " ++
@@ -8325,8 +8233,6 @@ pub fn build(b: *std.Build) void {
             .name = "particle-life-tutorial.html",
             .pictures = "src/notes/tutorials/particle_life_pictures",
         },
-        // Cubyz: pure-Zig zero-dependency multiplayer voxel sandbox port.
-        .{ .source = b.path("src/notes/tutorials/cubyz-voxel-tutorial.html"), .name = "cubyz-voxel-tutorial.html" },
         // The per-file atlas, generated as HTML by `zig build files-html`.
         .{ .source = b.path("src/notes/files.html"), .name = "files.html" },
     };
@@ -9237,46 +9143,6 @@ pub fn build(b: *std.Build) void {
             .configure = configureHelmetSw,
         },
         .{ .name = "decal_sw", .title = "zimr - WebGPU - one decal shader: CPU | GPU" },
-        .{
-            .name = "cubyz",
-            .title = "Outfirst Trails - Pure-Zig Wilderness Voxel Survival (zimr)",
-            .shaders = &.{"trivial_vs"},
-            .assets = &.{
-                "starter_walk_from_3s",
-                "starter_walk_from_45s",
-                "starter_run_from_15s",
-                "starter_run_from_120s",
-            },
-            .job_kernels = true,
-            .compute_kernels = &.{
-                .{
-                    .basename = "cubyz_compute",
-                    .entries = &.{"buildChunkIndirectDraws"},
-                },
-                // The light that bounces, as in `forest_light`: the game draws its own picture.
-                .{
-                    .basename = "forest_light_kernels",
-                    .source_path = "src/gpu/forest_light_kernels.zig",
-                    .host = .{ .import_name = "forest_light_host", .source = "src/forest_light.zig" },
-                    .entries = &.{ "listPoints", "updatePoints" },
-                },
-                // Local coarse 3D GPU waterfall & rocky stream fluid (OFT active streams, zero replication).
-                .{
-                    .basename = "stream_fluid_kernels",
-                    .entries = &.{
-                        "predict",     "countCells", "sumCells",      "placeInCells",
-                        "gather",      "density",    "pressure",      "viscosity",
-                        "countSlices", "sumSlices",  "placeInSlices",
-                    },
-                },
-                // Local toroidal 128x128 2D shallow-water lake ripple & advected foam solver (zero replication).
-                .{
-                    .basename = "water_surface_kernels",
-                    .entries = &.{ "clearShifted", "stepWave", "advectFoam" },
-                },
-            },
-            .configure = configureCubyzApp,
-        },
         // Own-frame 3D demos: the example IS the exe and drives its own GPU
         // frame; `.own_frame` routes finishWgpuApp (and natively `nativeAppExe`)
         // to root the exe at the demo instead of the shared runner. Same
@@ -9991,7 +9857,7 @@ pub fn build(b: *std.Build) void {
                 .native_entries = &.{ "refitBvh2LevelPushed", "refitQbvh8LevelPushed" },
             }},
         },
-        // Sun, sky and fires in woods of small cubes, by rays through the cubes: src/notes/cubyz_light_plan.md.
+        // Sun, sky and fires in woods of small cubes, by rays through the cubes: src/notes/forest_lab_plan.md.
         .{
             .name = "forest_light",
             .title = "zimr - Light in the forest",
@@ -10919,7 +10785,6 @@ pub fn build(b: *std.Build) void {
         "src/notes/tutorials/zimrnum-tutorial.html",
         "src/notes/tutorials/raytracer-v2-tutorial.html",
         "src/notes/tutorials/particle-life-tutorial.html",
-        "src/notes/tutorials/cubyz-voxel-tutorial.html",
     };
     const doc_folds_step: *Step = steps.writes(
         "doc-folds",
@@ -11346,184 +11211,6 @@ pub fn build(b: *std.Build) void {
         goban_test_step.dependOn(&goban_test_run.step);
     }
 
-    // test-cubyz: Stage C0+ unit tests for the zero-dependency Cubyz port (`examples/cubyz/cubyz.zig`).
-    // Explicitly sets `link_libc = false` and `link_libcpp = false` so the compiler itself guards
-    // our zero-C-dependency invariant across voxel storage, terrain, inventories, `.region` saves,
-    // and X25519 + ChaCha20-Poly1305 + MLDSA44 networking.
-    {
-        const cubyz_net_core_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/net_core.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        const cubyz_prof_opts_test: *Options = b.addOptions();
-        cubyz_prof_opts_test.addOption(bool, "profile_enabled", false);
-        const cubyz_profiler_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/profiler.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        cubyz_profiler_test_mod.addImport("zm", zimrmath_mod);
-        cubyz_profiler_test_mod.addOptions("build_options", cubyz_prof_opts_test);
-        const cubyz_phys_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/zimrphysics.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        cubyz_phys_test_mod.addImport("zm", zimrmath_mod);
-        cubyz_phys_test_mod.addImport("profiler", cubyz_profiler_test_mod);
-        const cubyz_kompute_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/kompute.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        cubyz_kompute_test_mod.addImport("zm", zimrmath_mod);
-        const cubyz_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("examples/cubyz/cubyz.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        const cubyz_headless_opts: *Options = b.addOptions();
-        cubyz_headless_opts.addOption(bool, "enable_client", false);
-        cubyz_test_mod.addOptions("cubyz_opts", cubyz_headless_opts);
-        cubyz_test_mod.addImport("zm", zimrmath_mod);
-        cubyz_test_mod.addImport("net_core", cubyz_net_core_test_mod);
-        cubyz_test_mod.addImport("zimrphysics", cubyz_phys_test_mod);
-        cubyz_test_mod.addImport("kompute", cubyz_kompute_test_mod);
-        // The light that bounces: a test holds its copy of the land against the land itself.
-        const cubyz_light_kernels_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/gpu/forest_light_kernels.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-        });
-        cubyz_light_kernels_test_mod.addImport("zm", zimrmath_mod);
-        cubyz_light_kernels_test_mod.addImport("kompute", cubyz_kompute_test_mod);
-        const cubyz_light_land_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/forest_light_land.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-        });
-        cubyz_light_land_test_mod.addImport("zm", zimrmath_mod);
-        cubyz_light_land_test_mod.addImport("forest_light_kernels", cubyz_light_kernels_test_mod);
-        cubyz_test_mod.addImport("forest_light_land", cubyz_light_land_test_mod);
-        const cubyz_test: *Compile = b.addTest(.{ .root_module = cubyz_test_mod });
-        if (test_filter) |f| {
-            cubyz_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
-        }
-        const cubyz_test_run: *Run = b.addRunArtifact(cubyz_test);
-        const cubyz_test_step: *Step = steps.check(
-            "test-cubyz",
-            "The Cubyz port's voxel, terrain, inventory, meshing, physics, persistence, and encrypted net tests",
-            .{ .tier = .quick_tests },
-        );
-        cubyz_test_step.dependOn(&cubyz_test_run.step);
-
-        // test-cubyz-kernels: bit-for-bit host check of examples/cubyz/kernels.zig Web Worker kernels.
-        const cubyz_kernel_modules: JobKernelModules = .create(
-            b,
-            native_target,
-            .Debug,
-            build_opts_kernel,
-            build_opts_zm,
-        );
-        const cubyz_kernels_test_mod: *Module = cubyz_kernel_modules.kernelsModule(
-            b,
-            b.path("examples/cubyz/kernels.zig"),
-        );
-        const cubyz_kernels_test: *Compile = b.addTest(.{ .root_module = cubyz_kernels_test_mod });
-        if (test_filter) |f| {
-            cubyz_kernels_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
-        }
-        const cubyz_kernels_test_run: *Run = b.addRunArtifact(cubyz_kernels_test);
-        const cubyz_kernels_step: *Step = steps.check(
-            "test-cubyz-kernels",
-            "Cubyz off-thread Web Worker chunk generation and meshing kernels against sync terrain+meshing",
-            .{ .tier = .quick_tests },
-        );
-        cubyz_kernels_step.dependOn(&cubyz_kernels_test_run.step);
-    }
-
-    // cubyz-server / run-cubyz-server: standalone headless dedicated server built with zero C libraries.
-    {
-        const cubyz_net_core_srv_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/net_core.zig"),
-            .target = native_target,
-            .optimize = .ReleaseSafe,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        const cubyz_prof_opts_srv: *Options = b.addOptions();
-        cubyz_prof_opts_srv.addOption(bool, "profile_enabled", false);
-        const cubyz_profiler_srv_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/profiler.zig"),
-            .target = native_target,
-            .optimize = .ReleaseSafe,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        cubyz_profiler_srv_mod.addImport("zm", zimrmath_mod);
-        cubyz_profiler_srv_mod.addOptions("build_options", cubyz_prof_opts_srv);
-        const cubyz_phys_srv_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/zimrphysics.zig"),
-            .target = native_target,
-            .optimize = .ReleaseSafe,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        cubyz_phys_srv_mod.addImport("zm", zimrmath_mod);
-        cubyz_phys_srv_mod.addImport("profiler", cubyz_profiler_srv_mod);
-        const cubyz_kompute_srv_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("src/kompute.zig"),
-            .target = native_target,
-            .optimize = .ReleaseSafe,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        cubyz_kompute_srv_mod.addImport("zm", zimrmath_mod);
-        const cubyz_server_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("examples/cubyz/cubyz.zig"),
-            .target = native_target,
-            .optimize = .ReleaseSafe,
-            .link_libc = false,
-            .link_libcpp = false,
-        });
-        const cubyz_server_opts: *Options = b.addOptions();
-        cubyz_server_opts.addOption(bool, "enable_client", false);
-        cubyz_server_mod.addOptions("cubyz_opts", cubyz_server_opts);
-        cubyz_server_mod.addImport("zm", zimrmath_mod);
-        cubyz_server_mod.addImport("net_core", cubyz_net_core_srv_mod);
-        cubyz_server_mod.addImport("zimrphysics", cubyz_phys_srv_mod);
-        cubyz_server_mod.addImport("kompute", cubyz_kompute_srv_mod);
-        const cubyz_server_exe: *Compile = b.addExecutable(.{
-            .name = "cubyz-server",
-            .root_module = cubyz_server_mod,
-        });
-        const cubyz_server_install: *Step.InstallArtifact = b.addInstallArtifact(cubyz_server_exe, .{});
-        const cubyz_server_step: *Step = steps.build(
-            "cubyz-server",
-            "Build the zero-dependency headless Cubyz server binary",
-        );
-        cubyz_server_step.dependOn(&cubyz_server_install.step);
-
-        const cubyz_server_run: *Run = b.addRunArtifact(cubyz_server_exe);
-        cubyz_server_run.addPassthruArgs();
-        const run_cubyz_server_step: *Step = steps.runs(
-            "run-cubyz-server",
-            "Run the headless Cubyz server (pass flags after `--`)",
-        );
-        run_cubyz_server_step.dependOn(&cubyz_server_run.step);
-    }
-
     // test-zimrnum-flow: the checks of zimrnum_flow's pure files (`examples/zimrnum_flow/tests.zig`) - the drawing, its
     // mixture and quantile table, and the exact tables (src/notes/zimrnum_flow_plan.md, 4.11) - built as test-goban is,
     // from the example's own files with `zm` alone, Debug: nothing of the engine compiles, and `--watch -fincremental`
@@ -11559,16 +11246,6 @@ pub fn build(b: *std.Build) void {
             .step = "test-fluid-3d",
             .root = "examples/fluid_3d/fluid_3d_kernels_tests.zig",
             .says = "fluid_3d's 3D Clavet kernels, voxel river SDF, and GPU raft coupling",
-        },
-        .{
-            .step = "test-stream-fluid",
-            .root = "examples/cubyz/stream_fluid_kernels_tests.zig",
-            .says = "Outfirst Trails Z-up waterfall & stream kernels, voxel SDF damming, and obstacle wakes",
-        },
-        .{
-            .step = "test-water-surface",
-            .root = "examples/cubyz/water_surface_kernels_tests.zig",
-            .says = "Outfirst Trails toroidal 2D shallow-water ripple PDE, Neumann shores, and foam advection",
         },
         .{
             .step = "test-particle-life",
@@ -13367,7 +13044,7 @@ pub fn build(b: *std.Build) void {
     // `pages` branch on `origin` using `buildaux publish-patch` (`--force-with-lease`), without
     // rebuilding all 347 examples or duplicating `prebuilt/` on disk. Depends on `b.getInstallStep()`
     // (static + doc pages + `demo_loader.js` + runtime) and `doc_gate_step`; to patch an example app
-    // (e.g. `cubyz`), build that app first with `-Dplatform=web -Dmode=release`, then run `publish-only`.
+    // (e.g. `goban`), build that app first with `-Dplatform=web -Dmode=release`, then run `publish-only`.
     const publish_paths_opt: ?[]const u8 = b.option(
         []const u8,
         "publish-paths",

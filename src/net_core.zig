@@ -74,12 +74,16 @@ const reconnect_cooldown: u32 = 30; // poll-calls between reconnect attempts (~0
 /// A session in a room says after this many poll-calls that it is still there (`Session.sayHere`): every 20 seconds at
 /// 60 frames a second, every four minutes at 5.
 const here_every: u32 = 1200;
+/// How long two browsers may look for a direct way to each other, from when the offer has come
+/// (`Session.giveUpSilentLines`). Where there is one, they find it within a second or two.
+const direct_way_within_ms: f64 = 10_000;
 
 pub const ChannelRef = struct { peer: u32, channel: u8 };
 
 /// The browser's RTCPeerConnection.connectionState, plus our own states, boiled
 /// down. `failed` is where the direct connection gave up - the session then
-/// falls back to relaying this peer through the server and reports `relayed`.
+/// falls back to relaying this peer through the server and reports `relayed`,
+/// as it does when the browser says nothing at all (`direct_way_within_ms`).
 /// `closed` is terminal (the peer is dropped). `disconnected` is often transient
 /// (it can recover to `connected`), so we surface it but keep the peer.
 pub const ConnState = enum(u8) { connecting, connected, disconnected, failed, closed, relayed, other };
@@ -1327,6 +1331,10 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             /// True once the direct connection failed and we fell back to
             /// relaying this peer's traffic through the signaling server.
             relay: bool,
+            /// When we stop waiting for the direct connection, on the clock of `rtc.milliseconds`. Null until the
+            /// peer's offer has come: a friend whose game sleeps behind a messenger has not begun yet. One clock is
+            /// enough for two: whoever offers has none, and hears of it when the other gives up.
+            gives_up_at_ms: ?f64,
         };
 
         /// A multiplayer session. Embed one in your app State (it holds fixed
@@ -1442,7 +1450,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             // back with a fresh id and rebuild the mesh from the new WELCOME, so close our
             // connections, tell the game they left, and schedule a reconnect. The direct
             // ones would still work: they go because nobody could tell under the new ids
-            // whose they are. (To keep them is wish E15 of cubyz_hiking_plan.md.)
+            // whose they are.
             fn dropForReconnect(self: *Session) void {
                 var i: usize = 0;
                 while (i < self.peer_count) : (i += 1) {
@@ -1659,7 +1667,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                                 if (cs == .failed) {
                                     // Direct connection gave up. Rather than drop the peer, fall back to relaying
                                     // it through the signaling server.
-                                    self.switchToRelay(peer);
+                                    self.giveUpDirectWay(peer);
                                 } else if (cs == .closed) {
                                     // Deliberately torn down - drop the peer.
                                     self.removePeer(peer.id);
@@ -1677,6 +1685,12 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 }
 
                 // 4. Control events queued during the RTC drain (channel-opens).
+                if (self.control.pop()) |ce| {
+                    return controlToEvent(ce);
+                }
+
+                // 5. All that came in is dealt with. A line that should be open by now never will be.
+                self.giveUpSilentLines();
                 if (self.control.pop()) |ce| {
                     return controlToEvent(ce);
                 }
@@ -1795,10 +1809,8 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     self.peer_count += 1;
                 }
                 const p: *Peer = &self.peers[slot.?];
-                // A transport that cannot make direct connections - WebRTC exists only in the browser - relays every
-                // peer through the server from the start, and tells the peer so (`relay`): a peer that can make
-                // direct connections would otherwise wait for one that never comes - offering, with no answer, or
-                // waiting for an offer never made.
+                // A transport that cannot make direct connections - WebRTC exists only in the browser, and may be
+                // switched off there - relays every peer through the server from the start.
                 const direct_connection: rtc.Handle = rtc.create();
                 const relays_from_start: bool = direct_connection == 0;
                 p.* = .{
@@ -1807,14 +1819,14 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     .chan_open = .{ false, false },
                     .active = true,
                     .relay = false,
+                    .gives_up_at_ms = null,
                 };
                 if (offerer and !relays_from_start) {
                     rtc.createOffer(p.pc);
                 }
                 self.control.push(.{ .kind = .peer_joined, .peer = id, .channel = 0 });
                 if (relays_from_start) {
-                    self.switchToRelay(p);
-                    self.signal(id, "relay", "-");
+                    self.giveUpDirectWay(p);
                 }
                 return p;
             }
@@ -1928,10 +1940,11 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                     }
                     if (peer) |p| {
                         if (eql(u8, kind, "relay")) {
-                            // The peer cannot make direct connections: relay it at once.
+                            // The peer has no direct way to us: relay it at once.
                             self.switchToRelay(p);
                         } else if (eql(u8, kind, "offer")) {
                             rtc.setRemote(p.pc, true, data);
+                            p.gives_up_at_ms = rtc.milliseconds() + direct_way_within_ms;
                         } else if (eql(u8, kind, "answer")) {
                             rtc.setRemote(p.pc, false, data);
                         } else if (eql(u8, kind, "ice")) {
@@ -1941,9 +1954,34 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
                 }
             }
 
+            /// Gives up the direct connections that should be open by now. A browser says `failed` when it has tried
+            /// every way in vain, Chrome after a quarter of a minute. When there was no way to try, it says nothing:
+            /// where the other one hides its address, or where the two have addresses of different kinds (IPv4 and
+            /// IPv6), the state stays `new` for ever.
+            fn giveUpSilentLines(self: *Session) void {
+                for (self.peers[0..self.peer_count]) |*peer| {
+                    const is_open: bool = peer.chan_open[0] or peer.chan_open[1];
+                    if (!peer.active or peer.pc == 0 or is_open) {
+                        continue;
+                    }
+                    const gives_up_at_ms: f64 = peer.gives_up_at_ms orelse continue;
+                    if (rtc.milliseconds() >= gives_up_at_ms) {
+                        self.giveUpDirectWay(peer);
+                    }
+                }
+            }
+
+            /// This side has no direct way to a peer: it relays the peer from now on, and tells it so (`relay`). The
+            /// peer may not find out by itself: its browser waits for an offer that is never made, or for an address
+            /// that ours does not tell.
+            fn giveUpDirectWay(self: *Session, peer: *Peer) void {
+                self.switchToRelay(peer);
+                self.signal(peer.id, "relay", "-");
+            }
+
             /// Switches a peer to relaying through the signaling server: its direct connection, if it has one, is
-            /// closed, and the game is told (`relayed`), once. Done when a direct connection fails, when this side
-            /// cannot make one, and when the peer says it cannot (`relay`).
+            /// closed, and the game is told (`relayed`), once. Done when this side has no direct way to the peer
+            /// (`giveUpDirectWay`), and when the peer says that it has none (`relay`).
             fn switchToRelay(self: *Session, peer: *Peer) void {
                 if (peer.pc != 0) {
                     rtc.close(peer.pc);
@@ -2962,6 +3000,10 @@ test "a session in a room says now and then that it is still there, also while n
         fn close(handle: Handle) void {
             _ = handle;
         }
+
+        fn milliseconds() f64 {
+            return 0;
+        }
     };
     var session: Net(Line, NoDirectLine).Session = .initWithConfig(.{ .topology = .star });
     var buffer: [64]u8 = undefined;
@@ -3084,12 +3126,12 @@ test "UdpSocket: loopback IPv4 send, receive, and timeout" {
     const server_port: u16 = server_udp.localPort();
     try expect(server_port != 0);
 
-    try client_udp.sendTo(io, server_udp.localAddress(), "cubyz-udp-ping");
+    try client_udp.sendTo(io, server_udp.localAddress(), "zimr-udp-ping");
 
     var recv_buf: [256]u8 = undefined;
     const short_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(200), .clock = .awake } };
     const datagram: UdpDatagram = (try server_udp.recvFrom(io, &recv_buf, short_timeout)).?;
-    try expectEqualStrings("cubyz-udp-ping", datagram.payload);
+    try expectEqualStrings("zimr-udp-ping", datagram.payload);
     try expectEqual(client_udp.localPort(), datagram.from.getPort());
 
     // Subsequent poll with no pending datagram returns null cleanly on timeout.

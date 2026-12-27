@@ -1413,7 +1413,8 @@ pub const rtc = struct {
     ) i32;
     extern "dom" fn js_rtc_close(handle: Handle) void;
 
-    /// Make a new peer connection. Returns a handle (0 on native).
+    /// Make a new peer connection. Returns a handle: 0 on native, and in a
+    /// browser whose WebRTC is switched off.
     pub fn create() Handle {
         if (comptime !is_wasm) {
             return 0;
@@ -1485,6 +1486,15 @@ pub const rtc = struct {
             return;
         }
         js_rtc_close(handle);
+    }
+
+    /// The page's clock, by which the session gives up a connection that never opens. Stands still on native, where
+    /// there is none to give up.
+    pub fn milliseconds() f64 {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return dom.now_ms();
     }
 };
 
@@ -1710,7 +1720,7 @@ pub const userfile = struct {
 /// `localStorage`'s ~5 MB text limit for voxel worlds and binary archives.
 ///
 /// Mirrors `web.fetch`'s non-blocking handle+poll protocol:
-///   const op = z.web.storage.writeFile("worlds/alpine.cubyzsave", archive_bytes);
+///   const op = z.web.storage.writeFile("worlds/alpine.save", archive_bytes);
 ///   // each frame:
 ///   switch (z.web.storage.poll(op)) {
 ///       .pending => {},
@@ -1878,9 +1888,9 @@ pub const storage = struct {
     test "web.storage host stubs return safe defaults without touching caller buffer" {
         var scratch: [16]u8 = @splat(0x5A);
         try expectEqual(Backend.unavailable, backend());
-        try expectEqual(@as(Handle, 0), writeFile("worlds/test.cubyzsave", "abc"));
-        try expectEqual(@as(Handle, 0), readFile("worlds/test.cubyzsave"));
-        try expectEqual(@as(Handle, 0), deleteFile("worlds/test.cubyzsave"));
+        try expectEqual(@as(Handle, 0), writeFile("worlds/test.save", "abc"));
+        try expectEqual(@as(Handle, 0), readFile("worlds/test.save"));
+        try expectEqual(@as(Handle, 0), deleteFile("worlds/test.save"));
         try expectEqual(@as(Handle, 0), listFiles("worlds/"));
         try expectEqual(Status.err, poll(0));
         try expectEqual(@as(usize, 0), dataLen(0));

@@ -13,8 +13,7 @@ Two players of a game say the same code to the server, and it introduces their g
 game goes from player to player; only where a network allows no direct way does the server pass it on. A phone that
 falls asleep meanwhile holds nobody else up (`websocket.Line` in `src/net_core.zig`). The server knows nothing of a game
 but the codes its players say, so one serves them all: a game built on `src/net_core.zig` is told its address and needs
-no more. The address bears the old name of `examples/cubyz`, the first to use it (`public_signal_server` in its
-`net_protocol.zig`).
+no more. The address bears the old name of the first game to use it.
 
 The branch `online` on GitHub holds nothing but what is built, and it shares no history with `main`:
 
@@ -53,13 +52,6 @@ The server sleeps after 15 minutes in which it hears nothing, and takes about a 
 it and says so (`JoinWait` in the example), and while somebody plays, each game says a word every 20 seconds, so that it
 does not fall asleep under them (`Session.sayHere` in `src/net_core.zig`). 750 hours and 5 GB out a month; what is used
 up stops until the next month. That is why it hands a visitor one line of text and no page.
-
-### A fault, found on Dec 27, 2026, and its repair in work
-
-A guest whose browser hides its own address, behind a VPN or a privacy add-on, never gets in. The direct line then stays
-`new` and never says `failed`, and only at `failed` does `Session.poll` (`src/net_core.zig`) hand the peer over to the
-relay (`switchToRelay`). The repair gives the session a clock: a line that has not come up in time goes over to the
-relay as well. This paragraph goes when the repair is in main.
 
 ---
 

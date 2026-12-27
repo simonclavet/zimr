@@ -629,9 +629,9 @@ test "buildaux: normalizePatchPath cleans slashes and rejects unsafe or local-on
     defer gpa.free(p1);
     try expectEqualStrings("demo_loader.js", p1);
 
-    const p2: []u8 = (try normalizePatchPath(gpa, "cubyz\\")).?;
+    const p2: []u8 = (try normalizePatchPath(gpa, "demo\\")).?;
     defer gpa.free(p2);
-    try expectEqualStrings("cubyz", p2);
+    try expectEqualStrings("demo", p2);
 
     const p3: []u8 = (try normalizePatchPath(gpa, "shots\\helmet_sw.png")).?;
     defer gpa.free(p3);
@@ -640,7 +640,7 @@ test "buildaux: normalizePatchPath cleans slashes and rejects unsafe or local-on
     try expect((try normalizePatchPath(gpa, "")) == null);
     try expect((try normalizePatchPath(gpa, "/etc/passwd")) == null);
     try expect((try normalizePatchPath(gpa, "../secret")) == null);
-    try expect((try normalizePatchPath(gpa, "cubyz/../foo")) == null);
+    try expect((try normalizePatchPath(gpa, "demo/../foo")) == null);
     try expect((try normalizePatchPath(gpa, "docs")) == null);
     try expect((try normalizePatchPath(gpa, "docs/sources.tar")) == null);
 }
@@ -661,7 +661,7 @@ test "buildaux: publishPatch updates only named files and folders on a remote pa
     const web: []u8 = try std.fs.path.join(arena, &.{ root, "web" });
     try tmp.dir.createDirPath(io, "bare.git");
     try tmp.dir.createDirPath(io, "work");
-    try tmp.dir.createDirPath(io, "web/cubyz");
+    try tmp.dir.createDirPath(io, "web/demo");
 
     _ = try runGitIn(io, arena, &env, bare, &.{ "init", "--bare" });
     _ = try runGitIn(io, arena, &env, work, &.{"init"});
@@ -673,30 +673,30 @@ test "buildaux: publishPatch updates only named files and folders on a remote pa
     try tmp.dir.writeFile(io, .{ .sub_path = "work/.nojekyll", .data = "" });
     try tmp.dir.writeFile(io, .{ .sub_path = "work/demo_loader.js", .data = "old-loader" });
     try tmp.dir.writeFile(io, .{ .sub_path = "work/keep.html", .data = "keep-me" });
-    try tmp.dir.createDirPath(io, "work/cubyz");
-    try tmp.dir.writeFile(io, .{ .sub_path = "work/cubyz/app.wasm", .data = "old-wasm" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "work/cubyz/stale.txt", .data = "delete-me" });
+    try tmp.dir.createDirPath(io, "work/demo");
+    try tmp.dir.writeFile(io, .{ .sub_path = "work/demo/app.wasm", .data = "old-wasm" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "work/demo/stale.txt", .data = "delete-me" });
     _ = try runGitIn(io, arena, &env, work, &.{ "add", "-A" });
     const seed_tree: []const u8 = try runGitIn(io, arena, &env, work, &.{"write-tree"});
     const seed_commit: []const u8 = try runGitIn(io, arena, &env, work, &.{ "commit-tree", seed_tree, "-m", "seed" });
     const seed_ref: []u8 = try allocPrint(arena, "{s}:refs/heads/pages", .{seed_commit});
     _ = try runGitIn(io, arena, &env, work, &.{ "push", "origin", seed_ref });
 
-    // Prepare new built outputs for only `demo_loader.js` and `cubyz/`.
+    // Prepare new built outputs for only `demo_loader.js` and `demo/`.
     try tmp.dir.writeFile(io, .{ .sub_path = "web/demo_loader.js", .data = "new-loader-128" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "web/cubyz/app.wasm", .data = "new-wasm" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "web/cubyz/fresh.txt", .data = "added" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "web/demo/app.wasm", .data = "new-wasm" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "web/demo/fresh.txt", .data = "added" });
     try tmp.dir.writeFile(io, .{ .sub_path = "web/unrequested.html", .data = "must-not-ship" });
 
-    const patch_paths = [_][]const u8{ "demo_loader.js", "cubyz/" };
+    const patch_paths = [_][]const u8{ "demo_loader.js", "demo/" };
     try publishPatchInRepo(io, testing_allocator, &env, work, "origin", web, &patch_paths, true);
 
     // Parentless single-commit branch, updated files replaced, stale dir file gone, untouched files kept.
     try expectEqualStrings("1", try runGitIn(io, arena, &env, bare, &.{ "rev-list", "--count", "pages" }));
     try expectEqualStrings("new-loader-128", try runGitIn(io, arena, &env, bare, &.{ "show", "pages:demo_loader.js" }));
     try expectEqualStrings("keep-me", try runGitIn(io, arena, &env, bare, &.{ "show", "pages:keep.html" }));
-    try expectEqualStrings("new-wasm", try runGitIn(io, arena, &env, bare, &.{ "show", "pages:cubyz/app.wasm" }));
-    try expectEqualStrings("added", try runGitIn(io, arena, &env, bare, &.{ "show", "pages:cubyz/fresh.txt" }));
+    try expectEqualStrings("new-wasm", try runGitIn(io, arena, &env, bare, &.{ "show", "pages:demo/app.wasm" }));
+    try expectEqualStrings("added", try runGitIn(io, arena, &env, bare, &.{ "show", "pages:demo/fresh.txt" }));
     const tree_list: []const u8 = try runGitIn(io, arena, &env, bare, &.{ "ls-tree", "-r", "--name-only", "pages" });
     try expect(indexOf(u8, tree_list, "stale.txt") == null);
     try expect(indexOf(u8, tree_list, "unrequested.html") == null);

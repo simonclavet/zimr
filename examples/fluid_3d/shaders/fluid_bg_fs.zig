@@ -182,7 +182,7 @@ fn shadeTankScene(
     return .{ .color = color, .t = best_t };
 }
 
-/// Sphere-trace the live GPU 3D voxel SDF canyon (`places[voxel_base_word..]`) for Outfirst Trails river rapids.
+/// Sphere-trace the live GPU 3D voxel SDF canyon (`places[voxel_base_word..]`) for the river rapids.
 fn shadeVoxelCanyon(
     io_in: Io,
     ray_origin: Vec,
@@ -242,7 +242,7 @@ fn shadeVoxelCanyon(
         else
             math.only3(samp);
 
-        // Subtle voxel block seam and strata modulation so it reads as stylized Outfirst Trails voxel terrain.
+        // Subtle voxel block seam and strata modulation so it reads as stylized voxel terrain.
         const vx: u32 = @floor(@abs(hp[0] / vox) + 500.0);
         const vy: u32 = @floor(@abs(hp[1] / vox) + 500.0);
         const vz: u32 = @floor(@abs(hp[2] / vox) + 500.0);

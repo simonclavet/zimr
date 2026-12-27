@@ -1,6 +1,5 @@
 //! THE GROUND UNDER A TRAINING CHARACTER: a forest floor of square columns, a third of a metre wide and flat on top -
-//! what the land of Outfirst Trails is made of - and the contacts a robot makes with it (`src/notes/robot_oft_plan.md`,
-//! N1).
+//! what the land of a game of cubes is made of - and the contacts a robot makes with it.
 //!
 //!     Field      the columns' heights, a power of two a side, read round and round: a small field is an endless land
 //!     Place      where on the field a character's world lies, and how much of its steps he meets: 0 is a flat floor
