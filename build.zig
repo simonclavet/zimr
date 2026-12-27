@@ -6520,6 +6520,13 @@ pub fn build(b: *std.Build) void {
         .ship => false,
     };
 
+    // `vulkan_validation`: whether a native app runs under Vulkan's validation layer when `ZIMR_VK_VALIDATE` says
+    // nothing. The layer checks every Vulkan call, which costs time in every frame: `ship` runs without it.
+    const vulkan_validation: bool = switch (mode) {
+        .debug, .release => true,
+        .ship => false,
+    };
+
     const build_opts: *Options = b.addOptions();
     build_opts.addOption(bool, "assert_log", assert_log);
     build_opts.addOption(bool, "profile_enabled", profile_enabled);
@@ -6623,10 +6630,11 @@ pub fn build(b: *std.Build) void {
     const windows_target: ResolvedTarget = b.resolveTargetQuery(std.Target.Query.parse(.{
         .arch_os_abi = "x86_64-windows-gnu",
     }) catch unreachable); // lint:off catch-suppression: hardcoded-valid triple
-    // The options of every native engine with a window - Windows' and Linux's: the same four.
+    // The options of every native engine with a window - Windows' and Linux's: the same five.
     const build_opts_native: *Options = b.addOptions();
     build_opts_native.addOption(bool, "assert_log", assert_log);
     build_opts_native.addOption(bool, "profile_enabled", profile_enabled);
+    build_opts_native.addOption(bool, "vulkan_validation", vulkan_validation);
     build_opts_native.addOption(bool, "ui_backend_wgpu", true);
     build_opts_native.addOption([]const u8, "host", "native");
     // The numerics modules built for Windows: the engine, the apps' kernels and their zimrnum all on one `kompute`.
@@ -6672,6 +6680,7 @@ pub fn build(b: *std.Build) void {
     const build_opts_headless: *Options = b.addOptions();
     build_opts_headless.addOption(bool, "assert_log", assert_log);
     build_opts_headless.addOption(bool, "profile_enabled", profile_enabled);
+    build_opts_headless.addOption(bool, "vulkan_validation", vulkan_validation);
     build_opts_headless.addOption(bool, "ui_backend_wgpu", true);
     build_opts_headless.addOption([]const u8, "host", "headless");
     const headless_numerics: NumericsModules = addNumericsModules(b, headless_target, native_optimize, zimrmath_mod);

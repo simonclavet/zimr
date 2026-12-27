@@ -656,7 +656,11 @@ pub const App = struct {
             .headless => native_loop.headless.finish(),
             .web, .none => return true,
         };
-        native_log.info("validation: {d} errors, {d} warnings", .{ counts.errors, counts.warnings });
+        if (counts.is_checked) {
+            native_log.info("validation: {d} errors, {d} warnings", .{ counts.errors, counts.warnings });
+        } else {
+            native_log.info("validation: off", .{});
+        }
         const is_validation_clean: bool = counts.errors == 0 and counts.warnings == 0;
         const failed_line_count: u32 = if (self.script_outcome) |outcome| outcome.failed_line_count else 0;
         const error_line_count: u32 = console.errorLineCount();

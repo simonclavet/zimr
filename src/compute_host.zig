@@ -43,6 +43,7 @@ const indexOfScalarPos = std.mem.indexOfScalarPos;
 const writeInt = std.mem.writeInt;
 const wgpu = @import("wgpu.zig");
 const host = @import("host.zig");
+const profiler = @import("profiler");
 const compute_pass = wgpu.compute_pass;
 const shader_introspect = @import("shader_introspect.zig");
 const jobs = @import("jobs.zig");
@@ -2543,9 +2544,10 @@ pub fn Compute(comptime M: type) type {
         /// The mean time of one run of each kernel since the last call, in microseconds, in the order of
         /// `kernelNames`: for a panel that shows where the time goes. A kernel that did not run keeps its number. The
         /// first call begins to measure. It waits for the device (`readTimings`), so ask now and then, not every
-        /// frame. False where the machine tells no times: in a browser, and on the processor.
+        /// frame. False where no times are told: in a browser, on the processor, and in a ship build, which waits for
+        /// no measurement (`enableTimings` still times there, for a program that measures on purpose).
         pub fn kernelMicroseconds(self: *Self, means: []f64) bool {
-            if (comptime host.is_browser) {
+            if (comptime host.is_browser or !profiler.enabled) {
                 return false;
             }
             const tells_time: bool = self.enableTimings(.{ .per_dispatch = true }) catch false;

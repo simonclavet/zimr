@@ -72,6 +72,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const vk = @import("vk.zig");
 const native_os = @import("native_os.zig");
 const native_window = @import("native_window.zig");
@@ -406,6 +407,8 @@ const PassSlot = struct {
 pub const MessageCounts = struct {
     errors: u32 = 0,
     warnings: u32 = 0,
+    /// Whether the layer was on: without it no count says anything.
+    is_checked: bool = false,
 };
 
 /// A device's compute capabilities as the host records them (`Gpu.compute`).
@@ -975,10 +978,22 @@ fn hasInstanceExtension(self: *Host, name: [*:0]const u8) BringUpError!bool {
     return hasExtensionNamed(extensions[0..count], name);
 }
 
+/// Whether the build asks for the validation layer: every build but `-Dmode=ship`, and one that does not say.
+const validates_by_default: bool =
+    if (@hasDecl(build_options, "vulkan_validation")) build_options.vulkan_validation else true;
+
+/// Whether the program is to run under the validation layer, which checks every Vulkan call and costs time in every
+/// frame. `ZIMR_VK_VALIDATE` decides where it is set - `0` turns the layer off, anything else on, in a ship build too -
+/// and the build (`by_default`) where it is not.
+fn wantsValidation(setting: ?[]const u8, by_default: bool) bool {
+    const said: []const u8 = setting orelse return by_default;
+    return !eql(u8, said, "0");
+}
+
 /// The instance, the program's connection to the Vulkan loader, created with
 ///
 ///     an API version   1.3, the version the host is written against, which the loader must offer
-///     its layers       the validation layer, when it is installed and not turned off (`ZIMR_VK_VALIDATE=0`)
+///     its layers       the validation layer, when it is installed and wanted (`wantsValidation`)
 ///     its extensions   the window system's surfaces with a window; the debug-utils extension with validation
 ///
 /// and, with validation, its debug messenger - the object through which the validation layer reports each problem it
@@ -992,7 +1007,7 @@ fn createInstance(self: *Host, get_instance_proc_address: vk.PfnGetInstanceProcA
     }
     var setting_buffer: [16]u8 = undefined;
     const validation_setting: ?[]const u8 = native_os.environmentVariable("ZIMR_VK_VALIDATE", &setting_buffer);
-    const validation_wanted: bool = if (validation_setting) |setting| !eql(u8, setting, "0") else true;
+    const validation_wanted: bool = wantsValidation(validation_setting, validates_by_default);
     // Validation runs when it is wanted and possible: the layer installed, and the debug-utils extension - through
     // which the layer's messages reach the messenger - available.
     const has_validation_layer: bool = try hasInstanceLayer(self, vk.khronos_validation_layer_name);
@@ -1045,6 +1060,7 @@ fn createInstance(self: *Host, get_instance_proc_address: vk.PfnGetInstanceProcA
     if (validate) {
         if (self.instance_dispatch.createDebugUtilsMessengerEXT) |create_messenger| {
             try vk.check(create_messenger(self.instance, &messenger_info, null, &self.messenger));
+            self.counts.is_checked = true;
         }
     }
     log.info("Vulkan {d}.{d}, validation {s}", .{
