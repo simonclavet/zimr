@@ -253,7 +253,7 @@ test "fluid 3D: moving-box voxel river rapids keep raft floating and particles r
     var origin: Vec = start_origin;
     var travel_x: f32 = 0.0;
     for (0..80) |step_i| {
-        // Advance the moving box downstream just like a player rafting downriver in Outfirst Trails.
+        // Advance the moving box downstream just like a player rafting downriver.
         travel_x += 0.08;
         const next_origin: Vec = fs.riverOriginFor(travel_x, box[0], voxel_size);
         if (next_origin[0] != origin[0] or next_origin[1] != origin[1]) {

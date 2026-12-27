@@ -56,8 +56,7 @@ Apache 2.0, zlib and the like), but for the one part named below.
    those under their publisher's own.  None of them is in your app
    unless it asks for it.
 3. An example may have a stricter license than zimr.  A LICENSE file in
-   its folder then says so, as in `examples/cubyz/` (GPLv3): look there
-   before you copy from it.
+   its folder then says so: look there before you copy from it.
 
 NOT CLEARED YET: the flow-matching character - `src/character_flow.zig`
 and `src/character_flow_kit.zig`, its network in `src/kit_mlp.zig` and
@@ -843,18 +842,6 @@ Upstream copyright and Apache 2.0 notice:
     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
     See the License for the specific language governing permissions and
     limitations under the License.
-
-
-### Independent GPLv3 example: `examples/cubyz/`
-
-- **Cubyz** — `examples/cubyz/` is an independent showcase example ported
-  from [PixelGuys/Cubyz](https://github.com/PixelGuys/Cubyz) (pinned
-  upstream commit `6d806b3`), licensed under the **GNU General Public
-  License v3.0** (full text in `examples/cubyz/LICENSE`).
-- `zimr`'s own engine code under `src/` and all other examples remain
-  strictly under the zlib/libpng license above; no GPLv3 code is copied
-  into `src/`, and `build.zig.zon`'s `.paths` excludes `examples/cubyz/`
-  from fetched `zimr` packages.
 
 
 ## Also in zimr

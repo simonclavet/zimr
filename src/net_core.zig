@@ -1450,7 +1450,7 @@ pub fn Net(comptime WsT: type, comptime RtcT: type) type {
             // back with a fresh id and rebuild the mesh from the new WELCOME, so close our
             // connections, tell the game they left, and schedule a reconnect. The direct
             // ones would still work: they go because nobody could tell under the new ids
-            // whose they are. (To keep them is wish E15 of cubyz_hiking_plan.md.)
+            // whose they are.
             fn dropForReconnect(self: *Session) void {
                 var i: usize = 0;
                 while (i < self.peer_count) : (i += 1) {
@@ -3126,12 +3126,12 @@ test "UdpSocket: loopback IPv4 send, receive, and timeout" {
     const server_port: u16 = server_udp.localPort();
     try expect(server_port != 0);
 
-    try client_udp.sendTo(io, server_udp.localAddress(), "cubyz-udp-ping");
+    try client_udp.sendTo(io, server_udp.localAddress(), "zimr-udp-ping");
 
     var recv_buf: [256]u8 = undefined;
     const short_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(200), .clock = .awake } };
     const datagram: UdpDatagram = (try server_udp.recvFrom(io, &recv_buf, short_timeout)).?;
-    try expectEqualStrings("cubyz-udp-ping", datagram.payload);
+    try expectEqualStrings("zimr-udp-ping", datagram.payload);
     try expectEqual(client_udp.localPort(), datagram.from.getPort());
 
     // Subsequent poll with no pending datagram returns null cleanly on timeout.

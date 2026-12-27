@@ -1720,7 +1720,7 @@ pub const userfile = struct {
 /// `localStorage`'s ~5 MB text limit for voxel worlds and binary archives.
 ///
 /// Mirrors `web.fetch`'s non-blocking handle+poll protocol:
-///   const op = z.web.storage.writeFile("worlds/alpine.cubyzsave", archive_bytes);
+///   const op = z.web.storage.writeFile("worlds/alpine.save", archive_bytes);
 ///   // each frame:
 ///   switch (z.web.storage.poll(op)) {
 ///       .pending => {},
@@ -1888,9 +1888,9 @@ pub const storage = struct {
     test "web.storage host stubs return safe defaults without touching caller buffer" {
         var scratch: [16]u8 = @splat(0x5A);
         try expectEqual(Backend.unavailable, backend());
-        try expectEqual(@as(Handle, 0), writeFile("worlds/test.cubyzsave", "abc"));
-        try expectEqual(@as(Handle, 0), readFile("worlds/test.cubyzsave"));
-        try expectEqual(@as(Handle, 0), deleteFile("worlds/test.cubyzsave"));
+        try expectEqual(@as(Handle, 0), writeFile("worlds/test.save", "abc"));
+        try expectEqual(@as(Handle, 0), readFile("worlds/test.save"));
+        try expectEqual(@as(Handle, 0), deleteFile("worlds/test.save"));
         try expectEqual(@as(Handle, 0), listFiles("worlds/"));
         try expectEqual(Status.err, poll(0));
         try expectEqual(@as(usize, 0), dataLen(0));

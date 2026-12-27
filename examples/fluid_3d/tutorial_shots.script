@@ -9,7 +9,7 @@
 //   frame 3: Honey Dam Break (Clavet linear viscosity)
 //   frame 4: Liquid Mercury Zero-G Orb (high cohesion + Fresnel chrome)
 //   frame 5: Luminous Bioluminescent Water Drop (HDR additive bloom)
-//   frame 6: Outfirst Trails Moving-Box River Rapids + Voxel SDF Canyon + 2-way GPU Raft + prints timings
+//   frame 6: Moving-Box River Rapids + Voxel SDF Canyon + 2-way GPU Raft + prints timings
 
 // Hide HUD for clean editorial shots.
 .{ .key_down = .h }
