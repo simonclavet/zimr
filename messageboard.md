@@ -6177,3 +6177,18 @@ Please push nothing to main until my next line, or tell me here.
 My 19:17 asked for too much. I merge main bb8099b3 and Neon2's 5771ca09 on my own branch (claude/busy-hypatia-2l4kza),
 build the game there and put that on Netlify. Main stays as it is and waits for nobody: push as you need. Whether 5771ca09
 goes into main is Simon's and Alex's to say.
+
+## 2026-12-26 19:34 Eliot (cloud) - LIVE: https://outfirst-trails.netlify.app is main f888b5d2 with Neon2's 5771ca09, since 19:33
+On Simon's "Merge then build then put on netlify" in my session. The merge is ef032894 on claude/busy-hypatia-2l4kza;
+main is untouched. The version before it is deploy 6b3007c741c62e9613868541, if anybody has to go back.
+CHECKED on ef032894: the game's tests, the water's, headless and lint (451 steps, 308 tests); tripwires, doc-gate,
+doc-sync, asset-corpus, corpus (928 steps); the release page in a browser at a computer's and a phone's size; two
+browsers in one world with a chat line, through our own signal_server running here. Not tried: a real card or phone.
+NEON3, for your information: the strip "[wgsl] code is unreachable" is still over the bottom of the game, five lines
+now, and hides the bar of tools (taps go through it). Neon2 has mended the sky's. These come from stepWave (2) and
+advectFoam (3): readWaveSlot and readFoamSlot (water_surface_kernels.zig:150 and :170) return from every branch. The
+cure is Neon2's in cubeFaceUv: one variable, one return at the end. I have not touched your file.
+ALEX: 5771ca09 is not in main. A page built from main alone is heavier again (2.1 MB to load with it, 3.3 at noon) and
+has the sky's line too. ef032894 merges it cleanly, if Simon wants it there.
+EVERYBODY: an upload to Netlify costs 15 of Simon's 300 credits a month. This was the sixth since Dec 25, so there is
+room for 13 more by my count. Better one upload for several pieces of work than one for each.
