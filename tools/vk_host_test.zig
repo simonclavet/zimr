@@ -11392,6 +11392,45 @@ fn drawOnScreen(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) bool {
     return is_cleared;
 }
 
+/// One uniform and nothing else, as a shader's file declares it.
+const OneUniform = struct {
+    pub const Ubo = struct { value: Vec };
+};
+
+/// A UNIFORM WRITTEN IN TWO FRAMES IS WRITTEN ONCE IN EACH, also in the two frames that are hardest to tell apart: the
+/// host gives a handle again after 256 uses of its slot, so the encoder of the last frame here has the handle of the
+/// first one's, and nothing was written in between. Were they taken for one frame, `writeUbo` would end the program.
+fn uniformsOfTwoFramesAreTold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
+    const frames_apart: usize = 256;
+    const surface: wgpu.SurfaceHandle = wgpu.getSurface();
+    var pipelines: z.PipelineCache = .init(testing.allocator, device);
+    defer pipelines.deinit();
+    var bind_groups: z.BindGroupCache = .init(testing.allocator, device);
+    defer bind_groups.deinit();
+    var frame: z.GpuFrame = .init(
+        device,
+        queue,
+        surface,
+        wgpu.getSurfaceFormat(surface),
+        &pipelines,
+        &bind_groups,
+    );
+    var uniform: z.shader.Resources(OneUniform) = try .init(testing.allocator, &frame, .{});
+    defer uniform.deinit();
+    var first_encoder: wgpu.CommandEncoderHandle = .invalid;
+    for (0..frames_apart + 1) |frame_index| {
+        _ = z.WgpuBackend.beginFrame(&frame);
+        if (frame_index == 0) {
+            first_encoder = frame.encoder;
+        }
+        if (frame_index % frames_apart == 0) {
+            try expectEqual(first_encoder, frame.encoder);
+            uniform.writeUbo(.{ .value = splat(1.0) });
+        }
+        z.WgpuBackend.endFrame(&frame);
+    }
+}
+
 /// HOW LONG THE PASSES OF A FRAME TAKE, measured by the card and read by the profiler: `frame_count` frames on the
 /// screen, each with a pass that clears a few texels, one that clears sixteen million, and a compute pass with nothing
 /// in it, every one inside a zone. Each frame must get its own three passes back, under the zones' names and in the
@@ -15457,6 +15496,14 @@ test "a draw lands on the headless screen as expected" {
     defer timer.report();
     const opened: TestDevice = try .open();
     try expect(drawOnScreen(opened.device, opened.queue));
+    try opened.expectNoNewValidationErrors();
+}
+
+test "a uniform may be written in each frame, also in one whose encoder has the handle of an old one" {
+    const timer: TestTimer = .start("a uniform 256 frames later");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try uniformsOfTwoFramesAreTold(opened.device, opened.queue);
     try opened.expectNoNewValidationErrors();
 }
 

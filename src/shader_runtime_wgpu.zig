@@ -241,12 +241,9 @@ pub fn Resources(comptime SchemaT: type) type {
         // this - created in init, destroyed in deinit.  When no Ubo,
         // stays `.invalid`.
         ubo_buffer: wgpu.BufferHandle = .invalid,
-        /// Enforcement state for the one-write-per-frame invariant below. The
-        /// encoder handle IS the frame identity (monotonic on both the bridge and
-        /// the smoke mock), so the counter resets structurally - no per-frame
-        /// call is required of anyone.
-        ubo_write_encoder: wgpu.CommandEncoderHandle = .invalid,
-        ubo_writes_this_frame: u32 = 0,
+        /// Enforcement state for the one-write-per-frame invariant below: this
+        /// frame's writes. No per-frame call is required of anyone.
+        ubo_writes: gpu.PerFrameCount = .{},
 
         // Cached texture handles per sampler, used by `.set()` to
         // know the current value so a rebuild can preserve un-changed
@@ -601,21 +598,16 @@ pub fn Resources(comptime SchemaT: type) type {
 
         /// Count this frame's writes to the single UBO and panic on the second.
         pub fn noteUboWrite(self: *Self) void {
-            const enc: wgpu.CommandEncoderHandle = self.f.encoder;
-            if (enc != self.ubo_write_encoder) {
-                self.ubo_write_encoder = enc;
-                self.ubo_writes_this_frame = 0;
-            }
-            self.ubo_writes_this_frame += 1;
+            const write_count: u32 = self.ubo_writes.next(self.f);
             assertf(
-                self.ubo_writes_this_frame <= 1,
+                write_count <= 1,
                 @src(),
                 "Schema `{s}`: its UBO was written {d}x in ONE frame. All of a frame's " ++
                     "queue writes land before its single submit, so every pass — including " ++
                     "ones already recorded — will read the LAST value, not the one it was " ++
                     "drawn with. Give the UBO a ring (a slot per pass + a bind group per " ++
                     "slot, like draw3d's view-projection ring) instead of rewriting it.",
-                .{ @typeName(SchemaT), self.ubo_writes_this_frame },
+                .{ @typeName(SchemaT), write_count },
             );
         }
 

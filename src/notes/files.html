@@ -10,9 +10,9 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-27 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1079 .zig files, 1,061,173 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1079 .zig files, 1,061,300 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
-<p>The <code>src/*.zig</code> module import graph: <strong>182 modules, 948 edges, 0 cycles</strong> (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
+<p>The <code>src/*.zig</code> module import graph: <strong>182 modules, 949 edges, 0 cycles</strong> (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
 <li><strong>L0</strong> (30): <code>asset_pipeline</code>, <code>cli</code>, <code>frame_pacer</code>, <code>glyph_atlas</code>, <code>gpu_abi</code>, <code>host</code>, <code>jobs_abi</code>, <code>leakwatch</code>, <code>net_core</code>, <code>page_audio</code>, <code>physics_common</code>, <code>robot_geno_shapes</code>, <code>robotgpu_program</code>, <code>robotgpu_sizes</code>, <code>robotgpu_sizes_bench</code>, <code>robotgpu_sizes_page</code>, <code>robotgpu_sizes_portable</code>, <code>robotgpu_sizes_test</code>, <code>robotgpu_sizes_window</code>, <code>serialize</code>, <code>shader_codegen</code>, <code>spv2wgsl</code>, <code>spv_vulkan</code>, <code>test_report</code>, <code>test_runner</code>, <code>vk</code>, <code>wgpu_runner</code>, <code>wgsl_reflect</code>, <code>win32</code>, <code>zimrmath</code></li>
 <li><strong>L1</strong> (37): <code>alsa</code>, <code>bvh_synth</code>, <code>bvtree</code>, <code>character_input</code>, <code>command_line</code>, <code>easings</code>, <code>entities</code>, <code>fastest_clock</code>, <code>fixed_clock</code>, <code>forest_light_fires</code>, <code>forest_light_land</code>, <code>frame_arena</code>, <code>jobs_worker</code>, <code>kompute</code>, <code>memwatch</code>, <code>native_os</code>, <code>net_typed</code>, <code>plot_core</code>, <code>profiler</code>, <code>raster_pixel</code>, <code>raytracer_lights</code>, <code>raytracer_view</code>, <code>robot</code>, <code>robot_bmpc</code>, <code>robot_critic</code>, <code>robot_ground</code>, <code>robot_scene</code>, <code>robotgpu</code>, <code>robotgpu_host</code>, <code>shader_builtins</code>, <code>shader_connect</code>, <code>shader_interface</code>, <code>utils</code>, <code>vk_hello</code>, <code>web</code>, <code>zimrnum</code>, <code>zimrrl</code></li>
@@ -38,7 +38,7 @@
 </ul>
 <p><strong>Out-degree hubs:</strong> <code>zimr</code> (90), <code>tests</code> (50), <code>robot_tests</code> (41), <code>wgpu_app</code> (31), <code>robot_lab</code> (25), <code>robot_dynaflow_tests</code> (21), <code>gpu_learn_tests</code> (17), <code>robot_geno</code> (17)</p>
 <h2>Dependency graph</h2>
-<p>Transitive reduction of the src import DAG (948 direct <code>@import</code> edges reduced to 289 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.</p>
+<p>Transitive reduction of the src import DAG (949 direct <code>@import</code> edges reduced to 289 covering edges; an edge already implied by a longer path is dropped). Top-to-bottom: an importer points down to what it directly needs.</p>
 <pre><code class="mermaid">graph TD
   alsa --&gt; zimrmath
   audio_worklet --&gt; sound
@@ -781,7 +781,7 @@
 <p>The shared vocabulary: Color, Rectangle (extern — embedded in extern ABI structs), Image, Texture, Mesh, Model, Material, ModelAnimation, Camera2D/3D, Ray/RayCollision/BoundingBox, PixelFormat, key/mouse/gesture enums. Almost everything imports this; it imports almost nothing.</p>
 <p><em>L2 · 1,673 lines · 22 fns · 34 tests</em></p>
 <p><strong>Deps:</strong> <code>src/types.zig</code>, <code>shader_interface</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/canvas.zig</code>, <code>src/codecs.zig</code>, <code>src/dom_input.zig</code>, <code>src/draw2d.zig</code>, <code>src/draw3d.zig</code>, <code>src/image.zig</code>, <code>src/native_input.zig</code>, <code>src/platform/contract.zig</code>, <code>src/platform/web.zig</code>, <code>src/renderer_trait.zig</code>, <code>src/runtime.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sound.zig</code>, <code>src/sprite.zig</code>, <code>src/sw_adapter.zig</code>, <code>src/test_font_render.zig</code>, <code>src/tests.zig</code>, <code>src/tests/errors_test.zig</code>, <code>src/tests/features_test.zig</code>, <code>src/tests/leak_test.zig</code>, <code>src/tests/shader_enum_test.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/ui.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/zimr.zig</code></p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/canvas.zig</code>, <code>src/codecs.zig</code>, <code>src/dom_input.zig</code>, <code>src/draw2d.zig</code>, <code>src/draw3d.zig</code>, <code>src/image.zig</code>, <code>src/native_input.zig</code>, <code>src/platform/contract.zig</code>, <code>src/platform/web.zig</code>, <code>src/profiler_ui.zig</code>, <code>src/renderer_trait.zig</code>, <code>src/runtime.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sound.zig</code>, <code>src/sprite.zig</code>, <code>src/sw_adapter.zig</code>, <code>src/test_font_render.zig</code>, <code>src/tests.zig</code>, <code>src/tests/errors_test.zig</code>, <code>src/tests/features_test.zig</code>, <code>src/tests/leak_test.zig</code>, <code>src/tests/shader_enum_test.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/ui.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/x11.zig</code></h3>
 <p>THE X11 WINDOW LAYER - one window on an X server and its events, through Xlib: loaded at run time, declared by hand. lint:off screaming-const: X11's own names (XA_ATOM, _NET_WM_STATE_ADD), exactly as its headers declare them; linux-abi-check finds each one's twin in the headers by that same name.</p>
 <p><em>L2 · 2,591 lines · 71 fns · 5 tests</em></p>
@@ -854,7 +854,7 @@
 <p><strong>Dependents:</strong> <code>src/canvas.zig</code>, <code>src/plot_ui.zig</code>, <code>src/tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/wgpu_vulkan.zig</code></h3>
 <p>THE VULKAN HOST - the native twin of <code>bridge.zig</code>: the same GPU calls, answered by Vulkan.</p>
-<p><em>L4 · 6,339 lines · 231 fns</em></p>
+<p><em>L4 · 6,342 lines · 231 fns</em></p>
 <p><strong>Deps:</strong> <code>src/gpu_abi.zig</code>, <code>src/native_os.zig</code>, <code>src/native_window.zig</code>, <code>src/spv_vulkan.zig</code>, <code>src/vk.zig</code>, <code>build_options</code> (module), <code>profiler</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/native_loop.zig</code>, <code>src/wgpu.zig</code></p>
 <h3><code>src/codecs.zig</code></h3>
@@ -934,7 +934,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/gpu.zig</code></h3>
 <p>zimr's WebGPU resource layer over raw <code>wgpu</code> (merge of pipeline_cache + descriptor_encoder + gpu_frame): PipelineCache/StateCombo, the descriptor encoders (RenderPipelineDescriptor/BindGroupEntry/...), and per-frame GpuFrame.</p>
-<p><em>L7 · 1,019 lines · 25 fns · 15 tests</em></p>
+<p><em>L7 · 1,054 lines · 26 fns · 16 tests</em></p>
 <p><strong>Deps:</strong> <code>src/bind_group_cache.zig</code>, <code>src/gpu_abi.zig</code>, <code>src/shader_introspect.zig</code>, <code>src/wgpu.zig</code></p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/compute_host.zig</code>, <code>src/draw3d.zig</code>, <code>src/effects2d.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/material.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/shader2d.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/tests.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_smoke_test.zig</code>, <code>src/wgpu_texture.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/image.zig</code></h3>
@@ -964,7 +964,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/character_flow_kit.zig</code>, <code>src/draw3d.zig</code>, <code>src/gpu_learn_tests.zig</code>, <code>src/kit_mlp.zig</code>, <code>src/kit_mlp_tests.zig</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_latent_kit.zig</code>, <code>src/robot_latent_kit_tests.zig</code>, <code>src/robot_ppo_track.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_supertrack.zig</code>, <code>src/robot_track_resident.zig</code>, <code>src/robot_track_resident_tests.zig</code>, <code>src/robot_world.zig</code>, <code>src/tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/gpu_iface.zig</code></h3>
 <p>WgpuBackend — the backend handle the app/frame layer threads through draw3d, renderer_2d and friends; device/queue access plus PassState.</p>
-<p><em>L8 · 1,012 lines · 29 fns · 4 tests</em></p>
+<p><em>L8 · 1,013 lines · 29 fns · 4 tests</em></p>
 <p><strong>Deps:</strong> <code>src/gpu.zig</code>, <code>src/wgpu.zig</code>, <code>profiler</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/draw3d.zig</code>, <code>src/effects2d.zig</code>, <code>src/material.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/tests.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/wgpu_smoke_test.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/matched_character.zig</code></h3>
@@ -1019,7 +1019,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bench.zig</code>, <code>src/robot_control.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_tests.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_world.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/shader_runtime_wgpu.zig</code></h3>
 <p>lint:alias shader_runtime</p>
-<p><em>L9 · 2,166 lines · 44 fns · 24 tests</em></p>
+<p><em>L9 · 2,158 lines · 44 fns · 24 tests</em></p>
 <p><strong>Deps:</strong> <code>src/gpu.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/raster.zig</code>, <code>src/raster_shader.zig</code>, <code>src/shader_connect.zig</code>, <code>src/shader_introspect.zig</code>, <code>src/spv2wgsl.zig</code>, <code>src/wave_fs_io.zig</code>, <code>src/wave_vs_io.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_texture.zig</code>, <code>shader_interface</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/draw3d.zig</code>, <code>src/effects2d.zig</code>, <code>src/light_canvas.zig</code>, <code>src/material.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/tests.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/sw_adapter.zig</code></h3>
@@ -1064,7 +1064,7 @@
 <p><strong>Dependents:</strong> <code>src/zimr.zig</code></p>
 <h3><code>src/renderer_2d.zig</code></h3>
 <p>The 2D batch renderer: shapes batch (vertex staging, per-texture bind groups via the registry — the turn-909 aliasing fix), orthoTopLeft (the GPU-UBO [16]f32 projection), per-frame UBO updates, and pipeline setup. Embeds default_shapes_vs/fs.wgsl.</p>
-<p><em>L10 · 1,194 lines · 32 fns · 6 tests</em></p>
+<p><em>L10 · 1,187 lines · 32 fns · 6 tests</em></p>
 <p><strong>Deps:</strong> <code>src/glyph_atlas.zig</code>, <code>src/gpu.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/memwatch.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/shaders/default_shapes_fs_io.zig</code>, <code>src/shaders/default_shapes_vs_io.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_texture.zig</code>, <code>shader_interface</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/shader2d.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/tests.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/renderer_trait.zig</code></h3>
@@ -1119,7 +1119,7 @@
 <p><strong>Dependents:</strong> <code>src/draw3d.zig</code>, <code>src/effects2d.zig</code>, <code>src/tests.zig</code>, <code>src/ui.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/draw3d.zig</code></h3>
 <p>lint:alias draw3d draw3d - the 3D library: immediate-mode primitives + the retained-mesh API for the WebGPU backend, AND (since GL-retirement P5) the CPU model/mesh library merged in from drawing.models: mesh generators (plane/cone/cylinder/torus/knot/poly/tangents), collision + bounds + raycast math, glTF model/animation loading, CPU pose evaluation (updateModelAnimation/Blend), and CPU material descriptors.</p>
-<p><em>L12 · 9,871 lines · 219 fns · 19 tests</em></p>
+<p><em>L12 · 9,864 lines · 219 fns · 19 tests</em></p>
 <p><strong>Deps:</strong> <code>src/bvh_synth.zig</code>, <code>src/codecs.zig</code>, <code>src/compute_host.zig</code>, <code>src/dots_vs_io.zig</code>, <code>src/errors.zig</code>, <code>src/gpu.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/platform.zig</code>, <code>src/runtime.zig</code>, <code>src/shader_introspect.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/shaders/compute_image_fs_io.zig</code>, <code>src/shaders/fluid_discs_vs_io.zig</code>, <code>src/shaders/pbr_common_io.zig</code>, <code>src/shaders/pbr_fs_io.zig</code>, <code>src/shaders/points_vs_io.zig</code>, <code>src/types.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/wgpu_texture.zig</code>, <code>assets</code> (module), <code>bvtree</code> (module), <code>shader_interface</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/tests.zig</code>, <code>src/tests/leak_test.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/robot_gym.zig</code></h3>
@@ -1149,8 +1149,8 @@
 <p><strong>Dependents:</strong> <code>src/zimr.zig</code></p>
 <h3><code>src/profiler_ui.zig</code></h3>
 <p>lint:alias profiler_ui profiler_ui.zig - the profiler's window: one frame as a flamegraph, the last seconds as a strip of frames, and a table of what every named place costs.</p>
-<p><em>L13 · 965 lines · 26 fns · 1 tests</em></p>
-<p><strong>Deps:</strong> <code>src/ui.zig</code>, <code>profiler</code> (module), <code>zm</code> (module)</p>
+<p><em>L13 · 1,028 lines · 27 fns · 2 tests</em></p>
+<p><strong>Deps:</strong> <code>src/types.zig</code>, <code>src/ui.zig</code>, <code>profiler</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/zimr.zig</code></p>
 <h3><code>src/robot_latent.zig</code></h3>
 <p>robot_latent - SuperTrack's world model and policy on the CPU: the reference the resident (GPU) version is measured against, and where the algorithm is easiest to read.</p>
@@ -1634,7 +1634,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/claude.md</code></h3>
 <p>Note: ★ NAME THINGS SO THE CODE READS WITHOUT THE COMMENT</p>
-<p><em>4,952 lines</em></p>
+<p><em>4,965 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/clobber_design.md</code></h3>
@@ -2384,7 +2384,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/tutorials/backends-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>7,341 lines</em></p>
+<p><em>7,344 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/debug-reload-tutorial.md</code></h3>
@@ -36436,7 +36436,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/vk_host_test.zig</code></h3>
 <p>THE VULKAN HOST, HEADLESS - the native host driven through <code>wgpu.zig</code> exactly as the engine drives it, but without a window, on whatever Vulkan driver the machine has: a GPU, or Mesa's software driver (lavapipe) where there is none. Every run has the Khronos validation layer on, and passes only with no error and no warning from it - a run without the layer fails, since silence from a layer that is not there…</p>
-<p><em>16,433 lines · 249 fns · 113 tests</em></p>
+<p><em>16,480 lines · 250 fns · 114 tests</em></p>
 <p><strong>Deps:</strong> <code>assets</code> (module), <code>constant_index</code> (module), <code>double_it</code> (module), <code>fluid</code> (module), <code>fluid_3d</code> (module), <code>life</code> (module), <code>robotgpu</code> (module), <code>robotgpu_host</code> (module), <code>robotgpu_probe</code> (module), <code>sort_min</code> (module), <code>vk_host_test_options</code> (module), <code>zimr</code> (module), <code>zm</code> (module), <code>zn</code> (module), <code>zn_binary</code> (module), <code>zn_conformance</code> (module), <code>zn_matmul</code> (module), <code>zn_mlp</code> (module), <code>zn_train</code> (module), <code>zn_unary</code> (module), <code>zrl_binary</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/vk_shader_probe.zig</code></h3>

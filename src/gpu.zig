@@ -722,6 +722,9 @@ pub const GpuFrame = struct {
     // call sites; new code should use the returned value.
     surface_view: wgpu.TextureViewHandle = .invalid,
     encoder: wgpu.CommandEncoderHandle = .invalid,
+    /// The number of this frame: `beginFrame` counts it up and nothing sets it back, so no two frames share one. It
+    /// is what tells a frame from an old one (`PerFrameCount`); 0 before the first.
+    frame_number: u64 = 0,
 
     // ------------------------------------------------------------------
     // OPTIONAL - software renderer backend
@@ -799,6 +802,28 @@ pub const GpuFrame = struct {
     }
 };
 
+/// COUNTS WHAT IS DONE IN ONE FRAME, from the beginning again in the next: how often a uniform is written, how many
+/// slots of a ring are taken. All of a frame's writes land before its one submit, so what a recorded pass reads must
+/// not be written again in the same frame, and may be in the next.
+///
+/// Frames are told apart by their number, never by their encoder's handle. The browser gives each handle once, but the
+/// native host gives one again after 256 uses of its slot (`wgpu_vulkan.Handle`): what is written only now and then - a
+/// shadow drawn when it has moved - may have waited for just that many frames, and its next write then looked like a
+/// second one in the same frame.
+pub const PerFrameCount = struct {
+    frame_number: u64 = 0,
+    count: u32 = 0,
+
+    /// Counts one more in the frame that `f` is in, and returns how many that makes: 1 for the frame's first.
+    pub fn next(self: *PerFrameCount, f: *const GpuFrame) u32 {
+        if (f.frame_number != self.frame_number) {
+            self.* = .{ .frame_number = f.frame_number };
+        }
+        self.count += 1;
+        return self.count;
+    }
+};
+
 // ============================================================================
 // Tests
 // ============================================================================
@@ -809,6 +834,16 @@ test "GpuFrame default-initialises to safe state" {
     try expectEqual(wgpu.DeviceHandle.invalid, gf.device);
     try expectEqual(wgpu.CommandEncoderHandle.invalid, gf.encoder);
     try expectEqual(@as(?*anyopaque, null), gf.sw_ctx);
+}
+
+test "what a frame counts begins again in the next one, whatever handle its encoder has" {
+    var frame: GpuFrame = .{ .encoder = @fromBackingInt(@as(u32, 7)) };
+    var writes: PerFrameCount = .{};
+    for (0..3) |_| {
+        try expectEqual(@as(u32, 1), writes.next(&frame));
+        try expectEqual(@as(u32, 2), writes.next(&frame));
+        frame.frame_number += 1; // the next frame, and an encoder with the same handle
+    }
 }
 
 // ============================================================================
