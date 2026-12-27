@@ -2102,6 +2102,11 @@ const ChunkMode = enum {
     fn isImagined(mode: ChunkMode) bool {
         return mode == .imagined or mode == .follow_imagined;
     }
+
+    /// Whether he goes over the steps (`Steps`): motion matching's motion is laid on them, no other is.
+    fn goesOverSteps(mode: ChunkMode) bool {
+        return mode == .matched or mode == .follow;
+    }
 };</code></pre>
 </details>
 

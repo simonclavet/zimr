@@ -2218,6 +2218,8 @@ exit and required to be zero in tests:</p>
 pub const MessageCounts = struct {
     errors: u32 = 0,
     warnings: u32 = 0,
+    /// Whether the layer was on: without it no count says anything.
+    is_checked: bool = false,
 };</code></pre>
 
 <details class="src-fold" data-src="src/wgpu_vulkan.zig" data-decl="fn debugMessage("><summary><code>debugMessage</code></summary><pre><code class="zig">/// The debug messenger's callback. The validation layer calls it - usually during the call it reports, on that call's
@@ -2248,7 +2250,7 @@ fn debugMessage(
 <details class="src-fold" data-src="src/wgpu_vulkan.zig" data-decl="fn createInstance(self: *Host"><summary><code>createInstance</code></summary><pre><code class="zig">/// The instance, the program's connection to the Vulkan loader, created with
 ///
 ///     an API version   1.3, the version the host is written against, which the loader must offer
-///     its layers       the validation layer, when it is installed and not turned off (`ZIMR_VK_VALIDATE=0`)
+///     its layers       the validation layer, when it is installed and wanted (`wantsValidation`)
 ///     its extensions   the window system's surfaces with a window; the debug-utils extension with validation
 ///
 /// and, with validation, its debug messenger - the object through which the validation layer reports each problem it
@@ -2262,7 +2264,7 @@ fn createInstance(self: *Host, get_instance_proc_address: vk.PfnGetInstanceProcA
     }
     var setting_buffer: [16]u8 = undefined;
     const validation_setting: ?[]const u8 = native_os.environmentVariable("ZIMR_VK_VALIDATE", &amp;setting_buffer);
-    const validation_wanted: bool = if (validation_setting) |setting| !eql(u8, setting, "0") else true;
+    const validation_wanted: bool = wantsValidation(validation_setting, validates_by_default);
     // Validation runs when it is wanted and possible: the layer installed, and the debug-utils extension - through
     // which the layer's messages reach the messenger - available.
     const has_validation_layer: bool = try hasInstanceLayer(self, vk.khronos_validation_layer_name);
@@ -2315,6 +2317,7 @@ fn createInstance(self: *Host, get_instance_proc_address: vk.PfnGetInstanceProcA
     if (validate) {
         if (self.instance_dispatch.createDebugUtilsMessengerEXT) |create_messenger| {
             try vk.check(create_messenger(self.instance, &amp;messenger_info, null, &amp;self.messenger));
+            self.counts.is_checked = true;
         }
     }
     log.info("Vulkan {d}.{d}, validation {s}", .{

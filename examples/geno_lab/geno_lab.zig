@@ -47,6 +47,10 @@
 //!
 //! In physics he can be pulled, pushed and thrown to the floor, and he gets up and goes on.
 //!
+//! IT OPENS ON THE TWENTIETH NIGHT's RESULT (`geno_policy_ground`): motion matching in physics on steps as high as the
+//! game's cubes (`Steps`), a force helping him after it (`robot_track.Help`) as in the game. The panel lowers the steps
+//! or takes them away, takes the force away - by himself he falls there every ten seconds - and changes the policy.
+//!
 //! Under "more", the older ways. He tracks the dance as his run's judge played him (`robot_lab.ChunkShow`), the hand
 //! pulling as ever - and in the panel what his decisions cost on the device they run on. Or he plays free, from noise
 //! and no site, as the judge's G2 plays it ("new noise" draws another); or gets up from a limp fall, as the judge's
@@ -77,6 +81,8 @@ const character_input = z.character_input;
 const matched_character = z.matched_character;
 const robot_imaginer = z.robot_imaginer;
 const robot_stream = z.robot_stream;
+const robot_ground = z.robot_ground;
+const robot_climb = z.robot_climb;
 const native_os = z.native_os;
 
 const Allocator = std.mem.Allocator;
@@ -110,6 +116,7 @@ const pi = zm.pi;
 const log10 = zm.log10;
 const normalize3 = zm.normalize3;
 const length3 = zm.length3;
+const _i32 = zm._i32;
 const CharacterInput = character_input.CharacterInput;
 const bufPrint = std.fmt.bufPrint;
 const lessThan = std.mem.lessThan;
@@ -133,6 +140,11 @@ const geno_policy_control: []const u8 = @import("assets").geno_policy_control.by
 /// panel calls it: the seventeenth night's, round 12,960.
 const geno_policy_input: []const u8 = @import("assets").geno_policy_input.bytes();
 const input_policy_label: []const u8 = "N17";
+/// The twentieth night's, which is told the ground about him too (the asset table's `geno_policy_ground`).
+const geno_policy_ground: []const u8 = @import("assets").geno_policy_ground.bytes();
+const ground_policy_label: []const u8 = "N20";
+/// THE HELPING FORCE as the game has it (`robot_track.Help`): at most twice his weight, his joints held by half.
+const game_help: track.Help = .{ .most_share = 2, .joints_share = 0.5 };
 /// WHAT MOTION MATCHING PLAYS (`MotionMaker`): four captures of LAFAN1, baked - a walk, a run, a visit to the floor and
 /// ten seconds of a dance - the first three whole, each number the capture's own.
 const motion_files = [_]matched_character.TakeFile{
@@ -161,6 +173,8 @@ const Look = struct {
     character: Color = .{ .r = 120, .g = 170, .b = 225, .a = 255 },
     reference: Color = .{ .r = 86, .g = 92, .b = 104, .a = 255 },
     floor: Color = .{ .r = 74, .g = 80, .b = 92, .a = 255 },
+    /// Every other step of the land (`Steps`).
+    other_steps: Color = .{ .r = 98, .g = 104, .b = 116, .a = 255 },
     /// The hand pulling the character: the line from the grabbed point to where the pointer is, and its end.
     hand: Color = .{ .r = 240, .g = 200, .b = 90, .a = 255 },
     /// What stops a new run from starting, in its form.
@@ -656,6 +670,129 @@ const ChunkMode = enum {
     fn isImagined(mode: ChunkMode) bool {
         return mode == .imagined or mode == .follow_imagined;
     }
+
+    /// Whether he goes over the steps (`Steps`): motion matching's motion is laid on them, no other is.
+    fn goesOverSteps(mode: ChunkMode) bool {
+        return mode == .matched or mode == .follow;
+    }
+};
+
+/// HOW HIGH THE STEPS ARE that he goes over.
+const StepHeight = enum {
+    none,
+    low,
+    middle,
+    cube,
+
+    fn metres(height: StepHeight) f32 {
+        return switch (height) {
+            .none => 0,
+            .low => 0.08,
+            .middle => 0.17,
+            .cube => robot_ground.column_width,
+        };
+    }
+
+    fn label(height: StepHeight) []const u8 {
+        return switch (height) {
+            .none => "a flat floor",
+            .low => "steps of 8 cm",
+            .middle => "steps of 17 cm",
+            .cube => "steps of 33 cm (the game's)",
+        };
+    }
+};
+
+/// THE LAND HE GOES OVER: hills cut into steps (`robot_ground.Hills`), 21 m of them, again and again on every side. It
+/// is flat, and at the floor's height, about the origin, where he begins.
+const Steps = struct {
+    /// Each column's top in steps, and in metres as high as the steps are now: what the physics reads.
+    levels: []f32,
+    heights: []f32,
+    height: StepHeight = .none,
+    /// Scratch for a frame's columns as they are drawn, `most_drawn` of them.
+    transforms: []Mat,
+
+    const hills: robot_ground.Hills = .{ .step = 1 };
+    /// Columns are drawn this far around him, in columns: 8 m.
+    const drawn_reach: i32 = 24;
+    const most_drawn: usize = (2 * drawn_reach + 1) * (2 * drawn_reach + 1);
+    /// How far down a column is drawn, in metres: farther than any step beside it.
+    const drawn_depth: f32 = 1.5;
+
+    fn init(gpa: Allocator) !Steps {
+        const made: []f32 = try hills.make(gpa);
+        defer gpa.free(made);
+        const made_field: robot_ground.Field = .{ .side_bits = hills.side_bits, .heights = made };
+        const flat: robot_ground.Column = robot_ground.flatPlaceFrom(made_field, .{ 0, 0 }, 3) orelse .{ 0, 0 };
+        const levels: []f32 = try gpa.alloc(f32, made.len);
+        errdefer gpa.free(levels);
+        const side: usize = made_field.side();
+        for (levels, 0..) |*level, index| {
+            const x: i32 = @intCast(index % side);
+            const y: i32 = @intCast(index / side);
+            level.* = made_field.heightAt(.{ flat[0] + x, flat[1] + y }) - made_field.heightAt(flat);
+        }
+        const heights: []f32 = try gpa.alloc(f32, made.len);
+        errdefer gpa.free(heights);
+        @memset(heights, 0);
+        return .{ .levels = levels, .heights = heights, .transforms = try gpa.alloc(Mat, most_drawn) };
+    }
+
+    fn deinit(steps: *Steps, gpa: Allocator) void {
+        gpa.free(steps.transforms);
+        gpa.free(steps.heights);
+        gpa.free(steps.levels);
+    }
+
+    /// The steps made as high as `height` says: only while nobody goes over them.
+    fn setHeight(steps: *Steps, height: StepHeight) void {
+        steps.height = height;
+        for (steps.heights, steps.levels) |*top, level| {
+            top.* = height.metres() * level;
+        }
+    }
+
+    /// The field he goes over; null: a flat floor.
+    fn field(steps: *const Steps) ?robot_ground.Field {
+        return if (steps.height == .none) null else .{ .side_bits = hills.side_bits, .heights = steps.heights };
+    }
+
+    /// THE COLUMNS AROUND `middle`, every other level in another shade, so that a step is seen from above too.
+    fn draw(
+        steps: *Steps,
+        gl: *z.WgpuGl,
+        cube: *z.Mesh,
+        middle: Vec,
+        shades: [2]Color,
+    ) void {
+        const field_drawn: robot_ground.Field = steps.field() orelse return;
+        const under: robot_ground.Column = robot_ground.columnUnder(middle);
+        const width: f32 = robot_ground.column_width;
+        for (shades, 0..) |shade, parity| {
+            var count: usize = 0;
+            var along_y: i32 = -drawn_reach;
+            while (along_y <= drawn_reach) : (along_y += 1) {
+                var along_x: i32 = -drawn_reach;
+                while (along_x <= drawn_reach) : (along_x += 1) {
+                    const column: robot_ground.Column = .{ under[0] + along_x, under[1] + along_y };
+                    const top: f32 = field_drawn.heightAt(column);
+                    const level: i32 = @round(top / steps.height.metres());
+                    const is_of_this_shade: bool = @mod(level, 2) == _i32(parity);
+                    const is_in_reach: bool = along_x * along_x + along_y * along_y <= drawn_reach * drawn_reach;
+                    if (!is_of_this_shade or !is_in_reach) {
+                        continue;
+                    }
+                    const x: f32 = (_f32(column[0]) + 0.5) * width;
+                    const y: f32 = (_f32(column[1]) + 0.5) * width;
+                    const place: Mat = mulMat(zm.zUpToYUp(), translation(x, y, top - 0.5 * drawn_depth));
+                    steps.transforms[count] = mulMat(place, scaling(width, width, drawn_depth));
+                    count += 1;
+                }
+            }
+            z.drawMeshInstanced(gl, cube, steps.transforms[0..count], shade);
+        }
+    }
 };
 
 /// The ways of the panel's "driven by", in its order: an imaginer's only where there is one (`State.has_imaginer`).
@@ -700,6 +837,16 @@ const MotionMaker = struct {
     before: []f32,
     now: []f32,
     owed_seconds: f32 = 0,
+    /// THE STEPS HE IS LED OVER (`Steps`), null on a flat floor. Motion matching knows of a flat floor alone: a frame
+    /// is made there, and `climber` lays it on the steps; a body he begins again from is first taken down to that
+    /// floor.
+    ground: ?robot_ground.Ground = null,
+    climber: robot_climb.Climber = .{},
+    /// A frame as it is made on the flat floor and the one before it, and a body taken down to it.
+    made: []f32,
+    made_before: []f32,
+    taken_positions: []f32,
+    taken_velocities: []f32,
 
     /// The most time one drawn frame makes up for: a device slower than that shows him slower, not in jumps.
     const most_owed_seconds: f32 = 4 * robot_stream.frame_seconds;
@@ -717,6 +864,14 @@ const MotionMaker = struct {
         errdefer gpa.free(before);
         const now: []f32 = try gpa.alloc(f32, coordinate_count);
         errdefer gpa.free(now);
+        const made: []f32 = try gpa.alloc(f32, coordinate_count);
+        errdefer gpa.free(made);
+        const made_before: []f32 = try gpa.alloc(f32, coordinate_count);
+        errdefer gpa.free(made_before);
+        const taken_positions: []f32 = try gpa.alloc(f32, coordinate_count);
+        errdefer gpa.free(taken_positions);
+        const taken_velocities: []f32 = try gpa.alloc(f32, imported.model.dof_count);
+        errdefer gpa.free(taken_velocities);
         var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
         defer bind.deinit(gpa);
         maker.* = .{
@@ -725,6 +880,10 @@ const MotionMaker = struct {
             .character = undefined,
             .before = before,
             .now = now,
+            .made = made,
+            .made_before = made_before,
+            .taken_positions = taken_positions,
+            .taken_velocities = taken_velocities,
         };
         errdefer maker.motions.deinit();
         maker.character = try robot_stream.Character.init(gpa, &maker.motions);
@@ -737,6 +896,10 @@ const MotionMaker = struct {
         maker.forgetImaginer();
         maker.character.deinit();
         maker.motions.deinit();
+        gpa.free(maker.taken_velocities);
+        gpa.free(maker.taken_positions);
+        gpa.free(maker.made_before);
+        gpa.free(maker.made);
         gpa.free(maker.now);
         gpa.free(maker.before);
         gpa.destroy(maker);
@@ -771,14 +934,21 @@ const MotionMaker = struct {
         }
     }
 
-    /// He stands at the origin again, asked nothing: motion matching's character, or the imaginer's.
-    fn standAgain(maker: *MotionMaker, is_imagined: bool) !void {
+    /// He stands at the origin again, asked nothing: motion matching's character, on the steps of `field` where there
+    /// are any, or the imaginer's.
+    fn standAgain(
+        maker: *MotionMaker,
+        is_imagined: bool,
+        field: ?robot_ground.Field,
+    ) !void {
         maker.forgetImagined();
         const standing: robot_stream.Character = try .init(maker.gpa, &maker.motions);
         maker.character.deinit();
         maker.character = standing;
         maker.input = .{};
         maker.owed_seconds = 0;
+        maker.ground = if (field) |given| .{ .field = given, .place = .as_it_is } else null;
+        maker.climber = .{};
         maker.settle();
         if (is_imagined) {
             const imaginer: *const robot_imaginer.Imaginer =
@@ -794,9 +964,8 @@ const MotionMaker = struct {
     /// put on him after this.
     fn settle(maker: *MotionMaker) void {
         for (0..settling_frames) |_| {
-            maker.character.step(.{});
+            maker.stepInto(maker.now);
         }
-        maker.character.poseInto(maker.now);
         @memcpy(maker.before, maker.now);
     }
 
@@ -807,7 +976,9 @@ const MotionMaker = struct {
             imagined.poseInto(out_coordinates);
         } else {
             maker.character.step(maker.input);
-            maker.character.poseInto(out_coordinates);
+            const made: []const f32 = maker.character.coordinates;
+            const figure: robot_climb.Figure = maker.motions.figure();
+            maker.climber.lay(figure, maker.ground, robot_stream.frame_seconds, made, out_coordinates);
         }
     }
 
@@ -876,16 +1047,28 @@ const MotionMaker = struct {
             return;
         }
         const character: *robot_stream.Character = &maker.character;
+        const figure: robot_climb.Figure = maker.motions.figure();
+        const flat_floor: robot_ground.Ground = .{ .field = .{ .side_bits = 0, .heights = &.{0} } };
+        maker.climber.takeDown(
+            figure,
+            maker.ground orelse flat_floor,
+            robot_stream.frame_seconds,
+            .{ .positions = positions, .velocities = velocities },
+            maker.taken_positions,
+            maker.taken_velocities,
+        );
         character.mover.answerBody(
             character.stage,
             &character.room,
-            positions,
-            velocities,
+            maker.taken_positions,
+            maker.taken_velocities,
             maker.input,
-            out_before,
-            out_now,
+            maker.made_before,
+            maker.made,
         );
-        @memcpy(character.coordinates, out_now);
+        maker.climber.layAsHeIs(figure, maker.made_before, out_before);
+        maker.climber.layAsHeIs(figure, maker.made, out_now);
+        @memcpy(character.coordinates, maker.made);
     }
 };
 
@@ -902,10 +1085,12 @@ const Thumb = struct {
 };
 
 /// WHICH OF THE NIGHTS' POLICIES PLAYS (robotgpu_plan.md 4.9's P2), the first two from their players' files in the
-/// asset table: the one policy (`geno_policy_input`), which does as it is asked; the fifteenth night's control
+/// asset table: the twentieth night's (`geno_policy_ground`), which knows the ground about him; the seventeenth's
+/// (`geno_policy_input`), which learned a flat floor; both do as they are asked; the fifteenth night's control
 /// (N15-1), which tracks the dance and plays free, and was never told or shoved in training; or, in the native lab, the
 /// policy of a run of the list (`steerRunPolicy`).
 const PolicyChoice = enum {
+    ground,
     one,
     control,
     run,
@@ -913,6 +1098,7 @@ const PolicyChoice = enum {
     /// Its file in the asset table; null for a run's, which a folder holds.
     fn fileBytes(choice: PolicyChoice) ?[]const u8 {
         return switch (choice) {
+            .ground => geno_policy_ground,
             .one => geno_policy_input,
             .control => geno_policy_control,
             .run => null,
@@ -1685,6 +1871,13 @@ const State = struct {
     /// stays where its allocator points; null where it could not start, the status saying why.
     players: EnumArray(PolicyChoice, ?dynaflow_trainer.Player),
     policy: PolicyChoice,
+    /// Which of the page's own does as he is asked (`askedPolicy`): one of `asked_policies`.
+    page_policy: PolicyChoice,
+    /// The land he goes over (`ChunkMode.goesOverSteps`), and how high its steps are to be when he next begins.
+    steps: Steps,
+    step_height: StepHeight,
+    /// Whether the helping force is on where he follows a motion (`game_help`).
+    is_helped: bool,
     /// The folder of the run whose policy `PolicyChoice.run` is (`pathIn`), and the round it was saved at.
     run_policy_folder: z.Str(path_capacity),
     run_policy_round: u64,
@@ -2100,6 +2293,7 @@ fn playerOf(s: *const State) *const dynaflow_trainer.Player {
 /// What the panel calls the policy that plays.
 fn policyLabel(s: *const State) []const u8 {
     return switch (s.policy) {
+        .ground => ground_policy_label,
         .one => input_policy_label,
         .control => "N15-1",
         .run => basename(s.run_policy_folder.slice()),
@@ -2114,7 +2308,7 @@ fn hearsWhatIsAsked(player: *const dynaflow_trainer.Player) bool {
 /// The policy that does as he is asked: the run's that is playing, where it hears it; else the page's own.
 fn askedPolicy(s: *const State) PolicyChoice {
     const plays_run: bool = s.policy == .run and hearsWhatIsAsked(playerOf(s));
-    return if (plays_run) .run else .one;
+    return if (plays_run) .run else s.page_policy;
 }
 
 /// Whether whoever moves him takes all of what he is asked - lying down, which way to face: motion matching, an
@@ -2192,14 +2386,20 @@ fn startChunkShow(s: *State) !void {
     const base: track.Fleet.Options = .{ .envs = 1, .task = geno.tracking_task, .body_names = s.imported.names };
     if (s.chunk_mode.playsMotions()) {
         const maker: *MotionMaker = s.motion_maker orelse return error.MotionsNotRead;
-        try maker.standAgain(s.chunk_mode.isImagined());
+        s.steps.setHeight(if (s.chunk_mode.goesOverSteps()) s.step_height else .none);
+        const field: ?robot_ground.Field = s.steps.field();
+        try maker.standAgain(s.chunk_mode.isImagined(), field);
         if (s.chunk_mode.isFollowed()) {
             const model: *rbt.Model = &s.imported.model;
-            s.chunk_show = try .startFollowing(arena, model, maker.leader(), player, base, chunkSettings(s));
+            var on_the_steps: track.Fleet.Options = base;
+            on_the_steps.task.ground = field;
+            s.chunk_show = try .startFollowing(arena, model, maker.leader(), player, on_the_steps, chunkSettings(s));
+            s.chunk_show.?.setHelp(if (s.is_helped) game_help else .{});
         }
         s.chunk_timing = .{};
         return;
     }
+    s.steps.setHeight(.none);
     const tracking_episodes: lab.ChunkShow.Episodes = if (s.rises_when_down) .rises else .judged;
     const tracked_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = tracking_episodes };
     const free_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .judged };
@@ -2602,7 +2802,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.gpa = gpa;
     s.font = try z.loadFont(f, gpa, roboto_mono_ttf, 16);
     s.ui_host = z.UiHost.init(gpa, s.font);
-    s.cam = z.OrbitCamera.init(vec(0.0, 0.7, 0), 4.0);
+    s.cam = z.OrbitCamera.init(vec(0.0, 0.7, 0), 5.0);
     s.orbit_options = labOrbitOptions();
     s.camera_follow = .{};
     s.meshes = .{
@@ -2638,14 +2838,18 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         const file_bytes: ?[]const u8 = choice.fileBytes();
         s.players.set(choice, if (file_bytes) |bytes| try dynaflow_trainer.Player.read(gpa, bytes) else null);
     }
-    s.policy = .one;
+    s.policy = .ground;
+    s.page_policy = .ground;
+    s.steps = try Steps.init(gpa);
+    s.step_height = .cube;
+    s.is_helped = true;
     s.run_policy_folder = .print("", .{});
     s.run_policy_round = 0;
     s.chunk_arena = try gpa.create(ArenaAllocator);
     s.chunk_arena.* = ArenaAllocator.init(gpa);
     s.chunk_show = null;
     s.chunk_timing = .{};
-    s.chunk_mode = .steer;
+    s.chunk_mode = .follow;
     s.chunk_seed = (dynaflow_learner.ActorSettings{}).seed;
     s.motion_maker = null;
     s.pending_mode = null;
@@ -2676,9 +2880,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.since_runs_read_seconds = 0;
     s.new_run = .{};
     s.started = @splat(.{});
-    startChunkShow(s) catch |err| {
-        s.status = .print("the DynaFlow+ policy did not start: {s}", .{@errorName(err)});
-    };
+    // The panel is seen first: his captures are read once it has said so.
+    restartChunkShow(s, .follow, .ground, false);
     if (comptime !is_browser) {
         // An app has no `main` to receive an `Io`; the engine's services hold one for it.
         const io: Io = native_os.servicesIo();
@@ -2733,6 +2936,7 @@ fn deinit(gpa: Allocator, s: *State) void {
     native_os.freeFolderEntries(gpa, s.runs);
     gpa.free(s.hold_column);
     gpa.free(s.hold_jacobian);
+    s.steps.deinit(gpa);
     s.drawn.deinit();
     s.ghost.deinit();
     s.clip.deinit();
@@ -2976,6 +3180,10 @@ fn drawMoreLines(s: *State, u: ui.Ui) void {
         restartChunkShow(s, if (s.policy == .run) s.chunk_mode else older_mode, .one, false);
     }
     u.sameLine(.{});
+    if (u.button(ground_policy_label, .{})) {
+        restartChunkShow(s, if (s.policy == .run) s.chunk_mode else older_mode, .ground, false);
+    }
+    u.sameLine(.{});
     if (u.button("N15-1", .{})) {
         restartChunkShow(s, older_mode, .control, false);
     }
@@ -3019,6 +3227,51 @@ fn drawIdleMenu(s: *State, u: ui.Ui) void {
     _ = u.combo("##while nobody sends him", &chosen, labels[0..offered_count], .{});
     const chosen_index: usize = @intCast(chosen);
     s.idle_action = offered[chosen_index];
+}
+
+/// THE PAGE's POLICIES THAT DO AS THEY ARE ASKED, in the panel's order.
+const asked_policies = [_]PolicyChoice{ .ground, .one };
+const asked_policy_labels = [_][]const u8{ "Dec 26's (N20, for steps)", "Dec 23's (N17, flat floor)" };
+
+/// WHAT HE WALKS ON, WHICH POLICY MOVES HIM AND WHETHER HE IS HELPED, IN THE PANEL: each where it says anything. The
+/// first two start him again; the force comes and goes while he walks.
+fn drawGroundAndHelp(s: *State, u: ui.Ui) void {
+    if (s.chunk_mode.goesOverSteps()) {
+        const heights = comptime std.enums.values(StepHeight);
+        var labels: [heights.len][]const u8 = undefined;
+        for (&labels, heights) |*label, height| {
+            label.* = height.label();
+        }
+        var chosen: i32 = @backingInt(s.step_height);
+        if (u.combo("##ground", &chosen, &labels, .{})) {
+            const chosen_index: usize = @intCast(chosen);
+            s.step_height = heights[chosen_index];
+            restartChunkShow(s, s.chunk_mode, s.policy, false);
+        }
+    }
+    const is_page_policy: bool = s.policy == .ground or s.policy == .one;
+    const plays_one: bool = s.chunk_mode == .steer or s.chunk_mode.isFollowed();
+    if (is_page_policy and plays_one) {
+        var chosen: i32 = if (s.policy == .ground) 0 else 1;
+        if (u.combo("##policy", &chosen, &asked_policy_labels, .{})) {
+            const chosen_index: usize = @intCast(chosen);
+            s.page_policy = asked_policies[chosen_index];
+            restartChunkShow(s, s.chunk_mode, s.page_policy, false);
+        }
+    }
+    const show: *lab.ChunkShow = if (s.chunk_show) |*started| started else return;
+    if (!s.chunk_mode.isFollowed()) {
+        return;
+    }
+    if (u.checkbox("helping force", &s.is_helped)) {
+        show.setHelp(if (s.is_helped) game_help else .{});
+    }
+    const character: usize = 0;
+    if (s.is_helped) {
+        u.text("it pulls {d:.0} % of his weight", .{100 * show.fleet.helped_shares[character]});
+    } else {
+        u.text("by himself", .{});
+    }
 }
 
 /// WHO MOVES HIM AND WHAT HE IS ASKED, IN THE PANEL (this file's head): "driven by", what he does while nobody sends
@@ -3067,6 +3320,7 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     if (s.pending_mode != null) {
         u.text("reading his motions...", .{});
     }
+    drawGroundAndHelp(s, u);
     const show: ?*const lab.ChunkShow = if (s.chunk_show) |*started| started else null;
     const is_rising: bool = if (show) |started| started.is_rising else false;
     if (s.chunk_mode.isAsked()) {
@@ -3464,7 +3718,10 @@ fn update(f: *z.Frame, s: *State) void {
     const drawn_character: ?*const rbt.Data = drawnCharacter(s);
     if (drawn_character) |character| {
         const root_body: usize = 1;
-        const root_drawn: Vec = yUpOf(character.body_positions[root_body]);
+        // A phone's panel covers the top of the screen: the orbit's centre over his head brings him under it.
+        const is_phone: bool = is_browser and ui.Ui.isNarrow(f.window.widthf());
+        const over_him: f32 = if (is_phone) 0.7 else 0;
+        const root_drawn: Vec = yUpOf(character.body_positions[root_body]) + vec(0, over_him, 0);
         if (s.hold == null) {
             const eased_share: f32 = s.camera_follow.shareClosedIn(dt);
             s.cam.target += (root_drawn - s.cam.target) * splat(eased_share);
@@ -3473,8 +3730,13 @@ fn update(f: *z.Frame, s: *State) void {
     const camera_blocked: bool = panel.pointer or thumb_has_pointer or s.hold != null;
     const cam: Camera3D = s.cam.update(f, camera_blocked, s.orbit_options);
     z.beginMode3D(gl, cam);
-    z.drawGrid(gl, 20, 0.5);
-    drawFloor(gl, &s.meshes.cube, &s.transform, s.floor, s.look.floor);
+    const goes_over_steps: bool = s.shown == null and s.steps.height != .none;
+    if (goes_over_steps) {
+        s.steps.draw(gl, &s.meshes.cube, zUpOf(s.cam.target), .{ s.look.floor, s.look.other_steps });
+    } else {
+        z.drawGrid(gl, 20, 0.5);
+        drawFloor(gl, &s.meshes.cube, &s.transform, s.floor, s.look.floor);
+    }
     if (drawn_character) |character_drawn| {
         drawRobot(gl, model, &s.meshes, &s.transform, character_drawn, s.look.character);
     }
@@ -3483,7 +3745,8 @@ fn update(f: *z.Frame, s: *State) void {
         // places it (`robot_track.Fleet.referenceAt`) - while he tracks one.
         const character: usize = 0;
         const rises_by_himself: bool = if (s.chunk_show) |*show| show.risesByItself() else false;
-        const has_reference: bool = s.chunk_mode == .track or s.chunk_mode.isFollowed();
+        // Helped, he is a few centimetres from it: the two would be drawn in one another.
+        const has_reference: bool = s.chunk_mode == .track or (s.chunk_mode.isFollowed() and !s.is_helped);
         const tracks_reference: bool = s.shown != null or (has_reference and !rises_by_himself);
         if (tracks_reference) {
             const reference_clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];

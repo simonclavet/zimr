@@ -9434,6 +9434,7 @@ pub fn build(b: *std.Build) void {
             .title = "zimr - the training lab",
             .assets = &.{
                 "geno_dance",
+                "geno_policy_ground",
                 "geno_policy_input",
                 "geno_policy_control",
                 // What motion matching plays, baked.
