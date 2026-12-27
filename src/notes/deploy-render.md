@@ -13,8 +13,7 @@ Two players of a game say the same code to the server, and it introduces their g
 game goes from player to player; only where a network allows no direct way does the server pass it on. A phone that
 falls asleep meanwhile holds nobody else up (`websocket.Line` in `src/net_core.zig`). The server knows nothing of a game
 but the codes its players say, so one serves them all: a game built on `src/net_core.zig` is told its address and needs
-no more. The address bears the old name of `examples/cubyz`, the first to use it (`public_signal_server` in its
-`net_protocol.zig`).
+no more. The address bears the old name of the first game to use it.
 
 The branch `online` on GitHub holds nothing but what is built, and it shares no history with `main`:
 

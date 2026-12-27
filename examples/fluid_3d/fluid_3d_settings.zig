@@ -252,7 +252,7 @@ pub const Settings = struct {
     }
 };
 
-// ---- Procedural 3D Voxel River Canyon (infinite along +X, matching Outfirst Trails river scale) ----
+// ---- Procedural 3D Voxel River Canyon (infinite along +X, at a game's river scale) ----
 
 /// Winding river centerline Z coordinate at world X.
 pub fn riverCenterZ(world_x: f32, box_z: f32) f32 {

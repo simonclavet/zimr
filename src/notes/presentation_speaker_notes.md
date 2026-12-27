@@ -1,4 +1,4 @@
-# zimr — Companion Speaker Script (16-Slide Cut)
+# zimr — Companion Speaker Script (15-Slide Cut)
 
 *An independent slide-by-slide spoken companion for [presentation.html](https://simonclavet.github.io/zimr/presentation.html) (`src/web/presentation.html`).*
 *Runtime: ~22–28 minutes + live Q&A (tight, high-momentum, zero filler).*
@@ -219,21 +219,7 @@
 
 ---
 
-## Slide 14 — Stress Test: Outfirst Trails (Cubyz in Pure Zig)
-**Time:** 1:30
-
-> Tech demos are easy to fake. To prove this stack holds up under a real, messy game, we ported **Cubyz** — a multiplayer voxel engine — onto zimr with zero C dependencies and zero mutable globals, and built a wilderness survival game (**Outfirst Trails**) on top.
->
-> 5-LOD natural horizons, dynamic alpine weather, GPU foliage wind sway, 8-light GPU firelight with dancing shadows, physics-driven campfires, procedural wilderness audio, Web Worker chunk meshing, persistent OPFS browser saves, encrypted WebSocket cross-play, and 16-player P2P co-op.
->
-> And the exact same codebase compiles to the browser WebGPU client, the native Vulkan client, and a zero-GPU headless dedicated server.
-
-**Demo cue:**
-- Click into `cubyz`, look around the mountains/lighting, walk and jump briefly.
-
----
-
-## Slide 15 — Trust nothing: verify against oracles (and honest limits)
+## Slide 14 — Trust nothing: verify against oracles (and honest limits)
 **Time:** 2:00
 
 > Now the honest engineering question: if AI wrote most of these 1.1 million lines under my direction, how do you know it isn't quietly broken?
@@ -254,7 +240,7 @@
 
 ---
 
-## Slide 16 — Closing & Live Q&A
+## Slide 15 — Closing & Live Q&A
 **Time:** Open Q&A
 
 > I'll leave the **launcher** up for Q&A — 39+ flagship demos compiled into a single lazy-booted WebAssembly module.

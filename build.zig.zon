@@ -12,8 +12,7 @@
         "build.zig.zon",
         "LICENSE",
         "src",
-        // Only examples/four_ways is required by downstream package consumers (see webtests/external_project);
-        // examples/cubyz carries its own GNU GPLv3 license and is excluded from ZLIB zimr package fetches.
+        // Only examples/four_ways is required by downstream package consumers (see webtests/external_project).
         "examples/four_ways",
         "tools",
         "webtests",

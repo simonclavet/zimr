@@ -1,6 +1,6 @@
 # Three takes for walking aside and back
 
-For the game, where one's own character faces where one looks and walks any way (`examples/cubyz/hiker.zig`): 95
+For the game, where one's own character faces where one looks and walks any way: 95
 seconds of LAFAN1 on Geno to be read beside the four starter takes (`../starter/`), which hold no step aside. They are
 874 KB.
 

@@ -1,7 +1,7 @@
 //! fluid_3d - 3D particle fluid simulation on the GPU and CPU from one source: Clavet, Beaudoin & Poulin (2005)
 //! double density relaxation + linear/quadratic viscosity, running in both a fixed 3D glass tank (Dam Break, Double
 //! Wave, Water Drop, Zero-G Orb) and a sliding moving box down a 3D voxel river canyon with a 2-way GPU-coupled
-//! floating wooden raft (`river_rapids` - proving coarse 60 fps phone-ready rafting for Outfirst Trails).
+//! floating wooden raft (`river_rapids` - proving coarse 60 fps phone-ready rafting for a game).
 //!
 //! Controls:
 //!   Left-drag / 1 finger : orbit camera          Wheel / pinch : zoom         Right-drag / 2 fingers : pan
