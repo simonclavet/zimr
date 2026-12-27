@@ -8921,9 +8921,9 @@ pub const World = struct {
 
         const inv_inertia_world: []Mat3 = try gpa.alloc(Mat3, capacity);
         errdefer gpa.free(inv_inertia_world);
-        // Static bodies are never re-baked (they aren't in the active set), so zero the
-        // whole array up front: their inverse inertia must read as the zero matrix
-        // wherever the solver consults it (contacts and joints alike).
+        // Static bodies are never re-baked (they aren't in the active set): their inverse
+        // inertia must read as the zero matrix wherever the solver consults it (contacts
+        // and joints alike). createBody writes it for the body that takes a slot.
         for (inv_inertia_world) |*m| {
             m.* = Mat3.zero;
         }
@@ -9121,6 +9121,12 @@ pub const World = struct {
         } else {
             world.motion[idx] = Motion.zero; // static + kinematic: infinite mass
         }
+        // The slot may have been another body's. A step bakes the inverse inertia of the awake bodies only, so a
+        // static body would keep what the last one left here, and its contacts would turn it like a loose plate.
+        world.inv_inertia_world[idx] = if (world.motion[idx].inv_mass > 0.0)
+            bakeInvInertiaWorld(def.rotation, mp.inv_inertia_diagonal, mp.inertia_rotation)
+        else
+            Mat3.zero;
 
         if (def.motion_type != .static) {
             // Seed the sleep-test spheres at the body's current points so the first
@@ -20052,6 +20058,48 @@ test "a stack of boxes stands, each turned against the one below it" {
             try expect(length3(getPosition(&world, box) - place) < 0.03);
         }
     }
+}
+
+test "a floor made in the slot of a body that is gone stands still" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 8);
+    defer world.deinit(gpa);
+    world.gravity = vec(0.0, 0.0, -20.0);
+    const box_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = splat(0.1), .convex_radius = 0.015 },
+    });
+    const gone: BodyHandle = try world.createBody(.{
+        .shape = box_shape,
+        .position = vec(0.0, 0.0, 5.0),
+        .motion_type = .dynamic,
+    });
+    // One step writes down how easily the box turns.
+    try step(&world, 1.0 / 60.0);
+    try expect(world.removeBody(gone.index()));
+
+    const ground_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(2.0, 2.0, 0.5), .convex_radius = 0.02 },
+    });
+    const ground: BodyHandle = try world.createBody(.{
+        .shape = ground_shape,
+        .position = vec(0.0, 0.0, -0.5),
+        .motion_type = .static,
+        .friction = 0.8,
+    });
+    try expectEqual(gone.index(), ground.index());
+    // Far from the middle, where its weight would tilt a floor that can turn.
+    const place: Vec = vec(1.5, 0.0, 0.1);
+    const box: BodyHandle = try world.createBody(.{
+        .shape = box_shape,
+        .position = place,
+        .motion_type = .dynamic,
+        .friction = 0.8,
+    });
+    for (0..30) |_| {
+        try step(&world, 1.0 / 60.0);
+    }
+    try expectEqual(vec_zero, world.motion[ground.index()].ang_vel);
+    try expect(length3(getPosition(&world, box) - place) < 0.001);
 }
 
 test "PathConstraint points are freed cleanly by removeBody and World.deinit" {
