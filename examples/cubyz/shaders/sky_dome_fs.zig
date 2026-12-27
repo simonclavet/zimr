@@ -153,21 +153,32 @@ fn sampleCumulusDensity(cx: f32, cy: f32, h_frac: f32, coverage: f32) f32 {
 }
 
 /// Project unit direction `dir` onto its dominant cube face `(u, v, face_seed)` so star cells are uniform squares
-/// everywhere on the celestial sphere with zero horizon stretching.
+/// everywhere on the celestial sphere with zero horizon stretching. Single-return control flow avoids a dead SPIR-V
+/// selection-merge tail that WebGPU's Tint compiler flags as unreachable WGSL.
 fn cubeFaceUv(dir: Vec3) Vec3 {
     const ax: f32 = @abs(dir[0]);
     const ay: f32 = @abs(dir[1]);
     const az: f32 = @abs(dir[2]);
+    var u: f32 = 0.0;
+    var v: f32 = 0.0;
+    var face: f32 = 1.0;
     if (ax >= ay and ax >= az) {
         const inv: f32 = 1.0 / @max(ax, 1.0e-5);
-        return vec3(dir[1] * inv, dir[2] * inv, if (dir[0] >= 0.0) 1.0 else 2.0);
+        u = dir[1] * inv;
+        v = dir[2] * inv;
+        face = if (dir[0] >= 0.0) 1.0 else 2.0;
     } else if (ay >= ax and ay >= az) {
         const inv: f32 = 1.0 / @max(ay, 1.0e-5);
-        return vec3(dir[0] * inv, dir[2] * inv, if (dir[1] >= 0.0) 3.0 else 4.0);
+        u = dir[0] * inv;
+        v = dir[2] * inv;
+        face = if (dir[1] >= 0.0) 3.0 else 4.0;
     } else {
         const inv: f32 = 1.0 / @max(az, 1.0e-5);
-        return vec3(dir[0] * inv, dir[1] * inv, if (dir[2] >= 0.0) 5.0 else 6.0);
+        u = dir[0] * inv;
+        v = dir[1] * inv;
+        face = if (dir[2] >= 0.0) 5.0 else 6.0;
     }
+    return vec3(u, v, face);
 }
 
 /// Evaluate one pinpoint circular star tier on the distortion-free cubemap grid.
