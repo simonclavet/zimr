@@ -64,3 +64,35 @@ network, on the same takes: a fall every 77, 22, 103 and 19 s, and 67, 28, 8 and
 4. Quicker and safe: he goes into the lab, and the next night adds LAFAN1's own fast turns. Quicker but falling: the
    next night asks the same of him with more hours. Not quicker: more practice is not what is missing, and the next
    night gives him a target that a body can follow through its turns (`robotgpu_plan.md`, 4.31).
+
+## Changed at 05:48: big steps and turns
+
+Simon, Dec 27, about 05:40: "Maybe stop and restart with different params. We want big steps and turns. The pushes can
+wait. Warmstart with the net we have". The long run had just ended by itself; the third was stopped after 160 rounds,
+and the fourth and the fifth never ran. In their place, until eight, one run: `06_big_steps`, started by
+`run_night21_steps.bat` from the long run's last network.
+
+WHAT THE NIGHT HAD LEARNED BY THEN, told where six points of him go, 32 characters, beside Dec 23's best and the target:
+
+| | Dec 23's best | the long run's end | 160 rounds without rehearsal | motion matching |
+|---|---|---|---|---|
+| a step behind the wild stick | 139 cm | 113 cm | 147 cm | 184 cm |
+| a step behind the calm one | 136 cm | 62 cm | 113 cm | 159 cm |
+| a step in a strafe | 57 cm | 44 cm | 45 cm | 139 cm |
+| of a strafe, in the first second | 7 % | 24 % | 21 % | 54 % |
+| of a run turned back, in the first second | -4 % | -2 % | -3 % | 17 % |
+| of the speed asked, wild, after it | 66 % | 72 % | 76 % | 94 % |
+
+THE REHEARSAL IS WHAT MAKES HIS STEPS SHORT. For 45 % of the long run's practice he makes up his motion alone, and what
+that teaches is the middle of all that could come (`robotgpu_plan.md`, 4.23). Without it, three and a half minutes were
+enough for a third more on his step behind the wild stick.
+
+A RUN TURNED BACK IS MOSTLY BRAKING. A body that changes its speed by 4.5 m/s2 makes -3 % of the way asked in the first
+second, by 5.9, motion matching's own setting, 18 %. So the 5 % of the rule above asks for half of gravity and more.
+
+WHAT IS DIFFERENT FROM `05_hints`: nobody shoves him; he goes one way for 0.6 to 3 s, where it was 0.4 to 2, so that he
+comes to the speed asked; half of the travels are strafes, where it was six in ten; and the learning rate falls to a
+tenth from the 78th minute to the 120th, so that the last network is a settled one.
+
+ITS BARS, written before its first test: a step of 160 cm behind the wild stick and of 70 in a strafe; 85 % of the speed
+asked after the first second; and, unshoved, a fall every five minutes at most.
