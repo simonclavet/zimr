@@ -44,12 +44,14 @@ const ui = @import("ui.zig");
 const zm = @import("zm");
 const _f64 = zm._f64;
 const _f32 = zm._f32;
+const assertUnreachable = zm.assertUnreachable;
 const clamp = zm.clamp;
 const inf = zm.inf;
 const pow = zm.pow;
 
 const Ui = ui.Ui;
 const Rectangle = ui.Rectangle;
+const DrawList = ui.DrawList;
 const DrawListHandle = ui.DrawListHandle;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
@@ -159,6 +161,9 @@ const Look = struct {
 const Picture = struct {
     u: Ui,
     draws: DrawListHandle,
+    /// All that is written, to be drawn after `draws`. The graphics card gets one call for the bars and one for their
+    /// names: bar, name, bar, name would be two for each, for letters are drawn with another texture than bars.
+    writing: DrawListHandle,
     left: f32,
     width: f32,
     from: f64, // the moment at `left`, in milliseconds
@@ -232,7 +237,7 @@ const Picture = struct {
         const has_room_for_all: bool = lettersThatFit(self.u, whole, room) == whole.len;
         const text: []const u8 = if (has_room_for_all) whole else name[0..lettersThatFit(self.u, name, room)];
         const faded: Color = .{ .r = 255, .g = 255, .b = 255, .a = @min(label_color.a, shown.color.a) };
-        self.draws.addText(text, at, font_size, faded);
+        self.writing.addText(text, at, font_size, faded);
     }
 };
 
@@ -605,9 +610,13 @@ pub const ProfilerView = struct {
         const has_dragged: bool = self.lookAround(u, corner[0], size[0], to - frame.t0);
         const from: f64 = frame.t0 + self.look.from_ms;
         to = from + (to - frame.t0) / self.look.zoom;
+        const draws: DrawListHandle = u.getWindowDrawList();
+        var written: DrawList = .{};
+        const writing: DrawListHandle = .{ .list = &written, .gpa = draws.gpa };
         const picture: Picture = .{
             .u = u,
-            .draws = u.getWindowDrawList(),
+            .draws = draws,
+            .writing = writing,
             .left = corner[0],
             .width = size[0],
             .from = from,
@@ -615,7 +624,6 @@ pub const ProfilerView = struct {
             .row_height = row_height,
             .mouse = if (u.isItemHovered(.{})) u.getMousePos() else null,
         };
-        const draws: DrawListHandle = picture.draws;
         draws.addRectFilled(.{ .x = corner[0], .y = corner[1], .width = size[0], .height = size[1] }, backdrop_color);
 
         // ---- the ruler ----
@@ -630,7 +638,7 @@ pub const ProfilerView = struct {
             const text: []const u8 = bufPrint(&buffer, "{d:.[1]} ms", .{ moment, decimals }) catch "";
             const has_room: bool = x + u.calcTextSize(text)[0] < corner[0] + size[0];
             if (has_room) {
-                draws.addText(text, .{ x + 3, corner[1] + 1 }, font_size, quiet_color);
+                writing.addText(text, .{ x + 3, corner[1] + 1 }, font_size, quiet_color);
             }
         }
 
@@ -642,7 +650,7 @@ pub const ProfilerView = struct {
             bufPrint(&caption, "main thread {d:.2} ms, and waited {d:.2}", .{ frame.work_ms, frame.wait_ms }) catch ""
         else
             bufPrint(&caption, "main thread {d:.2} ms", .{frame.work_ms}) catch "";
-        draws.addText(main_caption, .{ corner[0] + 2, main_top - font_size - 1 }, font_size, main_color);
+        writing.addText(main_caption, .{ corner[0] + 2, main_top - font_size - 1 }, font_size, main_color);
         var painted_to: [most_rows]f32 = @splat(corner[0]);
         zones = profiler.frameZones(frame);
         while (zones.next()) |event| {
@@ -670,10 +678,10 @@ pub const ProfilerView = struct {
                 pass_count,
                 if (pass_count == 1) "pass" else "passes",
             }) catch "";
-            draws.addText(text, .{ corner[0] + 2, gpu_top - font_size - 1 }, font_size, gpu_color);
+            writing.addText(text, .{ corner[0] + 2, gpu_top - font_size - 1 }, font_size, gpu_color);
         }
         if (worker_rows > 0) {
-            draws.addText("workers", .{ corner[0] + 2, workers_top - font_size - 1 }, font_size, quiet_color);
+            writing.addText("workers", .{ corner[0] + 2, workers_top - font_size - 1 }, font_size, quiet_color);
         }
         painted_to = @splat(corner[0]);
         var worker_painted_to: [most_rows]f32 = @splat(corner[0]);
@@ -711,8 +719,9 @@ pub const ProfilerView = struct {
             const width: f32 = u.calcTextSize(text)[0];
             const is_left_of_it: bool = x + width + 4 > corner[0] + size[0];
             const text_x: f32 = if (is_left_of_it) x - width - 4 else x + 4;
-            draws.addText(text, .{ text_x, main_top - font_size - 1 }, font_size, chosen_color);
+            writing.addText(text, .{ text_x, main_top - font_size - 1 }, font_size, chosen_color);
         }
+        draws.list.cmds.appendSlice(draws.gpa, written.cmds.items) catch assertUnreachable(@src(), "OOM", .{});
 
         // ---- what the mouse is on ----
         const src: u32 = switch (pointed) {

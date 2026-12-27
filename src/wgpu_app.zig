@@ -4391,6 +4391,8 @@ pub const UiHost = struct {
         if (self.ctx.text_input_wish) |wish| {
             input.wantTextInput(f.input, wish.options, wish.area);
         }
+        const drawing: profiler.Zone = profiler.zoneNamed(@src(), "draw the interface");
+        defer drawing.end();
         ui.uiRenderNow(&self.ctx, f.gl, &self.window, &self.shapes, &self.font_cache);
     }
 };

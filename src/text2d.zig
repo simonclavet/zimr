@@ -1470,8 +1470,19 @@ pub fn getGlyphIndex(font: Font, codepoint: u21) usize {
     if (!isFontValidZ(font)) {
         return 0;
     }
-    var fallback: usize = 0;
     const count: usize = @intCast(font.glyphCount);
+    // Fonts hold their letters in runs without a gap, one from the first glyph on and one that ends with the last. The
+    // two places a letter would have in them are looked at before all others: this is asked for every letter of every
+    // text that is measured or drawn.
+    const place_from_first: i32 = _i32(codepoint) - font.glyphs[0].value;
+    const place_from_last: i32 = font.glyphCount - 1 - (font.glyphs[count - 1].value - _i32(codepoint));
+    for ([_]i32{ place_from_first, place_from_last }) |place| {
+        const is_in_the_font: bool = place >= 0 and place < font.glyphCount;
+        if (is_in_the_font and font.glyphs[@intCast(place)].value == codepoint) {
+            return @intCast(place);
+        }
+    }
+    var fallback: usize = 0;
     for (0..count) |i| {
         if (font.glyphs[i].value == 63) {
             fallback = i; // '?' = 63
@@ -3138,6 +3149,35 @@ test "imageDrawText: null dst data is a no-op" {
     var fc: FontCache = .{};
     imageDrawText(&dst, &fc, "abc", 0, 0, 10, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
     // Just verify no crash.
+}
+
+test "a letter is found wherever its font holds it, and one it lacks shows as '?'" {
+    // A run from the first glyph on, two letters that stand in no run, and a run that ends with the last glyph.
+    const values = [_]i32{ 'A', 'B', 'C', '?', 'z', 200, 201, 202 };
+    var glyphs: [values.len]GlyphInfo = undefined;
+    var places: [values.len]Rectangle = @splat(.{ .x = 0, .y = 0, .width = 1, .height = 1 });
+    for (&glyphs, values) |*glyph, value| {
+        glyph.* = .{ .value = value, .offsetX = 0, .offsetY = 0, .advanceX = 1, .image = .{} };
+    }
+    const font: Font = .{ .baseSize = 10, .glyphCount = values.len, .recs = &places, .glyphs = &glyphs };
+    const Case = struct { letter: u21, index: usize };
+    const cases = [_]Case{
+        .{ .letter = 'A', .index = 0 },
+        .{ .letter = 'C', .index = 2 },
+        .{ .letter = '?', .index = 3 },
+        .{ .letter = 'z', .index = 4 },
+        .{ .letter = 200, .index = 5 },
+        .{ .letter = 202, .index = 7 },
+        // Beside the runs, between them, and far beyond the last.
+        .{ .letter = '@', .index = 3 },
+        .{ .letter = 'D', .index = 3 },
+        .{ .letter = 199, .index = 3 },
+        .{ .letter = 203, .index = 3 },
+        .{ .letter = 0x10FFFF, .index = 3 },
+    };
+    for (cases) |case| {
+        try expectEqual(case.index, getGlyphIndex(font, case.letter));
+    }
 }
 
 test "imageDrawTextWithFont: zero-glyph font is a no-op" {
