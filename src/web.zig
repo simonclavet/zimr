@@ -11,8 +11,12 @@
 // `const dom = @import("web.zig").dom`.
 
 const std = @import("std");
+const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
 const Allocator = std.mem.Allocator;
+const eql = std.mem.eql;
+const testing_allocator = std.testing.allocator;
 const builtin = @import("builtin");
 const zm = @import("zm");
 const host = @import("host.zig");
@@ -2057,9 +2061,183 @@ pub const http_fetch = struct {
     }
 };
 
+/// A FILE THAT A PAGE LOADS AFTER IT HAS STARTED, so that nobody waits for it before the first picture: a song, a film,
+/// a land that lies far away. Its row stands in `Project.App.assets_beside_page`. On the web it lies beside the page as
+/// a file of its own, and a browser that has it keeps it when a new version of the page comes. A program for Windows,
+/// Linux or Android has it inside, and there it is here at once.
+///
+///     song_file: z.LateFile = .{ .name = assets.song.name, .embedded = assets.song.embedded },
+///
+///     // From the moment it is wanted, every frame until it is here:
+///     if (app.song_file.step(gpa, delta_seconds)) |bytes| {
+///         app.song = try z.music.loadFromMemory(&audio.music, device, &audio.waves, gpa, ".ogg", bytes);
+///         app.song_file.release(gpa);
+///     }
+///
+/// It may never come: the network fails, or the page was opened from a disk, where a browser lets it load nothing. So
+/// an app goes on without it, and `step` asks again every minute.
+pub const LateFile = struct {
+    /// How long after a try that failed the page asks again.
+    pub const asks_again_after_s: f32 = 60.0;
+
+    /// The file's name beside the page.
+    name: []const u8,
+    /// Its bytes in a program that has them inside. null on a page.
+    embedded: ?[]const u8,
+    state: State = .{ .not_here = 0.0 },
+    /// The log has said that the server does not have it: it says so once.
+    is_told_missing: bool = false,
+
+    pub const State = union(enum) {
+        /// So many seconds until the page asks for it: none at first, `asks_again_after_s` after a try that failed.
+        not_here: f32,
+        /// The page's request, on its way.
+        asked: http_fetch.Handle,
+        /// Its bytes, until `release`.
+        here: []u8,
+    };
+
+    /// One frame of an app that wants the file now: its bytes, or null while they are not here. The bytes are good
+    /// until `release`.
+    pub fn step(file: *LateFile, gpa: Allocator, delta_seconds: f32) ?[]const u8 {
+        return file.stepOver(http_fetch, gpa, delta_seconds);
+    }
+
+    /// Lets go of the bytes, once the app has made of them what it needs, or of the request, when the app ends. A
+    /// `step` after that asks for the file again.
+    pub fn release(file: *LateFile, gpa: Allocator) void {
+        file.releaseOver(http_fetch, gpa);
+    }
+
+    /// `step` over `network`: the page's own, `http_fetch`, or one that a test makes up.
+    fn stepOver(
+        file: *LateFile,
+        network: anytype,
+        gpa: Allocator,
+        delta_seconds: f32,
+    ) ?[]const u8 {
+        if (file.embedded) |bytes| {
+            return bytes;
+        }
+        switch (file.state) {
+            .not_here => |seconds| {
+                const seconds_left: f32 = seconds - delta_seconds;
+                file.state = if (seconds_left > 0.0)
+                    .{ .not_here = seconds_left }
+                else
+                    .{ .asked = network.start(file.name) };
+            },
+            .asked => |request| switch (network.poll(request)) {
+                .pending => {},
+                .ready => {
+                    const loaded: ?[]u8 = network.takeAlloc(gpa, request) catch null;
+                    file.state = if (loaded) |bytes| .{ .here = bytes } else .{ .not_here = asks_again_after_s };
+                    return loaded;
+                },
+                // It asks again for a file that the server does not have, too: while a new version goes up, one of a
+                // host's computers may have the page before another has the file (seen at Cloudflare, Dec 28 2026).
+                .err, .not_found => |answer| {
+                    network.release(request);
+                    file.state = .{ .not_here = asks_again_after_s };
+                    if (answer == .not_found and !file.is_told_missing) {
+                        file.is_told_missing = true;
+                        std.log.warn("{s} does not lie beside this page", .{file.name});
+                    }
+                },
+            },
+            .here => |bytes| return bytes,
+        }
+        return null;
+    }
+
+    fn releaseOver(file: *LateFile, network: anytype, gpa: Allocator) void {
+        switch (file.state) {
+            .asked => |request| network.release(request),
+            .here => |bytes| gpa.free(bytes),
+            .not_here => {},
+        }
+        file.state = .{ .not_here = 0.0 };
+    }
+
+    /// A network for the tests below: the first request is answered by the first of `answers`, and so on.
+    const PlannedNetwork = struct {
+        answers: []const http_fetch.Status,
+        asked_count: u32 = 0,
+        open_count: u32 = 0,
+
+        fn start(network: *PlannedNetwork, url: []const u8) http_fetch.Handle {
+            zm.assert(eql(u8, url, "song.ogg"), @src());
+            network.asked_count += 1;
+            network.open_count += 1;
+            return network.asked_count;
+        }
+
+        fn poll(network: *const PlannedNetwork, request: http_fetch.Handle) http_fetch.Status {
+            return network.answers[request - 1];
+        }
+
+        fn takeAlloc(
+            network: *PlannedNetwork,
+            gpa: Allocator,
+            request: http_fetch.Handle,
+        ) Allocator.Error!?[]u8 {
+            network.release(request);
+            return try gpa.dupe(u8, "la la");
+        }
+
+        fn release(network: *PlannedNetwork, _: http_fetch.Handle) void {
+            network.open_count -= 1;
+        }
+    };
+
+    test "a late file is asked for once, comes, and is let go of" {
+        const gpa: Allocator = testing_allocator;
+        var network: PlannedNetwork = .{ .answers = &.{.pending} };
+        var song: LateFile = .{ .name = "song.ogg", .embedded = null };
+        for (0..5) |_| {
+            try expectEqual(null, song.stepOver(&network, gpa, 0.016));
+        }
+        try expectEqual(1, network.asked_count);
+
+        network.answers = &.{.ready};
+        try expectEqualStrings("la la", song.stepOver(&network, gpa, 0.016).?);
+        try expectEqualStrings("la la", song.stepOver(&network, gpa, 0.016).?);
+        song.releaseOver(&network, gpa);
+        try expectEqual(1, network.asked_count);
+        try expectEqual(0, network.open_count);
+    }
+
+    test "a late file that did not come is asked for again after a minute, also when the server does not have it" {
+        const gpa: Allocator = testing_allocator;
+        var network: PlannedNetwork = .{ .answers = &.{ .err, .not_found, .not_found, .ready } };
+        var song: LateFile = .{ .name = "song.ogg", .embedded = null };
+        const saved_log_level: std.log.Level = std.testing.log_level;
+        std.testing.log_level = .err; // that it is missing is expected here
+        defer std.testing.log_level = saved_log_level;
+
+        var waited_s: f32 = 0.0;
+        while (song.stepOver(&network, gpa, 0.5) == null) {
+            waited_s += 0.5;
+        }
+        try expectEqual(4, network.asked_count);
+        try expect(waited_s >= 3 * asks_again_after_s and waited_s < 3 * asks_again_after_s + 5.0);
+        song.releaseOver(&network, gpa);
+        try expectEqual(0, network.open_count);
+    }
+
+    test "a late file that a program has inside is here at once" {
+        const recording: []const u8 = "la la la";
+        var song: LateFile = .{ .name = "song.ogg", .embedded = recording };
+        try expectEqual(recording.ptr, song.step(std.testing.failing_allocator, 0.016).?.ptr);
+        song.release(std.testing.failing_allocator);
+        try expectEqual(recording.ptr, song.step(std.testing.failing_allocator, 0.016).?.ptr);
+    }
+};
+
 comptime {
     _ = fetch;
     _ = userfile;
     _ = storage;
     _ = http_fetch;
+    _ = LateFile;
 }

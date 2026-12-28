@@ -1223,3 +1223,9 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   Checks: lint, asset-corpus (25 held, 0 notes), test-spv2wgsl (90 of 90), robot-bench on Windows, and compiled for
   Linux; goban (101 of 110); check (1,408 steps); tripwires and doc-gate (706); template-check and external-check, the
   second time: at the first, Windows would not open one of Zig's own files for a moment.
+* Dec 28 - D6's "fetching later", for the rows that need it (Claude in the cloud, publishing). A game's page had a song
+  of 4.1 MB inside, half of what went over the network before the first picture. `Project.App.assets_beside_page` names
+  rows that lie beside the page as files of their own; the generated module declares each as a `LateAsset`, its name and,
+  in a program, its bytes; and `z.LateFile` (src/web.zig) loads it when the app wants it. Not J, the folder at run time:
+  every other row stays inside, `bytes()` still answers at once, and only an app that names such a row has a loading
+  state. zimr's own apps have no such field yet: the raytracer's dragon still goes its own way.

@@ -5,12 +5,14 @@
 //!
 //! Each .glb is one mesh of the pack, under its file's name. Of all that such a file can hold, only this is taken: the
 //! triangles of every part, where the part's node puts them, and the base color of their material. The normals come
-//! out of the triangles. `src/flat_meshes.zig` says how the pack is laid out, and reads it.
+//! out of the triangles. A node without a mesh, which is an empty in Blender, becomes a named place of the model.
+//! `src/flat_meshes.zig` says how the pack is laid out, and reads it.
 //!
 //! The model is turned from glTF's y up to z up, as Blender has it: x stays, z is up.
 //!
 //! A model that cannot be packed stops the build, with its file and the reason: a part without a color or with a
-//! picture, a part that hangs on another, one that reaches farther than 2 m, or too many triangles.
+//! picture, a part that hangs on another, one that reaches farther than 2 m, too many triangles, or a name that is too
+//! long.
 
 const std = @import("std");
 const codecs = @import("codecs");
@@ -45,12 +47,24 @@ const Limits = struct {
 };
 
 const Triangle = struct { corners: [3]u16, color: [3]u8 };
+/// A named place of a model, in the steps of a vertex.
+const Place = struct { name: []const u8, steps: [3]i16 };
+
+fn stepsOf(place: Vec) [3]i16 {
+    var steps: [3]i16 = undefined;
+    const place_m: [4]f32 = place;
+    for (&steps, place_m[0..3]) |*step, along_m| {
+        step.* = @round(along_m / flat_meshes.unit_m);
+    }
+    return steps;
+}
 
 /// One model on its way from its file into the pack.
 const Model = struct {
     name: []const u8,
     vertices: ArrayList([3]i16) = .empty,
     triangles: ArrayList(Triangle) = .empty,
+    places: ArrayList(Place) = .empty,
 
     fn addTriangle(
         self: *Model,
@@ -71,11 +85,7 @@ const Model = struct {
 
     /// The number of the vertex at a place. All corners that meet there share it.
     fn vertexAt(self: *Model, gpa: Allocator, place: Vec) !u16 {
-        var steps: [3]i16 = undefined;
-        const place_m: [4]f32 = place;
-        for (&steps, place_m[0..3]) |*step, along_m| {
-            step.* = @round(along_m / flat_meshes.unit_m);
-        }
+        const steps: [3]i16 = stepsOf(place);
         for (self.vertices.items, 0..) |known, index| {
             if (eql(i16, &known, &steps)) {
                 return @intCast(index);
@@ -136,6 +146,11 @@ fn cornersOf(
     }
 }
 
+/// glTF has y up, and here z is: x stays.
+fn withZUp(place: Vec) Vec {
+    return vec(place[0], -place[2], place[1]);
+}
+
 /// Reads one .glb.
 fn readModel(
     gpa: Allocator,
@@ -149,7 +164,15 @@ fn readModel(
         if (node.children.len > 0 or node.matrix != null) {
             return error.PartHangsOnAnother;
         }
-        const mesh: u32 = node.mesh orelse continue;
+        const mesh: u32 = node.mesh orelse {
+            const place: Vec = withZUp(node.translation);
+            if (@reduce(.Max, @abs(place)) > limits.farthest_m) {
+                return error.ReachesTooFar;
+            }
+            const place_name: []const u8 = node.name orelse return error.PlaceWithoutName;
+            try model.places.append(gpa, .{ .name = place_name, .steps = stepsOf(place) });
+            continue;
+        };
         for (document.meshes[mesh].primitives) |primitive| {
             const material: u32 = primitive.material orelse return error.PartWithoutColor;
             const color: [3]u8 = try colorOf(document.materials[material]);
@@ -162,8 +185,7 @@ fn readModel(
                 var places: [3]Vec = undefined;
                 for (&places, corners[first..][0..3]) |*place, corner| {
                     const in_part: Vec = vec(numbers[3 * corner], numbers[3 * corner + 1], numbers[3 * corner + 2]);
-                    const y_up: Vec = rotate(node.rotation, in_part * node.scale) + node.translation;
-                    place.* = vec(y_up[0], -y_up[2], y_up[1]);
+                    place.* = withZUp(rotate(node.rotation, in_part * node.scale) + node.translation);
                     const reaches_m: f32 = @reduce(.Max, @abs(place.*));
                     if (reaches_m > limits.farthest_m) {
                         return error.ReachesTooFar;
@@ -198,15 +220,26 @@ fn appendInt(
     try out.appendSlice(gpa, &bytes);
 }
 
+fn appendName(gpa: Allocator, out: *ArrayList(u8), name: []const u8) !void {
+    if (name.len > flat_meshes.name_room) {
+        return error.NameTooLong;
+    }
+    var padded: [flat_meshes.name_room]u8 = @splat(0);
+    @memcpy(padded[0..name.len], name);
+    try out.appendSlice(gpa, &padded);
+}
+
 /// The pack of all models. The caller owns the bytes; what else is made here lives as long as `arena`.
 fn packModels(gpa: Allocator, arena: Allocator, models: []const Model) ![]u8 {
     var rows: ArrayList(u8) = .empty;
     var batches: ArrayList(u8) = .empty;
     var vertices: ArrayList(u8) = .empty;
     var corners: ArrayList(u8) = .empty;
+    var places: ArrayList(u8) = .empty;
     var batch_count: u32 = 0;
     var vertex_count: u32 = 0;
     var triangle_count: u32 = 0;
+    var place_count: u32 = 0;
     for (models) |*model| {
         const triangles: []Triangle = try arena.dupe(Triangle, model.triangles.items);
         sortSlice(Triangle, triangles, {}, hasEarlierColor);
@@ -225,18 +258,17 @@ fn packModels(gpa: Allocator, arena: Allocator, models: []const Model) ![]u8 {
             first = end;
         }
 
-        if (model.name.len > flat_meshes.name_room) {
-            return error.NameTooLong;
-        }
-        var name: [flat_meshes.name_room]u8 = @splat(0);
-        @memcpy(name[0..model.name.len], model.name);
-        try rows.appendSlice(arena, &name);
+        try appendName(arena, &rows, model.name);
         const model_vertices: u32 = @intCast(model.vertices.items.len);
         const model_triangles: u32 = @intCast(triangles.len);
+        const model_places: u32 = @intCast(model.places.items.len);
         for ([_]u32{ first_batch, batch_count - first_batch }) |number| {
             try appendInt(arena, &rows, u32, number);
         }
         for ([_]u32{ vertex_count, model_vertices, triangle_count, model_triangles }) |number| {
+            try appendInt(arena, &rows, u32, number);
+        }
+        for ([_]u32{ place_count, model_places }) |number| {
             try appendInt(arena, &rows, u32, number);
         }
         for (model.vertices.items) |vertex| {
@@ -249,16 +281,23 @@ fn packModels(gpa: Allocator, arena: Allocator, models: []const Model) ![]u8 {
                 try appendInt(arena, &corners, u16, corner);
             }
         }
+        for (model.places.items) |place| {
+            try appendName(arena, &places, place.name);
+            for (place.steps) |along| {
+                try appendInt(arena, &places, i16, along);
+            }
+        }
+        place_count += model_places;
         vertex_count += model_vertices;
         triangle_count += model_triangles;
     }
 
     var out: ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-    for ([_]u32{ @intCast(models.len), batch_count, vertex_count, triangle_count }) |number| {
+    for ([_]u32{ @intCast(models.len), batch_count, vertex_count, triangle_count, place_count }) |number| {
         try appendInt(gpa, &out, u32, number);
     }
-    for ([_][]const u8{ rows.items, batches.items, vertices.items, corners.items }) |part| {
+    for ([_][]const u8{ rows.items, batches.items, vertices.items, corners.items, places.items }) |part| {
         try out.appendSlice(gpa, part);
     }
     return out.toOwnedSlice(gpa);
@@ -301,11 +340,13 @@ fn pyramid(gpa: Allocator, name: []const u8, high_m: f32) !Model {
     return model;
 }
 
-test "what is packed is read again: names, colors, places, and normals that look outward" {
+test "what is packed is read again: names, colors, corners, named places, and normals that look outward" {
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const models = [_]Model{ try pyramid(arena, "low", 0.5), try pyramid(arena, "high", 1.5) };
+    var models = [_]Model{ try pyramid(arena, "low", 0.5), try pyramid(arena, "high", 1.5) };
+    try models[0].places.append(arena, .{ .name = "grip", .steps = stepsOf(vec(0.0, 0.0, 0.1)) });
+    try models[1].places.append(arena, .{ .name = "grip", .steps = stepsOf(vec(0.25, -0.5, 0.0)) });
     const bytes: []u8 = try packModels(testing_allocator, arena, &models);
     defer testing_allocator.free(bytes);
 
@@ -316,6 +357,8 @@ test "what is packed is read again: names, colors, places, and normals that look
     try expectEqual(5, high.vertex_count);
     try expectEqual(6, high.triangle_count);
     try expectEqual(2, high.batch_count);
+    try expectEqual(vec(0.25, -0.5, 0.0), high.placeOf("grip").?);
+    try expectEqual(null, high.placeOf("edge"));
     try expectEqual([3]f32{ 0.0, 0.0, 1.0 }, high.batch(0).color);
     try expectEqual(2, high.batch(0).triangle_count);
     try expectEqual([3]f32{ 1.0, 0.0, 0.0 }, high.batch(1).color);

@@ -19601,7 +19601,12 @@ pub const Fleet = struct {
         } else {
             self.trackerTargets(reference_pose, applied_joints, drive);
         }
-        const help: Help = self.options.task.help;
+        var help: Help = self.options.task.help;
+        if (help.leash) |*leash| {
+            // What it is tied to has gone on since the decision began.
+            const seconds_on: f32 = _f32(decision_steps_taken) * self.m.opt.timestep;
+            leash.place += leash.velocity * splat(seconds_on);
+        }
         if (help.joints_share &gt; 0) {
             rbt.interpolatePose(self.m, drive.targets, reference_pose, help.joints_share, drive.targets);
         }
