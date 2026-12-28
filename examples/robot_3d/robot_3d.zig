@@ -151,6 +151,13 @@ const mesh_sources: []const []const u8 = @import("assets").kuka_links.files();
 
 const crate_names = [_][]const u8{ "crate0", "crate1", "crate2", "crate3", "crate4" };
 
+/// The shape of every crate. A constant, for the crates that `sceneCrates` returns point at it: written there as
+/// `&.{...}`, it would be a variable of that function, since `splat` is a call, and gone once it has returned.
+const crate_geoms = [_]rbt.GeomSpec{.{
+    .shape = .{ .box = .{ .half_extent = splat(crate_half) } },
+    .mass = 0.8,
+}};
+
 /// ** THE CRATES LIVE IN THE ROBOT'S OWN TREE (section 4k).
 ///
 /// Not in zimrphysics as dynamic bodies with contacts handed across a seam - as free-jointed
@@ -170,10 +177,7 @@ fn sceneCrates() [crate_count]scene_mod.FreeBody {
         crates[i] = .{
             .name = crate_names[i],
             .pos = cratePosition(i),
-            .geoms = &.{.{
-                .shape = .{ .box = .{ .half_extent = splat(crate_half) } },
-                .mass = 0.8,
-            }},
+            .geoms = &crate_geoms,
             // A little damping: real crates have none, but a scene that never settles
             // accumulates jitter into perpetual motion. Small enough to leave a shove lively.
             .damping = 0.05,
