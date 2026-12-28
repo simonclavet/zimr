@@ -20994,7 +20994,20 @@ pub const Ui = struct {
         thickness: f32,
         color: Color,
     ) void {
-        drawCrosshairImpl(self.ctx, style_kind, size, thickness, color);
+        const middle: Vec2 = .{ _f32(self.ctx.canvas_w) * 0.5, _f32(self.ctx.canvas_h) * 0.5 };
+        self.drawCrosshairAt(middle, style_kind, size, thickness, color);
+    }
+
+    /// `drawCrosshair` anywhere on the canvas: a camera over the shoulder does not aim at the middle of its picture.
+    pub fn drawCrosshairAt(
+        self: Ui,
+        center: Vec2,
+        style_kind: CrosshairStyle,
+        size: f32,
+        thickness: f32,
+        color: Color,
+    ) void {
+        drawCrosshairImpl(self.ctx, center, style_kind, size, thickness, color);
     }
 
     /// Draw a screen-anchored stack of fading rich-text toast notifications on the foreground draw list.
@@ -47644,7 +47657,7 @@ fn beginHudLayerImpl(
     });
 }
 
-/// Visual preset for `Ui.drawCrosshair`.
+/// Visual preset for `Ui.drawCrosshair` and `Ui.drawCrosshairAt`.
 pub const CrosshairStyle = enum {
     plus,
     dot,
@@ -47654,6 +47667,7 @@ pub const CrosshairStyle = enum {
 
 fn drawCrosshairImpl(
     ctx: *UiContext,
+    center: Vec2,
     style_kind: CrosshairStyle,
     size: f32,
     thickness: f32,
@@ -47661,8 +47675,8 @@ fn drawCrosshairImpl(
 ) void {
     const alloc: Allocator = ctx.frame_arena.allocator();
     const dl: *DrawList = &ctx.foreground_dl;
-    const cx: f32 = _f32(ctx.canvas_w) * 0.5;
-    const cy: f32 = _f32(ctx.canvas_h) * 0.5;
+    const cx: f32 = center[0];
+    const cy: f32 = center[1];
     const half: f32 = @max(size * 0.5, 2.0);
     const thick: f32 = @max(thickness, 1.0);
     const shadow_col: ColorU32 = Color.toWire(.{ .r = 0, .g = 0, .b = 0, .a = 190 });

@@ -2780,6 +2780,19 @@ const ZimrWgpu = struct {
         tblRelease(handle);
     }
 
+    // The page's whole address, what stands after its `#` too. Writes it into the caller's buffer, returns len.
+    fn jsPageAddress(out_ptr: f64, out_cap: f64) f64 {
+        const builder: Value = global().get("Function").new(.{str("return String(location.href);")});
+        const url: Value = builder.call("call", .{global()}); // a JS string
+        const bytes: Value = g.wgpu.text_encoder.call("encode", .{url});
+        const n: f64 = bytes.getNum("length");
+        if (n > out_cap) {
+            return 0;
+        }
+        _ = modBytes(out_ptr, n).call("set", .{bytes});
+        return n;
+    }
+
     // Build the same-origin WebSocket URL for the current page: "wss://host" on
     // an https page, "ws://host" otherwise. Lets a page served by the signaling
     // server connect straight back to it with no hard-coded address and no
@@ -8362,6 +8375,7 @@ const ZimrBoot = struct {
                     dom.set("js_ws_poll", funcNum(&ZimrWgpu.jsWsPoll));
                     dom.set("js_ws_close", funcNum(&ZimrWgpu.jsWsClose));
                     dom.set("js_ws_origin_url", funcNum(&ZimrWgpu.jsWsOriginUrl));
+                    dom.set("js_page_address", funcNum(&ZimrWgpu.jsPageAddress));
                     dom.set("js_rtc_create", funcNum(&ZimrWgpu.jsRtcCreate));
                     dom.set("js_rtc_create_offer", funcNum(&ZimrWgpu.jsRtcCreateOffer));
                     dom.set("js_rtc_set_remote", funcNum(&ZimrWgpu.jsRtcSetRemote));

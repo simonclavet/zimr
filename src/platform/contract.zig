@@ -550,6 +550,9 @@ pub const requests = [_]Request{
     // The clipboard's text, delivered as a `paste` event.
     .{ .name = "requestPaste", .signature = fn () void },
     .{ .name = "openUrl", .signature = fn (url: []const u8) void },
+    // The web address the app's page was loaded from, whole, written into `buffer`: empty off the web, and where it
+    // does not fit. What stands after its `#` never reaches the server.
+    .{ .name = "pageAddress", .signature = fn (buffer: []u8) []const u8 },
     // Saved values, kept across runs: the value under `key` read into `buffer` (null when there is none, or when it
     // does not fit), written, or removed.
     .{ .name = "loadValue", .signature = fn (key: []const u8, buffer: []u8) ?[]u8 },

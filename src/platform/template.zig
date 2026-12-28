@@ -92,6 +92,11 @@ pub fn requestPaste() void {
     @compileError("template platform: `requestPaste` is not written");
 }
 
+pub fn pageAddress(buffer: []u8) []const u8 {
+    _ = buffer;
+    @compileError("template platform: `pageAddress` is not written");
+}
+
 pub fn openUrl(url: []const u8) void {
     _ = url;
     @compileError("template platform: `openUrl` is not written");

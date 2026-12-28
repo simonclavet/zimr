@@ -126,6 +126,10 @@ pub fn requestPaste() void {
     refuse("requestPaste");
 }
 
+pub fn pageAddress(buffer: []u8) []const u8 {
+    return buffer[0..0];
+}
+
 pub fn openUrl(url: []const u8) void {
     _ = url;
     refuse("openUrl");

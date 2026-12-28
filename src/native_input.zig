@@ -653,13 +653,15 @@ pub const InputQueue = struct {
 };
 
 /// The queue's events as the contract's (`platform/contract.zig`), converted one at a time in the order they were
-/// queued. Two things come from earlier events: a button event happens where the pointer is, which the last move
-/// reported (the queue puts a move before every button); and a move's movement is its distance from the last move.
+/// queued. Three things come from earlier events: a button event happens where the pointer is, which the last move
+/// reported (the queue puts a move before every button); a move's movement is its distance from the last move; and
+/// between the start and the end of a pointer lock, the pointer stands still.
 /// A character becomes UTF-8 text, in bytes the converter holds until the next conversion - the engine copies what it
 /// keeps. Modifiers are not recorded here: the engine reads them from the keys it holds.
 pub const ContractEvents = struct {
     /// The pointer's last position, and the kind of pointer that moved it there: a button event carries both.
     pointer: Position = .{ .x = 0, .y = 0 },
+    is_pointer_locked: bool = false,
     text_bytes: [4]u8 = undefined,
     /// When the events being converted arrived, in milliseconds on the system's monotonic clock - the clock sound is
     /// requested on - or 0 for none: the time a press carries (`KeyDown.time_ms`, `MouseButton.time_ms`), from which
@@ -681,11 +683,18 @@ pub const ContractEvents = struct {
             .mouse_move => |position| move: {
                 const previous: Position = converter.pointer;
                 converter.pointer = position;
+                if (converter.is_pointer_locked) {
+                    // The system holds a locked pointer in the window's middle, and names that place with every
+                    // button. For the app it is where it was, and the hand has not moved: its motion comes as
+                    // `pointer_motion`.
+                    converter.pointer.x = previous.x;
+                    converter.pointer.y = previous.y;
+                }
                 break :move .{ .mouse_move = .{
-                    .x = position.x,
-                    .y = position.y,
-                    .dx = position.x - previous.x,
-                    .dy = position.y - previous.y,
+                    .x = converter.pointer.x,
+                    .y = converter.pointer.y,
+                    .dx = converter.pointer.x - previous.x,
+                    .dy = converter.pointer.y - previous.y,
                     .modifiers = .{},
                     .kind = position.kind,
                 } };
@@ -709,7 +718,10 @@ pub const ContractEvents = struct {
                 .dy = motion.dy,
                 .modifiers = .{},
             } },
-            .pointer_lock_changed => |is_locked| .{ .pointer_lock_changed = is_locked },
+            .pointer_lock_changed => |is_locked| lock: {
+                converter.is_pointer_locked = is_locked;
+                break :lock .{ .pointer_lock_changed = is_locked };
+            },
             .fullscreen_changed => |is_on| .{ .fullscreen_changed = is_on },
             .paste => |text| .{ .paste = .{ .bytes = text } },
         };
@@ -1696,4 +1708,62 @@ test "native_input: X11 focus, lock, fullscreen, locked motion and paste message
     try expectEqual(InputEvent{ .fullscreen_changed = true }, events[3]);
     try expectEqual(PointerMotion{ .dx = -3, .dy = 5 }, events[4].pointer_motion);
     try expectEqualStrings("pasted", events[5].paste);
+}
+
+/// How far the moves among `events` that a locked pointer made go in all, each step checked to stay where the pointer
+/// was when the lock began.
+fn lockedWay(events: []const InputEvent) error{TestUnexpectedResult}!PointerMotion {
+    var converter: ContractEvents = .{};
+    var way: PointerMotion = .{ .dx = 0, .dy = 0 };
+    var held_at: ?[2]f32 = null;
+    for (events) |event| {
+        const converted: contract.Event = converter.convert(event);
+        switch (converted) {
+            .pointer_lock_changed => |is_locked| held_at = if (is_locked)
+                .{ converter.pointer.x, converter.pointer.y }
+            else
+                null,
+            .mouse_move => |move| if (held_at) |place| {
+                try expect(move.x == place[0] and move.y == place[1]);
+                way.dx += move.dx;
+                way.dy += move.dy;
+            },
+            .mouse_button_down, .mouse_button_up => |button| if (held_at) |place| {
+                try expect(button.x == place[0] and button.y == place[1]);
+            },
+            else => {},
+        }
+    }
+    return way;
+}
+
+test "native_input: a locked pointer's buttons, which name the window's middle, turn no view" {
+    // A click beside a menu closes it: the lock begins while the button is down, and the system takes the pointer to
+    // the middle, (640, 360). The hand moves by (3, -2) meanwhile, and clicks once more.
+    const right_three: win32.WPARAM = @bitCast(@as(isize, 3));
+    const on_windows: InputQueue = translated(&.{
+        .{ .message = win32.WM_MOUSEMOVE, .w_param = 0, .l_param = mouseParameter(100, 650), .scale = 1 },
+        .{ .message = win32.WM_LBUTTONDOWN, .w_param = 0, .l_param = mouseParameter(100, 650), .scale = 1 },
+        .{ .message = win32.message_pointer_lock_changed, .w_param = 1, .l_param = 0, .scale = 1 },
+        .{ .message = win32.WM_LBUTTONUP, .w_param = 0, .l_param = mouseParameter(640, 360), .scale = 1 },
+        .{ .message = win32.message_pointer_motion, .w_param = right_three, .l_param = -2, .scale = 1 },
+        .{ .message = win32.WM_RBUTTONDOWN, .w_param = 0, .l_param = mouseParameter(640, 360), .scale = 1 },
+        .{ .message = win32.WM_RBUTTONUP, .w_param = 0, .l_param = mouseParameter(640, 360), .scale = 1 },
+        .{ .message = win32.message_pointer_lock_changed, .w_param = 0, .l_param = 0, .scale = 1 },
+        .{ .message = win32.WM_MOUSEMOVE, .w_param = 0, .l_param = mouseParameter(100, 650), .scale = 1 },
+    });
+    try expectEqual(PointerMotion{ .dx = 3, .dy = -2 }, try lockedWay(on_windows.pending()));
+
+    // X11 says besides that the pointer entered, there.
+    const on_linux: InputQueue = translatedX11(&.{
+        .{ .kind = .motion, .x = 100, .y = 650 },
+        .{ .kind = .button_press, .detail = 1, .x = 100, .y = 650 },
+        .{ .kind = .pointer_lock_changed, .is_on = true },
+        .{ .kind = .enter, .x = 640, .y = 360 },
+        .{ .kind = .button_release, .detail = 1, .x = 640, .y = 360 },
+        .{ .kind = .locked_motion, .x = 3, .y = -2 },
+        .{ .kind = .pointer_lock_changed, .is_on = false },
+        .{ .kind = .motion, .x = 100, .y = 650 },
+    });
+    try expectEqual(PointerMotion{ .dx = 3, .dy = -2 }, try lockedWay(on_linux.pending()));
 }
