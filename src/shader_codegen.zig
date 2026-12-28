@@ -63,17 +63,23 @@ const LazyPath = std.Build.LazyPath;
 // the locked design decisions; `src/notes/zig-shader-pipeline-plan.md`
 // for the multi-step rollout plan.
 
-/// The spv2wgsl corpus's input: every graphics shader the pipeline translates, once each, as
-/// `<source path without .zig>.spv` - the compiler's SPIR-V - and `.wgsl` - what a page embeds - in one directory.
-/// `tools/wgsl_corpus.zig` holds the directory to `tests/fixtures/wgsl_corpus.txt` (`zig build corpus`), so what it
-/// checks is what this build ships, named by source file.
+/// What the checks of spv2wgsl read: every graphics shader and every kernel file that the pipeline translates, once
+/// each and named by its source. So they check what this build makes, never what an older one left in the cache.
 pub const WgslCorpus = struct {
+    /// The graphics shaders, each as `<source path without .zig>.spv` - the compiler's SPIR-V - and `.wgsl` - what a
+    /// page embeds. `tools/wgsl_corpus.zig` holds them to `tests/fixtures/wgsl_corpus.txt` (`zig build corpus`), and
+    /// `tools/spv2wgsl_check.zig` scans the WGSL of each (`zig build tripwires`).
     files: *WriteFile,
+    /// The kernel files, each as `<source path without .zig>.spv`, the SPIR-V of all its entries as spv2wgsl takes it:
+    /// what `zig build kernels-check` scans.
+    kernel_files: *WriteFile,
     /// The shaders already added, by name.
     names: std.StringHashMapUnmanaged(void) = .empty,
+    /// The kernel files already added, by name.
+    kernel_names: std.StringHashMapUnmanaged(void) = .empty,
 
     pub fn init(b: *Build) WgslCorpus {
-        return .{ .files = b.addWriteFiles() };
+        return .{ .files = b.addWriteFiles(), .kernel_files = b.addWriteFiles() };
     }
 
     /// Add a shader under its source path. A shader several apps compile is added once: every compile of one source
@@ -90,14 +96,7 @@ pub const WgslCorpus = struct {
         if (!is_source_file) {
             return;
         }
-        const display_name: []const u8 = source.getDisplayName();
-        const stem: []const u8 = if (endsWith(u8, display_name, ".zig"))
-            display_name[0 .. display_name.len - ".zig".len]
-        else
-            display_name;
-        // `LazyPath.path` joins with the host's separator: one name on every machine.
-        const name: []u8 = b.allocator.dupe(u8, stem) catch @panic("OOM");
-        std.mem.replaceScalar(u8, name, '\\', '/');
+        const name: []const u8 = nameOf(b, source.getDisplayName());
         const entry: @TypeOf(corpus.names).GetOrPutResult = corpus.names.getOrPut(b.allocator, name) catch
             @panic("OOM");
         if (entry.found_existing) {
@@ -105,6 +104,43 @@ pub const WgslCorpus = struct {
         }
         _ = corpus.files.addCopyFile(spv, b.fmt("{s}.spv", .{name}));
         _ = corpus.files.addCopyFile(wgsl, b.fmt("{s}.wgsl", .{name}));
+    }
+
+    /// Add a kernel file under its source path, and under the name of its sizes where it takes a file of them, because
+    /// each choice makes another module. Every entry of a file is compiled from the whole file, to the same SPIR-V, so
+    /// the first stands for the rest. A source that the build makes is named by its number in this build.
+    fn addKernel(
+        corpus: *WgslCorpus,
+        b: *Build,
+        source: LazyPath,
+        sizes_file: ?LazyPath,
+        spv: LazyPath,
+    ) void {
+        const source_name: []const u8 = nameOf(b, switch (source) {
+            .generated => |made| b.fmt("generated_{d}/{s}", .{ @backingInt(made.index), made.sub_path }),
+            else => source.getDisplayName(),
+        });
+        const name: []const u8 = if (sizes_file) |file|
+            b.fmt("{s}-{s}", .{ source_name, std.fs.path.stem(file.getDisplayName()) })
+        else
+            source_name;
+        const entry: @TypeOf(corpus.kernel_names).GetOrPutResult = corpus.kernel_names.getOrPut(
+            b.allocator,
+            name,
+        ) catch @panic("OOM");
+        if (entry.found_existing) {
+            return;
+        }
+        _ = corpus.kernel_files.addCopyFile(spv, b.fmt("{s}.spv", .{name}));
+    }
+
+    /// `path` without `.zig`, and with `/` between its parts: `LazyPath.path` joins with the host's separator, and a
+    /// shader has one name on every machine.
+    fn nameOf(b: *Build, path: []const u8) []const u8 {
+        const stem: []const u8 = if (endsWith(u8, path, ".zig")) path[0 .. path.len - ".zig".len] else path;
+        const name: []u8 = b.allocator.dupe(u8, stem) catch @panic("OOM");
+        std.mem.replaceScalar(u8, name, '\\', '/');
+        return name;
     }
 };
 
@@ -191,8 +227,8 @@ pub const ShaderPipeline = struct {
     /// Every compute kernel entry built so far, in the order the build wired them: what `kernels-wgsl` installs, and
     /// what a native build embeds.
     compute_outputs: ArrayList(ComputeOutput) = .empty,
-    /// Where every graphics shader this pipeline translates is collected for the spv2wgsl corpus (`WgslCorpus`), or
-    /// null when nothing checks them - a project that depends on zimr.
+    /// Where every shader and kernel this pipeline translates is collected for the checks of spv2wgsl (`WgslCorpus`),
+    /// or null when nothing checks them - a project that depends on zimr.
     wgsl_corpus: ?*WgslCorpus = null,
     tools_dep: ?*std.Build.Step = null,
     /// `spv2wgsl` - pure-Zig SPIR-V -> WGSL translator.  Operates on
@@ -938,10 +974,9 @@ pub const ShaderPipeline = struct {
     }
 
     /// A NATIVE-ONLY kernel: its SPIR-V alone, which the Vulkan host runs - no WGSL is made, so no web build can try to
-    /// translate it. For kernels that use what WebGPU does not have, such as subgroup operations, push constants and
-    /// cooperative matrices: the robotgpu probe's, robotgpu's native build, and zn_mlp's tensor-core products. Named
-    /// `native.spv`, not `compute.spv`, so `spv2wgsl_check`'s walk of the cache, which translates every `compute.spv`,
-    /// does not count a module the web never sees as a translation failure.
+    /// translate it, and `WgslCorpus` leaves it out. For kernels that use what WebGPU does not have, such as subgroup
+    /// operations, push constants and cooperative matrices: the robotgpu probe's, robotgpu's native build, and zn_mlp's
+    /// tensor-core products.
     pub fn addNativeComputeOutput(
         self: *ShaderPipeline,
         source: LazyPath,
@@ -996,6 +1031,9 @@ pub const ShaderPipeline = struct {
             optimizeSpirv(b, optimizer, raw_spv, self.spirvopt_web_passes, "compute.web.spv")
         else
             raw_spv;
+        if (self.wgsl_corpus) |corpus| {
+            corpus.addKernel(b, source, modules.robotgpu_sizes, web_spv);
+        }
 
         // Stage 2: SPIR-V -> WGSL. @workgroup_size comes from the SPIR-V LocalSize.
         const w: *Run = if (self.spv2wgsl_exe) |exe| awblk: {

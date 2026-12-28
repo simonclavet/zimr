@@ -426,7 +426,7 @@ const Tools = struct {
     mesh_bake: *Compile,
     flat_mesh_bake: *Compile,
     flat_meshes_mod: *Module,
-    height_map_mod: *Module,
+    land_map_mod: *Module,
     bvh_trim: *Compile,
     dag: *Compile,
     editor_configs: *Compile,
@@ -1071,8 +1071,8 @@ fn buildTools(
     });
     spv2wgsl_tool_exe.root_module.addImport("spv2wgsl", spv2wgsl_lib_mod);
     spv2wgsl_tool_exe.root_module.addImport("cli", cli_mod);
-    // The binding/structural WGSL validator - same spv2wgsl lib, run over the
-    // corpus by `tripwires` as a build-time tripwire (duplicate @group@binding etc.).
+    // The scan of what spv2wgsl writes (duplicate @group@binding etc.) - same spv2wgsl lib, run over every graphics
+    // shader by `tripwires` and over every kernel file by `kernels-check`.
     const spv2wgsl_check_exe: *Compile = b.addExecutable(.{
         .name = "spv2wgsl_check",
         .root_module = b.createModule(.{
@@ -1201,9 +1201,10 @@ fn buildTools(
     flat_mesh_bake_exe.root_module.addImport("flat_meshes", flat_meshes_mod);
     flat_mesh_bake_exe.root_module.addImport("zm", zimrmath_mod);
 
-    // The packed heights of a land: their packer (`height-map-pack`) and the programs that read them share this module.
-    const height_map_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/height_map.zig") });
-    height_map_mod.addImport("zm", zimrmath_mod);
+    // The packed heights and water of a land: their packer (`land-map-pack`) and the programs that read them share this
+    // module.
+    const land_map_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/land_map.zig") });
+    land_map_mod.addImport("zm", zimrmath_mod);
 
     // bvh_trim: cut a frame range out of a mocap capture, using zimr's OWN bvh codec, so the
     // clip `mocap_viewer` embeds is a reproducible product of the round trip the tests assert
@@ -1478,7 +1479,7 @@ fn buildTools(
         .mesh_bake = mesh_bake_exe,
         .flat_mesh_bake = flat_mesh_bake_exe,
         .flat_meshes_mod = flat_meshes_mod,
-        .height_map_mod = height_map_mod,
+        .land_map_mod = land_map_mod,
         .bvh_trim = bvh_trim_exe,
         .dag = dag_check_exe,
         .editor_configs = editor_configs_exe,
@@ -4430,8 +4431,8 @@ pub const AppContext = struct {
     /// The packer of flat meshes, and the module that reads its packs; consumed by the `bakeFlatMeshes` helper.
     flat_mesh_bake_exe: *Compile,
     flat_meshes_mod: *Module,
-    /// What reads the packed heights of a land; consumed by the `addHeightMap` helper.
-    height_map_mod: *Module,
+    /// What reads the packed heights of a land; consumed by the `addLandMap` helper.
+    land_map_mod: *Module,
     /// zimr's asset table and its bakes (src/asset_pipeline.zig), where an app's `.assets` come from; null in a
     /// context no app embeds assets through.
     asset_pipeline: ?*AssetPipeline = null,
@@ -4828,16 +4829,16 @@ pub fn bakeFlatMeshes(
     mod.addImport("flat_meshes", ctx.flat_meshes_mod);
 }
 
-/// Give `mod` the packed heights of a land (tools/height_map_pack.zig makes the file): it embeds them as
-/// `@embedFile("<import_name>")` and reads them with `@import("height_map")` (src/height_map.zig).
-pub fn addHeightMap(
+/// Give `mod` the packed heights or the packed water of a land (tools/land_map_pack.zig makes both files): it embeds
+/// them as `@embedFile("<import_name>")` and reads them with `@import("land_map")` (src/land_map.zig).
+pub fn addLandMap(
     ctx: AppContext,
     mod: *Module,
-    packed_heights: LazyPath,
+    packed_land: LazyPath,
     import_name: []const u8,
 ) void {
-    mod.addAnonymousImport(import_name, .{ .root_source_file = packed_heights });
-    mod.addImport("height_map", ctx.height_map_mod);
+    mod.addAnonymousImport(import_name, .{ .root_source_file = packed_land });
+    mod.addImport("land_map", ctx.land_map_mod);
 }
 
 /// Every kernel of `src/gpu/zn_mlp.zig` - read from `src/gpu/zn_mlp_kernels.zig`, the one list of them: the pages
@@ -5854,14 +5855,14 @@ pub const Project = struct {
         build_zig.bakeFlatMeshes(p.ctx, mod, models, import_name);
     }
 
-    /// Give `mod` the packed heights of a land (see zimr's `addHeightMap`).
-    pub fn addHeightMap(
+    /// Give `mod` the packed heights or the packed water of a land (see zimr's `addLandMap`).
+    pub fn addLandMap(
         p: *Project,
         mod: *Module,
-        packed_heights: LazyPath,
+        packed_land: LazyPath,
         import_name: []const u8,
     ) void {
-        build_zig.addHeightMap(p.ctx, mod, packed_heights, import_name);
+        build_zig.addLandMap(p.ctx, mod, packed_land, import_name);
     }
 
     /// A file inside zimr, for reusing its bundled assets.
@@ -7833,8 +7834,9 @@ pub fn build(b: *std.Build) void {
         });
         shader_pipeline.spirvopt_exe = b.addExecutable(.{ .name = "spirvopt", .root_module = spirvopt_module });
     }
-    // Every graphics shader the pipeline translates, collected as it is added, for the `corpus` step. Only zimr's
-    // own build checks the corpus, so a project depending on zimr collects nothing.
+    // Every graphics shader and kernel file the pipeline translates, collected as it is added, for `corpus`,
+    // `tripwires` and `kernels-check`. Only zimr's own build checks them, so a project depending on zimr collects
+    // nothing.
     const wgsl_corpus: *WgslCorpus = b.allocator.create(WgslCorpus) catch @panic("OOM");
     wgsl_corpus.* = WgslCorpus.init(b);
     if (b.package.isRoot()) {
@@ -8421,7 +8423,7 @@ pub fn build(b: *std.Build) void {
         .mesh_bake_exe = mesh_bake_exe,
         .flat_mesh_bake_exe = tools.flat_mesh_bake,
         .flat_meshes_mod = tools.flat_meshes_mod,
-        .height_map_mod = tools.height_map_mod,
+        .land_map_mod = tools.land_map_mod,
         .asset_pipeline = zimr_assets,
         .common_mod = shared_common_mod,
         .music_theory_mod = shared_music_theory_mod,
@@ -12134,8 +12136,7 @@ pub fn build(b: *std.Build) void {
     // ---- Differential validator (Phase 0 of spv2wgsl-rewrite-plan).
     // Pure-Zig corpus test that runs spv2wgsl over every shader in
     // `tests/fixtures/external/tint/*.spv` (181 fixtures extracted
-    // from Dawn `main`) AND `.zig-cache/o/*/shader.rewritten.spv` (every
-    // shader our build has produced), then for each output:
+    // from Dawn `main`), then for each output:
     //   - structurally validates the WGSL via `spv2wgsl/wgsl_check.zig`
     //   - scans for known-bug fingerprints (phi-overwrite-after-if,
     //     `__unresolved_N__`, `// ERROR:` markers)
@@ -12608,16 +12609,28 @@ pub fn build(b: *std.Build) void {
     // is the only thing standing between the uniform docs and the five palettes
     // they came from - see `src/notes/docs_style_plan.md`.
     tripwires_step.dependOn(&doc_gate_run.step);
-    // Binding/structural WGSL tripwire: run the validator over every shader in
-    // the corpus. Depends on wgpu_smoke_cmd so the shaders are compiled into
-    // .zig-cache first (the tool walks the cache).
-    // Fails the build on any duplicate @group@binding - the collision Dawn
-    // rejects on-device that the mock smoke test can't see.
-    const spv_bind_check_run: *Run = b.addRunArtifact(spv2wgsl_check_exe);
-    spv_bind_check_run.addArg("our-corpus");
-    spv_bind_check_run.has_side_effects = true; // reads .zig-cache; never cache the result
-    spv_bind_check_run.step.dependOn(&wgpu_smoke_cmd.step);
-    tripwires_step.dependOn(&spv_bind_check_run.step);
+    // Binding/structural WGSL tripwire: a scan of the WGSL of every graphics shader that this build translates
+    // (`wgsl_corpus`). Fails the build on any duplicate @group@binding, say - the collision Dawn rejects on-device
+    // that the mock smoke test can't see.
+    const shaders_check_run: *Run = b.addRunArtifact(spv2wgsl_check_exe);
+    shaders_check_run.addDirectoryArg(wgsl_corpus.files.getDirectory());
+    shaders_check_run.expectExitCode(0);
+    const shaders_check_step: *Step = steps.check(
+        "shaders-check",
+        "Look in every graphics shader's WGSL for what a browser refuses, such as two resources on one binding",
+        .{ .tier = .invariants },
+    );
+    shaders_check_step.dependOn(&shaders_check_run.step);
+    // The same scan of the compute kernels, every file of them. A step of its own, because it compiles them all.
+    const kernels_check_run: *Run = b.addRunArtifact(spv2wgsl_check_exe);
+    kernels_check_run.addDirectoryArg(wgsl_corpus.kernel_files.getDirectory());
+    kernels_check_run.expectExitCode(0);
+    const kernels_check_step: *Step = steps.check(
+        "kernels-check",
+        "Look in every compute kernel's WGSL for what a browser refuses, such as two buffers on one binding",
+        .{ .tier = .everything },
+    );
+    kernels_check_step.dependOn(&kernels_check_run.step);
     // fixture_wgsl_check.step dependency wired further below at the
     // fixture's declaration site (line ~1641).
 
@@ -12978,8 +12991,9 @@ pub fn build(b: *std.Build) void {
             // `shallow_water.zig` - rivers, rapids and falls on a grid: water at rest, a dam that breaks, the eddy of a
             // rock and a weir. Its closure is `zm`.
             "src/shallow_water.zig",
-            // `height_map.zig` - the packed heights of a land: what is packed is read again. Its closure is `zm`.
-            "src/height_map.zig",
+            // `land_map.zig` - the packed heights and water of a land: what is packed is read again. Its closure is
+            // `zm`.
+            "src/land_map.zig",
             "src/robot.zig",
             "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.
@@ -13626,26 +13640,27 @@ pub fn build(b: *std.Build) void {
     );
     flow_pack_step.dependOn(&flow_pack_install.step);
 
-    // ---- `zig build height-map-pack` -- packs the heights of a land (tools/height_map_pack.zig). Installed, as
-    // flow_pack is:
+    // ---- `zig build land-map-pack` -- packs the heights and the water of a land (tools/land_map_pack.zig).
+    // Installed, as flow_pack is:
     //
-    //     zig-out/bin/height_map_pack <out.pack> <heights.raw> <detail.raw> ...
-    const height_map_pack_exe: *Compile = b.addExecutable(.{
-        .name = "height_map_pack",
+    //     zig-out/bin/land_map_pack heights <out.pack> <heights.raw> <detail.raw> ...
+    //     zig-out/bin/land_map_pack waters <out.pack> <lines.raw>
+    const land_map_pack_exe: *Compile = b.addExecutable(.{
+        .name = "land_map_pack",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/height_map_pack.zig"),
+            .root_source_file = b.path("tools/land_map_pack.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
         }),
     });
-    height_map_pack_exe.root_module.addImport("height_map", tools.height_map_mod);
-    height_map_pack_exe.root_module.addImport("zm", zimrmath_mod);
-    const height_map_pack_install: *Step.InstallArtifact = b.addInstallArtifact(height_map_pack_exe, .{});
-    const height_map_pack_step: *Step = steps.build(
-        "height-map-pack",
-        "Build the packer of a land's heights into zig-out/bin (then run it for its arguments)",
+    land_map_pack_exe.root_module.addImport("land_map", tools.land_map_mod);
+    land_map_pack_exe.root_module.addImport("zm", zimrmath_mod);
+    const land_map_pack_install: *Step.InstallArtifact = b.addInstallArtifact(land_map_pack_exe, .{});
+    const land_map_pack_step: *Step = steps.build(
+        "land-map-pack",
+        "Build the packer of a land's heights and water into zig-out/bin (then run it for its arguments)",
     );
-    height_map_pack_step.dependOn(&height_map_pack_install.step);
+    land_map_pack_step.dependOn(&land_map_pack_install.step);
 
     // ---- `zig build flow-judge` -- a flow run's rollouts judged against its takes: the tests T3-T5 of
     // flowmatching_kinematic_character_plan.md, section 0.1 (tools/flow_judge.zig). Installed, as flow_pack is:

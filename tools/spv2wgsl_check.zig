@@ -1,42 +1,24 @@
-//! tools/spv2wgsl_check.zig - pure-Zig differential validator for
-//! `spv2wgsl`.  Phase 0.4 of `src/notes/spv2wgsl-rewrite-plan.md`.
+//! tools/spv2wgsl_check.zig - a scan of the WGSL that spv2wgsl writes, for what a browser would refuse and what the
+//! translator once got wrong.
 //!
-//! Replaces the earlier `webtests/spv2wgsl_diff.ts` TypeScript/Bun
-//! validator that depended on the npm `wgsl_reflect` package.  We
-//! don't need wgsl_reflect: a small lexical WGSL structural check
-//! plus our known-bug pattern detector covers every failure mode
-//! we've seen.  Semantic equivalence is checked separately by the
-//! smoke harness when Dawn's Tint runs over the WGSL via
-//! `createShaderModule` at runtime.
+//!     spv2wgsl_check <shader.spv | directory>...
 //!
-//! This is part of zimr's "pure Zig world" destination: no npm, no
-//! Bun runtime dependency for development tooling, only Zig.
+//! The build runs it twice, each time over a directory where every shader is named by its source
+//! (`shader_codegen.WgslCorpus`): over the graphics shaders in `tripwires`, over the kernel files in `kernels-check`.
+//! Both hold what this build translated. Until Dec 28 it walked `.zig-cache` instead, which knows nothing of the
+//! sources: it failed on a shader that zimr had no more, and could name none.
 //!
-//! For each input `.spv` (or directory full of them), the tool runs
-//! `spv2wgsl.convertSpirvToWgsl` and reports:
+//! Each SPIR-V file is translated again, and its WGSL must have:
 //!
-//!   1. Translation success - `convertSpirvToWgsl` returned without
-//!      error.
-//!   2. Structural WGSL check - braces and parens balance; no
-//!      obviously-malformed identifiers; no stray top-level junk.
-//!   3. No unresolved markers (`__unresolved_N__`).
-//!   4. No `// ERROR:` or `UNHANDLED` translator diagnostics.
-//!   5. No "phi-overwrite-after-if" lexical fingerprint - the
-//!      canonical bug we discovered in the mandelbrot diagnostic
-//!      and the bug pattern this rewrite arc fixes.
+//!   1. balanced braces and parentheses, an entry point, and no two structs with the same body;
+//!   2. no two variables on one @group and @binding;
+//!   3. no `__unresolved_N__`, no `// ERROR:` and no `UNHANDLED`, the translator's own marks;
+//!   4. no phi overwritten right after the `if` that assigned it, and no statement that cannot be reached.
 //!
-//! Usage:
-//!   spv2wgsl_check <name>               # one of {all, our-corpus, tint-corpus}
-//!   spv2wgsl_check <path>               # a single .spv file
-//!   spv2wgsl_check <dir>                # all .spv files under <dir>
+//! Whether the WGSL means what the SPIR-V does is another question: the pages' own runs answer that.
 //!
-//! Wired in `tools/build.zig` as `spv2wgsl_check`, run via
-//! `zig build corpus-diff` .
-//!
-//! Exit codes:
-//!   0 - every shader passed every check
-//!   1 - at least one shader failed at least one check
-//!   2 - usage / setup error
+//! Each shader that passed is a row on standard output; what failed goes to standard error, all that the build shows of
+//! a failed run. Exit codes: 0 - every shader passed; 1 - one failed; 2 - a target that cannot be read, or no shader.
 
 const std = @import("std");
 const cli = @import("cli");
@@ -60,9 +42,6 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const spv2wgsl = @import("spv2wgsl");
 
-const cache_dir: []const u8 = ".zig-cache/o";
-const tint_dir: []const u8 = "tests/fixtures/external/tint";
-
 // ============================================================================
 // Result types
 // ============================================================================
@@ -83,10 +62,6 @@ const Diag = struct {
 
 const Result = struct {
     name: []const u8,
-    /// The shader's own name, recovered from the SPIR-V debug strings. Null when the module
-    /// carries none. Printed on failure so a content hash is never the only identification.
-    source_name: ?[]const u8 = null,
-    path: []const u8,
     spv_bytes: usize,
     trans_ok: bool,
     trans_error: ?[]const u8 = null,
@@ -673,42 +648,6 @@ fn checkWgslBindings(arena: Allocator, wgsl: []const u8) !?[]const u8 {
     return null;
 }
 
-fn isIdentByte(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
-        (c >= '0' and c <= '9') or c == '_';
-}
-
-/// Pull a shader's own name out of its SPIR-V, for failure reporting.
-///
-/// * THE CACHE NAMES EVERY SHADER BY CONTENT HASH, which is exactly no help when one fails:
-/// `ERR-MARKER ... 13f8626c97ee8878e34ed80e22be531d` says nothing about WHICH shader is
-/// broken. Attributing three failures in the SSAO session meant running
-/// `strings <hash>/shader.spv | grep` by hand, and the missing attribution is what made a
-/// wrong conclusion easy to reach in the first place.
-///
-/// SPIR-V keeps `OpName`/`OpSource` debug strings in the module, so the source name is sitting
-/// right there in the bytes. This scans for the first identifier-shaped run ending in `_fs`,
-/// `_vs` or `_io` - deliberately lexical rather than a real SPIR-V parse, because this runs
-/// only on the failure path and must never itself fail.
-fn guessShaderName(spv: []const u8) ?[]const u8 {
-    var i: usize = 0;
-    while (i < spv.len) : (i += 1) {
-        if (!isIdentByte(spv[i])) {
-            continue;
-        }
-        var j: usize = i;
-        while (j < spv.len and isIdentByte(spv[j])) : (j += 1) {}
-        const word: []const u8 = spv[i..j];
-        if (word.len >= 5 and word.len <= 64 and
-            (endsWith(u8, word, "_fs") or endsWith(u8, word, "_vs") or endsWith(u8, word, "_io")))
-        {
-            return word;
-        }
-        i = j;
-    }
-    return null;
-}
-
 fn checkOne(
     arena: Allocator,
     io: Io,
@@ -717,7 +656,6 @@ fn checkOne(
 ) !Result {
     var r: Result = .{
         .name = try arena.dupe(u8, name),
-        .path = try arena.dupe(u8, path),
         .spv_bytes = 0,
         .trans_ok = false,
     };
@@ -727,7 +665,6 @@ fn checkOne(
         return r;
     };
     r.spv_bytes = bytes.len;
-    r.source_name = guessShaderName(bytes);
     if (bytes.len % 4 != 0) {
         r.trans_error = try arena.dupe(u8, "input is not multiple of 4 bytes (not SPIR-V)");
         return r;
@@ -779,124 +716,50 @@ fn checkOne(
 }
 
 // ============================================================================
-// Path discovery
+// The shaders to check
 // ============================================================================
 
-/// True when `path` exists AND holds at least one byte.
-///
-/// * THE SIZE CHECK IS THE POINT. A FAILED shader compile leaves a ZERO-BYTE `.spv` behind in
-/// the cache, and this walker would happily hand it to the translator, which correctly refuses
-/// an empty module - reported as TRANS-FAIL. That is build detritus being scored as a
-/// translator bug, and it cost real time: two of five failures in the SSAO session were empty
-/// files, and their presence made the three REAL failures look like a pre-existing condition.
-///
-/// An empty `.spv` is never interesting to this gate: whatever produced it already failed
-/// loudly at compile time.
-fn statFile(io: Io, path: []const u8) bool {
-    var f: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch return false;
-    defer f.close(io);
-    const st: Io.File.Stat = f.stat(io) catch return false;
-    return st.size > 0;
-}
+const Target = struct {
+    /// The path as it was given, or, of a shader found in a directory, its path in there.
+    name: []const u8,
+    path: []const u8,
 
-fn lessThanStr(
-    _: void,
-    a: []const u8,
-    b: []const u8,
-) bool {
-    return std.mem.lessThan(u8, a, b);
-}
+    fn isBefore(_: void, target: Target, other: Target) bool {
+        return std.mem.lessThan(u8, target.name, other.name);
+    }
+};
 
-/// Every `.spv` the build has ever produced and still has cached.
-///
-/// -- ** THIS IS CACHE-DERIVED, NOT SOURCE-DERIVED, AND THAT HAS TEETH --
-///
-/// The walk is over `.zig-cache/o/<hash>/`, which knows nothing about which shader sources
-/// currently exist. Three consequences, all of them real:
-///
-///   1. **A DELETED OR RENAMED SHADER KEEPS BEING CHECKED** until the cache is cleared. Its
-///      failures have no source to fix.
-///   2. **EVERY REVISION OF A SHADER UNDER DEVELOPMENT ACCUMULATES.** Iterating on one shader
-///      left THREE cached entries, all failing, all reported separately - which read as three
-///      independent problems.
-///   3. * **DELETING A SOURCE FILE IS NOT A CONTROL EXPERIMENT.** Removing three new shaders
-///      and re-running gave an IDENTICAL failure count, which looked like proof they were
-///      innocent. The cached `.spv` were still there and still being scanned. They were
-///      guilty. To attribute a failure here, identify the input directly -
-///      `strings <hash>/shader.spv | grep <name>` names it immediately - or clear the cache.
-///
-/// The breadth is deliberate: scanning everything the build ever emitted is what makes this a
-/// corpus rather than a spot check, and it catches shaders no example currently draws. But the
-/// price is that a result here is evidence about the CACHE, not about the working tree.
-fn listOurCorpus(arena: Allocator, io: Io) ![][]const u8 {
-    // Walk .zig-cache/o/<hash>/ for shader.opt.spv, shader.spv, or compute.spv.
-    // `compute.spv` is the kompute compute-kernel output (addCompute) - without
-    // it the kernels' WGSL was never reached by this gate, so the fluid_sort
-    // struct-dedup failure had no build-time tripwire at all. A native-only
-    // kernel module (`addNativeComputeOutput`: cooperative matrices, subgroup
-    // operations) is `native.spv` and is not walked: the web never translates it.
-    var out: ArrayList([]const u8) = .empty;
-    var dir: Io.Dir = Io.Dir.cwd().openDir(io, cache_dir, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return out.toOwnedSlice(arena),
-        else => return err,
-    };
+/// What `argument` names, added to `targets`: one SPIR-V file, or every one under a directory, by name.
+fn addTargets(
+    arena: Allocator,
+    io: Io,
+    targets: *ArrayList(Target),
+    argument: []const u8,
+) !void {
+    if (endsWith(u8, argument, ".spv")) {
+        try targets.append(arena, .{ .name = argument, .path = argument });
+        return;
+    }
+    var dir: Io.Dir = try Io.Dir.cwd().openDir(io, argument, .{ .iterate = true });
     defer dir.close(io);
-
-    var it: Io.Dir.Iterator = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .directory) {
-            continue;
-        }
-        const opt_path: []u8 = try std.fs.path.join(arena, &.{ cache_dir, entry.name, "shader.opt.spv" });
-        const raw_path: []u8 = try std.fs.path.join(arena, &.{ cache_dir, entry.name, "shader.spv" });
-        const compute_path: []u8 = try std.fs.path.join(arena, &.{ cache_dir, entry.name, "compute.spv" });
-        if (statFile(io, opt_path)) {
-            try out.append(arena, opt_path);
-        } else if (statFile(io, raw_path)) {
-            try out.append(arena, raw_path);
-        }
-        // A dir can hold BOTH a render shader and a compute kernel only in
-        // pathological cases; check compute.spv independently so kernels are
-        // never skipped.
-        if (statFile(io, compute_path)) {
-            try out.append(arena, compute_path);
+    const first_in_directory: usize = targets.items.len;
+    var walker: Io.Dir.Walker = try dir.walk(arena);
+    while (try walker.next(io)) |entry| {
+        const is_shader: bool = entry.kind == .file and endsWith(u8, entry.path, ".spv");
+        if (is_shader) {
+            const name: []u8 = try arena.dupe(u8, entry.path);
+            std.mem.replaceScalar(u8, name, '\\', '/');
+            try targets.append(arena, .{ .name = name, .path = try std.fs.path.join(arena, &.{ argument, name }) });
         }
     }
-    sortSlice([]const u8, out.items, {}, lessThanStr);
-    return out.toOwnedSlice(arena);
-}
-
-fn listTintCorpus(arena: Allocator, io: Io) ![][]const u8 {
-    var out: ArrayList([]const u8) = .empty;
-    var dir: Io.Dir = Io.Dir.cwd().openDir(io, tint_dir, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return out.toOwnedSlice(arena),
-        else => return err,
-    };
-    defer dir.close(io);
-    var it: Io.Dir.Iterator = dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .file) {
-            continue;
-        }
-        if (!endsWith(u8, entry.name, ".spv")) {
-            continue;
-        }
-        const p: []u8 = try std.fs.path.join(arena, &.{ tint_dir, entry.name });
-        try out.append(arena, p);
-    }
-    sortSlice([]const u8, out.items, {}, lessThanStr);
-    return out.toOwnedSlice(arena);
+    sortSlice(Target, targets.items[first_in_directory..], {}, Target.isBefore);
 }
 
 // ============================================================================
 // Reporting
 // ============================================================================
 
-fn printRow(
-    io: Io,
-    stdout_w: *Io.File.Writer,
-    r: Result,
-) !void {
+fn printRow(out: *Io.Writer, r: Result) !void {
     const status: []const u8 = switch (r.outcome()) {
         .ok => "OK",
         .trans_fail => "TRANS-FAIL",
@@ -905,8 +768,7 @@ fn printRow(
         .unresolved => "UNRESOLVED",
         .known_bug => "KNOWN-BUG",
     };
-    _ = io;
-    try stdout_w.interface.print(
+    try out.print(
         "  {s: <11}  {d: >7}B  {d: >7}B  {d: >4}L  unres={d}  err={d}  bug={d}  {s}\n",
         .{
             status,
@@ -919,23 +781,17 @@ fn printRow(
             r.name,
         },
     );
-    // * On any failure, say WHICH SHADER - the hash alone is unactionable.
-    if (r.outcome() != .ok) {
-        if (r.source_name) |src| {
-            try stdout_w.interface.print("     shader: {s}\n", .{src});
-        }
-    }
     if (r.trans_error) |msg| {
-        try stdout_w.interface.print("     trans: {s}\n", .{msg});
+        try out.print("     trans: {s}\n", .{msg});
     }
     if (r.parse_error) |msg| {
-        try stdout_w.interface.print("     parse: {s}\n", .{msg});
+        try out.print("     parse: {s}\n", .{msg});
     }
     for (r.err_markers) |d| {
-        try stdout_w.interface.print("     err :{d}: {s}\n", .{ d.line, d.text });
+        try out.print("     err :{d}: {s}\n", .{ d.line, d.text });
     }
     for (r.known_bugs) |d| {
-        try stdout_w.interface.print("     bug: {s}\n", .{d.text});
+        try out.print("     bug: {s}\n", .{d.text});
     }
 }
 
@@ -950,9 +806,9 @@ const CheckArgs = struct {
 
 const check_cli: cli.Config(CheckArgs) = .{
     .prog = "spv2wgsl_check",
-    .description = "Differential validator for spv2wgsl: transpiles SPIR-V and checks the WGSL it gives back.",
+    .description = "Translate SPIR-V to WGSL, and look in the WGSL for what a browser refuses.",
     .args = .{
-        .targets = .{ .description = "'all', 'our-corpus', 'tint-corpus', a .spv, or a directory - at least one" },
+        .targets = .{ .description = "a .spv, or a directory with all that is under it - at least one" },
     },
 };
 
@@ -961,106 +817,46 @@ pub fn main(init: std.process.Init) !void {
     const io: Io = init.io;
 
     const args: CheckArgs = cli.args(&init, CheckArgs, check_cli);
-    if (args.targets.len == 0) {
-        var stderr_buf: [512]u8 = undefined;
-        var stderr_w: Io.File.Writer = Io.File.stderr().writerStreaming(io, &stderr_buf);
-        try stderr_w.interface.print(
-            "usage: spv2wgsl_check <target>...\n" ++
-                "       target: 'all' | 'our-corpus' | 'tint-corpus' | <path-to-spv> | <directory>\n",
-            .{},
-        );
-        try stderr_w.interface.flush();
-        std.process.exit(2);
-    }
+    var stdout_buffer: [4096]u8 = undefined;
+    var stdout: Io.File.Writer = Io.File.stdout().writerStreaming(io, &stdout_buffer);
+    var stderr_buffer: [4096]u8 = undefined;
+    var stderr: Io.File.Writer = Io.File.stderr().writerStreaming(io, &stderr_buffer);
 
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
+    var targets: ArrayList(Target) = .empty;
+    for (args.targets) |argument| {
+        addTargets(arena, io, &targets, argument) catch |err| {
+            try stderr.interface.print("spv2wgsl_check: cannot read {s}: {t}\n", .{ argument, err });
+            try stderr.interface.flush();
+            std.process.exit(2);
+        };
+    }
+    if (targets.items.len == 0) {
+        try stderr.interface.print("spv2wgsl_check: no .spv was given or found, so nothing was checked\n", .{});
+        try stderr.interface.flush();
+        std.process.exit(2);
+    }
 
-    // Resolve target list.
-    var targets: ArrayList(struct { name: []const u8, path: []const u8 }) = .empty;
-    for (args.targets) |a| {
-        if (eql(u8, a, "all")) {
-            for (try listOurCorpus(arena, io)) |p| {
-                const name: []const u8 = std.fs.path.basename(std.fs.path.dirname(p) orelse p);
-                try targets.append(arena, .{ .name = name, .path = p });
-            }
-            for (try listTintCorpus(arena, io)) |p| {
-                try targets.append(arena, .{ .name = std.fs.path.basename(p), .path = p });
-            }
-        } else if (eql(u8, a, "our-corpus")) {
-            for (try listOurCorpus(arena, io)) |p| {
-                const name: []const u8 = std.fs.path.basename(std.fs.path.dirname(p) orelse p);
-                try targets.append(arena, .{ .name = name, .path = p });
-            }
-        } else if (eql(u8, a, "tint-corpus")) {
-            for (try listTintCorpus(arena, io)) |p| {
-                try targets.append(arena, .{ .name = std.fs.path.basename(p), .path = p });
-            }
-        } else if (endsWith(u8, a, ".spv")) {
-            try targets.append(arena, .{ .name = std.fs.path.basename(a), .path = try arena.dupe(u8, a) });
+    try stdout.interface.print("  status         spv         wgsl  lines  diags                       name\n", .{});
+    var failed_count: usize = 0;
+    for (targets.items) |target| {
+        var shader_state: ArenaAllocator = .init(gpa);
+        defer shader_state.deinit();
+        const result: Result = try checkOne(shader_state.allocator(), io, target.name, target.path);
+        const has_passed: bool = result.outcome() == .ok;
+        if (has_passed) {
+            try printRow(&stdout.interface, result);
         } else {
-            // Try as directory.
-            var dir: Io.Dir = Io.Dir.cwd().openDir(io, a, .{ .iterate = true }) catch {
-                var stderr_buf: [512]u8 = undefined;
-                var stderr_w: Io.File.Writer = Io.File.stderr().writerStreaming(io, &stderr_buf);
-                try stderr_w.interface.print("unknown target: {s}\n", .{a});
-                try stderr_w.interface.flush();
-                std.process.exit(2);
-            };
-            defer dir.close(io);
-            var it: Io.Dir.Iterator = dir.iterate();
-            while (try it.next(io)) |entry| {
-                if (entry.kind != .file) {
-                    continue;
-                }
-                if (!endsWith(u8, entry.name, ".spv")) {
-                    continue;
-                }
-                const p: []u8 = try std.fs.path.join(arena, &.{ a, entry.name });
-                try targets.append(arena, .{ .name = entry.name, .path = p });
-            }
+            failed_count += 1;
+            try printRow(&stderr.interface, result);
         }
     }
-
-    // Run + print.
-    var stdout_buf: [4096]u8 = undefined;
-    var stdout_w: Io.File.Writer = Io.File.stdout().writerStreaming(io, &stdout_buf);
-
-    try stdout_w.interface.print("\nspv2wgsl_check - {d} shader(s)\n\n", .{targets.items.len});
-    try stdout_w.interface.print(
-        "  status         spv         wgsl  lines  diags                       name\n",
-        .{},
-    );
-    var dashes_buf: [80]u8 = undefined;
-    @memset(&dashes_buf, '-');
-    try stdout_w.interface.print("  {s}\n", .{dashes_buf[0..]});
-
-    var ok_count: u32 = 0;
-    var fail_count: u32 = 0;
-    var bug_count: u32 = 0;
-    for (targets.items) |t| {
-        var per_state: ArenaAllocator = .init(gpa);
-        defer per_state.deinit();
-        const per_arena: Allocator = per_state.allocator();
-        const r: Result = try checkOne(per_arena, io, t.name, t.path);
-        try printRow(io, &stdout_w, r);
-        switch (r.outcome()) {
-            .ok => ok_count += 1,
-            .known_bug => {
-                bug_count += 1;
-                fail_count += 1;
-            },
-            else => fail_count += 1,
-        }
-    }
-
-    try stdout_w.interface.print(
-        "\nresults: {d} ok, {d} failed ({d} known bug)\n",
-        .{ ok_count, fail_count, bug_count },
-    );
-    try stdout_w.interface.flush();
-    if (fail_count > 0) {
+    try stdout.interface.print("{d} shaders, {d} failed\n", .{ targets.items.len, failed_count });
+    try stdout.interface.flush();
+    try stderr.interface.flush();
+    if (failed_count > 0) {
         std.process.exit(1);
     }
 }
