@@ -945,14 +945,13 @@ pub const App = struct {
             return;
         }
         _ = try self.ensureRenderer2D();
-        // Reset the per-frame VBO/IBO ring base at TRUE frame start (here), NOT
+        // Reset the per-frame base of the 2D vertices at TRUE frame start (here), NOT
         // at beginDrawing. Offscreen-first RTT geometry is written before
         // beginDrawing; resetting the base to 0 there would make the main pass
         // overwrite the RTT's still-referenced region in the shared frame
         // command buffer (a submit-time clobber). Resetting once per frame here
         // gives the RTT and main passes DISTINCT regions.
         self.renderer_2d.?.shapes_batch.vbo_vertex_base = 0;
-        self.renderer_2d.?.shapes_batch.ibo_index_base = 0;
         // Start the glyph cache over here, before any text, if the previous
         // frame ran out of room (it cannot happen mid-frame: quads already
         // recorded this frame still point into the atlas).
@@ -1047,7 +1046,7 @@ pub const App = struct {
         self.renderer_2d.?.bindForPass(&self.pass);
 
         self.pass.batch = &self.renderer_2d.?.shapes_batch;
-        // (Per-frame VBO/IBO ring base is reset in ensureFrame, at true frame
+        // (The per-frame base of the 2D vertices is reset in ensureFrame, at true frame
         // start, so offscreen-first RTT geometry isn't clobbered - see there.)
         // Reset the gl handle to a fresh per-frame state (init applies the
         // field defaults: identity matrices, empty group, white color), then

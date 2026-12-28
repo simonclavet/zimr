@@ -46,9 +46,7 @@ const assert = zm.assert;
 pub const Vertex2D = @import("gpu_iface.zig").Vertex2D;
 pub const ShapesBatch = @import("gpu_iface.zig").ShapesBatch;
 pub const max_batch_vertices = @import("gpu_iface.zig").max_batch_vertices;
-pub const max_batch_indices = @import("gpu_iface.zig").max_batch_indices;
 pub const vbo_ring_vertices = @import("gpu_iface.zig").vbo_ring_vertices;
-pub const ibo_ring_indices = @import("gpu_iface.zig").ibo_ring_indices;
 const wgpu = @import("wgpu.zig");
 const wgpu_texture = @import("wgpu_texture.zig");
 const glyph_atlas = @import("glyph_atlas.zig");
@@ -306,7 +304,6 @@ pub const Renderer2D = struct {
 
     // GPU buffers for the shapes batch
     batch_vbo: wgpu.BufferHandle = .invalid,
-    batch_ibo: wgpu.BufferHandle = .invalid,
 
     /// Drawing-layer state machine.  Owns the per-frame matrix
     /// transform stack (raylib-parity `pushMatrix`/`translate`/
@@ -521,27 +518,19 @@ pub const Renderer2D = struct {
         }
         r.shapes_pipeline = .{ .gpu_handle = r.blend_pipes[@backingInt(wgpu.BlendMode.alpha)] };
 
-        // ---- 6. Batch VBO + IBO ----
+        // ---- 6. The buffer of the 2D batch ----
         const max_vert_bytes = @as(u64, vbo_ring_vertices) *
             @sizeOf(Vertex2D);
-        const max_idx_bytes = @as(u64, ibo_ring_indices) * @sizeOf(u16);
         r.batch_vbo = wgpu.createBuffer(f.device, .{
             .size = max_vert_bytes,
             .usage = .{ .vertex = true, .copy_dst = true },
             .label = "shapes_vbo",
         });
-        r.batch_ibo = wgpu.createBuffer(f.device, .{
-            .size = max_idx_bytes,
-            .usage = .{ .index = true, .copy_dst = true },
-            .label = "shapes_ibo",
-        });
 
         // ---- 7. Initialise the drawing-layer state machine ----
         r.matrix_stack.reset();
         r.shapes_batch.vbo = r.batch_vbo;
-        r.shapes_batch.ibo = r.batch_ibo;
-        r.shapes_batch.current_texture_bind_group = r.resources.bind_groups[1];
-        r.shapes_batch.current_shader = r.shapes_pipeline.gpu_handle;
+        r.shapes_batch.resetTextureGroup(r.resources.bind_groups[1]);
 
         return r;
     }
@@ -606,7 +595,7 @@ pub const Renderer2D = struct {
         self.reg_free[self.reg_free_len] = id;
         self.reg_free_len += 1;
         // The staged-material dedup may hold the group we just destroyed.
-        self.shapes_batch.current_texture_bind_group = self.resources.bind_groups[1];
+        self.shapes_batch.resetTextureGroup(self.resources.bind_groups[1]);
     }
 
     /// Set the owner tag applied to subsequent registrations. The launcher sets
@@ -643,7 +632,7 @@ pub const Renderer2D = struct {
             self.reg_free[self.reg_free_len] = i;
             self.reg_free_len += 1;
         }
-        self.shapes_batch.current_texture_bind_group = self.resources.bind_groups[1];
+        self.shapes_batch.resetTextureGroup(self.resources.bind_groups[1]);
         // The released child's fonts had glyphs in the shared atlas; start it over
         // (next frame) so they do not outlive the child. See `GlyphAtlas.requestReset`.
         self.glyph_cache.requestReset();
@@ -711,7 +700,7 @@ pub const Renderer2D = struct {
         // Count reset supersedes the free-list (all ids >= base are free again).
         self.reg_free_len = 0;
         // The batch may still point at a now-destroyed group; re-arm to white.
-        self.shapes_batch.current_texture_bind_group = self.resources.bind_groups[1];
+        self.shapes_batch.resetTextureGroup(self.resources.bind_groups[1]);
         // The torn-down example's fonts had glyphs in the shared atlas, keyed by face
         // ids that are never reused - start it over (next frame) so the engine keeps
         // nothing the example caused. See `GlyphAtlas.requestReset`.
@@ -780,7 +769,7 @@ pub const Renderer2D = struct {
         tex.sampler = new_sampler;
         self.registered_bind_groups[id] = new_bg;
         // Invalidate the staged-material dedup (it may hold the destroyed group).
-        self.shapes_batch.current_texture_bind_group = self.resources.bind_groups[1];
+        self.shapes_batch.resetTextureGroup(self.resources.bind_groups[1]);
     }
 
     /// Resolve a registered texture id to its material bind group. id 0 (or any
@@ -817,7 +806,7 @@ pub const Renderer2D = struct {
         self.registered_textures[id] = tex;
         self.registered_bind_groups[id] = bg;
         // Invalidate the staged-material dedup (it may hold the destroyed group).
-        self.shapes_batch.current_texture_bind_group = self.resources.bind_groups[1];
+        self.shapes_batch.resetTextureGroup(self.resources.bind_groups[1]);
     }
 
     /// Return a material bind group for `tex`, caching by texture HANDLE. If the
@@ -925,7 +914,6 @@ pub const Renderer2D = struct {
         self.glyph_cache.deinit(self.gpa);
         self.resources.deinit();
         wgpu.destroyBuffer(self.batch_vbo);
-        wgpu.destroyBuffer(self.batch_ibo);
         for (self.ortho_ring_bufs) |buf| {
             if (buf != .invalid) {
                 wgpu.destroyBuffer(buf);
