@@ -12839,9 +12839,10 @@ pub fn build(b: *std.Build) void {
 
     // THE TWO NESTED BUILDS BELOW RUN ONE AFTER THE OTHER, EACH WITH A THIRD OF THE PROCESSORS. To this build a nested
     // one is a single step, however many compilers it starts: from an empty cache, on a laptop of 16 processors and
-    // 16 GB, the two at once ran 40 of them, which took 28.5 GB, and a compiler died there for want of memory (Dec 28).
-    // Now it is 9, and 6.3 GB. The runner never runs two steps at once that between them claim more memory than the
-    // machine has: that keeps these two apart, and either still runs alone when it alone is asked for.
+    // 16 GB, the two at once ran 40 zig programs, which took 28.5 GB, and a compiler died there, for want of memory as
+    // far as its crash report shows (Dec 28). Now it is 9, and 6.3 GB. The runner never runs two steps at once that
+    // between them claim more memory than the machine has: that keeps these two apart, and either still runs alone when
+    // it alone is asked for.
     const processor_count: usize = std.Thread.getCpuCount() catch 1;
     const nested_jobs: []const u8 = b.fmt("-j{d}", .{@max(2, processor_count / 3)});
     const nested_memory_claim: u64 = if (std.process.totalSystemMemory()) |all_memory| all_memory / 5 * 3 else |_| 0;

@@ -1436,19 +1436,24 @@ its Runs are also `test-everything`'s checks, D4), `geno-trainer`, `geno-trainer
   17:43:44, 3 at 17:44:03, the last 50.7 s long and alone on the machine for its last 20 s (the tests' 688 s over 15
   slots is 46 s; the tier ran them in 113 s); at 20:46, 12 at 20:46:51 and 4 at 20:47:20, the last ending at 20:47:45.
 - Dec 28: **`test-everything` ON SIMON's LAPTOP: four of its checks failed (12:17 to 12:48, 16,796 of 16,805 steps).**
-  Each for a reason of its own, and none of them new that day: nobody had run the whole of it for weeks.
+  Each for a reason of its own.
   (1) `audio-page-test` asked for less than the page does since 2f57c30c (ed4a593f).
   (2) `smoke-test`: eleven pages kept memory (feea9f72); the test did not know 14 of the engine's 79 GPU verbs, and a
   page that stopped in its first call counted as passed (25da9c58).
   (3) `tripwires`: the WGSL scan walked `.zig-cache` and failed a shader that zimr no longer has. The build hands it
   its own now: `shaders-check` in `tripwires`, `kernels-check` in `test-everything` (06f3d191).
-  (4) `template-check`: a compiler died for want of memory. A nested build is one step to this one, however many
-  compilers it starts: from an empty cache the two at once started 40, which took 28.5 GB of a machine that has 16. They
-  run one after the other now, each with a third of the processors: at most 9 compilers and 6.3 GB, 267 s for both.
-  STILL OPEN: `unable to load "<a file of std>": Unexpected`, now and then, in a compile that passes when it runs again.
-  It failed the template twice of two while both nested builds ran at once, and never while one ran alone. What it is
-  not: 2.6 million files opened and read beside such builds, also as the compiler opens its cache of parsed files,
-  under a lock, gave no error with 0.9 GB of memory free, and nothing was written to that cache in those minutes.
+  (4) `template-check`: a compiler died, for want of memory as far as its crash report shows: 24 s later 45.8 of the
+  51.4 GB that Windows could give out were taken, 30.3 of them by that run. A nested build is one step to this one,
+  however many compilers it starts: from an empty cache the two at once ran 40 zig programs, which took 28.5 GB of a
+  machine that has 16. They run one after the other now, each with a third of the processors: at most 9 programs and
+  6.3 GB, 267 s for both. A compiler takes 1.1 GB at the least, even for a program of ten lines, so on that laptop,
+  beside 26 GB of other programs, the whole is run with `-j8`.
+  NOT ZIMR'S: `unable to load "<a file of std>": Unexpected`, now and then, in a compile that passes when it runs again.
+  It comes only in programs that the Claude app starts on Windows. They see `AppData\Local` through a redirection, and
+  Zig keeps its parsed files there. When several threads open files of that folder by name, Windows answers one opening
+  in some 28,000 with INVALID_PARAMETER; the same call works a moment later, but Zig does not try twice. In 1.15 million
+  openings from a terminal there was none, and none in 2.5 million in other folders (`C:\dev`, `Temp`). So an agent on
+  that laptop builds from the app's Terminal panel, or runs the command again.
   THE SMOKE IS SPLIT BY PAGE: `smoke <page>`, a Run of its own on the wasm that the build makes. The pages run at once,
   a page that passed runs again only when it, its test or the test's logic changes, and the report names the page that
   failed. One process over all of them took 583 s, every time, after everything else had ended. `verify-imports` is
