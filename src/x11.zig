@@ -937,21 +937,27 @@ pub fn cursorFontShape(cursor: contract.Cursor) ?c_uint {
     };
 }
 
-/// Relative pointer delta from the window centre while pointer lock is active; returns null when the event sits
-/// right on the centre (the synthetic warp back after a real move).
+/// A place in the window, in physical pixels.
+pub const PointerPlace = struct { x: i32, y: i32 };
+
+/// How far the hand moved a locked pointer, in physical pixels.
 pub const MotionDelta = struct { dx: i32, dy: i32 };
+
+/// How far the hand moved a locked pointer that the server saw at `before` and sees at `now`; null for no way at all.
+/// Each move sends the pointer back to `center`, and the server reports that warp as a move of its own, right on the
+/// centre: no hand's. The way counts from the last place seen, not from the centre: moves that were made before the
+/// warp took effect would otherwise bring the same way again and again.
 pub fn lockedMotionDelta(
-    pointer_x: i32,
-    pointer_y: i32,
-    center_x: i32,
-    center_y: i32,
+    before: PointerPlace,
+    now: PointerPlace,
+    center: PointerPlace,
 ) ?MotionDelta {
-    const dx: i32 = pointer_x - center_x;
-    const dy: i32 = pointer_y - center_y;
-    if (dx == 0 and dy == 0) {
+    const is_warp: bool = now.x == center.x and now.y == center.y;
+    const stands_still: bool = now.x == before.x and now.y == before.y;
+    if (is_warp or stands_still) {
         return null;
     }
-    return .{ .dx = dx, .dy = dy };
+    return .{ .dx = now.x - before.x, .dy = now.y - before.y };
 }
 
 /// How `SelectionRequest` answers a requested clipboard target atom.
@@ -1395,6 +1401,8 @@ pub const Window = struct {
     is_pointer_locked: bool = false,
     saved_pointer_x: c_int = 0,
     saved_pointer_y: c_int = 0,
+    /// Where the server last saw the locked pointer.
+    locked_pointer_seen: PointerPlace = .{ .x = 0, .y = 0 },
     /// Screen-saver suppression flag (`keepAwake`) and last `XResetScreenSaver` timestamp.
     keep_awake_on: bool = false,
     last_keep_awake_ms: f64 = 0,
@@ -1656,7 +1664,10 @@ pub const Window = struct {
         }
         const center_x: i32 = @intCast(window.client_width / 2);
         const center_y: i32 = @intCast(window.client_height / 2);
-        const delta: MotionDelta = lockedMotionDelta(motion.x, motion.y, center_x, center_y) orelse return;
+        const before: PointerPlace = window.locked_pointer_seen;
+        const now: PointerPlace = .{ .x = motion.x, .y = motion.y };
+        window.locked_pointer_seen = now;
+        const delta: MotionDelta = lockedMotionDelta(before, now, .{ .x = center_x, .y = center_y }) orelse return;
         window.forward(.{ .kind = .locked_motion, .x = delta.dx, .y = delta.dy });
         _ = window.xlib.XWarpPointer(
             window.display,
@@ -2409,6 +2420,7 @@ pub const Window = struct {
         );
         window.saved_pointer_x = win_x;
         window.saved_pointer_y = win_y;
+        window.locked_pointer_seen = .{ .x = win_x, .y = win_y };
 
         const blank: XID = window.createBlankCursor();
         const grab_mask: c_uint = @intCast(ButtonPressMask | ButtonReleaseMask | PointerMotionMask);
@@ -2560,9 +2572,25 @@ test "x11: L4-L8 cursor mapping, pointer lock deltas, clipboard targets, and XDN
     try expectEqual(@as(?c_uint, XC_crosshair), cursorFontShape(.crosshair));
     try expectEqual(@as(?c_uint, null), cursorFontShape(.hidden));
 
-    // Locked motion ignores synthetic warps back to centre, emits signed deltas otherwise.
-    try expectEqual(@as(?MotionDelta, null), lockedMotionDelta(640, 360, 640, 360));
-    try expectEqual(@as(?MotionDelta, .{ .dx = -15, .dy = 22 }), lockedMotionDelta(625, 382, 640, 360));
+    // The lock begins at (100, 650) while the hand moves on, by (2, -1) in all; then the warp to the centre. Two moves
+    // by (-15, 22) follow, of which the second is made before the warp that the first one asks for; then two warps.
+    const center: PointerPlace = .{ .x = 640, .y = 360 };
+    var seen: PointerPlace = .{ .x = 100, .y = 650 };
+    var way: MotionDelta = .{ .dx = 0, .dy = 0 };
+    for ([_]PointerPlace{
+        .{ .x = 101, .y = 650 },
+        .{ .x = 102, .y = 649 },
+        center,
+        .{ .x = 625, .y = 382 },
+        .{ .x = 610, .y = 404 },
+        center,
+        center,
+    }) |now| {
+        const delta: MotionDelta = lockedMotionDelta(seen, now, center) orelse .{ .dx = 0, .dy = 0 };
+        way = .{ .dx = way.dx + delta.dx, .dy = way.dy + delta.dy };
+        seen = now;
+    }
+    try expectEqual(MotionDelta{ .dx = 2 - 30, .dy = -1 + 44 }, way);
 
     // Clipboard target classification & UTF-8 -> Latin-1 fallback.
     try expectEqual(ClipboardAnswerKind.targets, clipboardAnswerOfTarget(100, 100, 101, 102));

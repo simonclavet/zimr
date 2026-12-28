@@ -2,7 +2,7 @@
 
 *Generated 2026-12-28 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1079 .zig files, 1,064,256 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1079 .zig files, 1,064,354 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -1055,7 +1055,7 @@ The shared vocabulary: Color, Rectangle (extern — embedded in extern ABI struc
 
 THE X11 WINDOW LAYER - one window on an X server and its events, through Xlib: loaded at run time, declared by hand. lint:off screaming-const: X11's own names (XA_ATOM, _NET_WM_STATE_ADD), exactly as its headers declare them; linux-abi-check finds each one's twin in the headers by that same name.
 
-*L2 · 2,591 lines · 71 fns · 5 tests*  
+*L2 · 2,619 lines · 71 fns · 5 tests*  
 **Deps:** `src/native_os.zig`, `src/platform/console.zig`, `src/platform/contract.zig`, `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/native_input.zig`, `src/native_window.zig`
 
@@ -1143,7 +1143,7 @@ The browser runtime for the wgpu path: WASI shim, DOM/input glue, the WebGPU bri
 
 NATIVE INPUT - the native windows' input messages, Windows' and X11's, translated into the engine's input calls exactly as the browser bridge makes them.
 
-*L4 · 1,700 lines · 40 fns · 31 tests*  
+*L4 · 1,770 lines · 41 fns · 32 tests*  
 **Deps:** `src/dom_input.zig`, `src/platform/contract.zig`, `src/types.zig`, `src/win32.zig`, `src/x11.zig`  
 **Dependents:** `build.zig (wired)`, `src/native_loop.zig`, `src/platform/linux.zig`, `src/platform/windows.zig`, `src/tests.zig`
 
