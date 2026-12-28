@@ -258,7 +258,11 @@ pub const Blow = struct {
                     const slows: f32 = 0.5 * load.pull_n / (load.moved_kg * settings.best_way_m);
                     const loses: f32 = slows * part_s;
                     blow.speed = if (blow.speed > 0.0) @max(blow.speed - loses, 0.0) else @min(blow.speed + loses, 0.0);
-                    blow.way = @max(blow.way + blow.speed * part_s, -through_most);
+                    blow.way += blow.speed * part_s;
+                    if (blow.way < -through_most) {
+                        blow.way = -through_most;
+                        blow.speed = 0.0;
+                    }
                 },
             }
         }
@@ -688,8 +692,14 @@ pub const Swing = struct {
             return .{};
         }
 
-        // The spot is drawn after the aim, so that nothing jumps from one side of an edge to the other.
-        const follows: f32 = if (was_at_work) 1.0 - exp(-seconds / 0.06) else 1.0;
+        // The spot is drawn after the aim, so that nothing jumps from one side of an edge to the other. An edge that
+        // is in the wood stays where it is, wherever the eyes go, and leaves it on the way that it came.
+        const is_free: f32 = switch (stage) {
+            .rests, .falls => 1.0,
+            .rises => clamp01(swing.blow.way / 0.3),
+            .stays => 0.0,
+        };
+        const follows: f32 = if (was_at_work) 1.0 - exp(-is_free * seconds / 0.06) else 1.0;
         swing.spot.place = lerp(swing.spot.place - wish.moved, wish.spot.place, follows);
         const out: Vec = lerp(swing.spot.out, wish.spot.out, follows);
         swing.spot.out = out;
