@@ -15837,6 +15837,46 @@ pub fn characterHasGroundAt(
     return !cvSlopeTooSteep(char, hit.surface_normal);
 }
 
+/// What has to be free where a character takes another shape (`characterSetShape`).
+pub const RoomForShape = struct {
+    /// How deep the new shape, with its padding, may reach into what is there already.
+    max_penetration: f32 = 0.01,
+    /// A loose body lighter than this is not in the way, in kilograms: the character pushes it aside.
+    lightest_obstacle_kg: f32 = 0.0,
+};
+
+/// Jolt CharacterVirtual::SetShape: give the character another shape, as for somebody who crouches and gets up again.
+/// `shape_offset` is where the middle of the new shape lies from `position`, in the character's own axes: one that
+/// brings a low shape down to the feet leaves `position` as it is. With a `room` the new shape has to fit where the
+/// character stands: when something is in the way nothing changes, and the answer is false.
+pub fn characterSetShape(
+    world: *const World,
+    char: *CharacterVirtual,
+    shape: ShapeId,
+    shape_offset: Vec,
+    room: ?RoomForShape,
+    scratch: Allocator,
+) !bool {
+    if (room) |needed| {
+        var changed: CharacterVirtual = char.*;
+        changed.shape = shape;
+        changed.shape_offset = shape_offset;
+        var contacts: ArrayList(CharacterContact) = .empty;
+        defer contacts.deinit(scratch);
+        try cvGetContactsAtPosition(world, &changed, char.position, scratch, &contacts);
+        for (contacts.items) |contact| {
+            const is_light: bool = contact.motion_type == .dynamic and
+                world.mass_props[contact.body].mass < needed.lightest_obstacle_kg;
+            if (contact.distance < -needed.max_penetration and !contact.is_sensor and !is_light) {
+                return false;
+            }
+        }
+    }
+    char.shape = shape;
+    char.shape_offset = shape_offset;
+    return true;
+}
+
 // =============================================================================
 // Character (simple): a real rigid body in the world (usually a capsule) plus ground-state
 // detection on top. Unlike CharacterVirtual it is a normal body - the solver does the movement and
@@ -20254,6 +20294,81 @@ test "stage C3: Z-up CharacterVirtual walks voxel stairs, reads surface friction
     const off_ledge: bool = try characterHasGroundAt(&world, &char, vec(3.6, 0.5, 0.90), 0.35, arena.allocator());
     try expect(on_floor);
     try expect(!off_ledge);
+}
+
+test "a character that takes a low shape goes under a low roof, and takes the high one again only where it fits" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 16);
+    defer world.deinit(gpa);
+    world.gravity = vec(0.0, 0.0, -20.0);
+    const slab: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(1.0, 1.0, 0.1), .convex_radius = 0.01 },
+    });
+    const ground: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(9.0, 9.0, 0.1), .convex_radius = 0.01 },
+    });
+    _ = try world.createBody(.{ .shape = ground, .position = vec(0.0, 0.0, -0.1), .motion_type = .static });
+    // The roof begins 0.7 m over the ground, from x = 2 to x = 4.
+    _ = try world.createBody(.{ .shape = slab, .position = vec(3.0, 0.0, 0.8), .motion_type = .static });
+
+    // Both shapes stand on the same feet. The capsules' axis is y, which the character's turn brings upright.
+    const high: ShapeId = try world.shapes.add(gpa, .{ .capsule = .{ .half_height = 0.6, .radius = 0.2 } });
+    const low: ShapeId = try world.shapes.add(gpa, .{ .capsule = .{ .half_height = 0.1, .radius = 0.2 } });
+    const down_to_the_feet: Vec = vec(0.0, -0.5, 0.0);
+    var char: CharacterVirtual = .{
+        .shape = high,
+        .position = vec(1.0, 0.0, 0.82),
+        .rotation = quatFromAxisAngle(vec(1.0, 0.0, 0.0), pi * 0.5),
+        .up = vec(0.0, 0.0, 1.0),
+        .supporting_volume_normal = vec(0.0, 0.0, 1.0),
+        .ground_normal = vec(0.0, 0.0, 1.0),
+    };
+    defer char.deinit(gpa);
+    var arena: ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const scratch: Allocator = arena.allocator();
+    const walk = struct {
+        fn onward(walked: *World, walker: *CharacterVirtual, memory: Allocator) !void {
+            for (0..60) |_| {
+                walker.linear_velocity = vec(2.0, 0.0, -1.0);
+                try characterUpdate(walked, walker, 1.0 / 60.0, walked.gravity, memory);
+            }
+        }
+    }.onward;
+
+    // Upright one stops before the roof.
+    try walk(&world, &char, scratch);
+    try expect(@abs(char.position[0] - 1.78) < 0.01);
+    // Low one goes under it, with the feet on the ground and the position no lower than before.
+    try expect(try characterSetShape(&world, &char, low, down_to_the_feet, .{}, scratch));
+    try walk(&world, &char, scratch);
+    try expect(char.position[0] > 3.0 and char.position[0] < 4.0);
+    try expect(@abs(char.position[2] - 0.82) < 0.005);
+    // There one does not get up, and nothing has changed for asking.
+    try expect(!try characterSetShape(&world, &char, high, vec_zero, .{}, scratch));
+    try expectEqual(low, char.shape);
+    try expectEqual(down_to_the_feet, char.shape_offset);
+    // Beyond it one does.
+    try walk(&world, &char, scratch);
+    try expect(char.position[0] > 4.3);
+    try expect(try characterSetShape(&world, &char, high, vec_zero, .{}, scratch));
+    try expectEqual(high, char.shape);
+
+    // A loose thing over the head is in the way when it is heavy.
+    try expect(try characterSetShape(&world, &char, low, down_to_the_feet, null, scratch));
+    const box: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = splat(0.1), .convex_radius = 0.01 },
+    });
+    const loose: BodyHandle = try world.createBody(.{
+        .shape = box,
+        .position = char.position + vec(0.0, 0.0, 0.3),
+        .motion_type = .dynamic,
+    });
+    const weight_kg: f32 = world.mass_props[loose.index()].mass;
+    const lighter: RoomForShape = .{ .lightest_obstacle_kg = 0.9 * weight_kg };
+    const heavier: RoomForShape = .{ .lightest_obstacle_kg = 1.1 * weight_kg };
+    try expect(!try characterSetShape(&world, &char, high, vec_zero, lighter, scratch));
+    try expect(try characterSetShape(&world, &char, high, vec_zero, heavier, scratch));
 }
 
 test "a stack of boxes stands, each turned against the one below it" {
