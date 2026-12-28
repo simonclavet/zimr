@@ -11442,6 +11442,62 @@ test "zm.reject3" {
     try expectApproxEqAbs(a[2], sum[2], 1.0e-5);
 }
 
+/// How far along a line the point lies that is nearest to a ray, from `line_at` and in lengths of `line_way` (lanes
+/// 0,1,2). Both ways have length 1. It is what a handle needs that somebody drags along a line with a mouse or with
+/// their gaze: `line_at` is the place that they took hold of, the ray is where they point now, and the result is how
+/// far the handle has gone.
+///
+/// The shortest way between two lines stands at a right angle on both. With `a` along the line and `b` along the ray,
+/// and `w` from the ray's beginning to the line's, that says
+///
+///     (w + a line_way - b ray_way) . line_way = 0
+///     (w + a line_way - b ray_way) . ray_way  = 0
+///
+/// and these two equations give `a` and `b`. Their determinant is `1 - (line_way . ray_way)^2`, the square of the sine
+/// between the two: for a ray that runs along the line it is 0, and every place on the line is as near as any other.
+///
+/// Null where that angle is under `least_angle_rad`, for there a hair's breadth of the ray moves the point by far; and
+/// where the nearest place lies behind the ray's beginning.
+pub fn alongLineNearRay(
+    line_at: Vec,
+    line_way: Vec,
+    ray_from: Vec,
+    ray_way: Vec,
+    least_angle_rad: f32,
+) ?f32 {
+    const cosine: f32 = dot3(line_way, ray_way);
+    const sine_squared: f32 = 1.0 - cosine * cosine;
+    const least_sine: f32 = sinRad(least_angle_rad);
+    if (sine_squared <= least_sine * least_sine) {
+        return null;
+    }
+    const between: Vec = line_at - ray_from;
+    const on_line: f32 = dot3(between, line_way);
+    const on_ray: f32 = dot3(between, ray_way);
+    const along_ray: f32 = (on_ray - cosine * on_line) / sine_squared;
+    if (along_ray < 0.0) {
+        return null;
+    }
+    return (cosine * on_ray - on_line) / sine_squared;
+}
+test "zm.alongLineNearRay" {
+    const along_x: Vec = .{ 1.0, 0.0, 0.0, 0.0 };
+    const eye: Vec = .{ 0.0, -3.0, 1.0, 0.0 };
+    const handle: Vec = .{ 0.5, 0.0, 0.0, 0.0 };
+    // A ray through a place on the line finds that place, however it is turned.
+    for ([_]f32{ -4.0, -0.5, 0.0, 2.0, 7.5 }) |far| {
+        const way: Vec = normalize3(handle + along_x * splat(far) - eye);
+        try expectApproxEqAbs(far, alongLineNearRay(handle, along_x, eye, way, 0.05).?, 1.0e-4);
+    }
+    // One that passes over the line finds the place under it.
+    const over: Vec = normalize3(f32x4(2.5, 3.0, 0.0, 0.0));
+    const found: f32 = alongLineNearRay(handle, along_x, eye, over, 0.05).?;
+    try expectApproxEqAbs(@as(f32, 2.0), found, 1.0e-4);
+    // Along the line, and away from it, there is none.
+    try expectEqual(@as(?f32, null), alongLineNearRay(handle, along_x, eye, along_x, 0.05));
+    try expectEqual(@as(?f32, null), alongLineNearRay(handle, along_x, eye, f32x4(0.0, -1.0, 0.0, 0.0), 0.05));
+}
+
 /// Reflect a 3D vector about a unit normal (lanes 0,1,2).  GLSL
 /// `reflect` contract: `v - 2*(v*n)*n`.  zmath has no `reflect` at
 /// any width - `reflect2` is its 2D sibling.
