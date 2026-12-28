@@ -153,6 +153,11 @@ pub fn requestPaste() void {
     native_loop.requestPaste();
 }
 
+/// A native app was loaded from no web address.
+pub fn pageAddress(buffer: []u8) []const u8 {
+    return buffer[0..0];
+}
+
 /// Opens a web address in the default browser. Only `http:`, `https:` and `mailto:` addresses are opened: the
 /// shell's `open` would also start programs and open files, which a browser's `window.open` never does. An address
 /// longer than 2047 UTF-16 units, or not UTF-8, is left unopened too.

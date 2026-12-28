@@ -139,6 +139,11 @@ pub fn requestPaste() void {
     dom.request_paste();
 }
 
+/// `location.href`.
+pub fn pageAddress(buffer: []u8) []const u8 {
+    return buffer[0..dom.page_address(buffer)];
+}
+
 /// `window.open`, in a new tab.
 pub fn openUrl(url: []const u8) void {
     dom.open_url(url);
@@ -379,6 +384,7 @@ comptime {
     _ = &releasePointerLock;
     _ = &setClipboardText;
     _ = &openUrl;
+    _ = &pageAddress;
     _ = &loadValue;
     _ = &saveValue;
     _ = &removeValue;

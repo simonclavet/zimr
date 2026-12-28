@@ -2182,6 +2182,12 @@ pub fn removeValue(key: []const u8) void {
     platform.current.removeValue(key);
 }
 
+/// The web address the app's page was loaded from, written into `buffer`: empty on native platforms, and where it
+/// does not fit (`platform.current.pageAddress`).
+pub fn pageAddress(buffer: []u8) []const u8 {
+    return platform.current.pageAddress(buffer);
+}
+
 /// Opens a web address in the browser: a new tab beside a web app, the default browser beside a native one.
 pub fn openUrl(url: []const u8) void {
     platform.current.openUrl(url);

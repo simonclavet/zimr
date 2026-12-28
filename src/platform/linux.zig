@@ -633,6 +633,11 @@ pub fn requestPaste() void {
     native_loop.requestPaste();
 }
 
+/// A native app was loaded from no web address.
+pub fn pageAddress(buffer: []u8) []const u8 {
+    return buffer[0..0];
+}
+
 /// Opens an `http://`, `https://`, or `mailto:` address in the system browser via `xdg-open`.
 pub fn openUrl(url: []const u8) void {
     const schemes = [_][]const u8{ "http://", "https://", "mailto:" };

@@ -1036,6 +1036,7 @@ pub const setGamepadVibration = input_ns.setGamepadVibration;
 pub const keepAwake = wgpu_app.keepAwake;
 pub const runWhileHidden = wgpu_app.runWhileHidden;
 pub const openUrl = wgpu_app.openUrl;
+pub const pageAddress = wgpu_app.pageAddress;
 pub const setClipboardText = wgpu_app.setClipboardText;
 pub const userfile = wgpu_app.userfile;
 pub const http_fetch = web.http_fetch;
