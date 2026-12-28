@@ -5,9 +5,9 @@ helped, what comes next, how a night is made and judged, where everything lies, 
 ONE NETWORK CARRIES HIM IN PHYSICS, DynaFlow+, THE FOLLOWER (4.25), behind motion matching; THE IMAGINER, which makes up
 motion by itself (4.24), has led nobody in training since Dec 25. The twenty-first night (4.31) gave him big steps and
 speed; the first second after a new wish did not come.
-WHAT IS NEXT: the twenty-second night (`examples/geno_lab/recipes/twenty_second_night/`) is read by its bars: a target
-that a body can do (4.33), limbs from soft to rigid and a price on trembling (4.34). All else that is open: 4.26 i, the
-one list.
+THE TWENTY-SECOND NIGHT (4.35; a target that a body can do, 4.33; limbs from soft to rigid and a price on trembling,
+4.34) gave a walker who does not fall, takes longer steps and spends 40 % less. WHAT IS NEXT: he goes into the game's
+first try. All else that is open: 4.26 i, the one list.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -33,7 +33,7 @@ HOW TO READ THIS FILE
   4  the design, then each day's work, in order  10  who does what
   5  Dec 22, hour by hour                        11  what stays from v9
   6  the recipe of its night, the seventeenth    12  the journal
-  4.32 is the handover of Dec 27: read it before all others. 4.33, the last part of 4: what came of its c.
+  4.32 is the handover of Dec 27: read it before all others. 4.33 to 4.35, the last parts of 4: what came of its c.
 
 NAMES. THE MOTION MATCHING CHARACTER is a kinematic Geno played by Bob's `motion_matching.zig`. THE SIMULATED CHARACTER
 is Geno in physics, driven by the policy. A ROUND is one step of training: 33 decisions, 1.1 s of motion, of 256
@@ -2253,6 +2253,25 @@ THE WHOLE
      dt^2 K on the mass matrix's diagonal): limbs that are soft and quick at once, and a thing in his hand would weigh
      what it weighs - today his fist answers as if it had 12 kg. He would have to learn anew, over some nights.
 
+4.35 THE TWENTY-SECOND NIGHT (Dec 28, 00:15 to 08:00). The tables, the rule and what it says of him are in
+     `recipes/twenty_second_night/README.md`.
+  a  THE FIRST RUN (`01_balance`, 11,521 rounds, 4 h 30): 32 of 32 never fell, behind all four sticks; of last night's
+     walkers 32, 24, 28 and 32. Steps of 1.83, 1.96, 2.02 and 1.52 m (gentle, wild, a run turned back, the facing held)
+     for 1.64, 1.70, 1.71 and 1.18, and closer to his leader's poses. 4.7 to 7.3 J a kilogram and metre for 7.9 to
+     12.6, and his joints speed up by 11 to 16 rad/s^2 for 28 to 37. The first second: 87, 47, -1 and 20 % of the way
+     asked for 85, 49, 8 and 33. WHAT IS LEFT: he sets off slowly sideways and out of a turn, and drifts at 0.15 to
+     0.19 m/s where he is to stand.
+  b  HIS LEGS WENT SOFT, from springs of 20 Hz to under 4, most of it in the first half hour, and he walks better with
+     them. So 4.34's wide reach did have a say, once there was a price: a soft limb is swung by its own weight, and a
+     servo that does not fight it costs nothing. That is how I read it; no run with the price alone was made.
+  c  THE RUN JUDGED HIM WITHOUT HIS PUSH, a fault since 4.33 c: `RunCourse.Watch.help` had none by default, and took
+     the place of the training's. Its own lines - 25 % of a wild first second, -43 % where a run is turned back - made
+     the night look lost at 4:35. Found by the laptop's session, repaired, and a test holds it.
+  d  HE COUNTS ON THE PUSH NOW. Without it his first seconds lose 10, 22, 42 and 31 points; last night's walker, who
+     never knew it, loses 7, 15, 22 and 18. It belongs to him as his joints do: who plays him gives it to him.
+  e  THE SECOND RUN is another walker, not a thriftier one (`02_quick.zon`): from last night's walker again, a quarter
+     of the price, springs no softer than 7 Hz, and his hips' speed counted.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
@@ -2809,3 +2828,6 @@ Since Dec 27. (Until then: git.)
   FOUND ON THE WAY: (1) most of a servo's torque turns the flywheel that lets it stand; what a joint spends has to be
   counted without it. (2) A sum of |torque x speed| has corners, and a check by differences that steps over one is off
   by 2 %: with the work signed the same slope agrees to 0.5 %. (3) A quarter of the night's size is no trial of it.
+- Dec 28, 04:35 to 05:10: THE NIGHT'S FIRST RUN IS READ (4.35), and the run's own judge repaired: it had left out the
+  push that he trains with. The second run was changed on those lines before they were understood. A LINE THAT SAYS A
+  NIGHT IS LOST is first compared with the same measure of the network it began from.

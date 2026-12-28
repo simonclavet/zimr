@@ -2,7 +2,7 @@
 
 *Generated 2026-12-28 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1082 .zig files, 1,068,643 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1082 .zig files, 1,068,661 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -2628,7 +2628,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,378 lines*  
+*59,386 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -3172,7 +3172,7 @@ Note: robot review — findings, evidence, and the fix list
 
 Note: robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-*2,812 lines*  
+*2,834 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -9324,6 +9324,14 @@ Note: The twenty-first night: strafing and quick turns
 **Deps:** —  
 **Dependents:** —
 
+### `examples/geno_lab/recipes/twenty_second_night/02_quick.zon`
+
+(no description yet — add a //! header or a dict entry)
+
+*108 lines*  
+**Deps:** —  
+**Dependents:** —
+
 ### `examples/geno_lab/recipes/twenty_second_night/02_thrifty.zon`
 
 (no description yet — add a //! header or a dict entry)
@@ -9344,7 +9352,7 @@ Note: The twenty-first night: strafing and quick turns
 
 Note: The twenty-second night: a target that a body can do, soft and stiff limbs, and a price on trembling
 
-*108 lines*  
+*182 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -57967,7 +57975,7 @@ tools/gen_shader_externs.zig - codegen library for the per-shader The binding mo
 
 geno_trainer.zig - Geno trained to track motion, headless, in a run folder: the training that runs for hours, and the queue that runs a night of them.
 
-*19,447 lines · 480 fns · 2 tests*  
+*19,465 lines · 481 fns · 3 tests*  
 **Deps:** `assets` (module), `cli` (module), `robotgpu` (module), `robotgpu_host` (module), `zimr` (module), `zm` (module), `zn_mlp` (module), `zn_mlp_twin` (module)  
 **Dependents:** `build.zig (wired)`
 

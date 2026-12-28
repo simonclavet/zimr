@@ -28,7 +28,7 @@ stays open, and closing it ends the night. It ends by itself at eight in the mor
 | Run | What he learns | How long |
 |---|---|---|
 | **`night22_first/01_balance`** | behind the new target, from last night's walker, his limbs' reach wide, a small price | until a quarter to five |
-| `night22_second/02_thrifty` | the same from the first run's last network, and torque and trembling cost two and a half times as much, his joints' power a little | until eight o'clock |
+| `night22_second/02_thrifty` | as planned: the same from the first run's last network, and torque and trembling cost two and a half times as much, his joints' power a little. AS PLAYED: `02_quick.zon`, see "The night" | until eight o'clock |
 
 ## Measured before it: four trials
 
@@ -105,3 +105,77 @@ The last network of each run, judged as the trials were, 64 characters, beside t
 5. All four: he goes into the lab and is the one for the game's first try. Of the two runs, the second if it meets 1 and
    2, for it is the thriftier; else the first. Falling still: the push grows, or he is shoved in training. Not quick:
    his hips' speed is counted, or the price goes down.
+
+## The night, as it went
+
+**THE FIRST RUN, `01_balance`,** 00:15 to 4:45, 11,521 rounds. Its last network, judged as the trials were, 32
+characters, pushed as in training:
+
+| The stick | | last night's walker | the first run |
+|---|---|---|---|
+| gentle | never fell | 32 of 32 | 32 of 32 |
+|  | a step | 1.64 m | 1.83 m |
+|  | of the way asked, first second | 85 % | 87 % |
+|  | of the speed asked, after it | 104 % | 105 % |
+|  | off its leader's poses | 8.2 cm | 7.8 cm |
+|  | trembling | 28 rad/s² | 11 rad/s² |
+|  | work a kilogram and metre | 7.9 J | 4.7 J |
+|  | the spring of a leg on the floor | 19.2 Hz | 3.4 Hz |
+|  | asked to stand, he goes at | 0.10 m/s | 0.15 m/s |
+| wild | never fell | 24 of 32 | 32 of 32 |
+|  | a step | 1.70 m | 1.96 m |
+|  | of the way asked, first second | 49 % | 47 % |
+|  | of the speed asked, after it | 93 % | 97 % |
+|  | off its leader's poses | 10.7 cm | 9.8 cm |
+|  | trembling | 35 rad/s² | 16 rad/s² |
+|  | work a kilogram and metre | 11.8 J | 6.9 J |
+|  | the spring of a leg on the floor | 20.6 Hz | 3.8 Hz |
+|  | asked to stand, he goes at | 0.10 m/s | 0.19 m/s |
+| a run turned back | never fell | 28 of 32 | 32 of 32 |
+|  | a step | 1.71 m | 2.02 m |
+|  | of the way asked, first second | 8 % | -1 % |
+|  | of the speed asked, after it | 92 % | 96 % |
+|  | off its leader's poses | 10.7 cm | 9.8 cm |
+|  | trembling | 37 rad/s² | 16 rad/s² |
+|  | work a kilogram and metre | 12.6 J | 7.2 J |
+|  | the spring of a leg on the floor | 20.7 Hz | 4.0 Hz |
+| a walk, the facing held | never fell | 32 of 32 | 32 of 32 |
+|  | a step | 1.18 m | 1.52 m |
+|  | of the way asked, first second | 33 % | 20 % |
+|  | of the speed asked, after it | 93 % | 104 % |
+|  | off its leader's poses | 9.8 cm | 9.2 cm |
+|  | trembling | 28 rad/s² | 12 rad/s² |
+|  | work a kilogram and metre | 10.9 J | 7.3 J |
+|  | the spring of a leg on the floor | 20.4 Hz | 3.6 Hz |
+
+READ BY THE RULE:
+
+1. HE STAYS UP. Nobody fell, behind any of the four sticks, in 91 minutes, all of them together. Of last night's
+   walkers 12 of 128 fell.
+2. HE IS QUICK BEHIND TWO OF THE FOUR. His steps are longer everywhere. His first second is within five points of the
+   walker's behind the gentle and the wild stick, but not where a run is turned back (-1 %, the bar 3) and not where he
+   sets off sideways (20 %, the bar 28). The third trial had the same two after 120 rounds, -1 and 21: four hours more
+   changed nothing there.
+3. HE TREMBLES LESS: 11 and 16 rad/s², the bars 17 and 22.
+4. HE IS THRIFTY: 4.7 and 6.9 J, the bars 6.5 and 9.
+
+Besides: he drifts where he is to stand. And his legs' springs went from 20 Hz to under 4; he goes closer to his
+leader's poses with them than before.
+
+**A RUN'S OWN LINES WERE OF ANOTHER MEASURE.** Until Dec 28 a run judged its policy without the push that it trained
+with (`RunCourse.Watch.help` in `tools/geno_trainer.zig`; `--judge-course` did give it). What the push is worth in the
+first second, with it and without it:
+
+| | gentle | wild | a run turned back | the facing held |
+|---|---|---|---|---|
+| last night's walker, who never trained with it (the game's seven takes, 16 characters) | 84, 77 % | 50, 35 % | 7, -15 % | 33, 15 % |
+| the first run (Simon's takes; without it at round 10,080, by the run itself) | 87, 77 % | 47, 25 % | -1, -43 % | 20, -11 % |
+
+So he has learned to count on it, and whoever plays him has to give it to him: the lab does where "keeps his balance"
+is on, and the game must.
+
+**THE SECOND RUN was changed before it began**, at 4:36, with Simon's yes: `02_quick.zon` in the place of
+`02_thrifty.zon`. The run's own lines had made the start of a turn look far worse than it is, and a dearer price would
+not have mended it. So the second run is another walker instead of a thriftier one: from last night's walker again, a
+quarter of the first run's price, springs no softer than 7 Hz, and his hips asked to go as fast as his leader's. Its
+own lines are without the push too: its trainer is the one of the first run.
