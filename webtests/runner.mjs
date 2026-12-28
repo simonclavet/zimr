@@ -38,6 +38,18 @@ import { readFileSync, readdirSync } from "node:fs";
 const suts = new Map(); // id -> { instance, log, voidNames, unhandled }
 let nextSutId = 1;
 
+// The limits of the device that this runner plays: what Chrome 156 grants on Simon's laptop (Dec 28), where the boot
+// asks for the adapter's own (`src/bridge.zig`). A page sizes its buffers by them and refuses to start on too little,
+// so they cannot be left out: for as long as they were, three pages never started here, and passed.
+const DEVICE_LIMITS = {
+  workgroupStorageSize: 32768,
+  flags: 1 << 4, // `CapabilityFlags`: anisotropic samplers, which every WebGPU has, and no optional feature
+  textureArrayLayers: 2048,
+  storageBufferBindingSize: 2147483644,
+  bufferSize: 2147483648,
+  samplerAnisotropy: 16,
+};
+
 // Fixed host-fact returns shared by all SUTs: stable environment values the
 // headless host reports (DPI, audio sample rate, persistence "absent", etc.).
 // These are NOT test logic — they're what a real host would return — so they
@@ -60,9 +72,21 @@ const FIXED_RETURNS = {
   // A compute pipeline made in the background (`wgpu.createComputePipelineInBackground`) is ready at once, as a
   // browser's is once its compile has finished: `wgpu.PipelineState.ready`, in no milliseconds.
   js_compute_pipeline_state: 1, js_compute_pipeline_milliseconds: 0,
+  js_device_workgroup_storage_limit: DEVICE_LIMITS.workgroupStorageSize,
+  // What this runner has none of: a GPU's name, its times.
+  js_adapter_info: 0, js_gpu_ms_last: 0, js_gpu_rows_take: 0,
 };
 
-function makeShim(log, names, voidNames, unhandled, state) {
+// The verbs that draw, each by WebGPU's name for it. All of them need what `checkDraw` asks for.
+const DRAWS = {
+  js_render_pass_draw: "draw",
+  js_render_pass_draw_indexed: "drawIndexed",
+  js_render_pass_draw_indirect: "drawIndirect",
+  js_render_pass_draw_indexed_indirect: "drawIndexedIndirect",
+  js_render_pass_multi_draw_indexed_indirect: "multiDrawIndexedIndirect",
+};
+
+function makeShim(nsName, log, names, voidNames, unhandled, state) {
   const ns = {};
   // ---- LOG SAFETY VALVE ---------------------------------------------------
   // `sutCallLog` hands the test logic `log.slice()` — a FULL COPY — and
@@ -241,29 +265,14 @@ function makeShim(log, names, voidNames, unhandled, state) {
     }
   };
 
-  // WebGPU inherits bind groups across a setPipeline only while the two
-  // pipeline layouts agree index-by-index; from the first divergent index on,
-  // the bound groups are UNSET. Modelling this is what keeps the validator from
-  // flagging a stale group that the device would have discarded anyway.
-  const applyInheritance = (passH, oldPipe, newPipe) => {
-    const bound = passBound.get(passH);
-    if (!bound) return;
-    const oldPl = plGroups.get(pipeToPl.get(oldPipe));
-    const newPl = plGroups.get(pipeToPl.get(newPipe));
-    if (!newPl) return;
-    let divergeAt = 0;
-    if (oldPl) {
-      while (divergeAt < oldPl.length && divergeAt < newPl.length) {
-        const a = bglSig.get(oldPl[divergeAt]);
-        const b = bglSig.get(newPl[divergeAt]);
-        if (!a || !b || a.sig !== b.sig) break;
-        divergeAt += 1;
-      }
-    }
-    for (const idx of [...bound.keys()]) if (idx >= divergeAt) bound.delete(idx);
-  };
-
-  // THE CHECK, run at every draw.
+  // THE CHECK, run at every draw. A bind group stays set at its index until the pass
+  // ends or another is set there, whatever pipelines come in between: `setPipeline`
+  // unsets none, also where its layout has no such index. (It is Vulkan whose
+  // descriptor sets a pipeline of another layout disturbs, and `wgpu_vulkan.zig` binds
+  // them again.) Measured in Chrome 156, Dec 28: a pipeline using group 2, one whose
+  // layout ends at group 0, then the first again with nothing set anew - it draws with
+  // group 2 as it was. Until then this runner dropped such groups, and failed a page
+  // that is right (`shaders_shapes_textures`).
   const checkDraw = (passH, what) => {
     const pipe = passPipe.get(passH);
     if (pipe === undefined) return;
@@ -346,8 +355,8 @@ function makeShim(log, names, voidNames, unhandled, state) {
         pipeToPl.set(h, args[1] | 0);
         return h;
       };
-    } else if (name === "js_encoder_begin_render_pass") {
-      // (encoder, colorView, r,g,b,a, loadOp, storeOp, depthView, resolveView)
+    } else if (name === "js_encoder_begin_render_pass" || name === "js_encoder_begin_render_pass_ex") {
+      // (encoder, colorView, r,g,b,a, loadOp, storeOp, depthView, resolveView, and for `_ex` what becomes of the depth)
       ns[name] = (...args) => {
         record(name, args);
         const h = state.nextHandle++;
@@ -369,7 +378,6 @@ function makeShim(log, names, voidNames, unhandled, state) {
         record(name, args);
         const passH = args[0] | 0;
         const pipeH = args[1] | 0;
-        applyInheritance(passH, passPipe.get(passH), pipeH);
         passPipe.set(passH, pipeH);
         const pass = passAttach.get(args[0] | 0);
         const pipe = pipeAttach.get(args[1] | 0);
@@ -438,10 +446,24 @@ function makeShim(log, names, voidNames, unhandled, state) {
         if (!passBound.has(passH)) passBound.set(passH, new Map());
         passBound.get(passH).set(args[1] | 0, args[2] | 0);
       };
-    } else if (name === "js_render_pass_draw" || name === "js_render_pass_draw_indexed") {
+    } else if (DRAWS[name]) {
       ns[name] = (...args) => {
         record(name, args);
-        checkDraw(args[0] | 0, name === "js_render_pass_draw" ? "draw" : "drawIndexed");
+        checkDraw(args[0] | 0, DRAWS[name]);
+      };
+    } else if (name === "js_device_get_capabilities") {
+      // (device, outWordsPtr, outWordsLen): `gpu_abi.DeviceCapabilities.toWords`, each 64-bit size its low word first
+      ns[name] = (...args) => {
+        record(name, args);
+        const words = [
+          DEVICE_LIMITS.flags,
+          DEVICE_LIMITS.textureArrayLayers,
+          DEVICE_LIMITS.storageBufferBindingSize, 0,
+          DEVICE_LIMITS.bufferSize, 0,
+          DEVICE_LIMITS.samplerAnisotropy,
+        ];
+        const out = new DataView(state.mem.buffer, args[1] >>> 0, (args[2] >>> 0) * 4);
+        words.slice(0, args[2] >>> 0).forEach((word, i) => out.setUint32(i * 4, word, true));
       };
     } else if (name in FIXED_RETURNS) {
       const v = FIXED_RETURNS[name];
@@ -489,6 +511,11 @@ function makeShim(log, names, voidNames, unhandled, state) {
       return (...args) => {
         unhandled.add(prop);
         emit("!UNHANDLED " + prop + "(" + args.length + " args)");
+        // Of a GPU verb, 0 is an invalid handle, a limit of nothing, a draw that nobody checked.
+        if (nsName === "wgpu") {
+          emit("!ASSERT the smoke test does not know the GPU verb " + prop + " and answered 0: name it in " +
+            "webtests/wgpu_smoke.zig (wgpu_handle, wgpu_void or wgpu_special)");
+        }
         return 0;
       };
     },
@@ -542,7 +569,7 @@ const host = {
     };
     const imports = {};
     for (const nsName of Object.keys(importSpec.namespaces || {})) {
-      imports[nsName] = makeShim(log, importSpec.namespaces[nsName], voidNames, unhandled, state);
+      imports[nsName] = makeShim(nsName, log, importSpec.namespaces[nsName], voidNames, unhandled, state);
     }
     // memory is sometimes imported; provide one if the SUT wants it.
     if (!imports.env) imports.env = {};
@@ -556,7 +583,7 @@ const host = {
         get(target, prop) {
           if (prop in target) return target[prop];
           if (typeof prop !== "string") return undefined;
-          return makeShim(log, [], voidNames, unhandled, state);
+          return makeShim(prop, log, [], voidNames, unhandled, state);
         },
       });
       instance = new WebAssembly.Instance(module, importsProxy);
@@ -618,6 +645,12 @@ const host = {
   sutCallLog(id) {
     const s = suts.get(id);
     return s ? s.log.slice() : [];
+  },
+  // What the wasm itself has written so far, its lines joined by " | ".
+  sutText(id) {
+    const s = suts.get(id);
+    const text = (s && s.state.wasiText) || "";
+    return text.split("\n").map((line) => line.trim()).filter((line) => line.length > 0).join(" | ");
   },
   sutResetLog(id) {
     const s = suts.get(id);
