@@ -37,7 +37,6 @@ const Quat = zm.Quat;
 const Vec = zm.Vec;
 const _f32 = zm._f32;
 const atan2Rad = zm.atan2Rad;
-const ceili = zm.ceili;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const conjugate = zm.conjugate;
@@ -229,7 +228,7 @@ pub const Blow = struct {
         }
 
         const longest_s: f32 = 1.0 / 240.0;
-        const count: u32 = ceili(u32, @max(seconds, 0.0) / longest_s);
+        const count: u32 = @ceil(@max(seconds, 0.0) / longest_s);
         const part_s: f32 = if (count > 0) seconds / _f32(count) else 0.0;
         for (0..count) |_| {
             switch (blow.stage) {
@@ -331,6 +330,34 @@ pub const Joint = struct {
     }
 };
 
+/// BENDS AN ARM OR A LEG so that its last joint comes to `goal`, its middle one on the side of `toward`. Its two bones
+/// and the way to the goal are the sides of a triangle, and that has only one shape. Where the goal is too far the
+/// limb is straight and its end falls short of it.
+pub fn bendLimb(limb: *[3]Joint, goal: Vec, toward: Vec) void {
+    const upper: Vec = limb[1].place - limb[0].place;
+    const lower: Vec = limb[2].place - limb[1].place;
+    const upper_m: f32 = length3(upper);
+    const lower_m: f32 = length3(lower);
+    const to_goal: Vec = goal - limb[0].place;
+    const goal_m: f32 = @max(length3(to_goal), 1.0e-4);
+    const ahead: Vec = to_goal / splat(goal_m);
+    const reach_m: f32 = clamp(goal_m, @abs(upper_m - lower_m) + 1.0e-3, upper_m + lower_m - 1.0e-3);
+    const along_m: f32 = (upper_m * upper_m - lower_m * lower_m + reach_m * reach_m) / (2.0 * reach_m);
+    const aside_m: f32 = sqrt(@max(upper_m * upper_m - along_m * along_m, 0.0));
+    const to_side: Vec = toward - limb[0].place;
+    var aside: Vec = to_side - ahead * splat(dot3(to_side, ahead));
+    if (length3(aside) < 1.0e-4) {
+        aside = upper - ahead * splat(dot3(upper, ahead)) + up * splat(-1.0e-3);
+    }
+    limb[1].place = limb[0].place + ahead * splat(along_m) + normalize3(aside) * splat(aside_m);
+    limb[2].place = limb[0].place + ahead * splat(reach_m);
+    const upper_turns: Quat = quatFromTo(normalize3(upper), normalize3(limb[1].place - limb[0].place));
+    const lower_turns: Quat = quatFromTo(normalize3(lower), normalize3(limb[2].place - limb[1].place));
+    limb[0].turn = qmul(upper_turns, limb[0].turn);
+    limb[1].turn = qmul(lower_turns, limb[1].turn);
+    limb[2].turn = qmul(lower_turns, limb[2].turn);
+}
+
 /// A BODY AT ONE MOMENT. Of each pair the left one is first. An arm is its shoulder, its elbow and its wrist, a leg
 /// its hip, its knee and its heel. The y of a joint in an arm looks along the bone that begins there.
 pub const Figure = struct {
@@ -343,6 +370,12 @@ pub const Figure = struct {
     legs: [2][3]Joint = @splat(@splat(.{})),
 
     const strong: usize = 1;
+    /// From the wrist to the middle of a closed hand.
+    const palm_m: f32 = 0.06;
+
+    fn armLength(arm: *const [3]Joint) f32 {
+        return length3(arm[1].place - arm[0].place) + length3(arm[2].place - arm[1].place) + palm_m;
+    }
 
     fn shouldersMiddle(figure: *const Figure) Vec {
         return splat(0.5) * (figure.arms[0][0].place + figure.arms[1][0].place);
@@ -393,34 +426,6 @@ pub const Figure = struct {
         }
     }
 };
-
-/// BENDS AN ARM OR A LEG so that its last joint comes to `goal`, its middle one on the side of `toward`. Its two bones
-/// and the way to the goal are the sides of a triangle, and that has only one shape. Where the goal is too far the
-/// limb is straight and its end falls short of it.
-pub fn bendLimb(limb: *[3]Joint, goal: Vec, toward: Vec) void {
-    const upper: Vec = limb[1].place - limb[0].place;
-    const lower: Vec = limb[2].place - limb[1].place;
-    const upper_m: f32 = length3(upper);
-    const lower_m: f32 = length3(lower);
-    const to_goal: Vec = goal - limb[0].place;
-    const goal_m: f32 = @max(length3(to_goal), 1.0e-4);
-    const ahead: Vec = to_goal / splat(goal_m);
-    const reach_m: f32 = clamp(goal_m, @abs(upper_m - lower_m) + 1.0e-3, upper_m + lower_m - 1.0e-3);
-    const along_m: f32 = (upper_m * upper_m - lower_m * lower_m + reach_m * reach_m) / (2.0 * reach_m);
-    const aside_m: f32 = sqrt(@max(upper_m * upper_m - along_m * along_m, 0.0));
-    const to_side: Vec = toward - limb[0].place;
-    var aside: Vec = to_side - ahead * splat(dot3(to_side, ahead));
-    if (length3(aside) < 1.0e-4) {
-        aside = upper - ahead * splat(dot3(upper, ahead)) + up * splat(-1.0e-3);
-    }
-    limb[1].place = limb[0].place + ahead * splat(along_m) + normalize3(aside) * splat(aside_m);
-    limb[2].place = limb[0].place + ahead * splat(reach_m);
-    const upper_turns: Quat = quatFromTo(normalize3(upper), normalize3(limb[1].place - limb[0].place));
-    const lower_turns: Quat = quatFromTo(normalize3(lower), normalize3(limb[2].place - limb[1].place));
-    limb[0].turn = qmul(upper_turns, limb[0].turn);
-    limb[1].turn = qmul(lower_turns, limb[1].turn);
-    limb[2].turn = qmul(lower_turns, limb[2].turn);
-}
 
 /// Where a blow is to land.
 pub const Spot = struct {
@@ -499,7 +504,7 @@ pub const Arc = struct {
 
         // Nearer by the level is all that legs can do. For what lies low the knees and the back bring the shoulders
         // down as well, and what hangs too high is no nearer from right under it.
-        const reach_m: f32 = Swing.armLength(&figure.arms[Figure.strong]) + leans_m;
+        const reach_m: f32 = Figure.armLength(&figure.arms[Figure.strong]) + leans_m;
         const level_m: f32 = dot3(hands, ahead);
         const sideways_m: f32 = dot3(hands, right);
         const upright_m: f32 = if (hands[2] < 0.0) @min(hands[2] + bows_m, 0.0) else hands[2];
@@ -601,7 +606,7 @@ const Held = struct {
         const goal_velocity: Vec = (goal.place - goal_was.place) / splat(seconds);
         const goal_spin: Vec = quat2Vel(qmul(goal.turn, conjugate(goal_was.turn))) / splat(seconds);
         const longest_s: f32 = 1.0 / 480.0;
-        const count: u32 = ceili(u32, seconds / longest_s);
+        const count: u32 = @ceil(seconds / longest_s);
         const part_s: f32 = seconds / _f32(count);
         for (0..count) |index| {
             const now: Joint = .between(goal_was, goal, _f32(index + 1) / _f32(count));
@@ -806,7 +811,7 @@ pub const Swing = struct {
         const grip: Vec = vec(lerp(tool.carried_grip_m, tool.grip_m, taken), 0.0, 0.0);
         const other_grip: ?Vec = if (tool.other_grip_m) |other_m| vec(other_m, 0.0, 0.0) else null;
         const straight: Figure = figure.*;
-        const arm_m: f32 = 0.97 * armLength(&straight.arms[Figure.strong]);
+        const arm_m: f32 = 0.97 * Figure.armLength(&straight.arms[Figure.strong]);
 
         // The knees give way for what lies low.
         const low_m: f32 = straight.pelvis.place[2] - at.at(grip)[2];
@@ -861,13 +866,6 @@ pub const Swing = struct {
         return at;
     }
 
-    fn armLength(arm: *const [3]Joint) f32 {
-        return length3(arm[1].place - arm[0].place) + length3(arm[2].place - arm[1].place) + palm_m;
-    }
-
-    /// From the wrist to the middle of a closed hand.
-    const palm_m: f32 = 0.06;
-
     /// Brings the hand of `arm` to `grip` on the handle of the tool at `at`. The fist goes on along the forearm.
     fn holdWith(
         arm: *[3]Joint,
@@ -879,7 +877,7 @@ pub const Swing = struct {
         const was: [3]Joint = arm.*;
         bendLimb(arm, grip, elbow_toward);
         const along: Vec = normalize3(grip - arm[1].place);
-        const wrist: Vec = grip - along * splat(palm_m * taken);
+        const wrist: Vec = grip - along * splat(Figure.palm_m * taken);
         arm.* = was;
         bendLimb(arm, wrist, elbow_toward);
         const handle: Vec = rotate(at.turn, vec(1.0, 0.0, 0.0));
@@ -1057,7 +1055,17 @@ test "the tool goes with the finger: down as long as it stays, and up again as s
     try expectEqual(Blow.Stage.stays, blow.swing.blow.stage);
     const edge_in_wood: Vec = blow.at.at(blow.tool.edge);
     try expect(length3(edge_in_wood - TestBlow.trunk.place) < 0.07);
+    // It stays there although the eyes go elsewhere, and leaves the wood the way that it came.
+    blow.spot.place[0] -= 0.5;
+    for (0..30) |_| {
+        _ = blow.step(.{ .is_down = true });
+    }
+    try expect(length3(blow.at.at(blow.tool.edge) - edge_in_wood) < 0.01);
     try expect(blow.step(.{}).is_raised);
+    while (blow.swing.blow.way < 0.05) {
+        _ = blow.step(.{});
+    }
+    try expect(blow.at.at(blow.tool.edge)[0] > edge_in_wood[0] - 0.05);
 
     // Put to rest it sinks back into the hand, and touches nothing on its way.
     blow.swing.rest();
@@ -1065,6 +1073,22 @@ test "the tool goes with the finger: down as long as it stays, and up again as s
         try expect(blow.step(.{}).touched == null);
     }
     try expect(!blow.swing.isAtWork());
+}
+
+test "a blow through the air swings out, and the tool comes back from there" {
+    var blow: TestBlow = .{ .tool = &test_axe, .spot = .{ .place = TestBlow.trunk.place } };
+    blow.swing.blow.meet(.{ .lets_it_through = 1.0 }, blow.strike().?, &blow.swing.settings);
+    for (0..60) |_| {
+        _ = blow.step(.{ .is_down = true });
+    }
+    const swung_out: f32 = blow.swing.blow.way;
+    try expect(swung_out < -0.3);
+    _ = blow.step(.{});
+    try expect(blow.swing.blow.way >= swung_out);
+    for (0..60) |_| {
+        _ = blow.step(.{});
+    }
+    try expect(blow.swing.blow.way > 0.5);
 }
 
 test "a raised tool waits, and whoever forgets it lets it sink" {
@@ -1097,6 +1121,32 @@ test "what it met takes the tool in, throws it back or lets it through" {
         }
         try expect(blow.swing.blow.way >= case.least and blow.swing.blow.way <= case.most);
     }
+}
+
+/// The middle of the hand is on the handle between the two grips.
+fn expectHandOn(
+    arm: [3]Joint,
+    at: Joint,
+    grip_m: f32,
+    carried_grip_m: f32,
+) !void {
+    const from_wrist: Vec = rotate(conjugate(at.turn), arm[2].place - at.place);
+    const along_m: f32 = clamp(from_wrist[0], @min(grip_m, carried_grip_m), @max(grip_m, carried_grip_m));
+    try expect(length3(from_wrist - vec(along_m, 0.0, 0.0)) < Figure.palm_m + 0.02);
+}
+
+fn expectBonesOf(want: *const Figure, got: *const Figure) !void {
+    for (want.arms ++ want.legs, got.arms ++ got.legs) |limb, bent| {
+        for (0..2) |bone| {
+            const bone_m: f32 = length3(limb[bone + 1].place - limb[bone].place);
+            try expectApproxEqAbs(bone_m, length3(bent[bone + 1].place - bent[bone].place), 2.0e-3);
+        }
+    }
+    try expectApproxEqAbs(
+        length3(want.neck.place - want.chest.place),
+        length3(got.neck.place - got.chest.place),
+        1.0e-3,
+    );
 }
 
 test "wherever the spot is the edge comes to it, the hands stay on the handle and no bone changes its length" {
@@ -1146,25 +1196,4 @@ test "wherever the spot is the edge comes to it, the hands stay on the handle an
             try expect(touched_at != null);
         }
     }
-}
-
-/// The middle of the hand is on the handle between the two grips.
-fn expectHandOn(arm: [3]Joint, at: Joint, grip_m: f32, carried_grip_m: f32) !void {
-    const from_wrist: Vec = rotate(conjugate(at.turn), arm[2].place - at.place);
-    const along_m: f32 = clamp(from_wrist[0], @min(grip_m, carried_grip_m), @max(grip_m, carried_grip_m));
-    try expect(length3(from_wrist - vec(along_m, 0.0, 0.0)) < Swing.palm_m + 0.02);
-}
-
-fn expectBonesOf(want: *const Figure, got: *const Figure) !void {
-    for (want.arms ++ want.legs, got.arms ++ got.legs) |limb, bent| {
-        for (0..2) |bone| {
-            const bone_m: f32 = length3(limb[bone + 1].place - limb[bone].place);
-            try expectApproxEqAbs(bone_m, length3(bent[bone + 1].place - bent[bone].place), 2.0e-3);
-        }
-    }
-    try expectApproxEqAbs(
-        length3(want.neck.place - want.chest.place),
-        length3(got.neck.place - got.chest.place),
-        1.0e-3,
-    );
 }
