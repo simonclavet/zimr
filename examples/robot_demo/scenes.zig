@@ -142,58 +142,60 @@ const Arm = struct {
     /// other controller you layer on top. So the Kinematics scenes get an unactuated arm and
     /// drive it with joint forces, and the Actuators scenes get the servos.
     fn modelSpec(comptime actuated: bool) rbt.ModelSpec {
-        const servos: []const rbt.ActuatorSpec = if (actuated) &.{
-            .{
-                .name = "shoulder_servo",
-                .on = .{ .joint = .{ .name = "shoulder" } },
-                .kind = .{ .position = .{ .kp = 24, .kv = 2.4 } },
-                .ctrl_range = .{ -pi, pi },
-            },
-            .{
-                .name = "elbow_servo",
-                .on = .{ .joint = .{ .name = "elbow" } },
-                .kind = .{ .position = .{ .kp = 14, .kv = 1.4 } },
-                .ctrl_range = .{ -pi, pi },
-            },
-        } else &.{};
+        comptime {
+            const servos: []const rbt.ActuatorSpec = if (actuated) &.{
+                .{
+                    .name = "shoulder_servo",
+                    .on = .{ .joint = .{ .name = "shoulder" } },
+                    .kind = .{ .position = .{ .kp = 24, .kv = 2.4 } },
+                    .ctrl_range = .{ -pi, pi },
+                },
+                .{
+                    .name = "elbow_servo",
+                    .on = .{ .joint = .{ .name = "elbow" } },
+                    .kind = .{ .position = .{ .kp = 14, .kv = 1.4 } },
+                    .ctrl_range = .{ -pi, pi },
+                },
+            } else &.{};
 
-        return .{
-            .bodies = &.{
-                .{
-                    .name = "upper",
-                    .joints = &.{.{
-                        .name = "shoulder",
-                        .kind = .hinge,
-                        .axis = vec(0, 0, 1),
-                        .armature = 0.002,
-                        .damping = 0.02,
-                    }},
-                    .geoms = &.{.{
-                        .shape = .{ .capsule = .{ .half_height = upper, .radius = 0.045 } },
-                        .pos = vec(0, -upper, 0),
-                    }},
+            return .{
+                .bodies = &.{
+                    .{
+                        .name = "upper",
+                        .joints = &.{.{
+                            .name = "shoulder",
+                            .kind = .hinge,
+                            .axis = vec(0, 0, 1),
+                            .armature = 0.002,
+                            .damping = 0.02,
+                        }},
+                        .geoms = &.{.{
+                            .shape = .{ .capsule = .{ .half_height = upper, .radius = 0.045 } },
+                            .pos = vec(0, -upper, 0),
+                        }},
+                    },
+                    .{
+                        .name = "lower",
+                        .parent = "upper",
+                        .pos = vec(0, -2.0 * upper, 0),
+                        .joints = &.{.{
+                            .name = "elbow",
+                            .kind = .hinge,
+                            .axis = vec(0, 0, 1),
+                            .armature = 0.002,
+                            .damping = 0.02,
+                        }},
+                        .geoms = &.{.{
+                            .shape = .{ .capsule = .{ .half_height = lower, .radius = 0.035 } },
+                            .pos = vec(0, -lower, 0),
+                        }},
+                        .sites = &.{.{ .name = "tip", .pos = vec(0, -2.0 * lower, 0) }},
+                    },
                 },
-                .{
-                    .name = "lower",
-                    .parent = "upper",
-                    .pos = vec(0, -2.0 * upper, 0),
-                    .joints = &.{.{
-                        .name = "elbow",
-                        .kind = .hinge,
-                        .axis = vec(0, 0, 1),
-                        .armature = 0.002,
-                        .damping = 0.02,
-                    }},
-                    .geoms = &.{.{
-                        .shape = .{ .capsule = .{ .half_height = lower, .radius = 0.035 } },
-                        .pos = vec(0, -lower, 0),
-                    }},
-                    .sites = &.{.{ .name = "tip", .pos = vec(0, -2.0 * lower, 0) }},
-                },
-            },
-            .actuators = servos,
-            .options = .{ .timestep = 1.0 / 240.0 },
-        };
+                .actuators = servos,
+                .options = .{ .timestep = 1.0 / 240.0 },
+            };
+        }
     }
 
     const Free = rbt.Spec(modelSpec(false));

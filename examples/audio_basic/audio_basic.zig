@@ -7,8 +7,8 @@
 //! start the AudioContext suspended, so the first tap also resumes it.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
@@ -29,7 +29,7 @@ const pad_colors = [pad_count]Color{
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     audio: z.AudioState = .{},
     snd: [pad_count]z.Sound,
     frame_count: usize = 0,
@@ -83,7 +83,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     s.* = .{
         .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 28),
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "audio_basic"),
         .audio = audio,
         .snd = snd,
     };

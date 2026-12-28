@@ -27,6 +27,9 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+/// The kind of program this is part of, and its heap. Public for a program that has this module and not the engine:
+/// its root declares `pub const debug = net_core.program.debug;`.
+pub const program = @import("host.zig");
 const bufPrint = std.fmt.bufPrint;
 const indexOfScalar = std.mem.indexOfScalar;
 const eql = std.mem.eql;
@@ -648,7 +651,7 @@ pub const native_websocket = struct {
     };
 
     /// The memory sockets and their messages live in, shared by the app's thread and the sockets' tasks.
-    const heap: Allocator = std.heap.smp_allocator;
+    const heap: Allocator = program.heap;
 
     /// The most sockets open at once.
     const socket_capacity: usize = 8;
@@ -2400,7 +2403,7 @@ pub const LocalChannelPair = struct {
 };
 
 /// Whether the target platform supports native `std.Io.net` OS sockets (false on wasm32).
-// lint:off arch-check: net_core is std-only without host.zig; wasm32 has no POSIX/Winsock sockets
+// lint:off arch-check: a fact of the architecture, whatever the host: wasm32 has no POSIX or Winsock sockets
 const has_os_sockets: bool = !builtin.target.cpu.arch.isWasm();
 
 const is_windows: bool = builtin.target.os.tag == .windows;

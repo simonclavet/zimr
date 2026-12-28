@@ -15,8 +15,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -32,7 +32,7 @@ const min_order: i32 = 2;
 const max_order: i32 = 6;
 
 const State = struct {
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     gpa: Allocator,
     ui_host: z.UiHost,
     font: z.Font,
@@ -142,7 +142,7 @@ fn initState(
 ) !void {
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 28);
     s.* = .{
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "hilbert_curve"),
         .gpa = gpa,
         .ui_host = z.UiHost.init(gpa, font),
         .font = font,

@@ -12,8 +12,8 @@ const clamp = zm.clamp;
 const _f32 = zm._f32;
 const _usize = zm._usize;
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 
 const common = @import("example_common");
 const c = z.colors;
@@ -26,7 +26,7 @@ const panel_pad: f32 = 16;
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     gpa: Allocator,
     tex_original: z.WgpuTexture,
     tex_blurred: z.WgpuTexture,
@@ -73,7 +73,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     s.* = .{
         .font = font,
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "image_editor"),
         .gpa = gpa,
         .tex_original = try variant(f, gpa, source, editNone),
         .tex_blurred = try variant(f, gpa, source, editBlur),

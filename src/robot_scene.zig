@@ -246,11 +246,15 @@ const test_arm: rbt.ModelSpec = .{
 
 const test_options: rbt.Options = .{ .gravity = vec_zero, .max_contacts = 8 };
 
+/// A constant, for `crate`'s result points at it. Written there as `&.{...}` it was a variable of `crate`, for `splat`
+/// is a call, and gone once `crate` had returned: found by the address checks (`-Dsanitize=address`).
+const crate_geoms = [_]rbt.GeomSpec{.{ .shape = .{ .box = .{ .half_extent = splat(@as(f32, 0.05)) } } }};
+
 fn crate(name: []const u8, at: Vec) FreeBody {
     return .{
         .name = name,
         .pos = at,
-        .geoms = &.{.{ .shape = .{ .box = .{ .half_extent = splat(@as(f32, 0.05)) } } }},
+        .geoms = &crate_geoms,
         .inertial = .{
             .mass = 0.5,
             .pos = vec_zero,

@@ -1300,6 +1300,8 @@ fn buildTools(
         .target = host_target,
         .optimize = .Debug,
     });
+    // It reads the program's kind and heap from the build's options (`host.zig`), and std's heap does for a server.
+    net_core_mod.addOptions("build_options", b.addOptions());
     for (servers) |server| {
         const exe: *Compile = b.addExecutable(.{
             .name = server.name,
@@ -3211,6 +3213,14 @@ const host_test_kernels = [_]HostTestKernel{
     },
 };
 
+/// zimr's test runner (`src/test_runner.zig`) as a file to build a test binary with: copied beside a copy of the heap
+/// it gives the tests, because a file belongs to one module and the tested one may have that heap too (`host.zig`).
+fn testRunner(b: *std.Build) LazyPath {
+    const runner_folder: *Step.WriteFile = b.addWriteFiles();
+    _ = runner_folder.addCopyFile(b.path("src/checked_heap.zig"), "checked_heap.zig");
+    return runner_folder.addCopyFile(b.path("src/test_runner.zig"), "test_runner.zig");
+}
+
 /// The headless Vulkan host test (`tools/vk_host_test.zig`) built for `target`: the engine on the native host with the
 /// target's own numerics modules, every kernel the test runs as its SPIR-V (`<name>_spv`) and as its CPU module, and
 /// zimrnum's conformance table. Built for the build machine, it runs on that machine's Vulkan driver - a GPU, or
@@ -3332,7 +3342,7 @@ fn addVulkanHostTest(
     return b.addTest(.{
         .name = "vk_host_test",
         .root_module = test_mod,
-        .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
+        .test_runner = .{ .path = testRunner(b), .mode = .server },
     });
 }
 
@@ -3597,18 +3607,147 @@ fn nativePendingReason(name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// `-Dsanitize`: what is compiled into a native program so that it finds, as it runs, the memory bugs that no heap can
+/// see (`sanitizedExe`):
+///
+///     address  a pointer to a function's own variable, used after the function returned - a value that points into
+///              itself and was then returned or copied is one - and an access past the end of a variable or a global.
+///              Linux and Windows
+///     thread   two threads that use the same memory, one of them writing, with nothing that orders the two. Linux
+pub const Sanitize = enum { none, address, thread };
+
+/// `-Dsanitize`, declared by zimr's own build and by a project's, which forwards it.
+fn sanitizeOption(b: *std.Build) Sanitize {
+    return b.option(
+        Sanitize,
+        "sanitize",
+        "Native programs find their own memory bugs as they run: address | thread (default: none)",
+    ) orelse .none;
+}
+
+/// The libraries of Windows that the engine and std call into. A program that Zig compiles and links names them by
+/// itself, from its `extern "..."` declarations; one linked from an object does not (`sanitizedExe`).
+const windows_libraries = [_][]const u8{
+    "avrt",  "comdlg32", "crypt32", "gdi32",  "imm32", "kernel32", "ntdll",
+    "ole32", "shcore",   "shell32", "user32", "winmm", "ws2_32",
+};
+
+/// `exe`, a native program or a test binary, as `-Dsanitize` wants it compiled. `b` is zimr's own build, as the files
+/// named here are.
+///
+/// THREAD is a flag of Zig's own. ADDRESS is not: Zig compiles through LLVM but has no switch for the pass that puts
+/// the checks in. So the program leaves Zig as LLVM's own code, the C compiler inside Zig (`zig cc`) puts the checks in
+/// - told to do so in every function, as Zig marked none - and compiles it, and a second step links it with what the
+/// checks call (`src/address_checks.zig`). LLVM puts them in as it optimizes, from -O1 on.
+fn sanitizedExe(b: *std.Build, exe: *Compile, sanitize: Sanitize) *Compile {
+    if (sanitize == .none) {
+        return exe;
+    }
+    const root: *Module = exe.root_module;
+    const target: ResolvedTarget = root.resolved_target.?;
+    const is_windows: bool = target.result.os.tag == .windows;
+    // On Linux the C library runs what must happen before the program's first line. A Windows program needs none for
+    // it, and zimr's have none.
+    const needs_libc: bool = !is_windows or root.link_libc == true;
+    if (needs_libc) {
+        root.link_libc = true;
+    }
+    exe.use_llvm = true;
+    // What Zig tells Valgrind about undefined memory is written as assembly, and a function with any in it gets no
+    // frame that is closed when it returns.
+    root.valgrind = false;
+    if (sanitize == .thread) {
+        root.sanitize_thread = true;
+        if (is_windows) {
+            const refusal: *Step.Fail =
+                b.addFail("the thread sanitizer runs on Linux: -Dplatform=linux, or <app>-headless");
+            exe.step.dependOn(&refusal.step);
+        }
+        return exe;
+    }
+
+    const with_checks: *Run = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-target" });
+    with_checks.addArgs(&.{
+        target.query.zigTriple(b.allocator) catch @panic("OOM"),
+        "-fsanitize=address",
+        "-mllvm",
+        "-force-attribute=sanitize_address",
+        "-O1",
+        // Two passes would take functions out of the report, often the very one with the bug: one makes a jump of a
+        // function's last call, the other writes a function into its caller. The last option keeps LLVM from listing
+        // the passes it does run.
+        "-mllvm",
+        "-opt-disable=tailcallelim,inline",
+        "-mllvm",
+        "-opt-bisect-verbose=false",
+        "-g",
+        "-Wno-override-module",
+        "-c",
+    });
+    with_checks.setName(b.fmt("put the address checks into {s}", .{exe.name}));
+    with_checks.addFileArg(exe.getEmittedLlvmBc());
+    with_checks.addArg("-o");
+    const object: LazyPath = with_checks.addOutputFileArg(b.fmt("{s}.o", .{exe.name}));
+
+    const checks: *Compile = b.addObject(.{
+        .name = "address_checks",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/address_checks.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            // Its report names the program's functions, by the way through their frames.
+            .strip = false,
+            .omit_frame_pointer = false,
+            .link_libc = needs_libc,
+            .pic = true,
+        }),
+    });
+    const linked_mod: *Module = b.createModule(.{
+        .target = target,
+        .optimize = root.optimize,
+        .link_libc = needs_libc,
+    });
+    linked_mod.addObjectFile(object);
+    linked_mod.addObject(checks);
+    if (is_windows) {
+        for (windows_libraries) |library| {
+            linked_mod.linkSystemLibrary(library, .{});
+        }
+    }
+    return b.addExecutable(.{ .name = exe.name, .root_module = linked_mod, .use_llvm = true });
+}
+
+/// Fails when `-Dsanitize` is asked of a page, which would come out without any check; null when it is not.
+fn sanitizeRefusal(
+    b: *std.Build,
+    platform: ?Platform,
+    sanitize: Sanitize,
+    name: []const u8,
+) ?*Step {
+    const is_page: bool = platform == .web or platform == .android;
+    if (sanitize == .none or !is_page) {
+        return null;
+    }
+    return &b.addFail(b.fmt("-Dsanitize={t} is for native programs, and a page is none: -Dplatform=windows or " ++
+        "-Dplatform=linux, or {s}-headless", .{ sanitize, name })).step;
+}
+
 /// What `zig build <app>` builds for `platform`: the app's web build, its native program, its Android app, or - when
 /// there is none - a step that fails naming the reason: no zimr platform for this machine, a native build still
 /// pending, or an app that exists only natively (the gallery) or only on the web.
 fn appBuildFor(
     b: *std.Build,
     platform: ?Platform,
+    sanitize: Sanitize,
     name: []const u8,
     web_builds: *const StringHashMap(*Step),
     windows_builds: *const StringHashMap(*Step.InstallArtifact),
     linux_builds: *const StringHashMap(*Step.InstallArtifact),
     android_builds: *const StringHashMap(AndroidBuild),
 ) *Step {
+    if (sanitizeRefusal(b, platform, sanitize, name)) |refusal| {
+        return refusal;
+    }
     const chosen: Platform = platform orelse {
         const message: []const u8 = b.fmt("zimr has no platform for this machine yet: build {s} with " ++
             "-Dplatform=web, -Dplatform=windows, -Dplatform=linux or -Dplatform=android", .{name});
@@ -3816,7 +3955,8 @@ fn nativeAppExe(
     const b: *std.Build = ctx.b;
     const use_llvm: ?bool = nativeAppLlvm(app_mod);
     if (own_frame) {
-        return b.addExecutable(.{ .name = name, .root_module = app_mod, .use_llvm = use_llvm });
+        const own_exe: *Compile = b.addExecutable(.{ .name = name, .root_module = app_mod, .use_llvm = use_llvm });
+        return sanitizedExe(b, own_exe, ctx.sanitize);
     }
     const runner_mod: *Module = b.createModule(.{
         .root_source_file = b.path("src/wgpu_runner.zig"),
@@ -3827,7 +3967,8 @@ fn nativeAppExe(
     runner_mod.addImport("zm", ctx.zimrmath_mod);
     runner_mod.addImport("shader_interface", ctx.shader_interface_mod);
     runner_mod.addImport("user_app", app_mod);
-    return b.addExecutable(.{ .name = name, .root_module = runner_mod, .use_llvm = use_llvm });
+    const exe: *Compile = b.addExecutable(.{ .name = name, .root_module = runner_mod, .use_llvm = use_llvm });
+    return sanitizedExe(b, exe, ctx.sanitize);
 }
 
 /// `nativeAppExe`'s program compiled as an object and not linked (`platforms-check`): every line of the engine and the
@@ -4271,6 +4412,8 @@ pub const AppContext = struct {
     pdb_void_workaround: ?*Compile = null,
     /// The check every web page's wasm passes (`tools/bridge_import_check.zig`): every import registered by the bridge.
     bridge_import_check: ?*Compile = null,
+    /// `-Dsanitize`: what this context's native programs are compiled with (`sanitizedExe`).
+    sanitize: Sanitize = .none,
 
     /// Example module using the SHARED common/font modules (no fresh per-example
     /// instances) so the file graph stays single-owner. Mirrors `buildUserMod`.
@@ -4736,6 +4879,25 @@ pub const Mode = enum {
     ship,
 };
 
+/// `-Dheap`: the heap a program outside the browser runs on (`host.HeapKind`, src/host.zig, which says what each is).
+pub const Heap = enum { plain, checked, libc };
+
+/// `-Dheap`, declared by zimr's own build and by a project's, which forwards it. A debug build has the heap that finds
+/// a pointer used after its memory was freed (src/checked_heap.zig), and so has one that checks its addresses; the
+/// others pay nothing for it. The thread sanitizer watches the C library's heap.
+fn heapOption(b: *std.Build, mode: Mode, sanitize: Sanitize) Heap {
+    const by_default: Heap = switch (sanitize) {
+        .thread => .libc,
+        .address => .checked,
+        .none => if (mode == .debug) .checked else .plain,
+    };
+    return b.option(
+        Heap,
+        "heap",
+        "The heap of a native program: checked | plain | libc (default: checked in debug, plain in release and ship)",
+    ) orelse by_default;
+}
+
 /// What zimr's `build()` leaves for projects: the example build context, plus the
 /// dev server. `package` is zimr's package instance, the key `Project.init` looks it up by.
 const PublishedEngine = struct {
@@ -4839,7 +5001,7 @@ fn publishEngine(
 /// numerics, `kompute`, whose kernels run on a processor too, the physics, the network's protocols, and the copy of the
 /// land that bounced light travels through. No module names a target, so each takes that of the program it is part of;
 /// and each file is in one module, however many of these a program imports.
-fn hostImports(b: *std.Build, zimrmath_mod: *Module) []const Module.Import {
+fn hostImports(b: *std.Build, zimrmath_mod: *Module, heap: Heap) []const Module.Import {
     const numerics: NumericsModules = addNumericsModules(b, null, null, zimrmath_mod);
     const profiler_options: *Options = b.addOptions();
     profiler_options.addOption(bool, "profile_enabled", false);
@@ -4855,7 +5017,14 @@ fn hostImports(b: *std.Build, zimrmath_mod: *Module) []const Module.Import {
     const light_land_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/forest_light_land.zig") });
     light_land_mod.addImport("zm", zimrmath_mod);
     light_land_mod.addImport("forest_light_kernels", light_kernels_mod);
-    const net_core_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/net_core.zig") });
+    // It has `host.zig` too, and with it the program's heap (`-Dheap`).
+    const host_options: *Options = b.addOptions();
+    host_options.addOption([]const u8, "heap", @tagName(heap));
+    const net_core_mod: *Module = b.createModule(.{
+        .root_source_file = b.path("src/net_core.zig"),
+        .link_libc = if (heap == .libc) true else null,
+    });
+    net_core_mod.addOptions("build_options", host_options);
     const imports: []const Module.Import = &.{
         .{ .name = "zm", .module = zimrmath_mod },
         .{ .name = "zn", .module = numerics.zimrnum },
@@ -4917,6 +5086,9 @@ pub const Project = struct {
     /// zimr has no platform for, where each app's step fails naming the choices.
     platform: ?Platform,
     mode: Mode,
+    /// `-Dsanitize` and `-Dheap`, for the native apps, the tests and the programs without a window.
+    sanitize: Sanitize,
+    heap: Heap,
     /// The apps' target - the web's wasm, Windows' or Linux's - and optimize mode, for adding another package's module
     /// to an app (`b.dependency("foo", .{ .target = project.target, ... })`).
     target: ResolvedTarget,
@@ -5037,7 +5209,13 @@ pub const Project = struct {
 
     pub fn init(b: *std.Build, config: Config) *Project {
         const mode: Mode = b.option(Mode, "mode", "debug | release | ship (default: debug)") orelse .debug;
-        const dep: *std.Build.Dependency = b.dependency(config.dependency_name, .{ .mode = mode });
+        const sanitize: Sanitize = sanitizeOption(b);
+        const heap: Heap = heapOption(b, mode, sanitize);
+        const dep: *std.Build.Dependency = b.dependency(config.dependency_name, .{
+            .mode = mode,
+            .heap = heap,
+            .sanitize = sanitize,
+        });
         const engine: PublishedEngine = for (published_engines.items) |e| {
             if (e.package == dep.package) {
                 break e;
@@ -5075,11 +5253,13 @@ pub const Project = struct {
             .dep = dep,
             .ctx = ctx,
             .headless_ctx = headless_ctx,
-            .host_imports = hostImports(ctx.b, ctx.zimrmath_mod),
+            .host_imports = hostImports(ctx.b, ctx.zimrmath_mod, heap),
             .test_filter = b.option([]const u8, "test-filter", "Host tests: only those whose name holds this"),
             .script_path = b.option([]const u8, "script", "<name>-headless: the script to play"),
             .platform = platform,
             .mode = mode,
+            .sanitize = sanitize,
+            .heap = heap,
             .target = ctx.target,
             .optimize = ctx.optimize,
             .shader_dir = b.path(config.shader_dir),
@@ -5333,6 +5513,9 @@ pub const Project = struct {
         if (p.lint_step) |lint_step| {
             app_step.dependOn(lint_step);
         }
+        if (sanitizeRefusal(b, p.platform, p.sanitize, app.name)) |refusal| {
+            app_step.dependOn(refusal);
+        }
         // Whatever `-Dplatform` this build is for, the app builds for both, so the editor configs debug it on both.
         for (p.editor_configs_runs) |editor_configs_run| {
             editor_configs_run.addArgs(&.{ app.name, b.fmt("--windows={s}", .{app.name}) });
@@ -5463,11 +5646,20 @@ pub const Project = struct {
     /// `addTest` for a module already made, with what the project gave it.
     pub fn addModuleTest(p: *Project, module: *Module) void {
         const b: *std.Build = p.b;
-        const test_exe: *Compile = b.addTest(.{ .root_module = module });
+        const test_exe: *Compile = b.addTest(.{
+            .root_module = module,
+            // zimr's runner: in a debug build, a test stops at the line that uses memory it no longer has.
+            .test_runner = .{ .path = testRunner(p.ctx.b), .mode = .server },
+        });
         if (p.test_filter) |filter| {
             test_exe.filters = b.allocator.dupe([]const u8, &.{filter}) catch @panic("OOM");
         }
-        p.test_step.dependOn(&b.addRunArtifact(test_exe).step);
+        const test_run: *Run = b.addRunArtifact(sanitizedExe(p.ctx.b, test_exe, p.sanitize));
+        test_run.enableTestRunnerMode();
+        if (p.heap != .checked) {
+            test_run.addArg("--heap=plain");
+        }
+        p.test_step.dependOn(&test_run.step);
     }
 
     /// The tests of an app's `kernels.zig` (`App.job_kernels`), run by `zig build test` on this machine with the
@@ -5498,7 +5690,8 @@ pub const Project = struct {
     /// `addHostModule`'s. Step `<name>` installs it in zig-out/bin/, and `run-<name>` runs it with what follows `--`.
     pub fn addHostProgram(p: *Project, name: []const u8, module: *Module) void {
         const b: *std.Build = p.b;
-        const exe: *Compile = b.addExecutable(.{ .name = name, .root_module = module });
+        const compiled: *Compile = b.addExecutable(.{ .name = name, .root_module = module });
+        const exe: *Compile = sanitizedExe(p.ctx.b, compiled, p.sanitize);
         const program_step: *Step = b.step(name, b.fmt("Build zig-out/bin/{s}, a program without a window", .{name}));
         program_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
         const program_run: *Run = b.addRunArtifact(exe);
@@ -6131,6 +6324,44 @@ fn addVorbisReferenceStep(
     step.dependOn(&reference_run.step);
 }
 
+/// `memory-bugs`: `tools/memory_bugs.zig` built on the heap that checks, with the address checks and with the thread
+/// sanitizer; the first runs all three, each with the bugs it should find.
+fn addMemoryBugsStep(b: *std.Build, steps: *StepRegistry, zimrmath_mod: *Module) void {
+    const target: ResolvedTarget = b.graph.host;
+    const memory_bugs_step: *Step = steps.check(
+        "memory-bugs",
+        "Plant every kind of memory bug: the debug heap and the sanitizers must each find theirs, on the right line",
+        .{ .tier = .everything },
+    );
+    var check: ?*Run = null;
+    for ([_]Sanitize{ .none, .address, .thread }) |sanitize| {
+        const can_run: bool = sanitize != .thread or target.result.os.tag == .linux;
+        if (!can_run) {
+            continue;
+        }
+        const module: *Module = b.createModule(.{
+            .root_source_file = b.path("tools/memory_bugs.zig"),
+            .target = target,
+            .optimize = .Debug,
+        });
+        module.addAnonymousImport("checked_heap", .{ .root_source_file = b.path("src/checked_heap.zig") });
+        const frame_arena_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/frame_arena.zig") });
+        frame_arena_mod.addImport("zm", zimrmath_mod);
+        module.addImport("frame_arena", frame_arena_mod);
+        const found_by: []const u8 = if (sanitize == .none) "heap" else @tagName(sanitize);
+        const compiled: *Compile = b.addExecutable(.{
+            .name = b.fmt("memory_bugs_{s}", .{found_by}),
+            .root_module = module,
+        });
+        const program: *Compile = sanitizedExe(b, compiled, sanitize);
+        const run: *Run = check orelse b.addRunArtifact(program);
+        check = run;
+        run.addPrefixedArtifactArg(b.fmt("--{s}=", .{found_by}), program);
+    }
+    check.?.addPassthruArgs();
+    memory_bugs_step.dependOn(&check.?.step);
+}
+
 /// Whether `wanted` is one of `names`.
 fn isListed(names: []const []const u8, wanted: []const u8) bool {
     for (names) |name| {
@@ -6167,6 +6398,8 @@ const FastTestWiring = struct {
     optimize: std.builtin.OptimizeMode,
     /// True for LLVM, false for Zig's own backend, null for Zig's own choice (`fastTestsLlvm`).
     use_llvm: ?bool,
+    /// `-Dsanitize` (`sanitizedExe`).
+    sanitize: Sanitize,
     zimrmath_mod: *Module,
     shader_interface_mod: *Module,
     kompute_mod: *Module,
@@ -6247,7 +6480,7 @@ fn addFastTestCompile(
         .name = std.fs.path.stem(root),
         .root_module = fast_mod,
         // std's runner, plus `--shard=K/N` and `--timing` (see the file's header).
-        .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
+        .test_runner = .{ .path = testRunner(b), .mode = .server },
     });
     // `-Dtest-llvm=true`: LLVM as the backend even in Debug. Zig's own x86-64 backend, Debug's default on Linux,
     // compiles in seconds but on Nov 17 laid an 8-byte pointer constant over the start of a string in
@@ -6255,7 +6488,7 @@ fn addFastTestCompile(
     // 53 crashes of the latent kit's tests that are the toolchain's, not ours. LLVM in Debug runs them.
     // `-Dtest-llvm=false`: Zig's own backend, asked for - where Zig would choose LLVM by itself (Windows, Dec 6).
     fast_test.use_llvm = wiring.use_llvm;
-    return fast_test;
+    return sanitizedExe(b, fast_test, wiring.sanitize);
 }
 
 /// What every run of a fast root's binary is given (`addFastTestRun`).
@@ -6272,6 +6505,8 @@ const FastRunWiring = struct {
     skip_prefixes: []const []const u8,
     /// Whether the binary runs its slow tests too (`-Dslow-tests`, or a slow twin of S3): its runs' names say so.
     slow: bool,
+    /// Whether `testing.allocator` stands on the heap that checks (`-Dheap`; src/test_runner.zig).
+    is_heap_checked: bool,
 };
 
 /// A fast root's run, and the file its tests' times are written into (`--timing-out=`): what `test-times` gathers.
@@ -6291,6 +6526,11 @@ fn addFastTestRun(
     wiring: FastRunWiring,
 ) FastRun {
     const fast_run: *Run = b.addRunArtifact(fast_test);
+    // A binary that `sanitizedExe` linked is a program like any other to the build; its runner still is zimr's.
+    fast_run.enableTestRunnerMode();
+    if (!wiring.is_heap_checked) {
+        fast_run.addArg("--heap=plain");
+    }
     const is_sharded: bool = wiring.shards > 1;
     if (is_sharded) {
         fast_run.addArg(b.fmt("--shard={d}/{d}", .{ shard, wiring.shards }));
@@ -6580,9 +6820,14 @@ pub fn build(b: *std.Build) void {
         .ship => false,
     };
 
+    // `heap`: the heap of a program outside the browser (`Heap`). The web's options leave it out.
+    const sanitize: Sanitize = sanitizeOption(b);
+    const heap: Heap = heapOption(b, mode, sanitize);
+
     const build_opts: *Options = b.addOptions();
     build_opts.addOption(bool, "assert_log", assert_log);
     build_opts.addOption(bool, "profile_enabled", profile_enabled);
+    build_opts.addOption([]const u8, "heap", @tagName(heap));
     // ui.zig's renderer backend: false = rlgl (GL), true = WgpuGl. The GL build
     // (host tests) uses false; the wgpu modules get a clone with true
     // (build_opts_wgpu, below), so the SAME ui.zig compiles for both backends.
@@ -6632,6 +6877,7 @@ pub fn build(b: *std.Build) void {
     const slow_build_opts: *Options = b.addOptions();
     slow_build_opts.addOption(bool, "assert_log", assert_log);
     slow_build_opts.addOption(bool, "profile_enabled", profile_enabled);
+    slow_build_opts.addOption([]const u8, "heap", @tagName(heap));
     slow_build_opts.addOption(bool, "ui_backend_wgpu", false);
     slow_build_opts.addOption(bool, "slow_tests", true);
     slow_build_opts.addOption(bool, "test_report", test_report);
@@ -6683,13 +6929,14 @@ pub fn build(b: *std.Build) void {
     const windows_target: ResolvedTarget = b.resolveTargetQuery(std.Target.Query.parse(.{
         .arch_os_abi = "x86_64-windows-gnu",
     }) catch unreachable); // lint:off catch-suppression: hardcoded-valid triple
-    // The options of every native engine with a window - Windows' and Linux's: the same five.
+    // The options of every native engine with a window - Windows' and Linux's: the same six.
     const build_opts_native: *Options = b.addOptions();
     build_opts_native.addOption(bool, "assert_log", assert_log);
     build_opts_native.addOption(bool, "profile_enabled", profile_enabled);
     build_opts_native.addOption(bool, "vulkan_validation", vulkan_validation);
     build_opts_native.addOption(bool, "ui_backend_wgpu", true);
     build_opts_native.addOption([]const u8, "host", "native");
+    build_opts_native.addOption([]const u8, "heap", @tagName(heap));
     // The numerics modules built for Windows: the engine, the apps' kernels and their zimrnum all on one `kompute`.
     const windows_numerics: NumericsModules = addNumericsModules(b, windows_target, native_optimize, zimrmath_mod);
     const zimr_windows_mod: *Module = b.createModule(.{
@@ -6736,6 +6983,7 @@ pub fn build(b: *std.Build) void {
     build_opts_headless.addOption(bool, "vulkan_validation", vulkan_validation);
     build_opts_headless.addOption(bool, "ui_backend_wgpu", true);
     build_opts_headless.addOption([]const u8, "host", "headless");
+    build_opts_headless.addOption([]const u8, "heap", @tagName(heap));
     const headless_numerics: NumericsModules = addNumericsModules(b, headless_target, native_optimize, zimrmath_mod);
     const zimr_headless_mod: *Module = b.createModule(.{
         .root_source_file = b.path("src/zimr.zig"),
@@ -7834,7 +8082,7 @@ pub fn build(b: *std.Build) void {
         const trainer_tests: *Compile = b.addTest(.{
             .name = "geno_trainer",
             .root_module = layout_trainer_exe.root_module,
-            .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
+            .test_runner = .{ .path = testRunner(b), .mode = .server },
         });
         const trainer_tests_step: *Step = steps.check(
             "test-geno_trainer",
@@ -7991,6 +8239,7 @@ pub fn build(b: *std.Build) void {
     windows_app_ctx.native_wgsl_check = native_wgsl_check_exe;
     windows_app_ctx.pdb_void_workaround = pdb_void_workaround_exe;
     windows_app_ctx.engine_shader_embeds = native_engine_embeds.items;
+    windows_app_ctx.sanitize = sanitize;
     // ---- The Linux apps' context: the Windows context's twin for the Linux engine (`zimr_linux_mod`). Its programs
     // keep their debug information inside (ELF), so no PDB workaround; the native check stays - it reads bytes, in any
     // format. Above the phase split with the Windows one, so a project builds Linux programs too.
@@ -10504,6 +10753,7 @@ pub fn build(b: *std.Build) void {
             const app_build: *Step = appBuildFor(
                 b,
                 platform,
+                sanitize,
                 name,
                 &web_builds,
                 &windows_builds,
@@ -12434,6 +12684,10 @@ pub fn build(b: *std.Build) void {
             "src/codecs.zig",
             // `net_core.zig` - WebSocket framing, LocalChannelPair, pure-Zig UdpSocket, SecureChannel, WebSocketServer.
             "src/net_core.zig",
+            // `checked_heap.zig` - the heap of a debug build, which finds a pointer kept too long: std alone. And the
+            // arena of a frame, which does the same for a pointer kept past the frame.
+            "src/checked_heap.zig",
+            "src/frame_arena.zig",
             // `zimrphysics.zig` - 3D rigid-body & CharacterVirtual physics, including Shape.voxel_grid & rebaseOrigin.
             "src/zimrphysics.zig",
             "src/robot.zig",
@@ -12611,6 +12865,7 @@ pub fn build(b: *std.Build) void {
             .target = native_target,
             .optimize = fast_optimize,
             .use_llvm = fastTestsLlvm(llvm_option, fast_optimize, native_target),
+            .sanitize = sanitize,
             .zimrmath_mod = zimrmath_mod,
             .shader_interface_mod = shader_interface_mod,
             .kompute_mod = kompute_mod,
@@ -12715,6 +12970,7 @@ pub fn build(b: *std.Build) void {
                 .train_chunk = train_chunk,
                 .skip_prefixes = skip_prefixes.items,
                 .slow = slow_tests,
+                .is_heap_checked = heap == .checked,
             };
             // A member of the union runs there - unless `-Dfast-root` selected it alone, when the union is
             // filtered out and this run is the only one: without it, `test-fast` reported success for a
@@ -12763,6 +13019,7 @@ pub fn build(b: *std.Build) void {
         }
 
         addVorbisReferenceStep(b, &steps, native_target, zimrmath_mod, zimrnum_mod, test_assets);
+        addMemoryBugsStep(b, &steps, zimrmath_mod);
 
         // -- THE ENGINE's TESTS ON ZIMR's RUNNER, ACROSS THE CORES --
         //
@@ -12783,9 +13040,10 @@ pub fn build(b: *std.Build) void {
             // Named for its root, as the fast roots' binaries are, so the build's progress says which is compiling.
             .name = engine_stem,
             .root_module = test_mod,
-            .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
+            .test_runner = .{ .path = testRunner(b), .mode = .server },
         });
         t.use_llvm = fastTestsLlvm(llvm_option, fast_tests_optimize, native_target);
+        const engine_test: *Compile = sanitizedExe(b, t, sanitize);
         const engine_shards: u32 = if (train_chunk) 1 else @max(1, few_test_shards);
         // Every owned file's tests left to its own root's binary (`owned_stems`), as every fast run leaves them. Until
         // Dec 9 the engine's binary left nothing out: its `refAllDecls` reached tests no owner's binary had - leaving
@@ -12804,11 +13062,12 @@ pub fn build(b: *std.Build) void {
             .skip_prefixes = engine_skip_prefixes.items,
             // The engine's binary reads no `slow_tests`: its runs are the same with them on.
             .slow = false,
+            .is_heap_checked = heap == .checked,
         };
         // In the times' table too - unless `-Dfast-root` asked for one fast root's alone.
         const times_take_the_engine: bool = fast_root_only == null;
         for (0..engine_shards) |shard| {
-            const engine_run: FastRun = addFastTestRun(b, t, engine_stem, shard, engine_run_wiring);
+            const engine_run: FastRun = addFastTestRun(b, engine_test, engine_stem, shard, engine_run_wiring);
             test_step.dependOn(&engine_run.run.step);
             if (times_take_the_engine) {
                 times_run.addArg(engine_stem);
@@ -12827,11 +13086,13 @@ pub fn build(b: *std.Build) void {
     });
     const mesh_imports = [_][2][]const u8{ .{ "net_core", "src/net_core.zig" }, .{ "net_typed", "src/net_typed.zig" } };
     for (mesh_imports) |import| {
-        mesh_mod.addImport(import[0], b.createModule(.{
+        const imported_mod: *Module = b.createModule(.{
             .root_source_file = b.path(import[1]),
             .target = native_target,
             .optimize = .ReleaseSafe,
-        }));
+        });
+        imported_mod.addOptions("build_options", build_opts);
+        mesh_mod.addImport(import[0], imported_mod);
     }
     const mesh_test: *Compile = b.addTest(.{ .root_module = mesh_mod });
     if (test_filter) |f| {

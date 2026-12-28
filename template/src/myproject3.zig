@@ -4,7 +4,8 @@
 //! is their program - it holds `main`, and opens and closes every frame around their `update`. This app is the
 //! program itself (`.own_frame = true` on its row in build.zig), so three things that were the runner's are its own:
 //!   - `main`: code that runs before the first frame, and natively after the window closes
-//!   - the root module's declarations: `std_options` below, and a `panic` handler or exports if it wants them
+//!   - the root module's declarations: `std_options` and `debug` below, and a `panic` handler or exports if it wants
+//!     them
 //!   - each frame: `update` opens and closes it (`z.beginDrawing` / `z.endDrawing`)
 //!
 //! What it gives up: a descriptor can be hosted by another program - zimr's launcher runs many of them on one page,
@@ -27,6 +28,10 @@ const colors = z.colors;
 /// Routes `std.log` to the page's console panel (natively, to standard error). The root module decides where logs
 /// go: for a descriptor the runner declares this, and here the root is this file.
 pub const std_options: std.Options = z.std_options;
+
+/// Where Zig's std hands a crash. A debug build's heap closes memory as it is freed, so that using it afterwards is a
+/// crash: this says which memory it was, and where it was made and freed.
+pub const debug = z.host.debug;
 
 /// The engine - GPU, window, input - that `run` starts. At file scope, where the browser's per-frame call reaches it.
 pub var zimr_app: z.App = .{};

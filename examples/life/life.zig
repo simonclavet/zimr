@@ -13,8 +13,8 @@
 const std = @import("std");
 const allocPrint = std.fmt.allocPrint;
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const Color = zm.Color;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
@@ -33,7 +33,7 @@ const State = struct {
     ui_host: z.UiHost,
     ui_capturing: bool = false,
     /// Per-frame scratch arena, reset at top of update by user code.
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     cur: [grid_w * grid_h]u8 = @splat(0),
     next: [grid_w * grid_h]u8 = @splat(0),
     generation: usize = 0,
@@ -74,7 +74,11 @@ fn initState(
     s: *State,
 ) !void {
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 32);
-    s.* = .{ .scratch = ArenaAllocator.init(gpa), .font = font, .ui_host = z.UiHost.init(gpa, font) };
+    s.* = .{
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "life"),
+        .font = font,
+        .ui_host = z.UiHost.init(gpa, font),
+    };
     seedGlider(&s.cur, 5, 5);
 }
 

@@ -30,6 +30,7 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const native_input = @import("native_input.zig");
+const host = @import("host.zig");
 const contract = @import("platform/contract.zig");
 const console = @import("platform/console.zig");
 const zm = @import("zm");
@@ -136,7 +137,7 @@ fn deliverWindowEvent(receive_event: EventFunction, event: contract.Event) void 
 // ---- Files the person hands the app, and the file it offers to save ----
 
 /// The memory chosen and dropped files are read into while they wait.
-const file_heap: Allocator = std.heap.smp_allocator;
+const file_heap: Allocator = host.heap;
 
 /// The most files that wait at once: a file chosen or dropped while the queue is full is left out.
 const file_queue_capacity: usize = 16;
@@ -722,7 +723,7 @@ pub const script = struct {
     /// The longest script line read; a longer one is skipped, as a line that failed.
     pub const line_room: usize = 64 * 1024;
     /// What a run's commands are read with.
-    const allocator: Allocator = std.heap.smp_allocator;
+    const allocator: Allocator = host.heap;
 
     /// Saves the frame last drawn as a PNG file at `path`, its directory made when missing; returns whether it could.
     /// Saves the frame last drawn as a PNG file at `path`, shrunk to `width` pixels across - its height in
@@ -1650,7 +1651,7 @@ fn runScriptInWindow(
     capture: script.CaptureFunction,
     script_path: []const u8,
 ) script.Outcome {
-    var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{});
+    var threaded: Io.Threaded = .init(host.heap, .{});
     defer threaded.deinit();
     const io: Io = threaded.io();
     const script_file: Io.File = Io.Dir.cwd().openFile(io, script_path, .{}) catch |err| {
@@ -1802,7 +1803,7 @@ pub const headless = struct {
         receive_event: EventFunction,
         capture: script.CaptureFunction,
     ) script.Outcome {
-        var threaded: Io.Threaded = .init(std.heap.smp_allocator, .{});
+        var threaded: Io.Threaded = .init(host.heap, .{});
         defer threaded.deinit();
         const io: Io = threaded.io();
         var reply_buffer: [1024]u8 = undefined;
@@ -1856,6 +1857,7 @@ pub const headless = struct {
 
     /// Shuts the Vulkan host down, returning what its validation layer counted.
     pub fn finish() Counts {
+        headless_platform.forgetPlayedAudio();
         return vulkan_host.shutdown();
     }
 };

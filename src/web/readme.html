@@ -1309,6 +1309,7 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
                 <li>A GPU kernel is compared with its CPU twin, on the same data. The <a href="#embree">ray tracer</a> prints the verdict on its panel as it runs.</li>
                 <li>Every graphics shader's WGSL is kept, so a change to the translator shows which shaders it changes.</li>
                 <li>Every example but one, which needs a browser, is run with no window under Vulkan's validation layer. One message from the layer, or one leaked allocation, fails it.</li>
+                <li>A native debug build finds its own memory bugs. Memory used after it was freed, or past its end, stops the program at that line, and the report says where the memory was made and freed. <code>-Dsanitize=address</code> finds pointers to a function's variables that outlived it, <code>-Dsanitize=thread</code> threads that share memory without taking turns. <code>zig build memory-bugs</code> plants one bug of every kind, and fails unless each is found.</li>
                 <li>Every line of the code blocks on this page is looked up in its source, and one that is no longer there fails the build.</li>
             </ul>
 
@@ -1467,6 +1468,7 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
                 <li><code>zig build serve-only</code> &mdash; the server alone; beside it, <code>zig build --watch run-hello-world -Dplatform=web</code> rebuilds the page and reloads its tab at every save</li>
                 <li><code>zig build all-examples</code> &mdash; every example, for <code>-Dplatform</code></li>
                 <li><code>zig build test-zimrnum</code> &mdash; one test root alone, the fast loop; <code>-Dtest-filter=&lt;name&gt;</code> runs one test</li>
+                <li><code>zig build test-zimrnum -Dsanitize=address</code> &mdash; the same, with every access to memory checked; it works on a native app and on its <code>-headless</code> run too, and so does <code>-Dsanitize=thread</code> on Linux</li>
                 <li><code>zig build test</code> &mdash; the unit tests, and every example type-checked</li>
                 <li><code>zig build lint-check</code> &mdash; the style, checked: the linter's rules and <code>zig fmt</code>'s layout</li>
                 <li><code>zig build lint-fix</code> &mdash; the style, applied: the one step that rewrites sources, printing each file's diff</li>

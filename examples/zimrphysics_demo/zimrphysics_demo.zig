@@ -13,7 +13,6 @@
 //! `zig build wgpu-zimrphysics-demo-standalone`.
 
 const std = @import("std");
-const ArenaAllocator = std.heap.ArenaAllocator;
 const common = @import("example_common");
 
 /// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line.
@@ -23,6 +22,7 @@ pub const panic = std.debug.FullPanic(common.reportPanic);
 const Allocator = std.mem.Allocator;
 
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const assertUnreachable = zm.assertUnreachable;
 const _f32 = zm._f32;
@@ -248,7 +248,7 @@ const State = struct {
     font: z.Font,
     gpa: Allocator,
     world: zp.World,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     ui_host: z.UiHost,
     profiler: z.ProfilerView = .{}, // while it holds a frame, by hand or at a hitch, the stepping pauses
     launch_shape: zp.ShapeId = 0,
@@ -296,7 +296,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .font = font,
         .gpa = gpa,
         .world = world,
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "zimrphysics_demo"),
         .ui_host = z.UiHost.init(gpa, font),
     };
 }

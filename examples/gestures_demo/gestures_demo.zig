@@ -7,8 +7,8 @@
 const std = @import("std");
 const allocPrint = std.fmt.allocPrint;
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -23,7 +23,7 @@ const history_len: usize = 12;
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     gestures: z.GesturesState = .{},
     frame_count: usize = 0,
     /// Newest at the head; oldest scrolls off the bottom.
@@ -40,7 +40,7 @@ fn deinit(gpa: Allocator, s: *State) void {
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.* = .{
         .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 32),
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "gestures_demo"),
     };
 }
 

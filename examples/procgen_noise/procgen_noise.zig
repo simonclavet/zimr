@@ -10,8 +10,8 @@
 //! drew it - here we actually show it.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const Color = zm.Color;
 const _usize = zm._usize;
@@ -27,7 +27,7 @@ const panel: f32 = 200;
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     gpa: Allocator,
     tex_white: z.WgpuTexture,
     tex_perlin: z.WgpuTexture,
@@ -62,7 +62,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     s.* = .{
         .font = font,
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "procgen_noise"),
         .gpa = gpa,
         .tex_white = upload(f, white_img, gpa),
         .tex_perlin = upload(f, perlin_img, gpa),

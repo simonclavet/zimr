@@ -15,8 +15,8 @@ const std = @import("std");
 const allocPrint = std.fmt.allocPrint;
 const Allocator = std.mem.Allocator;
 const Random = std.Random;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const common = @import("example_common");
 
@@ -128,7 +128,7 @@ const Layout = struct {
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     gestures: z.GesturesState = .{},
     rng: Random.DefaultPrng,
 
@@ -198,7 +198,7 @@ fn restart(s: *State) void {
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.* = .{
         .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 22),
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "snake"),
         .rng = Random.DefaultPrng.init(0x5EED_1234),
     };
     restart(s);

@@ -26,9 +26,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Random = std.Random;
 const ArrayList = std.ArrayList;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const EnumArray = std.EnumArray;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
@@ -1279,7 +1279,7 @@ const Builder = struct {
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
 
     world: zp.World,
     things: ArrayList(Thing),
@@ -1323,7 +1323,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     s.* = .{
         .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 20),
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "fps_playground"),
         .world = world,
         .things = things,
         .player = .{

@@ -22,6 +22,9 @@
 //                                     its pictures go to zig-out/headless/<name>/
 //   zig build test                 -- host unit tests (see below), or with -Dtest-filter=<text> those whose name
 //                                     holds that text
+//   zig build test -Dsanitize=address -- the tests, or a native app, with every access to memory checked; with =thread
+//                                     (Linux) every memory that threads share. A debug build finds memory used after
+//                                     it was freed without them (README "Debugging")
 //   zig build lint                 -- zimr's linter over src/ (rules: see `.lint` below)
 //   zig build lint-fix             -- the linter's autofixes over src/, then zig fmt
 //   zig build check                -- lint + host tests + every app, and the editor configs current

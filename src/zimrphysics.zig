@@ -68,6 +68,8 @@ const radFromTurns = zm.radFromTurns;
 const profiler = @import("profiler");
 const entities = @import("entities.zig");
 const physics_common = @import("physics_common.zig");
+/// The arena a step works in, public for a program that has this module and not the engine (`zimr.FrameArena`).
+pub const FrameArena = @import("frame_arena.zig").FrameArena;
 
 // zm bindings (no-qualified-zm: bind once, use bare in bodies).
 const Quat = zm.Quat;
@@ -8950,7 +8952,7 @@ pub const World = struct {
     island_awake: []bool, // per-root: island contains an awake body (indexed by root)
     island_can_sleep: []bool, // per-root: every awake member passed the sleep test
     allocator: Allocator, // persistent (tree, caches); NOT the per-step scratch
-    scratch_arena: ArenaAllocator, // per-step transient buffers; reset each step()
+    scratch_arena: FrameArena, // per-step transient buffers; reset each step()
     settings: Settings,
     gravity: Vec,
     prev_dt: f32,
@@ -9025,7 +9027,7 @@ pub const World = struct {
             .island_awake = island_awake,
             .island_can_sleep = island_can_sleep,
             .allocator = gpa,
-            .scratch_arena = ArenaAllocator.init(gpa),
+            .scratch_arena = FrameArena.init(gpa, FrameArena.usual_ceiling, "zimrphysics.step"),
             .settings = .{},
             .gravity = vec(0.0, -9.81, 0.0),
             .prev_dt = 0.0,
