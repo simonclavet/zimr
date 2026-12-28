@@ -139,7 +139,7 @@ const wgpu_special = [_][]const u8{
     "js_surface_get_size",               "js_surface_get_css_size",          "js_now_ms",
     "js_compute_pipeline_state",         "js_compute_pipeline_milliseconds", "js_device_get_capabilities",
     "js_device_workgroup_storage_limit", "js_adapter_info",                  "js_gpu_ms_last",
-    "js_gpu_rows_take",
+    "js_gpu_rows_take",                  "js_gpu_ms_of_last_pass",
 };
 
 const dom_names = [_][]const u8{
