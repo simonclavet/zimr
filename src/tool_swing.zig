@@ -776,6 +776,11 @@ pub const Swing = struct {
         return swing.held.at;
     }
 
+    /// How fast the tool comes down, in metres a second. Below 0 while it goes up.
+    pub fn speed(swing: *const Swing) f32 {
+        return -swing.blow.speed * swing.settings.best_way_m;
+    }
+
     /// How large the circle of the way is beside that of the best moment.
     pub fn circle(swing: *const Swing) f32 {
         return @max(swing.blow.way, 0.0);
