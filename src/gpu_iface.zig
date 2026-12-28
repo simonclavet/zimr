@@ -57,10 +57,10 @@
 // once Phase E lands.
 
 const std = @import("std");
+const copyForwards = std.mem.copyForwards;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const gpu = @import("gpu.zig");
 const zm = @import("zm");
-const assert = zm.assert;
 const assertf = zm.assertf;
 const wgpu = @import("wgpu.zig");
 const profiler = @import("profiler");
@@ -71,23 +71,21 @@ const profiler = @import("profiler");
 // the backend flushes - defining them here makes gpu_iface a leaf (the
 // renderer re-exports these names, so its API is unchanged).
 // ===========================================================================
+/// How many vertices gather on the CPU before they are sent to the card.
 pub const max_batch_vertices: u32 = 8192;
-pub const max_batch_indices: u32 = 12288;
-/// GPU ring-buffer capacity (vertices/indices) - MUCH larger than the CPU
-/// staging arrays. Within a frame the batch auto-flushes every
-/// max_batch_vertices and APPENDS at a running offset (distinct region per
-/// flush, since same-pass draws still reference earlier regions - no wrap). So
-/// the GPU buffer must hold a WHOLE FRAME's geometry. A mid-frame flush that
-/// reused offset 0 would corrupt earlier same-pass draws; truly freeing a region
+/// GPU buffer capacity in vertices - MUCH larger than the CPU staging array.
+/// Within a frame every upload APPENDS at a running offset (a distinct region
+/// each, since draws of the same frame still reference earlier regions - no
+/// wrap). So the GPU buffer must hold a WHOLE FRAME's geometry. An upload that
+/// reused offset 0 would corrupt the frame's earlier draws; truly freeing a region
 /// would require a mid-frame submit + render-pass restart, which on a tiled
 /// mobile GPU forces a full attachment store+reload and is unsafe in the shared
-/// depth pass - so instead the ring is sized generously for the whole frame and
+/// depth pass - so instead the buffer is sized generously for the whole frame and
 /// flushBatch asserts (rather than corrupts) if a frame ever exceeds it.
 /// Heaviest known frame: Benchmark|Barrel 2.4 (3380 cubes) with the contact
-/// overlay on (each contact point is a small filled circle) peaks around ~235K
-/// verts / ~475K indices; these caps leave roughly 4x headroom.
+/// overlay on (each contact point is a small filled circle) peaks around ~475K
+/// vertices; this leaves roughly 2x headroom.
 pub const vbo_ring_vertices: u32 = 1048576;
-pub const ibo_ring_indices: u32 = 1572864;
 
 /// CPU-side vertex format used by the default 2D shapes batch.
 pub const Vertex2D = extern struct {
@@ -154,54 +152,47 @@ test "batchFlushPipelineOk: catches a foreign pipeline, allows the batch owner" 
     try t.expect(!batchFlushPipelineOk(null, shapes));
 }
 
-/// Accumulating shapes batch.  Vertices accumulate into the CPU
-/// arrays; on flush they're uploaded to `vbo`/`ibo` and emitted as a
-/// single indexed draw call.  See `gpu_iface.flushBatch`.
+/// THE 2D BATCH: triangles with one texture gather on the CPU until something about them changes.
 ///
-/// Flush triggers: texture switch, shader switch, blend mode switch,
-/// batch full, end of pass.
+/// Drawing and sending are two steps. `flushBatch` records ONE draw call for the vertices that wait, and leaves them
+/// where they are; it runs when the next vertex has another texture, before the shader, the blend mode or the clipping
+/// changes, and at the end of a pass. `uploadBatch` sends the vertices of all those draws in ONE write, when the pass
+/// ends or the staging is full. The card runs every write before the draws of the frame, so the order is free, and on
+/// a page each write takes a moment of the thread however little it carries: an interface of thirty draws has one now.
 pub const ShapesBatch = struct {
     // GPU side (long-lived, allocated at app init by Renderer2D)
     vbo: wgpu.BufferHandle = .invalid,
-    ibo: wgpu.BufferHandle = .invalid,
 
-    // CPU staging (mutated by drawQuadBatched / drawTriangleBatched)
+    // CPU staging: three vertices to a triangle, added by drawQuadBatched / drawTriangleBatched. The first
+    // `drawn_count` of them have their draw call already and wait for `uploadBatch`.
     vertices: [max_batch_vertices]Vertex2D = undefined,
-    indices: [max_batch_indices]u16 = undefined,
     vertex_count: u32 = 0,
-    index_count: u32 = 0,
+    drawn_count: u32 = 0,
 
-    // Running byte offsets into vbo/ibo for the CURRENT frame. Multiple flushes
-    // per frame (a material/texture swap forces one) must each write to a
-    // DISTINCT region of the buffer: queueWriteBuffer lands on the queue
-    // timeline (before any encoder draw), so writing every flush to offset 0
-    // would make all draws read only the last flush's data. flushBatch appends
-    // at these offsets + draws with base_vertex/first_index, then advances them.
-    // beginDrawing resets them to 0 each frame. (Vertices written so far this
-    // frame; used as base_vertex.)
+    // How many vertices of the CURRENT frame are in `vbo` already: the staging goes behind them. Every upload of a
+    // frame must have a region of its own, because the card runs all writes before the first draw: a second one at
+    // the same place would replace what the first draws read. The frame's start sets it to 0.
     vbo_vertex_base: u32 = 0,
-    ibo_index_base: u32 = 0,
 
-    // State machine - which material is being accumulated.  A switch
-    // here forces a flush (else the batch would mix textures).
-    current_texture: wgpu.TextureHandle = .invalid,
-    current_texture_view: wgpu.TextureViewHandle = .invalid,
+    // The texture of the vertices that wait for their draw, and the one that the next vertex asks for. They differ
+    // from `bindTextureGroup` until then, so a texture that nothing is drawn with costs nothing.
     current_texture_bind_group: wgpu.BindGroupHandle = .invalid,
-    current_shader: wgpu.RenderPipelineHandle = .invalid,
+    next_texture_bind_group: wgpu.BindGroupHandle = .invalid,
 
-    current_blend: wgpu.BlendMode = .alpha,
-
-    /// Change the material bind group SAFELY. The batch resolves the bind group
-    /// lazily at flush/submit time, so changing it while geometry is staged
-    /// (`vertex_count > 0`) would retroactively re-bind ALREADY-RECORDED
-    /// vertices to the new texture - the deferred-draw aliasing class (turn 909
-    /// black-shapes). Callers MUST flush first; this asserts they did. In debug
-    /// it panics at the offending call instead of silently corrupting; in
-    /// release it's a no-cost direct store. (The texture-bind paths in
-    /// wgpu_gl.zig flush via flushBeforeMaterialSwap before calling this.)
+    /// The next vertices have this texture. Those that wait keep theirs.
     pub fn bindTextureGroup(self: *ShapesBatch, bg: wgpu.BindGroupHandle) void {
-        assert(self.vertex_count == 0, @src()); // flush before swapping material
+        self.next_texture_bind_group = bg;
+    }
+
+    /// Forgets the texture, for `bg` in its place: the group that was bound may be gone. Flush before that.
+    pub fn resetTextureGroup(self: *ShapesBatch, bg: wgpu.BindGroupHandle) void {
         self.current_texture_bind_group = bg;
+        self.next_texture_bind_group = bg;
+    }
+
+    /// The vertices that have no draw call yet.
+    pub fn waitingCount(self: *const ShapesBatch) u32 {
+        return self.vertex_count - self.drawn_count;
     }
 };
 
@@ -416,6 +407,10 @@ pub const PassState = struct {
     /// `drawTriangleBatched` / `flushBatch` are no-ops.
     batch: ?*ShapesBatch = null,
 
+    /// The batch's vertices are bound at slot 0. Another pipeline may bind its own there, so a change of pipeline
+    /// ends it, and so does `invalidateBindGroups`.
+    has_batch_vertices: bool = false,
+
     /// Most recently set pipeline.  `setPipeline` consults this
     /// to suppress redundant binds within the same pass; reset
     /// to null whenever a new pass starts (WebGPU spec: new pass
@@ -562,6 +557,7 @@ pub const WgpuBackend = struct {
     }
 
     pub fn endRenderPass(ps: *PassState) void {
+        uploadBatch(ps);
         wgpu.render_pass.end(ps.pass);
         // Zero the dedup cache - a stale PassState reused without a
         // fresh beginRenderPass would otherwise silently skip the
@@ -569,7 +565,7 @@ pub const WgpuBackend = struct {
         // the value, but defensive zeroing makes accidental reuse
         // produce correct (just slightly slower) behavior.
         ps.current_pipeline = null;
-        ps.current_bind_groups = .{ null, null, null, null };
+        invalidateBindGroups(ps);
     }
 
     /// Begin a compute pass.  Symmetric to `beginRenderPass` but
@@ -592,71 +588,70 @@ pub const WgpuBackend = struct {
     /// transparently if the batch would overflow.  No-op when
     /// `ps.batch == null` (caller forgot to set it).
     pub fn drawQuadBatched(ps: *PassState, desc: QuadDesc) void {
-        const b: *ShapesBatch = ps.batch orelse return;
-        if (b.vertex_count + 4 > max_batch_vertices or
-            b.index_count + 6 > max_batch_indices)
-        {
-            flushBatch(ps);
-        }
-        const base: u16 = @intCast(b.vertex_count);
-        const c: [4]u8 = desc.color;
         const p: Rect = desc.pos;
         const uv: Rect = desc.uv;
-        b.vertices[b.vertex_count + 0] = .{
-            .pos = .{ p.x, p.y },
-            .uv = .{ uv.x, uv.y },
-            .color = c,
-        };
-        b.vertices[b.vertex_count + 1] = .{
-            .pos = .{ p.x + p.w, p.y },
-            .uv = .{ uv.x + uv.w, uv.y },
-            .color = c,
-        };
-        b.vertices[b.vertex_count + 2] = .{
-            .pos = .{ p.x + p.w, p.y + p.h },
-            .uv = .{ uv.x + uv.w, uv.y + uv.h },
-            .color = c,
-        };
-        b.vertices[b.vertex_count + 3] = .{
-            .pos = .{ p.x, p.y + p.h },
-            .uv = .{ uv.x, uv.y + uv.h },
-            .color = c,
-        };
-        b.indices[b.index_count + 0] = base + 0;
-        b.indices[b.index_count + 1] = base + 1;
-        b.indices[b.index_count + 2] = base + 2;
-        b.indices[b.index_count + 3] = base + 0;
-        b.indices[b.index_count + 4] = base + 2;
-        b.indices[b.index_count + 5] = base + 3;
-        b.vertex_count += 4;
-        b.index_count += 6;
+        const far: [2]f32 = .{ p.x + p.w, p.y + p.h };
+        const far_uv: [2]f32 = .{ uv.x + uv.w, uv.y + uv.h };
+        drawTriangleBatched(ps, .{
+            .p0 = .{ p.x, p.y },
+            .p1 = .{ far[0], p.y },
+            .p2 = far,
+            .uv0 = .{ uv.x, uv.y },
+            .uv1 = .{ far_uv[0], uv.y },
+            .uv2 = far_uv,
+            .colors = uniformColor(desc.color),
+        });
+        drawTriangleBatched(ps, .{
+            .p0 = .{ p.x, p.y },
+            .p1 = far,
+            .p2 = .{ p.x, far[1] },
+            .uv0 = .{ uv.x, uv.y },
+            .uv1 = far_uv,
+            .uv2 = .{ uv.x, far_uv[1] },
+            .colors = uniformColor(desc.color),
+        });
     }
 
     pub fn drawTriangleBatched(ps: *PassState, desc: TriangleDesc) void {
         const b: *ShapesBatch = ps.batch orelse return;
-        if (b.vertex_count + 3 > max_batch_vertices or
-            b.index_count + 3 > max_batch_indices)
-        {
+        if (b.next_texture_bind_group != b.current_texture_bind_group) {
             flushBatch(ps);
+            b.current_texture_bind_group = b.next_texture_bind_group;
         }
-        const base: u16 = @intCast(b.vertex_count);
+        if (b.vertex_count + 3 > max_batch_vertices) {
+            flushBatch(ps);
+            uploadBatch(ps);
+        }
         b.vertices[b.vertex_count + 0] = .{ .pos = desc.p0, .uv = desc.uv0, .color = desc.colors[0] };
         b.vertices[b.vertex_count + 1] = .{ .pos = desc.p1, .uv = desc.uv1, .color = desc.colors[1] };
         b.vertices[b.vertex_count + 2] = .{ .pos = desc.p2, .uv = desc.uv2, .color = desc.colors[2] };
-        b.indices[b.index_count + 0] = base + 0;
-        b.indices[b.index_count + 1] = base + 1;
-        b.indices[b.index_count + 2] = base + 2;
         b.vertex_count += 3;
-        b.index_count += 3;
     }
 
-    /// Flush the batched draw queue.  Uploads accumulated vertex /
-    /// index data, sets the batch's pipeline + material bind group
-    /// (deduped via PassState), and issues a single indexed draw.
-    /// No-op when `ps.batch == null` or the batch is empty.
+    /// Sends the vertices that have their draw call to the card, all in one write (see `ShapesBatch`). Those that
+    /// have none stay, for the next pass.
+    fn uploadBatch(ps: *PassState) void {
+        const b: *ShapesBatch = ps.batch orelse return;
+        if (b.drawn_count == 0) {
+            return;
+        }
+        const drawn: []const Vertex2D = b.vertices[0..b.drawn_count];
+        const offset: u64 = @as(u64, b.vbo_vertex_base) * @sizeOf(Vertex2D);
+        wgpu.queueWriteBuffer(ps.queue, b.vbo, offset, sliceAsBytes(drawn));
+        b.vbo_vertex_base += b.drawn_count;
+        const waiting_count: u32 = b.waitingCount();
+        copyForwards(Vertex2D, b.vertices[0..waiting_count], b.vertices[b.drawn_count..b.vertex_count]);
+        b.vertex_count = waiting_count;
+        b.drawn_count = 0;
+    }
+
+    /// Records one draw call for the batched triangles that have none yet, with their texture (deduped via
+    /// `PassState`). They reach the card when the pass ends (`uploadBatch`).
+    /// No-op when `ps.batch == null` or nothing waits.
     pub fn flushBatch(ps: *PassState) void {
         const b: *ShapesBatch = ps.batch orelse return;
-        if (b.vertex_count == 0) {
+        const waiting_count: u32 = b.waitingCount();
+        if (waiting_count == 0) {
             return;
         }
         // The 2D shapes pipeline now carries a matching depth state
@@ -667,71 +662,24 @@ pub const WgpuBackend = struct {
         // and pass are depth-free. The pipeline's depth state tracks the pass,
         // so no assert is needed here.
 
-        // Vertex buffer: 20 bytes/vertex x N - always a multiple of 4.
-        // Append at the running offset (NOT 0): multiple flushes/frame share
-        // one buffer and each must occupy a distinct region, else the
-        // queue-timeline writes clobber each other (only the last survives).
-        // NOTE: this means a single frame's geometry must fit in
-        // max_batch_vertices/INDICES (no wrap - wrapping would overwrite a
-        // region an earlier same-pass draw still references). The buffers are
-        // sized generously for that.
-        {
-            // A whole frame's 2D geometry must fit in the ring (see vbo_ring_vertices): the
-            // running offset can't wrap, because earlier same-pass draws still reference their
-            // regions. If a frame exceeds it, assertf surfaces it - debug @panics, release logs
-            // to the page's log overlay and keeps running, ship compiles the check out - and we
-            // then drop this batch (abort its draw) rather than wrap and clobber earlier geometry.
-            // The ring has generous headroom for the heaviest known frame, so this isn't hit in
-            // normal use; reaching it means a scene needs a bigger ring.
-            const fits: bool = b.vbo_vertex_base + b.vertex_count <= vbo_ring_vertices and
-                b.ibo_index_base + b.index_count <= ibo_ring_indices;
-            assertf(
-                fits,
-                @src(),
-                "2D shapes ring overflow: a frame needs more than {d} verts / {d} indices " ++
-                    "(at base {d}/{d}, adding {d}/{d}); dropping a batch. " ++
-                    "Raise vbo_ring_vertices/ibo_ring_indices.",
-                .{
-                    vbo_ring_vertices,
-                    ibo_ring_indices,
-                    b.vbo_vertex_base,
-                    b.ibo_index_base,
-                    b.vertex_count,
-                    b.index_count,
-                },
-            );
-            if (fits == false) {
-                b.vertex_count = 0;
-                b.index_count = 0;
-                return;
-            }
-        }
-        const vbyte_off: u64 = @as(u64, b.vbo_vertex_base) * @sizeOf(Vertex2D);
-        wgpu.queueWriteBuffer(ps.queue, b.vbo, vbyte_off, sliceAsBytes(b.vertices[0..b.vertex_count]));
-
-        // Index buffer: u16 x N.  WebGPU requires `queueWriteBuffer`
-        // size to be a multiple of 4, so odd index counts (e.g. 9
-        // for 3 triangles -> 18 bytes) fail validation with
-        // `OperationError: Number of bytes to write must be a
-        // multiple of 4`.  Round the slice length up; the index
-        // buffer is sized with the same rounding via createBuffer
-        // so the trailing 2 bytes land inside the buffer.  The
-        // drawIndexed call below uses `index_count`, so the extra
-        // 0 index doesn't draw anything spurious.
-        const ibyte_off: u64 = @as(u64, b.ibo_index_base) * 2;
-        const raw_indices_bytes: []const u8 = sliceAsBytes(b.indices[0..b.index_count]);
-        const padded_len = (raw_indices_bytes.len + 3) & ~@as(usize, 3);
-        if (padded_len == raw_indices_bytes.len) {
-            wgpu.queueWriteBuffer(ps.queue, b.ibo, ibyte_off, raw_indices_bytes);
-        } else {
-            // Read one extra u16 past `index_count`.  Safe because
-            // `b.indices` is a fixed-size array sized to
-            // `max_batch_indices` (much larger than `index_count`)
-            // and the trailing value is zeroed/ignored by the GPU
-            // since `drawIndexed` uses `index_count`, not the
-            // buffer's full byte length.
-            const padded_bytes: []const u8 = sliceAsBytes(b.indices[0 .. b.index_count + 1]);
-            wgpu.queueWriteBuffer(ps.queue, b.ibo, ibyte_off, padded_bytes[0..padded_len]);
+        // A whole frame's 2D geometry must fit in the buffer (see vbo_ring_vertices): the
+        // running offset can't wrap, because the frame's earlier draws still reference their
+        // regions. If a frame exceeds it, assertf surfaces it - debug @panics, release logs
+        // to the page's log overlay and keeps running, ship compiles the check out - and we
+        // then drop this batch (abort its draw) rather than wrap and clobber earlier geometry.
+        // The buffer has generous headroom for the heaviest known frame, so this isn't hit in
+        // normal use; reaching it means a scene needs a bigger one.
+        const fits: bool = b.vbo_vertex_base + b.vertex_count <= vbo_ring_vertices;
+        assertf(
+            fits,
+            @src(),
+            "2D shapes overflow: a frame needs more than {d} vertices ({d} are drawn, {d} more wait); " ++
+                "dropping a batch. Raise vbo_ring_vertices.",
+            .{ vbo_ring_vertices, b.vbo_vertex_base + b.drawn_count, waiting_count },
+        );
+        if (!fits) {
+            b.vertex_count = b.drawn_count;
+            return;
         }
 
         const rp = wgpu.render_pass;
@@ -747,7 +695,7 @@ pub const WgpuBackend = struct {
         // GUARD (loud, located - sibling to the `has_depth` guard above).
         // We are about to bind the batch's texture atlas at group
         // `batch_reserved_group` (== 1) under whatever pipeline is CURRENTLY
-        // bound, then drawIndexed. That pipeline must be the one the 2D
+        // bound, then draw. That pipeline must be the one the 2D
         // renderer last bound for batch drawing - `bindForPass` / `setBlend` /
         // `setUserShader` / `clearUserShader` each record it in
         // `ps.batch_owner_pipeline`. If a custom `LoadedShader.bindForDraw`
@@ -782,21 +730,15 @@ pub const WgpuBackend = struct {
             );
         }
         setBindGroup(ps, batch_reserved_group, b.current_texture_bind_group);
-        rp.setVertexBuffer(ps.pass, .{ .slot = 0, .buffer = b.vbo });
-        rp.setIndexBuffer(ps.pass, .{ .buffer = b.ibo, .format = .uint16 });
-        rp.drawIndexed(ps.pass, .{
-            .index_count = b.index_count,
-            .first_index = b.ibo_index_base,
-            .base_vertex = @intCast(b.vbo_vertex_base),
-        });
-
-        b.vbo_vertex_base += b.vertex_count;
-        b.ibo_index_base += b.index_count;
-        if (b.ibo_index_base & 1 != 0) {
-            b.ibo_index_base += 1;
+        if (!ps.has_batch_vertices) {
+            rp.setVertexBuffer(ps.pass, .{ .slot = 0, .buffer = b.vbo });
+            ps.has_batch_vertices = true;
         }
-        b.vertex_count = 0;
-        b.index_count = 0;
+        rp.draw(ps.pass, .{
+            .vertex_count = waiting_count,
+            .first_vertex = b.vbo_vertex_base + b.drawn_count,
+        });
+        b.drawn_count = b.vertex_count;
     }
 
     /// Bind a render pipeline to this pass.  Accepts ONLY
@@ -829,6 +771,7 @@ pub const WgpuBackend = struct {
         }
         wgpu.render_pass.setPipeline(ps.pass, pipeline.gpu_handle);
         ps.current_pipeline = pipeline.gpu_handle;
+        ps.has_batch_vertices = false;
         // Pull the SW vtable from the pipeline TYPE (comptime const,
         // no runtime cost).  Null for wgpu-only pipelines.
         ps.sw_dispatch = T.sw_dispatch;
@@ -852,6 +795,7 @@ pub const WgpuBackend = struct {
         }
         wgpu.render_pass.setPipeline(ps.pass, handle);
         ps.current_pipeline = handle;
+        ps.has_batch_vertices = false;
         ps.sw_dispatch = null; // a raw wgpu pipeline has no SW dispatch path
     }
 
@@ -872,6 +816,7 @@ pub const WgpuBackend = struct {
     /// followed by group 0 being rebound and group 1 NOT, then a `drawIndexed`.
     pub fn invalidateBindGroups(ps: *PassState) void {
         ps.current_bind_groups = .{ null, null, null, null };
+        ps.has_batch_vertices = false;
     }
 
     pub fn setBindGroup(

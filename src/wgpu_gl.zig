@@ -479,25 +479,12 @@ pub const WgpuGl = struct {
         self.cur_uv = .{ u, v };
     }
 
-    /// Bind a texture as the active 2D material (drawn by subsequent
-    /// vertices). Flushes the current batch first, so geometry before the swap
-    /// keeps the old texture; geometry after uses `tex`. This is what makes
-    /// textured quads, the font atlas (N5f), and the raster framebuffer upload
-    /// (N6) work. raylib's `rlSetTexture` shape. `.invalid` view resets to the
-    /// built-in white texture (untextured = solid color).
-    /// Bind a WgpuTexture directly as the active 2D material (flushing first so
-    /// prior geometry keeps the old texture). Used by the direct textured-2D
-    /// helpers (drawTexture/drawTextureRec). An `.invalid` view resets to white.
+    /// Bind a WgpuTexture directly as the active 2D material (drawn by subsequent
+    /// vertices): geometry before the swap keeps the old texture, geometry after
+    /// uses `tex`. This is what makes textured quads and the raster framebuffer
+    /// upload (N6) work. raylib's `rlSetTexture` shape. An `.invalid` view resets to
+    /// the built-in white texture (untextured = solid color).
     pub fn bindTexture(self: *WgpuGl, tex: WgpuTexture) void {
-        // Material-bind dedup: re-binding the texture already staged (e.g. the
-        // font atlas rebound per-glyph by drawWithFont) must NOT flush - that
-        // turned a batchable text run into one draw call per glyph. Only a real
-        // texture CHANGE flushes the staged geometry + swaps the bind group.
-        const bg: BindGroupHandle = self.renderer().bindGroupForTexture(tex);
-        if (bg == self.renderer().shapes_batch.current_texture_bind_group) {
-            return;
-        }
-        self.flushBeforeMaterialSwap();
         // Route through the per-texture registry (cached by handle) so this
         // texture gets a DISTINCT, persistent bind group - NOT the shared
         // `bind_groups[1]` mutated in place. The shapes batch resolves the bind
@@ -506,6 +493,17 @@ pub const WgpuGl = struct {
         // turn-909 black-shapes bug in the CPU|GPU composite). With a distinct
         // handle per texture, bindTexture(tex) and setTexture(id) are equally
         // safe and neither can reintroduce that aliasing.
+        self.useTextureGroup(self.renderer().bindGroupForTexture(tex));
+    }
+
+    /// The vertices from here on have this texture. The batch goes on where it is the same one still when the next
+    /// vertex comes: the glyphs of a text, or two pictures out of one atlas with `setTexture(0)` after each, are one
+    /// draw call.
+    fn useTextureGroup(self: *WgpuGl, bg: BindGroupHandle) void {
+        if (self.group_len > 0) {
+            self.flushGroup(); // vertices of an open shape, given before the change
+            self.group_len = 0;
+        }
         self.renderer().shapes_batch.bindTextureGroup(bg);
     }
 
@@ -515,12 +513,7 @@ pub const WgpuGl = struct {
     /// drawWithFont, ...) work through WgpuGl: it resolves the id to the
     /// registry's prebuilt material bind group. id 0 = white/untextured.
     pub fn setTexture(self: *WgpuGl, id: u32) void {
-        const bg: BindGroupHandle = self.renderer().lookupBindGroup(id);
-        if (bg == self.renderer().shapes_batch.current_texture_bind_group) {
-            return;
-        }
-        self.flushBeforeMaterialSwap();
-        self.renderer().shapes_batch.bindTextureGroup(bg);
+        self.useTextureGroup(self.renderer().lookupBindGroup(id));
     }
 
     /// Record the device-pixel mapping implied by the 2D view-projection `vp`
@@ -572,15 +565,10 @@ pub const WgpuGl = struct {
         return text2d.cachedGlyph(&r.glyph_cache, r.gpa, r, face, key);
     }
 
-    /// text2d's hook: make glyph page `page` the active 2D material. Same dedup as
-    /// `setTexture` - consecutive glyphs on one page batch into one draw.
+    /// text2d's hook: make glyph page `page` the active 2D material. As with
+    /// `setTexture`, consecutive glyphs on one page batch into one draw.
     pub fn bindGlyphPage(self: *WgpuGl, page: u32) void {
-        const bg: BindGroupHandle = self.renderer().glyphPageBindGroup(page);
-        if (bg == self.renderer().shapes_batch.current_texture_bind_group) {
-            return;
-        }
-        self.flushBeforeMaterialSwap();
-        self.renderer().shapes_batch.bindTextureGroup(bg);
+        self.useTextureGroup(self.renderer().glyphPageBindGroup(page));
     }
 
     /// Flush the in-flight immediate group + the batch (before a material swap
@@ -1362,6 +1350,10 @@ test "a shape of more vertices than one group holds reaches the batch whole" {
 /// The adapter over a renderer that has its batch and nothing else: enough to draw plain shapes and read them back.
 const TestCanvas = struct {
     const white: BindGroupHandle = @fromBackingInt(1);
+    /// A texture with a number for `setTexture`.
+    const atlas: BindGroupHandle = @fromBackingInt(3);
+    const atlas_id: u32 = 1;
+    const first_free_id: u32 = 2;
 
     renderer: ?Renderer2D,
     pass: PassState,
@@ -1370,11 +1362,13 @@ const TestCanvas = struct {
     fn init(self: *TestCanvas) void {
         self.* = .{
             .renderer = @as(Renderer2D, undefined),
-            .pass = undefined,
+            .pass = .{ .pass = .invalid },
             .gl = WgpuGl.init(&self.renderer, &self.pass),
         };
-        self.renderer.?.shapes_batch = .{ .current_texture_bind_group = white };
-        self.renderer.?.registered_count = 0;
+        self.renderer.?.shapes_batch = .{};
+        self.renderer.?.shapes_batch.resetTextureGroup(white);
+        self.renderer.?.registered_count = first_free_id;
+        self.renderer.?.registered_bind_groups[atlas_id] = atlas;
         self.renderer.?.resources.bind_groups[1] = white;
         self.pass.batch = self.batch();
     }
@@ -1386,8 +1380,18 @@ const TestCanvas = struct {
     /// Start over, on a target with this many device pixels to a unit.
     fn clear(self: *TestCanvas, pixels_per_unit: f32) void {
         self.batch().vertex_count = 0;
-        self.batch().index_count = 0;
+        self.batch().drawn_count = 0;
         self.gl.device_scale = @splat(pixels_per_unit);
+    }
+
+    /// Two triangles, a unit wide, that begin at `x`.
+    fn drawSquare(self: *TestCanvas, x: f32) void {
+        self.gl.begin(.quads);
+        self.gl.vertex2f(x, 0.0);
+        self.gl.vertex2f(x + 1.0, 0.0);
+        self.gl.vertex2f(x + 1.0, 1.0);
+        self.gl.vertex2f(x, 1.0);
+        self.gl.end();
     }
 };
 
@@ -1582,14 +1586,82 @@ test "lines and points are drawn with the white texture, whatever was drawn befo
     canvas.init();
     const glyphs: BindGroupHandle = @fromBackingInt(2);
     for ([_]raster.DrawMode{ .points, .lines }) |mode| {
-        canvas.batch().current_texture_bind_group = glyphs;
+        canvas.batch().bindTextureGroup(glyphs);
         canvas.gl.begin(mode);
+        canvas.gl.vertex2f(1.0, 2.0);
+        canvas.gl.vertex2f(9.0, 2.0);
+        canvas.gl.end();
+        try t.expect(canvas.batch().waitingCount() > 0);
         try t.expectEqual(TestCanvas.white, canvas.batch().current_texture_bind_group);
     }
     // A shape that may be textured keeps the texture that it was given.
-    canvas.batch().current_texture_bind_group = glyphs;
-    canvas.gl.begin(.quads);
+    canvas.batch().bindTextureGroup(glyphs);
+    canvas.drawSquare(0.0);
     try t.expectEqual(glyphs, canvas.batch().current_texture_bind_group);
+}
+
+test "a texture that nothing is drawn with makes no draw call" {
+    const t: type = std_for_tests.testing;
+    const canvas: *TestCanvas = try t.allocator.create(TestCanvas);
+    defer t.allocator.destroy(canvas);
+    canvas.init();
+    canvas.clear(1.0);
+    const batch: *gpu_iface.ShapesBatch = canvas.batch();
+
+    // Pictures out of one atlas, as an interface draws them: each puts the white texture back.
+    canvas.drawSquare(0.0);
+    for ([_]f32{ 1.0, 2.0, 3.0 }) |x| {
+        canvas.gl.setTexture(TestCanvas.atlas_id);
+        canvas.drawSquare(x);
+        canvas.gl.setTexture(0);
+    }
+    // The white square has its draw call, and the three pictures wait for one of their own.
+    try t.expectEqual(@as(u32, 6), batch.drawn_count);
+    try t.expectEqual(@as(u32, 18), batch.waitingCount());
+    try t.expectEqual(TestCanvas.atlas, batch.current_texture_bind_group);
+    canvas.drawSquare(4.0);
+    try t.expectEqual(@as(u32, 24), batch.drawn_count);
+    try t.expectEqual(TestCanvas.white, batch.current_texture_bind_group);
+
+    // A change in the middle of an open shape leaves the vertices before it what they were given.
+    canvas.gl.begin(.triangles);
+    canvas.gl.vertex2f(5.0, 0.0);
+    canvas.gl.vertex2f(6.0, 0.0);
+    canvas.gl.vertex2f(5.0, 1.0);
+    canvas.gl.setTexture(TestCanvas.atlas_id);
+    try t.expectEqual(@as(u32, 9), batch.waitingCount());
+    try t.expectEqual(TestCanvas.white, batch.current_texture_bind_group);
+    canvas.gl.end();
+}
+
+test "the vertices of a pass are sent once, when it ends, and none is lost when the staging is full" {
+    const t: type = std_for_tests.testing;
+    const canvas: *TestCanvas = try t.allocator.create(TestCanvas);
+    defer t.allocator.destroy(canvas);
+    canvas.init();
+    canvas.clear(1.0);
+    const batch: *gpu_iface.ShapesBatch = canvas.batch();
+
+    canvas.drawSquare(0.0);
+    canvas.gl.setTexture(TestCanvas.atlas_id);
+    canvas.drawSquare(1.0);
+    canvas.gl.flushBeforeMaterialSwap();
+    try t.expectEqual(@as(u32, 0), batch.vbo_vertex_base); // drawn, and not sent
+    canvas.drawSquare(2.0);
+    Backend.endRenderPass(&canvas.pass);
+    // The third square had no draw call: it waits for the next pass, and goes behind the first two.
+    try t.expectEqual(@as(u32, 12), batch.vbo_vertex_base);
+    try t.expectEqual(@as(u32, 6), batch.vertex_count);
+    try t.expectEqual(@as(u32, 0), batch.drawn_count);
+    try t.expectEqual([2]f32{ 2.0, 0.0 }, batch.vertices[0].pos);
+
+    const square_count: u32 = 2 * gpu_iface.max_batch_vertices / 6;
+    for (0..square_count) |_| {
+        canvas.drawSquare(3.0);
+    }
+    canvas.gl.flushBeforeMaterialSwap();
+    try t.expectEqual(12 + 6 + 6 * square_count, batch.vbo_vertex_base + batch.vertex_count);
+    try t.expect(batch.vbo_vertex_base > gpu_iface.max_batch_vertices);
 }
 
 // ----------------------------------------------------------------------------
