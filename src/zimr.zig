@@ -514,6 +514,8 @@ pub const robot_geno = @import("robot_geno.zig");
 pub const robot_lab = @import("robot_lab.zig");
 /// GENO IN A GAME: behind the capsule that it moves its player by, on its land, in physics.
 pub const robot_walker = @import("robot_walker.zig");
+/// A TOOL SWUNG BY ONE ARM OR TWO: a tap raises it, a press brings it down, by force and weight, over any body's pose.
+pub const tool_swing = @import("tool_swing.zig");
 // The three robots below are rows of the asset table (assets/assets.zon), which build.zig gives the engine and its
 // tests by the rows' names (`shared_file_rows`).
 /// Geno's robot model as `robot_geno.writeSymmetricModel` makes it - measured, then each body made its partner's mirror
