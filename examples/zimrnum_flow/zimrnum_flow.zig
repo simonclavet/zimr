@@ -17,7 +17,6 @@
 const std = @import("std");
 const z = @import("zimr");
 const zm = @import("zm");
-const common = @import("example_common");
 const choices = @import("choices.zig");
 const counting = @import("counting.zig");
 const exact = @import("exact.zig");
@@ -26,9 +25,6 @@ const particles = @import("particles.zig");
 const network = @import("network.zig");
 const target = @import("target.zig");
 const tour = @import("tour.zig");
-
-/// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line (claude.md).
-pub const panic = std.debug.FullPanic(common.reportPanic);
 
 const Allocator = std.mem.Allocator;
 const Random = std.Random;

@@ -56,7 +56,7 @@ pub const err_len: []const u8 = "zimr_job_err_len";
 pub const log_ptr: []const u8 = "zimr_job_log_ptr";
 pub const log_len: []const u8 = "zimr_job_log_len";
 
-/// Message tags. The host sends `init` and `job`; the worker replies `ready` and `done`.
+/// Message tags. The host sends `init` and `job`; the worker replies `ready`, `done`, and `stopped` at the end of all.
 pub const msg = struct {
     pub const init = "init";
     /// The host will NOT dispatch a job to a worker that has not sent this.
@@ -68,6 +68,9 @@ pub const msg = struct {
     pub const ready = "ready";
     pub const job = "job";
     pub const done = "done";
+    /// A kernel panicked or trapped: no job of this worker's lands any more, and the page stops. It comes with the
+    /// browser's `message`, the `stack`, and the kernel's `log`, whose last line has the panic's words.
+    pub const stopped = "stopped";
 };
 
 /// Failures the WORKER itself reports, as distinct from a kernel's own error.

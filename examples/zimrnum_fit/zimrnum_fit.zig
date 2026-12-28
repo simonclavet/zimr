@@ -24,12 +24,8 @@ const Io = std.Io;
 const z = @import("zimr");
 const zm = @import("zm");
 const zn_mlp = @import("zn_mlp");
-const common = @import("example_common");
 const kernels = @import("kernels.zig");
 const sketch = @import("sketch.zig");
-
-/// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line (claude.md).
-pub const panic = std.debug.FullPanic(common.reportPanic);
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;

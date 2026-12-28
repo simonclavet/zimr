@@ -25,6 +25,8 @@ const _f32 = zm._f32;
 
 /// The program's root routes `std.log` - the runner's job for a descriptor, this file's here.
 pub const std_options: std.Options = z.std_options;
+/// What a panic does: on a page, it says so there, with the file and the line.
+pub const panic = z.panic;
 /// Where std hands a crash: on a debug build's heap, it says which memory the address belonged to. This file's too.
 pub const debug = z.host.debug;
 

@@ -9,9 +9,6 @@
 //! of problems and of the two buttons are this file's.
 const goban = @import("goban");
 
-/// goban's panic handler, which reports through the engine.
-pub const panic = goban.panic;
-
 /// What makes this app of goban's: its problems, one after another, and their two buttons.
 const variant: goban.AppVariant = .{
     .title = "zimr - goban problems",

@@ -11,9 +11,6 @@
 //! choice of game and the want of an interface are this file's.
 const goban = @import("goban");
 
-/// goban's panic handler, which reports through the engine.
-pub const panic = goban.panic;
-
 /// What makes this app of goban's: one game, played again and again, and nothing on the screen but the board.
 const variant: goban.AppVariant = .{
     .title = "zimr - goban outposts",

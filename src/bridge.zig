@@ -5564,6 +5564,15 @@ const ZimrJobs = struct {
 
         const data: Value = (Value{ .h = event_h }).get("data");
 
+        // A kernel panicked or trapped (`onError` in src/jobs_worker.zig). Natively that ends the program, and so it
+        // does here: a page that went on would lack a part of its world and not say why.
+        const has_stopped: bool = js_to_num(data.call("hasOwnProperty", .{str("stack")}).h) != 0;
+        if (has_stopped) {
+            printWorkerLog(data);
+            _ = global().call("__wzStopped", .{ data, global().get("ZIMR_KERNEL_PLACES") });
+            return;
+        }
+
         // The 'ready' handshake carries no handle, so `handle` reads back as NaN. NaN
         // fails EVERY comparison - including `== 0` - so test for a real handle
         // positively. Same trap as `flagSet` above; same answer.
@@ -6975,8 +6984,7 @@ const ZimrBoot = struct {
         const msg: Value = e.get("error").get("message");
         _ = global().get("console").call("error", .{ str("[zimr GPU] "), msg });
         const fail: Value = global().get("__wzFail");
-        // __wzFail takes ONE argument, so the message goes through alone; the
-        // panel supplies its own heading.
+        // The message goes through alone; the panel supplies its own heading.
         if (fail.h != 0) {
             _ = fail.call("call", .{ global(), msg });
         }
@@ -7003,7 +7011,7 @@ const ZimrBoot = struct {
                 \\  var said = "device.lost (" + info.reason + "): " + (info.message || "no message");
                 \\  console.error("[zimr GPU] " + said);
                 \\  if (window.__wzFail) {
-                \\    window.__wzFail("GPU connection lost - reload the page to start again.\n  " + said);
+                \\    window.__wzFail(said, "The connection to the graphics card is lost. Load the page again");
                 \\  }
                 \\});
             ),
@@ -8008,6 +8016,13 @@ const ZimrBoot = struct {
         runTurn(.of_the_display);
     }
 
+    /// The page has stopped (`window.__wzStopped`, the first script of every page): the module is called no more, not
+    /// for a hidden page's beat either, and no sound goes on without it.
+    fn onStop(_: Handle) void {
+        g.boot.stage = 0;
+        page_audio.stop();
+    }
+
     /// A frame of a page that is hidden and runs on (`jsRunWhileHidden`). The display's next frame, asked for before
     /// the page was hidden, comes as soon as it is shown again.
     fn onHiddenBeat(_: Handle) void {
@@ -8548,6 +8563,7 @@ export fn start() void {
     g.jobs.abandoned = global().get("Set").new(.{});
     g.jobs.kernel_errors = global().get("Map").new(.{});
     g.boot.tick_callback = func(&ZimrBoot.tick);
+    global().set("__wzAtStop", func(&ZimrBoot.onStop));
 
     // "bridge-hello" mode: the page loaded the bridge but ships no module to run
     // (neither inlined WASM_BYTES / WASM_BYTES_PROMISE nor a streamable WASM_URL). Nothing else to do.

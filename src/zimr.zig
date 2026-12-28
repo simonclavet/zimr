@@ -612,6 +612,21 @@ fn zimrLogFn(
 /// Root-module std options that route std.log to the platform's log (`platform.current.log`).
 /// `pub const std_options: std.Options = z.std_options;` in your example's main file.
 pub const std_options: std.Options = .{ .logFn = zimrLogFn };
+
+fn stopThePage(message: []const u8, _: ?usize) noreturn {
+    @branchHint(.cold);
+    zimrLogFn(.err, .default, "panic: {s}", .{message}); // the page looks for a last line that says so
+    @trap();
+}
+
+/// What a program does when it panics, named by its main file beside `std_options`: `pub const panic = z.panic;`.
+///
+/// In a browser the words of the panic go into the page's log and the program traps, and then the page shows them with
+/// the file and the line of every call (`stopped_page_js` in tools/c2js.zig). Zig's own handler writes to a standard
+/// error, which no page has: all that was left of a wrong index was "RuntimeError: unreachable". On every other host
+/// it is Zig's own, which writes the words and a trace of the stack.
+pub const panic = std.debug.FullPanic(if (host.is_browser) stopThePage else std.debug.defaultPanic);
+
 pub const utils = @import("utils.zig");
 
 /// The integrated, in-process profiler (Tracy-inspired). Comptime-gated by
