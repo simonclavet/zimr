@@ -800,20 +800,12 @@ pub const WgpuBackend = struct {
     }
 
     /// Forget which bind groups are believed to be bound, so the next `setBindGroup` for each
-    /// index actually emits.
+    /// index actually emits: for the end of a pass, which unsets them all, and for whoever takes a pass
+    /// over without knowing what was bound in it (`Renderer2D.bindForPass`).
     ///
-    /// * WHY THIS IS NEEDED, AND WHY THE DEDUP ALONE IS WRONG ACROSS A PIPELINE SWAP.
-    ///
-    /// `setPipeline` updates `current_pipeline` but leaves `current_bind_groups` alone - yet
-    /// WebGPU INVALIDATES bind groups when a pipeline with an incompatible layout is set. So
-    /// after a foreign (3D, custom-shader) pipeline has been bound, the tracker still believes
-    /// the 2D atlas sits at `batch_reserved_group` while the device has dropped it. The next
-    /// `setBindGroup` for that index is then deduped away, the draw goes out with the group
-    /// unset, and WebGPU rejects the whole command buffer - a black canvas, no message.
-    ///
-    /// Found by the smoke runner's bind-group validator on `mocap_viewer`, which returns to
-    /// the shapes batch after drawing 3D wireframes. The trace showed `set_pipeline(shapes)`
-    /// followed by group 0 being rebound and group 1 NOT, then a `drawIndexed`.
+    /// A pipeline swap does not need it. WebGPU keeps every group set until another is set at its index,
+    /// also under a pipeline whose layout has no such index (measured in Chrome 156, Dec 28), and our
+    /// Vulkan side binds the sets again after a swap - so `setPipeline` leaves `current_bind_groups` alone.
     pub fn invalidateBindGroups(ps: *PassState) void {
         ps.current_bind_groups = .{ null, null, null, null };
         ps.has_batch_vertices = false;

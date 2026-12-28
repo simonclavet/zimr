@@ -1000,10 +1000,9 @@ pub const Renderer2D = struct {
     pub fn bindForPass(self: *Renderer2D, ps: *@import("gpu_iface.zig").PassState) void {
         const Backend = @import("gpu_iface.zig").WgpuBackend;
         // Drop the dedup's memory FIRST. This function is called both at pass start and as the
-        // restore after a custom/3D pipeline has been bound - and in the restore case the
-        // device has already invalidated these groups even though the tracker has not. Binding
-        // unconditionally is what "bind for pass" has to mean; the cost is a handful of
-        // redundant binds per pass. See `WgpuBackend.invalidateBindGroups`.
+        // restore after a custom/3D pipeline has been bound. Binding unconditionally is what
+        // "bind for pass" has to mean; the cost is a handful of redundant binds per pass.
+        // See `WgpuBackend.invalidateBindGroups`.
         Backend.invalidateBindGroups(ps);
         Backend.setPipeline(ps, self.shapes_pipeline);
         // Record that the 2D shapes pipeline now owns the batch, so a later

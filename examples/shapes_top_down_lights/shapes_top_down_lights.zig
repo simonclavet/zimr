@@ -67,8 +67,7 @@ const State = struct {
 };
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
-    const ui_font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 24);
-    const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 16);
+    const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 24);
 
     // Masks are full-canvas. Sized from the live window: the lightmap is
     // composited 1:1 over the screen, so any mismatch would misalign it.
@@ -76,7 +75,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const h: i32 = @trunc(f.window.heightf());
 
     s.* = .{
-        .ui_host = z.UiHost.init(gpa, ui_font),
+        .ui_host = z.UiHost.init(gpa, font),
         .font = font,
         .mask = z.loadRenderTexture(f.gl, w, h),
         .accum = z.loadRenderTexture(f.gl, w, h),
@@ -104,7 +103,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 }
 
 fn deinit(gpa: Allocator, s: *State) void {
-    _ = gpa;
+    z.unloadFont(gpa, s.font);
     s.mask.deinit();
     s.accum.deinit();
     s.ui_host.deinit();

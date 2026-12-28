@@ -62,6 +62,7 @@ pub fn initPipe(
 
 /// Sends the GPU what it lacks of the land. Once a frame, before the kernels run.
 pub fn sendLand(pipe: *Pipe, land: *Land) void {
+    land.joinWrites();
     for (land.writes.items) |write| {
         pipe.uploadAt(.land, write.first, land.words[write.first..][0..write.count]);
     }
