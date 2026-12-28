@@ -13,14 +13,20 @@
 //! where the mesh is, how it is turned and its color, and the vertex shader reads the triangles from a buffer
 //! (`trianglesForGpu`). So meshes and boxes go through one pipeline and one draw.
 //!
+//! PLACES. A mesh can name places in it that nobody sees: where a hand closes around it, where it cuts, where a rope
+//! is tied. In Blender each is an empty with that name. `placeOf` gives one in the axes of the mesh:
+//!
+//!     const grip: zm.Vec = comptime axe.placeOf("grip").?;
+//!
 //! THE PACK, little endian, without gaps:
 //!
-//!     4 x u32            how many meshes, batches, vertices, triangles there are in all
-//!     each mesh          its name in 24 bytes, zeros behind it, then 6 x u32: its first batch and how many it has,
-//!                        its first vertex and how many, its first triangle and how many
+//!     5 x u32            how many meshes, batches, vertices, triangles, places there are in all
+//!     each mesh          its name in 24 bytes, zeros behind it, then 8 x u32: its first batch and how many it has,
+//!                        its first vertex and how many, its first triangle and how many, its first place and how many
 //!     each batch         its color in 3 bytes as a screen shows it, and how many triangles it has
 //!     each vertex        3 x i16, in steps of `unit_m`
 //!     each triangle      3 x u16, the numbers of its corners within its mesh, counterclockwise from outside
+//!     each place         its name in 24 bytes, zeros behind it, then 3 x i16 as a vertex has them
 //!
 //! A mesh of 500 triangles takes some 5 KB of that. Nothing here allocates but `trianglesForGpu`. The tests are in
 //! `tools/flat_mesh_bake.zig`, which can make a pack to read.
@@ -46,11 +52,12 @@ pub const batch_triangles: usize = 12;
 pub const batch_vertices: usize = 3 * batch_triangles;
 pub const name_room: usize = 24;
 
-const head_bytes: usize = 16;
-const mesh_bytes: usize = name_room + 24;
+const head_bytes: usize = 20;
+const mesh_bytes: usize = name_room + 32;
 const batch_bytes: usize = 4;
 const vertex_bytes: usize = 6;
 const triangle_bytes: usize = 6;
+const place_bytes: usize = name_room + vertex_bytes;
 
 /// Up to `batch_triangles` triangles of one color.
 pub const Batch = struct {
@@ -58,6 +65,13 @@ pub const Batch = struct {
     color: [3]f32,
     triangle_count: usize,
 };
+
+fn vertexFrom(bytes: *const [vertex_bytes]u8) Vec {
+    const x: f32 = _f32(readInt(i16, bytes[0..2], .little));
+    const y: f32 = _f32(readInt(i16, bytes[2..4], .little));
+    const z: f32 = _f32(readInt(i16, bytes[4..6], .little));
+    return vec(x, y, z) * splat(unit_m);
+}
 
 /// One mesh of a pack. It points into the pack and owns nothing.
 pub const FlatMesh = struct {
@@ -70,6 +84,7 @@ pub const FlatMesh = struct {
     batches: []const u8,
     vertices: []const u8,
     triangles: []const u8,
+    places: []const u8,
 
     pub fn batch(self: FlatMesh, index: usize) Batch {
         const bytes: *const [batch_bytes]u8 = self.batches[batch_bytes * index ..][0..batch_bytes];
@@ -80,11 +95,18 @@ pub const FlatMesh = struct {
     }
 
     pub fn vertex(self: FlatMesh, index: usize) Vec {
-        const bytes: *const [vertex_bytes]u8 = self.vertices[vertex_bytes * index ..][0..vertex_bytes];
-        const x: f32 = _f32(readInt(i16, bytes[0..2], .little));
-        const y: f32 = _f32(readInt(i16, bytes[2..4], .little));
-        const z: f32 = _f32(readInt(i16, bytes[4..6], .little));
-        return vec(x, y, z) * splat(unit_m);
+        return vertexFrom(self.vertices[vertex_bytes * index ..][0..vertex_bytes]);
+    }
+
+    /// The place that has this name in the mesh, or null where the mesh has none.
+    pub fn placeOf(self: FlatMesh, name: []const u8) ?Vec {
+        var at: usize = 0;
+        while (at < self.places.len) : (at += place_bytes) {
+            if (eql(u8, sliceTo(self.places[at..][0..name_room], 0), name)) {
+                return vertexFrom(self.places[at + name_room ..][0..vertex_bytes]);
+            }
+        }
+        return null;
     }
 
     /// The three corners of a triangle of this mesh.
@@ -122,6 +144,7 @@ pub const Pack = struct {
         const batches_at: usize = head_bytes + self.meshCount() * mesh_bytes;
         const vertices_at: usize = batches_at + self.batchCount() * batch_bytes;
         const triangles_at: usize = vertices_at + self.number(8) * vertex_bytes;
+        const places_at: usize = triangles_at + self.number(12) * triangle_bytes;
         const row: usize = head_bytes + index * mesh_bytes;
         const numbers: usize = row + name_room;
         const first_batch: u32 = self.number(numbers);
@@ -130,6 +153,8 @@ pub const Pack = struct {
         const vertex_count: u32 = self.number(numbers + 12);
         const first_triangle: usize = self.number(numbers + 16);
         const triangle_count: u32 = self.number(numbers + 20);
+        const first_place: usize = self.number(numbers + 24);
+        const place_count: u32 = self.number(numbers + 28);
         return .{
             .name = sliceTo(self.bytes[row..][0..name_room], 0),
             .first_batch = first_batch,
@@ -140,6 +165,7 @@ pub const Pack = struct {
             .vertices = self.bytes[vertices_at + first_vertex * vertex_bytes ..][0 .. vertex_count * vertex_bytes],
             .triangles = self.bytes[triangles_at + first_triangle * triangle_bytes ..][0 .. triangle_count *
                 triangle_bytes],
+            .places = self.bytes[places_at + first_place * place_bytes ..][0 .. place_count * place_bytes],
         };
     }
 
