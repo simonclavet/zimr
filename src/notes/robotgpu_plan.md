@@ -5,8 +5,9 @@ helped, what comes next, how a night is made and judged, where everything lies, 
 ONE NETWORK CARRIES HIM IN PHYSICS, DynaFlow+, THE FOLLOWER (4.25), behind motion matching; THE IMAGINER, which makes up
 motion by itself (4.24), has led nobody in training since Dec 25. The twenty-first night (4.31) gave him big steps and
 speed; the first second after a new wish did not come.
-WHAT IS NEXT: the target that a body can do is built and measured (4.33); its night waits for Simon's go
-(`examples/geno_lab/recipes/twenty_second_night/`). All else that is open: 4.26 i, the one list.
+WHAT IS NEXT: the twenty-second night (`examples/geno_lab/recipes/twenty_second_night/`) is read by its bars: a target
+that a body can do (4.33), limbs from soft to rigid and a price on trembling (4.34). All else that is open: 4.26 i, the
+one list.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -2206,8 +2207,51 @@ THE WHOLE
   e  THE JUDGE reads both ways now: "moves as no body could", toes alone, as before; and "with the heels and the help
      counted". IT RUNS ANYWHERE, on the game's seven takes: `networks`, `game_judge/`, and a copy of `night20/run.zon`
      with `.balance = .{ .is_on = true }` and `.pushes_share = 1` in its stream.
-  f  NEXT: the night (`recipes/twenty_second_night/README.md`, its bars and what the laptop has to read first). Then
-     half the push. Then what 4.32 c lists after it: he sees the turn coming, real steps.
+  f  NEXT: the night, with 4.34's price (`recipes/twenty_second_night/README.md`, its bars). Then half the push, to see
+     what it is worth. Then what 4.32 c lists after it: he sees the turn coming, real steps.
+
+4.34 HIS STIFFNESS GETS A SAY, AND TORQUE AND TREMBLING A PRICE (Dec 27, evening). Simon, 16:44: "I want to try to bring
+     back the stiffness as action, and make sure the energy/torque is well minimised." Everything here is off unless a
+     recipe asks for it.
+  a  THE STIFFNESS WAS NEVER TAKEN OUT. An action is 75 numbers in every recipe from the eighth night on, last night's
+     walker's too: where each of 69 joint axes goes, and how stiff each of 6 limbs is (`limb_stiffness = true`). But it
+     had hardly a say: springs of 20 Hz x 3^(s/4), 15 to 26 Hz, and the spring is solved at the end of its step, so a
+     joint goes 38 to 54 % of the way left in one: 47 to 68 N m for each degree. NOW 20 Hz x 2^(s octaves)
+     (`robot.ServoLaw.stiffness_octaves`, a recipe's `dynaflow.stiffness_octaves`). The default, 0.4, is the old law;
+     with 3 it is 2.5 to 160 Hz, 4 to 89 % of the way, 5 to 112 N m for each degree. The octaves go into the policy's
+     file (a build from before refuses such a file), and a policy that starts from a file with another reach keeps its
+     springs, to the bit (`ChunkPolicy.measureStiffnessesAnew`). On the processor's physics alone.
+  b  THE FLYWHEELS. Since Sep 23 every joint axis has an armature of 2 kg m^2 (`robot_geno.standing_armature`), so that
+     the servo, whose strength is the inertia it finds, is strong enough to stand. A forearm with its hand has 0.06. So
+     most of what a servo gives turns its flywheel. A calm minute of last night's walker, all axes, root mean squares:
+     the servos give 67 N m and 34 J for each kg and m; the flywheels take 56 N m of it; HIS LIMBS GET 29 N m AND 8 J.
+     Behind the wild stick 45 N m and 11 J. All that a person burns to walk is about 3.3 J, in food (Wikipedia, "Cost of
+     transport").
+  c  HE TREMBLES, once in each of his plans, a tenth of a second long: his joints speed up by 28 rad/s^2, and by 11 when
+     that is smoothed over a plan; smoothed, his limbs would need 5 J. It is not the noise a plan is made from (without
+     it he does the same), and not the motion he is shown. Nothing told him not to: the lesson counts where he is at the
+     end of each decision, and the quickest way there is to strike and to brake.
+  d  NOTHING CHARGED IT, since DynaFlow+ took the place of the older learners. NOW three more parts of l, each by what
+     his body spends at every physics step without the flywheels (`rbt.BodyEffort`, `rbt.AxisStep`):
+          aux.torque         x the mean, over axes and steps, of (N m for each kilogram of him)^2
+          aux.power          x the sum over his axes of |torque x speed|, W for each kilogram: braking counts too
+          aux.acceleration   x the mean, over axes and steps, of (rad/s^2)^2: the trembling
+     The gradient is exact, at every physics step (`AxisStep.effortBackward` inside `track.Fleet.decisionBackward`), and
+     agrees with differences on Geno. The judge and the lab read the three for whoever walks (`robot_course.Effort`).
+  e  FOUR TRIALS AT THE NIGHT'S OWN SIZE (Dec 27, 23:50 to Dec 28, 00:15; the table is in
+     `recipes/twenty_second_night/README.md`), 120 rounds each from last night's walker, 2.6 minutes, then judged:
+          the plain lesson     as he was
+          + the wide reach     as he was; his legs a little softer
+          + the price          steps 5 to 11 % longer, half the falls behind the wild stick, a quarter less trembling, a
+                               tenth to a fifth less work, the same speed
+          + his hips' speed    quicker in the first second, longer steps still, and he falls more often: left out
+     A SMALL TRAINING IS NO TRIAL: with a quarter of the characters and of the rows, on a cloud machine, 80 rounds cost
+     him his long steps and half his speed, and I had nearly blamed the price for it. Two and a half minutes at the
+     night's size say more than half an hour at a quarter of it.
+  f  THE NIGHT has the wide reach and the price in its first run, and a dearer price in its second.
+  g  TO DECIDE LATER: THE FLYWHEELS OUT. Springs in N m per radian and dampers, solved inside the physics step (dt D +
+     dt^2 K on the mass matrix's diagonal): limbs that are soft and quick at once, and a thing in his hand would weigh
+     what it weighs - today his fist answers as if it had 12 kg. He would have to learn anew, over some nights.
 
 ## 5. The day
 
@@ -2759,3 +2803,9 @@ Since Dec 27. (Until then: git.)
   speed at the next landing came out as anything, and pushes of 3 g with it. They are read once, as the step begins. (2)
   The night's physics and its gradient are the processor's alone: a force of a new kind needs no shader. (3) A trainer
   for this machine's driver, 128 MB a buffer, is `-Dtrainer-portable=true`.
+- Dec 27, 17:00 to Dec 28, 00:16: SOFT AND STIFF LIMBS, AND A PRICE ON TREMBLING (4.34). Simon gave the word for the
+  night at 23:28; four trials on his laptop chose its recipe, and it runs from last night's walker ("From last night's
+  walker", 23:31).
+  FOUND ON THE WAY: (1) most of a servo's torque turns the flywheel that lets it stand; what a joint spends has to be
+  counted without it. (2) A sum of |torque x speed| has corners, and a check by differences that steps over one is off
+  by 2 %: with the work signed the same slope agrees to 0.5 %. (3) A quarter of the night's size is no trial of it.
