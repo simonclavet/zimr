@@ -60,6 +60,7 @@ const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
 const assertUnreachable = zm.assertUnreachable;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _i32 = zm._i32;
 const _usize = zm._usize;
 
 const CharacterInput = character_input.CharacterInput;
@@ -95,8 +96,9 @@ pub const Capsule = struct {
 pub const Settings = struct {
     /// THE HELPING FORCE on the land. It draws him wherever his leader's hips are, however low (`none_under`): nobody
     /// lies down in a game, and up steep stairs a leader's hips are low over the land. Measured on Dec 28 at 3.78 and
-    /// 6.16 m/s over level land, stairs and hills of cubes (this file's measuring test): 12 cm from the capsule on
-    /// average, and never lost. At 3 times his weight he lost it twice in 189 s; with none under 0.45 m, six times.
+    /// 6.16 m/s over level land, stairs and hills of cubes (this file's measuring test): 11 cm from the capsule on
+    /// average, and never lost. While steps still held his toes (`robot_ground.Field.wall_grip`) it was 12 cm; at 3
+    /// times his weight he then lost it twice in 189 s, and with none under 0.45 m six times.
     help: track.Help = .{ .most_share = 4, .joints_share = 0.5, .none_under = -10, .all_over = -9 },
     /// The most it pulls while the capsule jumps, falls, or stands on something that is no land: as a share of his
     /// weight.
@@ -126,10 +128,14 @@ const land_side_bits: u5 = 5;
 pub const land_side: i32 = 1 << land_side_bits;
 const land_count: usize = land_side * land_side;
 const land_side_metres: f64 = _f64(land_side) / _f64(robot_ground.columns_per_metre);
+/// How far from the capsule his game tells it, in columns each way (`Walker.setTop`).
+pub const told_columns: i32 = 12;
 
 /// A column's top this much over or under the capsule's level is a step for his leader's feet; past it, it is a wall
 /// or a drop, and the leader, who goes where the capsule goes, treads on neither.
 const most_step: f64 = 0.9;
+/// What the capsule steps up at once, in metres: one of the game's steps, and not two (`Walker.levelLedges`).
+const most_single_step: f32 = 0.45;
 /// How high a wall is for his body, at most: over his head, and lower than the crown of a tree.
 const most_wall: f64 = 1.75;
 /// So far over the land, or so fast on its way up, the capsule has left it: in metres, and m/s.
@@ -405,8 +411,41 @@ pub const Walker = struct {
             body_top.* = _f32(@min(top, level + most_wall) - base);
             leader_top.* = _f32((if (is_a_step) top else level) - base);
         }
+        walker.levelLedges(under, level);
         walker.is_off_the_land =
             place[2] - level > off_the_land_metres or walker.capsule.velocity[2] > jumping_speed;
+    }
+
+    /// A LEDGE THAT THE CAPSULE DOES NOT STEP UP IS A WALL TO HIS LEADER TOO, however low (`most_step`): outward from
+    /// the capsule's column `under`, a top that no single step reaches from the ground before it lies as low as that
+    /// ground. Without this his leader trod on a ledge of two blocks, and the body climbed it after him while the
+    /// capsule stood below.
+    fn levelLedges(walker: *Walker, under: Column, level: f64) void {
+        const tops: []f32 = &walker.leader_tops;
+        const columns_out: usize = _usize(told_columns) + 1;
+        for ([4]Column{ .{ 1, 1 }, .{ -1, 1 }, .{ 1, -1 }, .{ -1, -1 } }) |way| {
+            for (0..columns_out) |out_y| {
+                for (0..columns_out) |out_x| {
+                    const here: Column = .{ under[0] + way[0] * _i32(out_x), under[1] + way[1] * _i32(out_y) };
+                    const index: usize = windowIndex(here);
+                    // The step up to it from the column before it, toward the capsule: of two, the lower.
+                    var step_up: f32 = 0;
+                    if (out_x > 0) {
+                        step_up = tops[index] - tops[windowIndex(.{ here[0] - way[0], here[1] })];
+                    }
+                    if (out_y > 0) {
+                        const along_y: f32 = tops[index] - tops[windowIndex(.{ here[0], here[1] - way[1] })];
+                        const is_the_lower: bool = out_x == 0 or @abs(along_y) < @abs(step_up);
+                        step_up = if (is_the_lower) along_y else step_up;
+                    }
+                    const is_a_wall: bool = @abs(walker.tops[index] - level) > most_step;
+                    const is_a_ledge: bool = !is_a_wall and @abs(step_up) > most_single_step;
+                    if (is_a_ledge) {
+                        tops[index] -= step_up;
+                    }
+                }
+            }
+        }
     }
 
     /// The helping force as things stand.
@@ -616,8 +655,9 @@ const TestGame = struct {
     /// How steep the last metre and a half went up.
     grade: f32 = 0,
 
-    /// Level land; stairs up along x, two blocks deep each, a landing, and as many down; or a field's hills.
-    const Land = union(enum) { level, stairs: i32, hills: robot_ground.Field };
+    /// Level land; stairs up along x, two blocks deep each, a landing, and as many down; a ledge across x, so many
+    /// blocks high; or a field's hills.
+    const Land = union(enum) { level, stairs: i32, ledge: i32, hills: robot_ground.Field };
     const block: f64 = 1.0 / 3.0;
 
     fn beginAt(land: Land, corner: Column, height: f64) TestGame {
@@ -638,6 +678,7 @@ const TestGame = struct {
         return game.height + switch (game.land) {
             .level => 0,
             .hills => |field| _f64(field.heightAt(here)),
+            .ledge => |blocks| if (here[0] >= 6) block * _f64(blocks) else 0,
             .stairs => |steps| of_the_stairs: {
                 const run_up: i32 = 6;
                 const landing: i32 = 8;
@@ -695,11 +736,10 @@ const TestGame = struct {
     /// The land about the capsule, told to `walker`.
     fn tellLand(game: *const TestGame, walker: *Walker) void {
         const middle: Column = columnOf(game.capsule.place);
-        const reach: i32 = 12;
-        var y: i32 = middle[1] - reach;
-        while (y <= middle[1] + reach) : (y += 1) {
-            var x: i32 = middle[0] - reach;
-            while (x <= middle[0] + reach) : (x += 1) {
+        var y: i32 = middle[1] - told_columns;
+        while (y <= middle[1] + told_columns) : (y += 1) {
+            var x: i32 = middle[0] - told_columns;
+            while (x <= middle[0] + told_columns) : (x += 1) {
                 walker.setTop(.{ x, y }, game.topAt(.{ x, y }));
             }
         }
@@ -882,8 +922,9 @@ const Course = struct {
     }
 };
 
-/// The game's walk, in m/s.
+/// The game's walk and its run, in m/s.
 const test_walk: f32 = 3.78;
+const test_run: f32 = 6.16;
 
 /// A walker with two walks and a run, made in a fraction of the time that all takes need.
 fn testWalker(gpa: Allocator) !*Walker {
@@ -894,17 +935,47 @@ fn testWalker(gpa: Allocator) !*Walker {
 test "robot_walker: up and down stairs he stays behind the capsule, upright, and is never begun again" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
-    var game: TestGame = .beginAt(.{ .stairs = 4 }, .{ 0, 0 }, 0);
-    const asked = [_]Asked{ .{ .seconds = 0.5 }, .{ .seconds = 3, .velocity = vec(test_walk, 0, 0) } };
-    const measures: Measures = try play(&game, walker, &asked);
-    if (report.requested()) {
-        report.print("\n", .{});
-        measures.print("four stairs up and down");
+    for ([_]f32{ test_walk, test_run }) |speed| {
+        var game: TestGame = .beginAt(.{ .stairs = 4 }, .{ 0, 0 }, 0);
+        const seconds: f32 = 11.5 / speed;
+        const asked = [_]Asked{ .{ .seconds = 0.5 }, .{ .seconds = seconds, .velocity = vec(speed, 0, 0) } };
+        const measures: Measures = try play(&game, walker, &asked);
+        errdefer measures.print("four stairs up and down");
+        if (report.requested()) {
+            report.print("\n", .{});
+            measures.print("four stairs up and down");
+        }
+        try expectEqual(0, measures.times_begun);
+        try expectEqual(0, measures.low_frames);
+        try expect(measures.away_sum / _f64(measures.frames) < 0.2);
+        try expect(measures.most_away < 1);
     }
-    try expectEqual(0, measures.times_begun);
-    try expectEqual(0, measures.low_frames);
-    try expect(measures.away_sum / _f64(measures.frames) < 0.2);
-    try expect(measures.most_away < 1);
+}
+
+test "robot_walker: against a ledge that the capsule does not step up he stays below with it" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    for ([_]i32{ 2, 5 }) |blocks| {
+        var game: TestGame = .beginAt(.{ .ledge = blocks }, .{ 0, 0 }, 0);
+        walker.end();
+        const running: Asked = .{ .seconds = 1, .velocity = vec(test_run, 0, 0) };
+        try goOn(&game, walker, running);
+        // A second of it, pressed against the ledge.
+        const one_frame: Asked = .{ .seconds = frame_seconds, .velocity = running.velocity };
+        const frames: usize = 60;
+        var heights: f32 = 0;
+        for (0..frames) |_| {
+            try goOn(&game, walker, one_frame);
+            heights += walker.fromCapsule()[2];
+        }
+        const too_high: f32 = heights / _f32(frames);
+        errdefer report.print("\n  before {d} blocks his hips are {d:.2} m too high\n", .{ blocks, too_high });
+        if (report.requested()) {
+            report.print("\n  before {d} blocks his hips are {d:.2} m too high\n", .{ blocks, too_high });
+        }
+        try expect(game.capsule.place[2] == 0);
+        try expect(@abs(too_high) < 0.25);
+    }
 }
 
 test "robot_walker: far out in a world he goes as he goes in its middle" {
@@ -966,14 +1037,13 @@ test "robot_walker: measured - level land, stairs and hills, at the game's walk 
     const hills: []f32 = try (robot_ground.Hills{}).make(gpa);
     defer gpa.free(hills);
     const field: robot_ground.Field = .{ .side_bits = 6, .heights = hills };
-    const run: f32 = 6.16;
     const courses = [_]Course{
         .{ .label = "level, the walk", .land = .level, .speed = test_walk },
-        .{ .label = "level, the run", .land = .level, .speed = run },
+        .{ .label = "level, the run", .land = .level, .speed = test_run },
         .{ .label = "stairs, the walk", .land = .{ .stairs = 9 }, .speed = test_walk },
-        .{ .label = "stairs, the run", .land = .{ .stairs = 9 }, .speed = run },
+        .{ .label = "stairs, the run", .land = .{ .stairs = 9 }, .speed = test_run },
         .{ .label = "hills, the walk", .land = .{ .hills = field }, .speed = test_walk },
-        .{ .label = "hills, the run", .land = .{ .hills = field }, .speed = run },
+        .{ .label = "hills, the run", .land = .{ .hills = field }, .speed = test_run },
     };
     report.print("\n", .{});
     var sum: Measures = .{};

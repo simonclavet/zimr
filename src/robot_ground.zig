@@ -17,6 +17,10 @@
 //!
 //! A neighbour that is as high or lower adds nothing, so level ground has no seams to stumble over.
 //!
+//! FOR WHOM A FORCE DRAWS OVER THE LAND (`Field.wall_grip` 0, behind a game's capsule) a step's side has no friction,
+//! and a step of the game's height lifts him. Held as by the floor he hung there: the toes of one leg under the next
+//! step's edge, the leg stretched between them and a pull of four times his weight, until he was begun again.
+//!
 //! BACKWARDS. On a top and at a wall a contact is a point of the body before a plane that stands still, as on a floor.
 //! At a step's edge the edge stays and the body slides past it: the contact says so (`Touch.slide`, `rbt.EdgeSlide`),
 //! and the step's walk back is exact there too (`rbt.edgeGeometryBackward`).
@@ -38,6 +42,7 @@ const splat = zm.splat;
 const dot3 = zm.dot3;
 const cross = zm.cross;
 const length3 = zm.length3;
+const normalize3 = zm.normalize3;
 const rotate = zm.rotate;
 const sinTurns = zm.sinTurns;
 const assertf = zm.assertf;
@@ -84,8 +89,10 @@ pub const Field = struct {
     side_bits: u5,
     /// Each column's top in metres, row after row: x runs along a row.
     heights: []const f32,
-    /// How much of the floor's friction a wall has: 1, a toe that meets a step sticks to it as to the ground; 0, it
-    /// slides along it and up. An edge has as much of both as its way out is level and up.
+    /// HOW MUCH A STEP HOLDS BACK who meets its side: the share of the floor's friction that its wall and its edge
+    /// have. 1, as in every lesson: a toe that meets the step sticks to it as to the ground, and a leg must lift it. 0,
+    /// for a body that a force draws over the land (`robot_track.Help`), which would hang him on every edge: he slides
+    /// off it, and a step's wall pushes him up as much as back (`Touch.pushes`, `AtAStep.pushTouch`).
     wall_grip: f32 = 1,
 
     /// How many columns a side.
@@ -316,12 +323,18 @@ pub fn lookInto(
 // THE CONTACTS OF A POINT AND OF A STRAIGHT PIECE
 // =============================================================================
 
+/// A step up to this high may lift who is drawn against it, in metres: one of the game's, and half of another. What
+/// is higher is a wall and lifts nobody.
+const most_lifting_step: f32 = 1.5 * column_width;
+
 /// ONE CONTACT WITH A STEP: the way it pushes, and where it is and how far (`rbt.PlaneContact`).
 pub const Touch = struct {
     normal: Vec,
     contact: rbt.PlaneContact,
     /// What a step's edge or corner holds; null against a wall.
     slide: ?rbt.EdgeSlide = null,
+    /// How high the step is, from the lower ground beside it, in metres.
+    rises: f32 = 0,
 
     /// A ball about `centre` whose surface is `distance` from the ground along `normal`: the contact halfway between
     /// the two surfaces, where the plane functions put theirs.
@@ -339,7 +352,28 @@ pub const Touch = struct {
     /// The same touch at a step's edge, which goes the way `edge` (zero: at its corner), of a body's `piece` from end
     /// to end (zero: of a ball).
     fn heldBy(touch: Touch, edge: Vec, piece: Vec) Touch {
-        return .{ .normal = touch.normal, .contact = touch.contact, .slide = .{ .edge = edge, .piece = piece } };
+        var held: Touch = touch;
+        held.slide = .{ .edge = edge, .piece = piece };
+        return held;
+    }
+
+    /// The same touch at a step so high.
+    fn atStep(touch: Touch, rises: f32) Touch {
+        var at_it: Touch = touch;
+        at_it.rises = rises;
+        return at_it;
+    }
+
+    /// THE WAY IT PUSHES HIM: out, and `lift` times as much up, where the step may lift him. A force that draws him on
+    /// presses a toe under the next step's edge against its wall: pushed back alone, the toe stays there while the rest
+    /// of him is drawn away over it.
+    fn pushes(touch: Touch, lift: f32) Vec {
+        const lifts: bool = lift > 0 and touch.rises <= most_lifting_step;
+        if (!lifts) {
+            return touch.normal;
+        }
+        const out: Vec = vec(touch.normal[0], touch.normal[1], 0);
+        return normalize3(out + vec(0, 0, @max(touch.normal[2], lift * length3(out))));
     }
 };
 
@@ -390,8 +424,8 @@ fn touchSide(
     return touch.heldBy(cross(vec(0, 0, 1), away), vec_zero);
 }
 
-/// A way out of a column: level, `length` metres along `normal`.
-const SideWay = struct { normal: Vec, length: f32 };
+/// A way out of a column: level, `length` metres along `normal`, to ground that is `rises` metres lower.
+const SideWay = struct { normal: Vec, length: f32, rises: f32 };
 
 /// THE WAY OUT OF ITS COLUMN THROUGH A SIDE, for a point under its top: the nearest side whose neighbour is lower than
 /// the point. Null where the point is over the top, where no side is open, or where up is nearer.
@@ -402,7 +436,7 @@ fn wayOutAtASide(
     point: Vec,
 ) ?SideWay {
     const depth: f32 = own_top - point[2];
-    var shortest: SideWay = .{ .normal = vec(0, 0, 1), .length = depth };
+    var shortest: SideWay = .{ .normal = vec(0, 0, 1), .length = depth, .rises = 0 };
     if (depth <= 0) {
         return null;
     }
@@ -411,10 +445,15 @@ fn wayOutAtASide(
         for ([2]i32{ -1, 1 }) |toward| {
             var neighbour: Column = own;
             neighbour[axis] += toward;
-            const is_open: bool = ground.topOf(neighbour) < point[2];
+            const top_outside: f32 = ground.topOf(neighbour);
+            const is_open: bool = top_outside < point[2];
             const to_the_side: f32 = column_width * (if (toward > 0) 1 - across_the_column else across_the_column);
             if (is_open and to_the_side < shortest.length) {
-                shortest = .{ .normal = direction(axis, toward), .length = to_the_side };
+                shortest = .{
+                    .normal = direction(axis, toward),
+                    .length = to_the_side,
+                    .rises = own_top - top_outside,
+                };
             }
         }
     }
@@ -436,7 +475,8 @@ pub fn touchBall(
     const own: Column = columnUnder(centre);
     const own_top: f32 = ground.topOf(own);
     if (wayOutAtASide(ground, own, own_top, centre)) |way| {
-        touches.sides[0] = .ofBall(way.normal, centre, radius, -way.length - radius);
+        const wall: Touch = .ofBall(way.normal, centre, radius, -way.length - radius);
+        touches.sides[0] = wall.atStep(way.rises);
         return touches;
     }
     touches.top = rbt.planeSphere(planeAt(own_top), centre, radius, margin);
@@ -455,7 +495,9 @@ pub fn touchBall(
         const is_a_step_in_reach: bool = tops[axis] > own_top and gaps[axis] < reach;
         if (is_a_step_in_reach) {
             const away: Vec = -direction(axis, toward[axis]);
-            touches.sides[axis] = touchSide(centre, radius, margin, away, gaps[axis], tops[axis]);
+            if (touchSide(centre, radius, margin, away, gaps[axis], tops[axis])) |side| {
+                touches.sides[axis] = side.atStep(tops[axis] - own_top);
+            }
         }
     }
     // The column between the two: its upright corner, unless a side's wall stands before it.
@@ -477,7 +519,7 @@ pub fn touchBall(
             if (free) |slot| {
                 const upright_edge: Vec = if (over > 0) vec_zero else vec(0, 0, 1);
                 const touch: Touch = .ofBall(away / splat(how_far), centre, radius, how_far - radius);
-                slot.* = touch.heldBy(upright_edge, vec_zero);
+                slot.* = touch.heldBy(upright_edge, vec_zero).atStep(corner_top - own_top);
             }
         }
     }
@@ -566,7 +608,8 @@ pub fn touchEdges(
             normal[axis] = -climb;
             const nearest: Vec = start + splat(nearest_share) * way;
             const touch: Touch = .ofBall(normal, nearest, radius, distance);
-            keepDeepest(out_deepest, touch.heldBy(direction(along_the_edge, 1), way));
+            const at_the_edge: Touch = touch.heldBy(direction(along_the_edge, 1), way);
+            keepDeepest(out_deepest, at_the_edge.atStep(@abs(top_behind - top_before)));
         }
     }
 }
@@ -583,6 +626,11 @@ const capsule_edge_slots: u64 = 6;
 const box_edge_slots: u64 = 4;
 /// Eight slots a geom: a contact's key is its geom above three bits of slot, as the floor's.
 const slots_per_geom: u64 = 8;
+
+/// An edge is trodden on where its way out is nearly up, and has more of the floor's friction the nearer; where less of
+/// it than this share is up, it is met from the side and holds as a wall does (`Field.wall_grip`). At a run a shin lies
+/// askew on an edge, and with the floor's friction there the edge held it against a pull of four weights.
+const trodden_from: f32 = 0.8;
 
 /// ONE GEOM AT A STEP: what its contacts share.
 const AtAStep = struct {
@@ -601,8 +649,10 @@ const AtAStep = struct {
     /// A contact against a wall or an edge, if there is one, in the geom's slot `slot`.
     fn pushTouch(at: AtAStep, slot: u64, touch: ?Touch) void {
         const held: Touch = touch orelse return;
-        const grip: f32 = lerp(at.ground.field.wall_grip, 1, @max(held.normal[2], 0));
-        at.push(slot, held.normal, grip * at.friction, held.contact);
+        const wall_grip: f32 = at.ground.field.wall_grip;
+        const trodden: f32 = clamp01((held.normal[2] - trodden_from) / (1 - trodden_from));
+        const grip: f32 = lerp(wall_grip, 1, trodden);
+        at.push(slot, held.pushes(1 - wall_grip), grip * at.friction, held.contact);
         at.d.contacts[at.d.contact_count - 1].slide = held.slide;
     }
 
@@ -1046,7 +1096,7 @@ test "robot_ground: a ball at a step touches its top, its wall and its edge" {
     try expect(upstairs.sides[0] == null and upstairs.sides[1] == null);
 }
 
-test "robot_ground: a wall holds by its own share of the friction, an edge by more the more its way out is up" {
+test "robot_ground: a wall and a steep edge hold by the walls' share of the friction, and a step without any lifts" {
     const gpa: Allocator = testing_allocator;
     var m: rbt.Model = try OneBall.build(gpa);
     defer m.deinit();
@@ -1054,27 +1104,35 @@ test "robot_ground: a wall holds by its own share of the friction, an edge by mo
     defer d.deinit();
     var heights: [64]f32 = undefined;
     var ground: Ground = .{ .field = oneStep(&heights), .place = .{ .steepness = 1 } };
-    // Low beside the wall, in it and in the lower ground; then over the edge, whose way out is 0.6 back and 0.8 up.
-    const Held = struct { centre: Vec, grip: f32, frictions: []const f32 };
+    // Low beside the wall, in it and in the lower ground, whose friction is 2 and whose way is up in every case; then
+    // over the edge: from the side, 0.6 back and 0.8 up, and from nearly over it. And at a step twice as high, a wall.
+    const Held = struct { centre: Vec, grip: f32, steepness: f32 = 1, friction: f32, pushes: Vec };
     const low: Vec = vec(step_at - 0.06, 0.5, 0.05);
-    const over: Vec = vec(step_at - 0.06, 0.5, 0.38);
+    const beside_the_edge: Vec = vec(step_at - 0.06, 0.5, 0.38);
+    const over_the_edge: Vec = vec(step_at - 0.028, 0.5, 0.396);
+    const back: Vec = vec(-1, 0, 0);
+    const half_up: Vec = vec(-@sqrt(0.5), 0, @sqrt(0.5));
     for ([_]Held{
-        .{ .centre = low, .grip = 1, .frictions = &.{ 2, 2 } },
-        .{ .centre = low, .grip = 0.25, .frictions = &.{ 2, 0.5 } },
-        .{ .centre = low, .grip = 0, .frictions = &.{ 2, 0 } },
-        .{ .centre = over, .grip = 1, .frictions = &.{2} },
-        .{ .centre = over, .grip = 0.25, .frictions = &.{1.7} },
+        .{ .centre = low, .grip = 1, .friction = 2, .pushes = back },
+        .{ .centre = low, .grip = 0.25, .friction = 0.5, .pushes = vec(-0.8, 0, 0.6) },
+        .{ .centre = low, .grip = 0, .friction = 0, .pushes = half_up },
+        .{ .centre = low, .grip = 0, .steepness = 2, .friction = 0, .pushes = back },
+        .{ .centre = beside_the_edge, .grip = 1, .friction = 2, .pushes = vec(-0.6, 0, 0.8) },
+        .{ .centre = beside_the_edge, .grip = 0, .friction = 0, .pushes = vec(-0.6, 0, 0.8) },
+        .{ .centre = over_the_edge, .grip = 0, .friction = 1.6, .pushes = vec(-0.28, 0, 0.96) },
     }) |held| {
         ground.field.wall_grip = held.grip;
+        ground.place.steepness = held.steepness;
         d.joint_positions[0..3].* = .{ held.centre[0], held.centre[1], held.centre[2] };
         rbt.kinematics(&m, &d);
         d.clearContacts();
         try pushGroundContacts(&m, &d, ground, 2, 0);
-        try expectEqual(held.frictions.len, d.contact_count);
-        for (held.frictions, d.contacts[0..d.contact_count]) |friction, contact| {
-            try expectApproxEqAbs(friction, contact.friction[0], 1.0e-5);
-            try expectApproxEqAbs(friction, contact.friction[1], 1.0e-5);
-        }
+        const is_in_the_lower_ground: bool = held.centre[2] < 0.12;
+        try expectEqual(@as(usize, if (is_in_the_lower_ground) 2 else 1), d.contact_count);
+        const contact: rbt.Contact = d.contacts[d.contact_count - 1];
+        try expectApproxEqAbs(held.friction, contact.friction[0], 1.0e-4);
+        try expectApproxEqAbs(held.friction, contact.friction[1], 1.0e-4);
+        try expect(length3(contact.normal - held.pushes) < 1.0e-5);
     }
 }
 
