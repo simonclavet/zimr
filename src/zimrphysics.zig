@@ -9479,6 +9479,8 @@ pub const World = struct {
 
         const m: *Motion = &world.motion[idx];
         m.lin_vel += cross(m.ang_vel, shift);
+        // What pushes at it in the coming step stays where it pushes, so it turns the body about the new middle.
+        m.torque -= cross(shift, m.force);
         if (body.motion_type == .dynamic) {
             m.inv_mass = world.mass_props[idx].inv_mass;
             m.inv_inertia_diagonal = world.mass_props[idx].inv_inertia_diagonal;
