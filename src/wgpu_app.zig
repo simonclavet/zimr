@@ -1204,6 +1204,23 @@ pub fn appOf(gl: *WgpuGl) *App {
     return @ptrCast(@alignCast(gl.owner.?));
 }
 
+/// Begins the frame and leaves the screen closed: for an app that opens its frame itself
+/// (`AppSpec.manages_own_frame`) and first draws pictures of its own. After them comes `beginDrawing`, once, then what
+/// lies on the screen, then `endDrawing`. A phone's card draws piece by piece in a small memory of its own, and each time
+/// the screen is opened again it fetches all of it from the main memory and writes it back afterwards.
+///
+/// The first picture begins the frame by itself. Call this when something is written for the card before that picture:
+/// what is written in one frame is counted from here on (`gpu.PerFrameCount`), and counted with the frame before
+/// otherwise.
+pub fn beginFrame(gl: *WgpuGl) void {
+    const app: *App = appOf(gl);
+    if (app.child_tick_active) {
+        return; // the launcher has begun it
+    }
+    assertf(!app.frame_begun, @src(), "beginFrame: the frame before was not ended - call endDrawing", .{});
+    app.ensureFrame() catch return;
+}
+
 /// Open a 2D drawing frame (clear defaults to the App config's clear color).
 /// Returns the same `gl` for chaining. Pair with `endDrawing`.
 pub fn beginDrawing(gl: *WgpuGl) void {
