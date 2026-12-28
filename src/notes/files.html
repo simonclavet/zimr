@@ -9,8 +9,8 @@
 <body>
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
-<p><em>Generated 2026-12-27 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1079 .zig files, 1,064,196 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><em>Generated 2026-12-28 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
+<p><strong>1079 .zig files, 1,064,294 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>182 modules, 949 edges, 0 cycles</strong> (289 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -784,7 +784,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/canvas.zig</code>, <code>src/codecs.zig</code>, <code>src/dom_input.zig</code>, <code>src/draw2d.zig</code>, <code>src/draw3d.zig</code>, <code>src/image.zig</code>, <code>src/native_input.zig</code>, <code>src/platform/contract.zig</code>, <code>src/platform/web.zig</code>, <code>src/profiler_ui.zig</code>, <code>src/renderer_trait.zig</code>, <code>src/runtime.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sound.zig</code>, <code>src/sprite.zig</code>, <code>src/sw_adapter.zig</code>, <code>src/test_font_render.zig</code>, <code>src/tests.zig</code>, <code>src/tests/errors_test.zig</code>, <code>src/tests/features_test.zig</code>, <code>src/tests/leak_test.zig</code>, <code>src/tests/shader_enum_test.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/ui.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/x11.zig</code></h3>
 <p>THE X11 WINDOW LAYER - one window on an X server and its events, through Xlib: loaded at run time, declared by hand. lint:off screaming-const: X11's own names (XA_ATOM, _NET_WM_STATE_ADD), exactly as its headers declare them; linux-abi-check finds each one's twin in the headers by that same name.</p>
-<p><em>L2 · 2,591 lines · 71 fns · 5 tests</em></p>
+<p><em>L2 · 2,619 lines · 71 fns · 5 tests</em></p>
 <p><strong>Deps:</strong> <code>src/native_os.zig</code>, <code>src/platform/console.zig</code>, <code>src/platform/contract.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/native_input.zig</code>, <code>src/native_window.zig</code></p>
 <h3><code>src/zimrphysics.zig</code></h3>
@@ -839,7 +839,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/native_input.zig</code></h3>
 <p>NATIVE INPUT - the native windows' input messages, Windows' and X11's, translated into the engine's input calls exactly as the browser bridge makes them.</p>
-<p><em>L4 · 1,700 lines · 40 fns · 31 tests</em></p>
+<p><em>L4 · 1,770 lines · 41 fns · 32 tests</em></p>
 <p><strong>Deps:</strong> <code>src/dom_input.zig</code>, <code>src/platform/contract.zig</code>, <code>src/types.zig</code>, <code>src/win32.zig</code>, <code>src/x11.zig</code></p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/native_loop.zig</code>, <code>src/platform/linux.zig</code>, <code>src/platform/windows.zig</code>, <code>src/tests.zig</code></p>
 <h3><code>src/platform.zig</code></h3>
