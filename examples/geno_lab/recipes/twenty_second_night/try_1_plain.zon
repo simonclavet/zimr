@@ -1,0 +1,103 @@
+// THE FIRST OF FOUR SHORT TRIALS before the night (README.md, "Four trials"): the night's first run for 120 rounds,
+// what the other three are held against.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .stream = .{
+            .folder = "../../lantern_nav",
+            .balance = .{ .is_on = true, .help_share = 0, .help_share_per_speed = 0.1 },
+            .pushes_share = 1,
+            .course_ways = "from_noise",
+            // Whoever follows and has strayed gets his leader back before the next round, as at play.
+            .answers_followers = true,
+            .player = .{
+                .floor_share = 0,
+                .dance_share = 0,
+                .strafe_share = 0.5,
+                .long_stand_share = 0.1,
+                .travel_seconds = .{ 0.6, 3 },
+            },
+            // No take gets up from the floor: a fall ends the episode, and nobody begins on a fallen body.
+            .body_starts = .{ .share = 0 },
+            .limp_falls = 0,
+            .measured_rounds = 3,
+            .course_characters = 32,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            .dynaflow = .{
+                .enabled = true,
+                .command = .pose,
+                .leans_on_leader = false,
+                // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
+                .deviation_end = 100,
+                .start_from = "../../night21_steps/06_big_steps/chunk_policy.znet",
+                // He learns at the full rate for three hours and a half, then settles: the rate falls to a tenth.
+                .policy_rate_fall = .{ .from_hours = 3.5, .to_hours = 4.2 },
+                .play_steps = 5,
+                .rise_steps = 5,
+                // The course's minutes judge him.
+                .judge_generation = false,
+                .generation_rollouts = 0,
+                .getup_rollouts = 0,
+                .getup_fall_rollouts = 0,
+                .steering_rollouts = 0,
+                .floor_terms = true,
+                .objective = .by_regime,
+                .chunk_exploration = .first_decision,
+                .draws = .{
+                    // Two chunks of ten handed to him whole; eight he makes up himself, told where six points of
+                    // him go.
+                    .time_draw = .{ .tracking_share = .{ .share = 0.2 } },
+                    .time_per_chunk = true,
+                    .mask_draw = .{ .none_given = 0.1, .every_given = 0.8 },
+                    .input_draw = .{ .enabled = true, .path_behind = 0.5 },
+                },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
+            .policy_average_decay = 0.995,
+            .characters = 256,
+            .physics = .cpu_fleet,
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // The fall's leash from the standing frames: lying down is part of the motion.
+            .metres_from = .standing_frames,
+            .collect = 32,
+            .rows = 1024,
+            .policy_hidden = 1024,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // Nobody shoves him.
+            .pushes = .{},
+            // A slot is written again every round: nothing starts, blends or weighs by a clip's frame.
+            .blends = .{},
+            .curriculum = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{
+        .stop_after_training_rounds = 120,
+        .stop_after_hours = 12.0,
+        .save_minutes = 2,
+        .checkpoint_every_iterations = 480,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 1440 },
+        // The recovery probe, while tracking: a nudge, a push that needs a step, then two harder.
+        .probe = .{},
+    },
+}
