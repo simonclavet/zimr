@@ -21,6 +21,10 @@
 //! and a step of the game's height lifts him. Held as by the floor he hung there: the toes of one leg under the next
 //! step's edge, the leg stretched between them and a pull of four times his weight, until he was begun again.
 //!
+//! AND WHAT THE CAPSULE DOES NOT GET UP TO IS A WALL WITHOUT A TOP (`Field.walls`): it pushes level, through its
+//! nearest side, and carries nobody. With tops he jumped onto a bank against which the capsule had only jumped, and
+//! there he stood; or he hung on its edge, by a hand or with one leg over it as on a horse.
+//!
 //! BACKWARDS. On a top and at a wall a contact is a point of the body before a plane that stands still, as on a floor.
 //! At a step's edge the edge stays and the body slides past it: the contact says so (`Touch.slide`, `rbt.EdgeSlide`),
 //! and the step's walk back is exact there too (`rbt.edgeGeometryBackward`).
@@ -48,6 +52,7 @@ const sinTurns = zm.sinTurns;
 const assertf = zm.assertf;
 const panicf = zm.panicf;
 const _f32 = zm._f32;
+const _i32 = zm._i32;
 const _u32 = zm._u32;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
@@ -94,18 +99,29 @@ pub const Field = struct {
     /// for a body that a force draws over the land (`robot_track.Help`), which would hang him on every edge: he slides
     /// off it, and a step's wall pushes him up as much as back (`Touch.pushes`, `AtAStep.pushTouch`).
     wall_grip: f32 = 1,
+    /// WHICH COLUMNS ARE WALLS, laid as `heights` is; null where every top can be trodden on. A wall goes up without
+    /// end, and the way out of it is level. `heights` says how high the ground before it is: that is all he sees of it.
+    walls: ?[]const bool = null,
+    /// For whom stands on what has become a wall: walls have tops, as high as `heights` says, and hold him by
+    /// `wall_grip` alone. He slides off.
+    walls_have_tops: bool = false,
 
     /// How many columns a side.
     pub fn side(field: Field) usize {
         return @as(usize, 1) << field.side_bits;
     }
 
-    /// The top of `column`, wherever it lies.
-    pub fn heightAt(field: Field, column: Column) f32 {
+    /// Where `column` stands in `heights`, wherever it lies.
+    fn indexOf(field: Field, column: Column) usize {
         const last: i32 = (@as(i32, 1) << field.side_bits) - 1;
         const x: usize = @intCast(column[0] & last);
         const y: usize = @intCast(column[1] & last);
-        return field.heights[y * field.side() + x];
+        return y * field.side() + x;
+    }
+
+    /// The top of `column`.
+    pub fn heightAt(field: Field, column: Column) f32 {
+        return field.heights[field.indexOf(column)];
     }
 };
 
@@ -168,8 +184,11 @@ pub const Place = struct {
     }
 };
 
-/// The lowest and the highest of some columns' tops (`Ground.topsAround`).
-pub const Tops = struct { lowest: f32, highest: f32 };
+/// The lowest and the highest of some columns' tops, and whether one of them is a wall (`Ground.topsAround`).
+pub const Tops = struct { lowest: f32, highest: f32, has_a_wall: bool = false };
+
+/// How high a wall is (`Field.walls`), in metres: over whatever he can reach.
+const endless: f32 = 1000;
 
 /// How far around a place its level reaches, in metres (`Ground.levelAt`): under two columns and a half, which it looks
 /// at.
@@ -188,6 +207,23 @@ pub const Ground = struct {
         }
         const on_the_field: Column = beside(column, place.shift[0], place.shift[1]);
         return place.base + place.steepness * (ground.field.heightAt(on_the_field) - place.zero);
+    }
+
+    /// Whether one of his world's columns is a wall (`Field.walls`).
+    fn isWall(ground: Ground, column: Column) bool {
+        const walls: []const bool = ground.field.walls orelse return false;
+        return walls[ground.field.indexOf(beside(column, ground.place.shift[0], ground.place.shift[1]))];
+    }
+
+    /// How high a column is for whoever touches it: a wall has no end, unless he stands on it.
+    fn solidTopOf(ground: Ground, column: Column) f32 {
+        const has_no_end: bool = !ground.field.walls_have_tops and ground.isWall(column);
+        return if (has_no_end) endless else ground.topOf(column);
+    }
+
+    /// How high the step up to `column` is from `below`: a wall is no step, however low (`Touch.rises`).
+    fn riseTo(ground: Ground, column: Column, below: f32) f32 {
+        return if (ground.isWall(column)) endless else ground.topOf(column) - below;
     }
 
     /// THE SAME LAND WITH OTHER STEPS, for one who stands at `here`: the top under him stays where it is, and the land
@@ -213,15 +249,16 @@ pub const Ground = struct {
     pub fn topsAround(ground: Ground, centre: Vec, reach: Vec) Tops {
         const first: Column = columnUnder(centre - reach);
         const last: Column = columnUnder(centre + reach);
-        const under_the_corner: f32 = ground.topOf(first);
+        const under_the_corner: f32 = ground.solidTopOf(first);
         var tops: Tops = .{ .lowest = under_the_corner, .highest = under_the_corner };
         var y: i32 = first[1];
         while (y <= last[1]) : (y += 1) {
             var x: i32 = first[0];
             while (x <= last[0]) : (x += 1) {
-                const top: f32 = ground.topOf(.{ x, y });
+                const top: f32 = ground.solidTopOf(.{ x, y });
                 tops.lowest = @min(tops.lowest, top);
                 tops.highest = @max(tops.highest, top);
+                tops.has_a_wall = tops.has_a_wall or ground.isWall(.{ x, y });
             }
         }
         return tops;
@@ -445,20 +482,50 @@ fn wayOutAtASide(
         for ([2]i32{ -1, 1 }) |toward| {
             var neighbour: Column = own;
             neighbour[axis] += toward;
-            const top_outside: f32 = ground.topOf(neighbour);
+            const top_outside: f32 = ground.solidTopOf(neighbour);
             const is_open: bool = top_outside < point[2];
             const to_the_side: f32 = column_width * (if (toward > 0) 1 - across_the_column else across_the_column);
             if (is_open and to_the_side < shortest.length) {
                 shortest = .{
                     .normal = direction(axis, toward),
                     .length = to_the_side,
-                    .rises = own_top - top_outside,
+                    .rises = ground.riseTo(own, top_outside),
                 };
             }
         }
     }
     const is_up: bool = shortest.normal[2] > 0;
     return if (is_up) null else shortest;
+}
+
+/// A wall's way out is looked for so many columns far: a metre and a third.
+const most_columns_out: usize = 4;
+/// However deep somebody is in a wall, it pushes as if he were so deep, in metres: he comes out at 1.3 m/s.
+const deepest_in_a_wall: f32 = 0.05;
+
+/// THE WAY OUT OF A WALL WITHOUT END (`Field.walls`), for a point inside of it: level, along x or y, to the nearest
+/// column that is none. Null where there is none so near: then only the force that draws him brings him out.
+fn wayOutOfAWall(ground: Ground, own: Column, point: Vec) ?SideWay {
+    var nearest: ?SideWay = null;
+    inline for (0..2) |axis| {
+        const across_the_column: f32 = point[axis] * columns_per_metre - _f32(own[axis]);
+        for ([2]i32{ -1, 1 }) |toward| {
+            const to_the_side: f32 = column_width * (if (toward > 0) 1 - across_the_column else across_the_column);
+            const columns_between: usize = for (0..most_columns_out) |between| {
+                var outside: Column = own;
+                outside[axis] += toward * (_i32(between) + 1);
+                if (!ground.isWall(outside)) {
+                    break between;
+                }
+            } else continue;
+            const metres_out: f32 = to_the_side + _f32(columns_between) * column_width;
+            const is_nearer: bool = if (nearest) |way| metres_out < way.length else true;
+            if (is_nearer) {
+                nearest = .{ .normal = direction(axis, toward), .length = metres_out, .rises = endless };
+            }
+        }
+    }
+    return nearest;
 }
 
 /// WHERE A BALL TOUCHES THE GROUND: a capsule's end, a sphere, or - with no radius - a box's corner. The ball is
@@ -473,7 +540,14 @@ pub fn touchBall(
     assertf(reach < 0.5 * column_width, @src(), "a ball of {d} m reaches past the next column", .{reach});
     var touches: BallTouches = .{};
     const own: Column = columnUnder(centre);
-    const own_top: f32 = ground.topOf(own);
+    const own_top: f32 = ground.solidTopOf(own);
+    const is_in_an_endless_wall: bool = own_top == endless;
+    if (is_in_an_endless_wall) {
+        const way: SideWay = wayOutOfAWall(ground, own, centre) orelse return touches;
+        const depth: f32 = @min(way.length, deepest_in_a_wall);
+        touches.sides[0] = Touch.ofBall(way.normal, centre, radius, -depth - radius).atStep(way.rises);
+        return touches;
+    }
     if (wayOutAtASide(ground, own, own_top, centre)) |way| {
         const wall: Touch = .ofBall(way.normal, centre, radius, -way.length - radius);
         touches.sides[0] = wall.atStep(way.rises);
@@ -491,17 +565,18 @@ pub fn touchBall(
         gaps[axis] = column_width * (if (is_past_the_middle) 1 - across_the_column else across_the_column);
         var neighbour: Column = own;
         neighbour[axis] += toward[axis];
-        tops[axis] = ground.topOf(neighbour);
+        tops[axis] = ground.solidTopOf(neighbour);
         const is_a_step_in_reach: bool = tops[axis] > own_top and gaps[axis] < reach;
         if (is_a_step_in_reach) {
             const away: Vec = -direction(axis, toward[axis]);
             if (touchSide(centre, radius, margin, away, gaps[axis], tops[axis])) |side| {
-                touches.sides[axis] = side.atStep(tops[axis] - own_top);
+                touches.sides[axis] = side.atStep(ground.riseTo(neighbour, own_top));
             }
         }
     }
     // The column between the two: its upright corner, unless a side's wall stands before it.
-    const corner_top: f32 = ground.topOf(beside(own, toward[0], toward[1]));
+    const corner: Column = beside(own, toward[0], toward[1]);
+    const corner_top: f32 = ground.solidTopOf(corner);
     const corner_is_in_reach: bool = corner_top > own_top and gaps[0] < reach and gaps[1] < reach;
     const height_beside: f32 = @min(corner_top, centre[2]);
     const is_behind_a_side: bool = tops[0] >= height_beside or tops[1] >= height_beside;
@@ -519,7 +594,7 @@ pub fn touchBall(
             if (free) |slot| {
                 const upright_edge: Vec = if (over > 0) vec_zero else vec(0, 0, 1);
                 const touch: Touch = .ofBall(away / splat(how_far), centre, radius, how_far - radius);
-                slot.* = touch.heldBy(upright_edge, vec_zero).atStep(corner_top - own_top);
+                slot.* = touch.heldBy(upright_edge, vec_zero).atStep(ground.riseTo(corner, own_top));
             }
         }
     }
@@ -580,9 +655,10 @@ pub fn touchEdges(
             before[along_the_edge] = columnAlong(passing[along_the_edge]);
             var behind: Column = before;
             behind[axis] = border;
-            const top_before: f32 = ground.topOf(before);
-            const top_behind: f32 = ground.topOf(behind);
-            if (top_before == top_behind) {
+            const top_before: f32 = ground.solidTopOf(before);
+            const top_behind: f32 = ground.solidTopOf(behind);
+            const has_no_edge: bool = top_before == top_behind or @max(top_before, top_behind) == endless;
+            if (has_no_edge) {
                 continue;
             }
             const rises_behind: bool = top_behind > top_before;
@@ -609,7 +685,9 @@ pub fn touchEdges(
             const nearest: Vec = start + splat(nearest_share) * way;
             const touch: Touch = .ofBall(normal, nearest, radius, distance);
             const at_the_edge: Touch = touch.heldBy(direction(along_the_edge, 1), way);
-            keepDeepest(out_deepest, at_the_edge.atStep(@abs(top_behind - top_before)));
+            const rises: f32 =
+                if (rises_behind) ground.riseTo(behind, top_before) else ground.riseTo(before, top_behind);
+            keepDeepest(out_deepest, at_the_edge.atStep(rises));
         }
     }
 }
@@ -643,14 +721,17 @@ const AtAStep = struct {
 
     /// The contact against a top, in the geom's slot `slot`.
     fn pushTop(at: AtAStep, slot: u64, contact: ?rbt.PlaneContact) void {
-        at.push(slot, vec(0, 0, 1), at.friction, contact);
+        const is_on_a_wall: bool = if (contact) |held| at.ground.isWall(columnUnder(held.position)) else false;
+        const grip: f32 = if (is_on_a_wall) at.ground.field.wall_grip else 1;
+        at.push(slot, vec(0, 0, 1), grip * at.friction, contact);
     }
 
     /// A contact against a wall or an edge, if there is one, in the geom's slot `slot`.
     fn pushTouch(at: AtAStep, slot: u64, touch: ?Touch) void {
         const held: Touch = touch orelse return;
         const wall_grip: f32 = at.ground.field.wall_grip;
-        const trodden: f32 = clamp01((held.normal[2] - trodden_from) / (1 - trodden_from));
+        const is_a_walls: bool = held.rises >= endless;
+        const trodden: f32 = if (is_a_walls) 0 else clamp01((held.normal[2] - trodden_from) / (1 - trodden_from));
         const grip: f32 = lerp(wall_grip, 1, trodden);
         at.push(slot, held.pushes(1 - wall_grip), grip * at.friction, held.contact);
         at.d.contacts[at.d.contact_count - 1].slide = held.slide;
@@ -782,7 +863,7 @@ pub fn pushGroundContacts(
         const placed: rbt.Pose = rbt.placedGeom(m, d, geom);
         const reach: Vec = reachOf(m.geom_shape[geom], placed.rot) orelse return error.UnsupportedFloorShape;
         const tops: Tops = ground.topsAround(placed.pos, reach + splat(margin));
-        const is_level: bool = tops.lowest == tops.highest;
+        const is_level: bool = tops.lowest == tops.highest and !tops.has_a_wall;
         if (is_level) {
             const level_floor: rbt.Floor = .{ .plane = planeAt(tops.lowest), .friction = friction, .margin = margin };
             try rbt.pushGeomFloorContacts(m, d, level_floor, geom);
@@ -1133,6 +1214,43 @@ test "robot_ground: a wall and a steep edge hold by the walls' share of the fric
         try expectApproxEqAbs(held.friction, contact.friction[0], 1.0e-4);
         try expectApproxEqAbs(held.friction, contact.friction[1], 1.0e-4);
         try expect(length3(contact.normal - held.pushes) < 1.0e-5);
+    }
+}
+
+test "robot_ground: out of a wall the way is level from anywhere, and who stands on it finds no hold" {
+    const gpa: Allocator = testing_allocator;
+    var m: rbt.Model = try OneBall.build(gpa);
+    defer m.deinit();
+    var d: rbt.Data = try .init(gpa, &m);
+    defer d.deinit();
+    var heights: [64]f32 = undefined;
+    var walls: [64]bool = undefined;
+    var field: Field = oneStep(&heights);
+    for (&walls, heights) |*is_a_wall, height| {
+        is_a_wall.* = height > 0;
+    }
+    field.wall_grip = 0;
+    field.walls = &walls;
+    // 10 cm and a column and a half behind its side: under where its top was, just over that, and 40 m up. He is
+    // pushed as from 5 cm deep. Then standing on it, a centimetre deep.
+    const Held = struct { centre: Vec, has_tops: bool = false, distance: f32, pushes: Vec };
+    const out: f32 = -0.05 - 0.12;
+    for ([_]Held{
+        .{ .centre = vec(step_at + 0.1, 0.5, 0.15), .distance = out, .pushes = vec(-1, 0, 0) },
+        .{ .centre = vec(step_at + 0.5, 0.5, 0.41), .distance = out, .pushes = vec(-1, 0, 0) },
+        .{ .centre = vec(step_at + 0.5, 0.5, 40), .distance = out, .pushes = vec(-1, 0, 0) },
+        .{ .centre = vec(step_at + 0.5, 0.5, 0.41), .has_tops = true, .distance = -0.01, .pushes = vec(0, 0, 1) },
+    }) |held| {
+        field.walls_have_tops = held.has_tops;
+        d.joint_positions[0..3].* = .{ held.centre[0], held.centre[1], held.centre[2] };
+        rbt.kinematics(&m, &d);
+        d.clearContacts();
+        try pushGroundContacts(&m, &d, .{ .field = field, .place = .{ .steepness = 1 } }, 2, 0);
+        try expectEqual(@as(usize, 1), d.contact_count);
+        const contact: rbt.Contact = d.contacts[0];
+        try expectEqual(held.pushes, contact.normal);
+        try expectApproxEqAbs(held.distance, contact.distance, 1.0e-5);
+        try expectEqual(@as(f32, 0), contact.friction[0]);
     }
 }
 
