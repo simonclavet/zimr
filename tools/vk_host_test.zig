@@ -11477,8 +11477,8 @@ fn uniformsOfTwoFramesAreTold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle
 /// in it, every one inside a zone. Each frame must get its own three passes back, under the zones' names and in the
 /// order they were recorded; none begun before it was submitted or ended after the program saw the queue idle; the
 /// large one longer than the small one by far; the compute pass once more, as its kernel; and the frame's time on the
-/// card the sum of the three. The expected numbers are the program's own clock and the sizes of the textures, neither
-/// of which the timing knows.
+/// card the sum of the three, with the compute pass as its last. The expected numbers are the program's own clock and
+/// the sizes of the textures, neither of which the timing knows.
 fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
     const frame_count: usize = 6;
     const large_side: u32 = 4096;
@@ -11530,6 +11530,7 @@ fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
     profiler.recordGpuSpans(rows[0 .. frame_count * (names.len + 1)]);
 
     var shortest: [names.len]f64 = @splat(inf(f64));
+    var last_pass_ms: f64 = 0;
     for (0..frame_count) |frame_index| {
         const frame: profiler.Frame = profiler.frameAt(frame_count - 1 - frame_index) orelse return error.FrameMissing;
         var spans: profiler.SpanIter = profiler.spansFrom(frame, inf(f64));
@@ -11560,6 +11561,7 @@ fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
         try expectEqual(names.len, pass_index);
         try expectEqual(@as(usize, 1), kernel_count);
         try expectApproxEqAbs(lengths[0] + lengths[1] + lengths[2], frame.gpu_ms, 1e-6);
+        last_pass_ms = lengths[2];
         print("vk-host-test: frame {d}: the card was busy for {d:.3} ms, {d:.3} of them the large clear\n", .{
             frame_index, frame.gpu_ms, lengths[1],
         });
@@ -11568,6 +11570,7 @@ fn passTimesHold(device: wgpu.DeviceHandle, queue: wgpu.QueueHandle) !void {
     try expect(shortest[1] > 20 * shortest[0]);
     const last: profiler.Frame = profiler.frameAt(0) orelse return error.FrameMissing;
     try expectApproxEqAbs(last.gpu_ms, wgpu.gpuMs(), 1e-6);
+    try expectApproxEqAbs(last_pass_ms, wgpu.gpuMsOfLastPass(), 1e-6);
 }
 
 /// A job that does nothing, for so many milliseconds.

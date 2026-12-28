@@ -426,7 +426,7 @@ const Tools = struct {
     mesh_bake: *Compile,
     flat_mesh_bake: *Compile,
     flat_meshes_mod: *Module,
-    height_map_mod: *Module,
+    land_map_mod: *Module,
     bvh_trim: *Compile,
     dag: *Compile,
     editor_configs: *Compile,
@@ -1071,8 +1071,8 @@ fn buildTools(
     });
     spv2wgsl_tool_exe.root_module.addImport("spv2wgsl", spv2wgsl_lib_mod);
     spv2wgsl_tool_exe.root_module.addImport("cli", cli_mod);
-    // The binding/structural WGSL validator - same spv2wgsl lib, run over the
-    // corpus by `tripwires` as a build-time tripwire (duplicate @group@binding etc.).
+    // The scan of what spv2wgsl writes (duplicate @group@binding etc.) - same spv2wgsl lib, run over every graphics
+    // shader by `tripwires` and over every kernel file by `kernels-check`.
     const spv2wgsl_check_exe: *Compile = b.addExecutable(.{
         .name = "spv2wgsl_check",
         .root_module = b.createModule(.{
@@ -1201,9 +1201,10 @@ fn buildTools(
     flat_mesh_bake_exe.root_module.addImport("flat_meshes", flat_meshes_mod);
     flat_mesh_bake_exe.root_module.addImport("zm", zimrmath_mod);
 
-    // The packed heights of a land: their packer (`height-map-pack`) and the programs that read them share this module.
-    const height_map_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/height_map.zig") });
-    height_map_mod.addImport("zm", zimrmath_mod);
+    // The packed heights and water of a land: their packer (`land-map-pack`) and the programs that read them share this
+    // module.
+    const land_map_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/land_map.zig") });
+    land_map_mod.addImport("zm", zimrmath_mod);
 
     // bvh_trim: cut a frame range out of a mocap capture, using zimr's OWN bvh codec, so the
     // clip `mocap_viewer` embeds is a reproducible product of the round trip the tests assert
@@ -1478,7 +1479,7 @@ fn buildTools(
         .mesh_bake = mesh_bake_exe,
         .flat_mesh_bake = flat_mesh_bake_exe,
         .flat_meshes_mod = flat_meshes_mod,
-        .height_map_mod = height_map_mod,
+        .land_map_mod = land_map_mod,
         .bvh_trim = bvh_trim_exe,
         .dag = dag_check_exe,
         .editor_configs = editor_configs_exe,
@@ -1917,13 +1918,29 @@ fn firstSegmentIs(path: []const u8, dir: []const u8) bool {
     return c == '/' or c == '\\';
 }
 
+/// What `-Dfocus=tier-a` stands for: a few pages that between them reach most of the engine.
+const tier_a_names: []const []const u8 = &.{
+    "wgpu_bringup", // general 2D/UI API surface
+    "cube3d", // 3D mesh + camera/matrix path
+    "compute_smoke", // GPU compute round-trip
+    "shapes_showcase", // 2D shape primitives
+    "ui_color_picker", // ImGui-style widgets
+    "mandel_sidebyside", // CPU/GPU fragment-shader duality
+    "ui_dock_simple", // docking
+    "ecs_solar_system", // ECS
+    "plot_demo", // plotting lib + heavy immediate-mode UI
+    "damaged_helmet", // glTF model load + PBR
+    "launcher", // multi-app compose + lazy child init in frame 0
+    // (the queue-timeline clobber class: two pbr3d model draws
+    // sharing a UBO, and a lazily-init'd child seeding a UBO it
+    // also writes in frame 0 - neither shows in a single-app smoke)
+};
+
 /// Match an example name against a comma-separated focus list.
 /// Empty list (`""`) matches everything - this is the default state
 /// when no `-Dfocus` flag is passed.  Entries ending in `*` match as
-/// prefixes; bare entries match exactly.  Mirrors the syntax that
-/// `webtests/smoke.ts` uses for its `--focus` arg so a single
-/// `-Dfocus=` invocation filters both the build artifacts AND the
-/// smoke-test runs identically.
+/// prefixes; bare entries match exactly.  What it lets through is what
+/// is built, and `smoke-test` runs the pages that are.
 /// Examples:
 ///   matchesFocus("ui_log_viewer", "")                         -> true
 ///   matchesFocus("ui_log_viewer", "ui_log_viewer")            -> true
@@ -1955,22 +1972,6 @@ fn matchesFocus(example_name: []const u8, focus_list: []const u8) bool {
         // per-turn smoke set. One example per cross-cutting surface so a
         // broad breakage surfaces fast without building all ~135 examples.
         if (eql(u8, entry, "tier-a")) {
-            const tier_a_names: []const []const u8 = &.{
-                "wgpu_bringup", // general 2D/UI API surface
-                "cube3d", // 3D mesh + camera/matrix path
-                "compute_smoke", // GPU compute round-trip
-                "shapes_showcase", // 2D shape primitives
-                "ui_color_picker", // ImGui-style widgets
-                "mandel_sidebyside", // CPU/GPU fragment-shader duality
-                "ui_dock_simple", // docking
-                "ecs_solar_system", // ECS
-                "plot_demo", // plotting lib + heavy immediate-mode UI
-                "damaged_helmet", // glTF model load + PBR
-                "launcher", // multi-app compose + lazy child init in frame 0
-                // (the queue-timeline clobber class: two pbr3d model draws
-                // sharing a UBO, and a lazily-init'd child seeding a UBO it
-                // also writes in frame 0 - neither shows in a single-app smoke)
-            };
             for (tier_a_names) |t| {
                 if (eql(u8, example_name, t)) {
                     return true;
@@ -2026,10 +2027,10 @@ fn runtimeJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
     return to_js.captureStdOut(.{});
 }
 
-/// Install a built wgpu example's wasm into the shared smoke dir
-/// (zig-out/wgpu-smoke/web/) and wire it onto `wgpu_smoke_install`, but
-/// only when it passes -Dfocus.  `under` is the wasm basename (e.g.
-/// "cube3d"); the smoke harness matches focus on that same name.
+/// Install a built wgpu example's wasm into zig-out/wgpu-smoke/web/ and
+/// wire it onto `wgpu_smoke_install`, but only when it passes -Dfocus:
+/// the pages of that step are the pages that `smoke-test` runs.  `under`
+/// is the wasm basename (e.g. "cube3d"), which -Dfocus names.
 fn addWgpuSmoke(
     b: *std.Build,
     c2js_exe: *Compile,
@@ -2635,6 +2636,8 @@ const JobKernelModules = struct {
     zm: *Module,
     zimrnum: *Module,
     kit_kernel: *Module,
+    /// For a job that reads a `land_map.Cutout`. The packed land itself stays with the program (`addLandMap`).
+    land_map: *Module,
 
     fn create(
         b: *std.Build,
@@ -2697,6 +2700,13 @@ const JobKernelModules = struct {
         kit_kernel_mod.addImport("zm", zm_mod);
         kit_kernel_mod.addImport("robot", engine_robot.robot);
 
+        const land_map_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/land_map.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        land_map_mod.addImport("zm", zm_mod);
+
         const modules: JobKernelModules = .{
             .target = target,
             .optimize = optimize,
@@ -2705,6 +2715,7 @@ const JobKernelModules = struct {
             .zm = zm_mod,
             .zimrnum = zimrnum_mod,
             .kit_kernel = kit_kernel_mod,
+            .land_map = land_map_mod,
         };
         return modules;
     }
@@ -2723,6 +2734,7 @@ const JobKernelModules = struct {
         kernels_module.addImport("zm", modules.zm);
         kernels_module.addImport("zn", modules.zimrnum);
         kernels_module.addImport("zn_mlp", modules.kit_kernel);
+        kernels_module.addImport("land_map", modules.land_map);
         return kernels_module;
     }
 };
@@ -4430,8 +4442,8 @@ pub const AppContext = struct {
     /// The packer of flat meshes, and the module that reads its packs; consumed by the `bakeFlatMeshes` helper.
     flat_mesh_bake_exe: *Compile,
     flat_meshes_mod: *Module,
-    /// What reads the packed heights of a land; consumed by the `addHeightMap` helper.
-    height_map_mod: *Module,
+    /// What reads the packed heights of a land; consumed by the `addLandMap` helper.
+    land_map_mod: *Module,
     /// zimr's asset table and its bakes (src/asset_pipeline.zig), where an app's `.assets` come from; null in a
     /// context no app embeds assets through.
     asset_pipeline: ?*AssetPipeline = null,
@@ -4828,16 +4840,19 @@ pub fn bakeFlatMeshes(
     mod.addImport("flat_meshes", ctx.flat_meshes_mod);
 }
 
-/// Give `mod` the packed heights of a land (tools/height_map_pack.zig makes the file): it embeds them as
-/// `@embedFile("<import_name>")` and reads them with `@import("height_map")` (src/height_map.zig).
-pub fn addHeightMap(
+/// Give `mod` the packed heights or the packed water of a land (tools/land_map_pack.zig makes both files): it embeds
+/// them as `@embedFile("<import_name>")` and reads them with `@import("land_map")` (src/land_map.zig). An app's
+/// `kernels.zig` and its tests have that module already, one of their own graph, and keep it.
+pub fn addLandMap(
     ctx: AppContext,
     mod: *Module,
-    packed_heights: LazyPath,
+    packed_land: LazyPath,
     import_name: []const u8,
 ) void {
-    mod.addAnonymousImport(import_name, .{ .root_source_file = packed_heights });
-    mod.addImport("height_map", ctx.height_map_mod);
+    mod.addAnonymousImport(import_name, .{ .root_source_file = packed_land });
+    if (!mod.import_table.contains("land_map")) {
+        mod.addImport("land_map", ctx.land_map_mod);
+    }
 }
 
 /// Every kernel of `src/gpu/zn_mlp.zig` - read from `src/gpu/zn_mlp_kernels.zig`, the one list of them: the pages
@@ -5854,14 +5869,14 @@ pub const Project = struct {
         build_zig.bakeFlatMeshes(p.ctx, mod, models, import_name);
     }
 
-    /// Give `mod` the packed heights of a land (see zimr's `addHeightMap`).
-    pub fn addHeightMap(
+    /// Give `mod` the packed heights or the packed water of a land (see zimr's `addLandMap`).
+    pub fn addLandMap(
         p: *Project,
         mod: *Module,
-        packed_heights: LazyPath,
+        packed_land: LazyPath,
         import_name: []const u8,
     ) void {
-        build_zig.addHeightMap(p.ctx, mod, packed_heights, import_name);
+        build_zig.addLandMap(p.ctx, mod, packed_land, import_name);
     }
 
     /// A file inside zimr, for reusing its bundled assets.
@@ -7293,10 +7308,9 @@ pub fn build(b: *std.Build) void {
 
     // WebGPU smoke install: each live wgpu example installs a copy of its
     // wasm into zig-out/wgpu-smoke/web/, gated by -Dfocus (see
-    // addWgpuSmoke).  `smoke-test` runs webtests/wgpu_smoke.ts over that
-    // dir.  This is the live successor to the GL `smoke-install` above -
-    // the GL example smoke was retired with the WebGL backend.
-    const wgpu_smoke_install: *Step = steps.part(
+    // addWgpuSmoke), for a look by hand.  `smoke-test` runs the same pages
+    // from where they were built, so no tier makes these copies.
+    const wgpu_smoke_install: *Step = steps.runs(
         "smoke-install",
         "Install live wgpu example wasms to zig-out/wgpu-smoke/web/ (focus-gated)",
     );
@@ -7322,10 +7336,8 @@ pub fn build(b: *std.Build) void {
         []const u8,
         "focus",
         "Comma-separated example names or prefix globs (ending in '*') to " ++
-            "build/smoke-test/typecheck.  Special value 'tier-a' = " ++
-            "wgpu_bringup,cube3d,compute_smoke,shapes_showcase,ui_color_picker," ++
-            "mandel_sidebyside,ui_dock_simple,ecs_solar_system " ++
-            "(the per-turn smoke set).  Default: all.",
+            "build/smoke-test/typecheck.  Special value 'tier-a' = the per-turn " ++
+            "smoke set, `tier_a_names` in build.zig.  Default: all.",
     ) orelse "";
 
     // `zig build test` is the single inner-loop step.  It runs host
@@ -7833,8 +7845,9 @@ pub fn build(b: *std.Build) void {
         });
         shader_pipeline.spirvopt_exe = b.addExecutable(.{ .name = "spirvopt", .root_module = spirvopt_module });
     }
-    // Every graphics shader the pipeline translates, collected as it is added, for the `corpus` step. Only zimr's
-    // own build checks the corpus, so a project depending on zimr collects nothing.
+    // Every graphics shader and kernel file the pipeline translates, collected as it is added, for `corpus`,
+    // `tripwires` and `kernels-check`. Only zimr's own build checks them, so a project depending on zimr collects
+    // nothing.
     const wgsl_corpus: *WgslCorpus = b.allocator.create(WgslCorpus) catch @panic("OOM");
     wgsl_corpus.* = WgslCorpus.init(b);
     if (b.package.isRoot()) {
@@ -8421,7 +8434,7 @@ pub fn build(b: *std.Build) void {
         .mesh_bake_exe = mesh_bake_exe,
         .flat_mesh_bake_exe = tools.flat_mesh_bake,
         .flat_meshes_mod = tools.flat_meshes_mod,
-        .height_map_mod = tools.height_map_mod,
+        .land_map_mod = tools.land_map_mod,
         .asset_pipeline = zimr_assets,
         .common_mod = shared_common_mod,
         .music_theory_mod = shared_music_theory_mod,
@@ -12134,8 +12147,7 @@ pub fn build(b: *std.Build) void {
     // ---- Differential validator (Phase 0 of spv2wgsl-rewrite-plan).
     // Pure-Zig corpus test that runs spv2wgsl over every shader in
     // `tests/fixtures/external/tint/*.spv` (181 fixtures extracted
-    // from Dawn `main`) AND `.zig-cache/o/*/shader.rewritten.spv` (every
-    // shader our build has produced), then for each output:
+    // from Dawn `main`), then for each output:
     //   - structurally validates the WGSL via `spv2wgsl/wgsl_check.zig`
     //   - scans for known-bug fingerprints (phi-overwrite-after-if,
     //     `__unresolved_N__`, `// ERROR:` markers)
@@ -12240,65 +12252,55 @@ pub fn build(b: *std.Build) void {
     // whole wgpu gallery; -Dfocus=<names|prefix*> (or the `tier-a` magic
     // value) narrows it.  The old GL `smoke.ts` gallery was retired with
     // the WebGL backend - this is its wgpu successor.
-    // DOGFOODED (Phase 5b): same Zig logic + runner.mjs as wgpu-smoke, in
-    // directory mode over the wgpu gallery. Reuses the smoke_logic_js
-    // LazyPath transpiled above (c2js output of webtests/wgpu_smoke.zig).
+    // DOGFOODED (Phase 5b): same Zig logic + runner.mjs as wgpu-smoke.
+    // Reuses the smoke_logic_js LazyPath transpiled above (c2js output of
+    // webtests/wgpu_smoke.zig).
     const smoke_step: *Step = steps.check(
         "smoke-test",
         "Run wgpu wasm smoke tests (Zig logic via c2js + Node)",
         .{ .tier = .everything },
     );
-    const smoke_cmd: *Run = b.addSystemCommand(&.{ "node", "webtests/runner.mjs" });
-    smoke_cmd.addFileArg(smoke_logic_js);
-    smoke_cmd.addArg("--web-dir=zig-out/wgpu-smoke/web");
     // `-Dsmoke-frames=N`: how many frames each page runs (default 60). Hundreds of frames expose what
     // grows per frame - the harness prints live CPU bytes at the halfway frame and the last.
     const smoke_frames: u32 = b.option(u32, "smoke-frames", "Frames each smoke-test page runs (default 60)") orelse 60;
-    smoke_cmd.addArg(b.fmt("--frames={d}", .{smoke_frames}));
-    if (smoke_focus.len > 0) {
-        // wgpu_smoke.ts doesn't know the `tier-a` magic value (only
-        // matchesFocus does), so expand it to the literal wgpu example
-        // basenames before passing.  Keep this list in sync with the
-        // `tier_a_names` table in matchesFocus - both sides must agree so
-        // the build-side install gate and the harness filter select the
-        // same wasms.
-        const expanded: []const u8 = if (eql(u8, smoke_focus, "tier-a"))
-            "wgpu_bringup,cube3d,compute_smoke,shapes_showcase,ui_color_picker," ++
-                "mandel_sidebyside,ui_dock_simple,ecs_solar_system"
-        else
-            smoke_focus;
-        const focus_arg: []const u8 = b.fmt("--focus={s}", .{expanded});
-        smoke_cmd.addArg(focus_arg);
-    }
-    // ---- verify-imports gate ------------------------------------------------
-    // Every focused example wasm must import only host functions src/bridge.zig
-    // actually provides.  The smoke's runner.mjs auto-stubs any missing import
-    // (a Proxy), so it CANNOT catch a bridge gap that would LinkError in the
-    // browser at WebAssembly.instantiate (`js_set_mouse_cursor` / `js_open_url`
-    // shipped exactly this way).  This reads each installed wasm's import section
-    // and diffs it against bridge.zig - pure Zig, no Node, no wasm execution.
-    // Sits between install and smoke_cmd so a bridge gap fails the smoke.
-    const verify_imports_exe: *Compile = b.addExecutable(.{
-        .name = "verify_imports",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/verify_imports.zig"),
-            .target = host_target,
-            .optimize = .ReleaseFast,
-        }),
-    });
-    verify_imports_exe.root_module.addImport("cli", cli_mod);
-    const verify_imports_run: *Run = b.addRunArtifact(verify_imports_exe);
-    verify_imports_run.addFileArg(b.path("src/bridge.zig"));
-    verify_imports_run.addArg("zig-out/wgpu-smoke/web");
-    verify_imports_run.step.dependOn(wgpu_smoke_install);
     const verify_imports_step: *Step = steps.part(
         "verify-imports",
-        "Assert every installed example wasm's host imports are provided by src/bridge.zig",
+        "Assert every example page's host imports are provided by src/bridge.zig",
     );
-    verify_imports_step.dependOn(&verify_imports_run.step);
-
-    smoke_cmd.step.dependOn(&verify_imports_run.step);
-    smoke_step.dependOn(&smoke_cmd.step);
+    // EACH PAGE IS A RUN OF ITS OWN, on the wasm that this build makes: the pages run at once, one that passed runs
+    // again only when it changes, and a page that an older build left in zig-out is never run.
+    for (wgpu_smoke_install.dependencies.items) |page_install| {
+        if (page_install.tag == .install_artifact) {
+            const page_exe: *Compile = page_install.cast(InstallArtifact).?.artifact;
+            // The runner stubs any missing import (a Proxy), so it CANNOT catch a bridge gap that would LinkError in
+            // the browser at WebAssembly.instantiate (`js_set_mouse_cursor` / `js_open_url` shipped exactly this way).
+            // This check can, and the page runs only once it has passed.
+            const import_check: *Run = addBridgeImportCheck(
+                b,
+                bridge_import_check_exe,
+                b.path("src/bridge.zig"),
+                page_exe,
+            );
+            verify_imports_step.dependOn(&import_check.step);
+            const page_run: *Run = b.addSystemCommand(&.{"node"});
+            page_run.setName(b.fmt("smoke {s}", .{page_exe.name}));
+            page_run.addFileArg(b.path("webtests/runner.mjs"));
+            page_run.addFileArg(smoke_logic_js);
+            page_run.addPrefixedFileArg("--wasm=", page_exe.getEmittedBin());
+            page_run.addArg(b.fmt("--frames={d}", .{smoke_frames}));
+            // With -Dfocus somebody is looking at these pages: each prints its calls, and runs every time.
+            const is_whole_gallery: bool = smoke_focus.len == 0;
+            if (is_whole_gallery) {
+                page_run.expectExitCode(0);
+            }
+            page_run.step.dependOn(&import_check.step);
+            smoke_step.dependOn(&page_run.step);
+        }
+    }
+    const no_page_matches: bool = smoke_step.dependencies.items.len == 0;
+    if (no_page_matches) {
+        smoke_step.dependOn(&b.addFail(b.fmt("no example page to run for -Dfocus={s}", .{smoke_focus})).step);
+    }
 
     // ---- Tier A: the per-turn smoke set --------------------------------
     // Five canonical wgpu examples covering the cross-cutting surface:
@@ -12405,7 +12407,7 @@ pub fn build(b: *std.Build) void {
     // sidestepping the smoke_install_step (which obeys the build
     // command's outer -Dfocus value, not ours).
     //
-    // For simplicity: just wire to smoke_install_step + smoke_cmd
+    // For simplicity: just wire to smoke_install_step + smoke_step
     // and require the user to also pass -Dfocus=tier-a.  A future
     // refinement could inject the focus at step-construction time
     // by parameterizing smoke_install_step, but keeping it simple
@@ -12414,7 +12416,7 @@ pub fn build(b: *std.Build) void {
     //   zig build tier-a-check -Dfocus=tier-a
     tier_a_check_step.dependOn(&dag_check.step);
     tier_a_check_step.dependOn(test_step);
-    tier_a_check_step.dependOn(&smoke_cmd.step);
+    tier_a_check_step.dependOn(smoke_step);
     tier_a_check_step.dependOn(&wgpu_smoke_cmd.step);
     tier_a_check_step.dependOn(&wgsl_corpus_cmd.step);
 
@@ -12608,16 +12610,28 @@ pub fn build(b: *std.Build) void {
     // is the only thing standing between the uniform docs and the five palettes
     // they came from - see `src/notes/docs_style_plan.md`.
     tripwires_step.dependOn(&doc_gate_run.step);
-    // Binding/structural WGSL tripwire: run the validator over every shader in
-    // the corpus. Depends on wgpu_smoke_cmd so the shaders are compiled into
-    // .zig-cache first (the tool walks the cache).
-    // Fails the build on any duplicate @group@binding - the collision Dawn
-    // rejects on-device that the mock smoke test can't see.
-    const spv_bind_check_run: *Run = b.addRunArtifact(spv2wgsl_check_exe);
-    spv_bind_check_run.addArg("our-corpus");
-    spv_bind_check_run.has_side_effects = true; // reads .zig-cache; never cache the result
-    spv_bind_check_run.step.dependOn(&wgpu_smoke_cmd.step);
-    tripwires_step.dependOn(&spv_bind_check_run.step);
+    // Binding/structural WGSL tripwire: a scan of the WGSL of every graphics shader that this build translates
+    // (`wgsl_corpus`). Fails the build on any duplicate @group@binding, say - the collision Dawn rejects on-device
+    // that the mock smoke test can't see.
+    const shaders_check_run: *Run = b.addRunArtifact(spv2wgsl_check_exe);
+    shaders_check_run.addDirectoryArg(wgsl_corpus.files.getDirectory());
+    shaders_check_run.expectExitCode(0);
+    const shaders_check_step: *Step = steps.check(
+        "shaders-check",
+        "Look in every graphics shader's WGSL for what a browser refuses, such as two resources on one binding",
+        .{ .tier = .invariants },
+    );
+    shaders_check_step.dependOn(&shaders_check_run.step);
+    // The same scan of the compute kernels, every file of them. A step of its own, because it compiles them all.
+    const kernels_check_run: *Run = b.addRunArtifact(spv2wgsl_check_exe);
+    kernels_check_run.addDirectoryArg(wgsl_corpus.kernel_files.getDirectory());
+    kernels_check_run.expectExitCode(0);
+    const kernels_check_step: *Step = steps.check(
+        "kernels-check",
+        "Look in every compute kernel's WGSL for what a browser refuses, such as two buffers on one binding",
+        .{ .tier = .everything },
+    );
+    kernels_check_step.dependOn(&kernels_check_run.step);
     // fixture_wgsl_check.step dependency wired further below at the
     // fixture's declaration site (line ~1641).
 
@@ -12787,6 +12801,15 @@ pub fn build(b: *std.Build) void {
     }
     tripwires_step.dependOn(tools_test_step);
 
+    // THE TWO NESTED BUILDS BELOW RUN ONE AFTER THE OTHER, EACH WITH A THIRD OF THE PROCESSORS. To this build a nested
+    // one is a single step, however many compilers it starts: from an empty cache, on a laptop of 16 processors and
+    // 16 GB, the two at once ran 40 of them, which took 28.5 GB, and a compiler died there for want of memory (Dec 28).
+    // Now it is 9, and 6.3 GB. The runner never runs two steps at once that between them claim more memory than the
+    // machine has: that keeps these two apart, and either still runs alone when it alone is asked for.
+    const processor_count: usize = std.Thread.getCpuCount() catch 1;
+    const nested_jobs: []const u8 = b.fmt("-j{d}", .{@max(2, processor_count / 3)});
+    const nested_memory_claim: u64 = if (std.process.totalSystemMemory()) |all_memory| all_memory / 5 * 3 else |_| 0;
+
     // `zig build external-check`: build webtests/external_project/, a project that
     // depends on THIS checkout through `Project` - the way template/ does - so
     // the package boundary is compiled by something. zimr_template once drifted for
@@ -12809,7 +12832,9 @@ pub fn build(b: *std.Build) void {
         "../../zig-out/external_project",
         "--summary",
         "failures",
+        nested_jobs,
     });
+    external_cmd.step.max_rss = nested_memory_claim;
     external_cmd.setCwd(b.path("webtests/external_project"));
     external_cmd.has_side_effects = true;
     const external_check: *Step = steps.check(
@@ -12836,7 +12861,9 @@ pub fn build(b: *std.Build) void {
         "../zig-out/template",
         "--summary",
         "failures",
+        nested_jobs,
     });
+    template_cmd.step.max_rss = nested_memory_claim;
     template_cmd.setCwd(b.path("template"));
     template_cmd.has_side_effects = true;
     const template_check: *Step = steps.check(
@@ -12978,8 +13005,9 @@ pub fn build(b: *std.Build) void {
             // `shallow_water.zig` - rivers, rapids and falls on a grid: water at rest, a dam that breaks, the eddy of a
             // rock and a weir. Its closure is `zm`.
             "src/shallow_water.zig",
-            // `height_map.zig` - the packed heights of a land: what is packed is read again. Its closure is `zm`.
-            "src/height_map.zig",
+            // `land_map.zig` - the packed heights and water of a land: what is packed is read again. Its closure is
+            // `zm`.
+            "src/land_map.zig",
             "src/robot.zig",
             "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.
@@ -13626,26 +13654,27 @@ pub fn build(b: *std.Build) void {
     );
     flow_pack_step.dependOn(&flow_pack_install.step);
 
-    // ---- `zig build height-map-pack` -- packs the heights of a land (tools/height_map_pack.zig). Installed, as
-    // flow_pack is:
+    // ---- `zig build land-map-pack` -- packs the heights and the water of a land (tools/land_map_pack.zig).
+    // Installed, as flow_pack is:
     //
-    //     zig-out/bin/height_map_pack <out.pack> <heights.raw> <detail.raw> ...
-    const height_map_pack_exe: *Compile = b.addExecutable(.{
-        .name = "height_map_pack",
+    //     zig-out/bin/land_map_pack heights <out.pack> <heights.raw> <detail.raw> ...
+    //     zig-out/bin/land_map_pack waters <out.pack> <lines.raw>
+    const land_map_pack_exe: *Compile = b.addExecutable(.{
+        .name = "land_map_pack",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/height_map_pack.zig"),
+            .root_source_file = b.path("tools/land_map_pack.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
         }),
     });
-    height_map_pack_exe.root_module.addImport("height_map", tools.height_map_mod);
-    height_map_pack_exe.root_module.addImport("zm", zimrmath_mod);
-    const height_map_pack_install: *Step.InstallArtifact = b.addInstallArtifact(height_map_pack_exe, .{});
-    const height_map_pack_step: *Step = steps.build(
-        "height-map-pack",
-        "Build the packer of a land's heights into zig-out/bin (then run it for its arguments)",
+    land_map_pack_exe.root_module.addImport("land_map", tools.land_map_mod);
+    land_map_pack_exe.root_module.addImport("zm", zimrmath_mod);
+    const land_map_pack_install: *Step.InstallArtifact = b.addInstallArtifact(land_map_pack_exe, .{});
+    const land_map_pack_step: *Step = steps.build(
+        "land-map-pack",
+        "Build the packer of a land's heights and water into zig-out/bin (then run it for its arguments)",
     );
-    height_map_pack_step.dependOn(&height_map_pack_install.step);
+    land_map_pack_step.dependOn(&land_map_pack_install.step);
 
     // ---- `zig build flow-judge` -- a flow run's rollouts judged against its takes: the tests T3-T5 of
     // flowmatching_kinematic_character_plan.md, section 0.1 (tools/flow_judge.zig). Installed, as flow_pack is:

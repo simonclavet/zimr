@@ -1203,8 +1203,10 @@ const BridgeGlobals = struct {
         kernel: u32 = 0,
         rows: [most_rows]Row = undefined,
         row_count: u32 = 0,
-        /// How long the card was busy with the last frame that was read, and which frame that was.
+        /// How long the card was busy with the last frame that was read, with that frame's last pass, and which frame
+        /// that was.
         last_ms: f64 = 0,
+        last_pass_ms: f64 = 0,
         last_page_frame: u32 = 0,
         /// The end of the last pass that was read, on the card's clock (`readFrameStamps`).
         busy_until_ms: f64 = 0,
@@ -3266,6 +3268,10 @@ const ZimrWgpu = struct {
     fn jsGpuMsLast() f64 {
         return g.wgpu.pass_times.last_ms;
     }
+    /// And with the last of those passes alone.
+    fn jsGpuMsOfLastPass() f64 {
+        return g.wgpu.pass_times.last_pass_ms;
+    }
     /// The name of the passes begun from now on, as a number: the profiler's (`profiler.openTag`), 0 for none. And that
     /// of the one kernel they run (`profiler.tagNamed`), 0 where there is not one.
     fn jsGpuTag(tag: f64, kernel: f64) void {
@@ -4832,6 +4838,7 @@ const ZimrWgpu = struct {
         ns.set("js_surface_get_css_size", funcNum(&jsSurfaceGetCssSize));
         ns.set("js_now_ms", funcNum(&jsNowMs));
         ns.set("js_gpu_ms_last", funcNum(&jsGpuMsLast));
+        ns.set("js_gpu_ms_of_last_pass", funcNum(&jsGpuMsOfLastPass));
         ns.set("js_gpu_tag", funcNum(&jsGpuTag));
         ns.set("js_gpu_rows_take", funcNum(&jsGpuRowsTake));
         ns.set("js_device_create_buffer", funcNum(&jsDeviceCreateBuffer));
@@ -7925,6 +7932,7 @@ const ZimrBoot = struct {
             const begin_ms: f64 = @max(stamped_begin_ms, times.busy_until_ms);
             const end_ms: f64 = @max(end_ns / 1.0e6, begin_ms);
             busy_ms += end_ms - begin_ms;
+            times.last_pass_ms = end_ms - begin_ms;
             times.busy_until_ms = end_ms;
             const has_room: bool = times.row_count + 2 <= BridgeGlobals.PassTimes.most_rows;
             if (frame.tags[pass] == 0 or !has_room) {

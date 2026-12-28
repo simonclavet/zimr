@@ -6,8 +6,9 @@
 //! WebAssembly.instantiate + fs.
 //!
 //! Behavior mirrors the TS exactly so PASS output is byte-identical:
-//!   - Single mode: --wasm=<path>  (default zig-out/wgpu/wgpu_bringup.wasm)
-//!   - Dir mode:    --web-dir=<dir> [--focus=a,b*] - smoke every *.wasm
+//!   - Single mode: --wasm=<path>  (default zig-out/wgpu/wgpu_bringup.wasm) - how
+//!     `smoke-test` runs each page
+//!   - Dir mode:    --web-dir=<dir> [--focus=a,b*] - smoke every *.wasm, by hand
 //!   - --frames=N (default 10)
 //!   - --leak-trace: attribute the second lifecycle's surviving allocations (side,
 //!     phase, scope, container growth) and print them - see `printLeakTrace`.
@@ -138,7 +139,7 @@ const wgpu_special = [_][]const u8{
     "js_surface_get_size",               "js_surface_get_css_size",          "js_now_ms",
     "js_compute_pipeline_state",         "js_compute_pipeline_milliseconds", "js_device_get_capabilities",
     "js_device_workgroup_storage_limit", "js_adapter_info",                  "js_gpu_ms_last",
-    "js_gpu_rows_take",
+    "js_gpu_rows_take",                  "js_gpu_ms_of_last_pass",
 };
 
 const dom_names = [_][]const u8{
@@ -1132,7 +1133,7 @@ export fn _start() void {
     var label_buf: [256]u8 = undefined;
     // label = basename without ".wasm"
     var base: []const u8 = path;
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| {
+    if (std.mem.lastIndexOfAny(u8, path, "/\\")) |slash| {
         base = path[slash + 1 ..];
     }
     if (endsWith(u8, base, ".wasm")) {

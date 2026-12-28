@@ -1514,8 +1514,8 @@ blocks (red when `process` stops after one).
 function import requires a callable`, while `bridge_import_check` and `verify_imports` both passed it - each found
 the NAME registered somewhere. `bridge_import_check` now resolves each registration's module (`imports.set("m", v)`,
 `Struct.install(v)`) and names the module a missing import's name was registered in instead. Proven red on the
-broken page, no false rejection over sixteen cached modules. `verify_imports` still compares names only: fold it
-into the fixed check.
+broken page, no false rejection over sixteen cached modules. The smoke test's own tool, `verify_imports`, compared
+names only until Dec 28; it is gone, and `smoke-test` and the step `verify-imports` run the fixed check on each page.
 
 ### VERIFY A ZIMRMATH CHANGE AGAINST SPIR-V IN ~1 SECOND (build nothing else)
 **When a compiler bump breaks shaders, read `src/notes/zig-spirv-compiler-interface.md`
@@ -1857,7 +1857,7 @@ zimr forbids (examples own their memory). A `WRONG-ALLOCATOR FREE` is memory fre
 side's allocator. To see WHAT survived, run the smoke runner by hand with `--leak-trace` (the command
 is printed in a failing smoke's `failed command:` line; a passing one does not print it):
 
-    node webtests/runner.mjs <bundle> --web-dir=zig-out/wgpu-smoke/web --frames=5 --focus=<ex> --leak-trace
+    node webtests/runner.mjs <bundle> --wasm=<the page's wasm> --frames=5 --leak-trace
 
 It prints each block the second lifecycle made and kept, with side, phase and subsystem scope, and
 flags a container that GREW (an allocation that replaced an older same-scope block). The glyph-atlas
@@ -3374,11 +3374,12 @@ now do, both proven red on the 2307 output and green on the tree:
   * `checkWgsl` in the generator, run by each shader's own bootstrap exe after spv2wgsl - every WGSL
     binding must be the (group, binding, kind, name) the schema promised. The embedded WGSL is its output.
 
-★★ **AND A CACHE LESSON.** `spv2wgsl_check` walks EVERY `.spv` in `.zig-cache`. After the fix, stale
-pre-fix SPIR-V (genuinely broken) made `check` red while every module the build produced passed.
-**After a change to the generator or the transpiler, `rm -rf .zig-cache` before trusting a red OR a
-green from a cache-walking gate.** Likewise a failed shader compile leaves a zero-byte `shader.spv`;
-the corpus now counts and skips those instead of calling them transpiler failures.
+★★ **AND A CACHE LESSON: A CHECK READS WHAT THE BUILD HANDS IT, NEVER `.zig-cache`.** `spv2wgsl_check`
+walked every `.spv` in there. After the fix, stale pre-fix SPIR-V (genuinely broken) made `check` red
+while every module the build produced passed; on Dec 28 it failed `test-everything` on a tree trunk's
+shader whose source zimr no longer had, and could say only a cache folder's name. It reads the folders
+that `WgslCorpus` collects now, every shader named by its source: `zbuild shaders-check` (in `tripwires`)
+and `zbuild kernels-check` (in `test-everything`).
 
 ★ **Standing rule for the next bump: a green sandbox says nothing about bindings.** Look at the
 emitted WGSL's `@group` lines (or trust the two guards above, which is what they are for), and let the
@@ -3524,8 +3525,8 @@ failed the same three, then fixed: `build.zig` had a 121-column line; the editor
 `zimrnum_flow` (`zig build editor-configs`); and `spv2wgsl_check` failed zn_mlp's NATIVE tensor-core module (30
 `ERROR: SPIR-V opcode 4457/4459 has no WGSL lowering` - `OpCooperativeMatrixLoadKHR`, `...MulAddKHR`, on purpose:
 the web never sees that module). The gate walks every `compute.spv` in the cache, and a native-only module was one.
-`addNativeComputeOutput` now names its SPIR-V `native.spv`, which the walk skips; delete the orphaned `compute.spv`
-directory or clear the cache once, or the gate keeps finding the old one.
+`addNativeComputeOutput` named its SPIR-V `native.spv`, which the walk skipped. (No check walks the cache since Dec
+28, and `WgslCorpus` leaves native kernels out.)
 
 ★ Unchanged, read by hand: the 1980 storage-block WGSL shape (one-field blocks over runtime-sized arrays,
 `array<atomic<u32>>` on the atomic binding, one block shared by six bindings); graphics bindings over groups 0-2
@@ -3760,7 +3761,7 @@ reproduce the rest mesh exactly, since `inverse(bindWorld) * bindWorld == identi
 
 ## ★ WHEN A CHECK READS A CACHE, REMOVING THE SOURCE IS NOT A CONTROL
 
-`spv2wgsl_check` scans compiled `.spv` under `.zig-cache`. Deleting the three new shader source
+`spv2wgsl_check` scanned compiled `.spv` under `.zig-cache` (until Dec 28). Deleting the three new shader source
 files and seeing the SAME failure count "proved" they were pre-existing — they were not. The
 cache still held the compiled output, and every failure traced to those files.
 

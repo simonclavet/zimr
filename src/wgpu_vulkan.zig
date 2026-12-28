@@ -512,8 +512,9 @@ const PassTimes = struct {
     first_ticks: ?u64 = null,
     /// The times that have been read and not yet taken (`gpuRowsTake`).
     rows: ArrayList(profiler.GpuRow) = .empty,
-    /// How long the card was busy with the last frame that has been read (`gpuMsLast`).
+    /// How long the card was busy with the last frame that has been read (`gpuMsLast`), and with its last pass.
     last_ms: f64 = 0,
+    last_pass_ms: f64 = 0,
 
     fn openSlice(self: *PassTimes) *Slice {
         return &self.slices[@intCast((self.begun_count - 1) % slice_count)];
@@ -2562,7 +2563,8 @@ fn collectPassTimes(self: *Host) void {
             const begin_ms: f64 = _f64((ticks[interval.from_stamp] -% first_ticks) & valid_mask) * ms_per_tick;
             const end_ms: f64 = _f64((ticks[interval.to_stamp] -% first_ticks) & valid_mask) * ms_per_tick;
             if (!interval.is_part) {
-                busy_ms += @max(0, end_ms - @max(begin_ms, busy_until));
+                times.last_pass_ms = @max(0, end_ms - @max(begin_ms, busy_until));
+                busy_ms += times.last_pass_ms;
                 busy_until = @max(busy_until, end_ms);
             }
             const has_length: bool = interval.from_stamp != interval.to_stamp;
@@ -4924,6 +4926,13 @@ pub fn gpuMsLast() f64 {
     const self: *Host = theHost();
     collectPassTimes(self);
     return self.pass_times.last_ms;
+}
+
+/// And with the last of those passes alone.
+pub fn gpuMsOfLastPass() f64 {
+    const self: *Host = theHost();
+    collectPassTimes(self);
+    return self.pass_times.last_pass_ms;
 }
 
 /// The name of what is recorded from here on, as a number the host only keeps (`profiler.openTag`; 0 for no name): of
