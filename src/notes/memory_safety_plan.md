@@ -5,7 +5,8 @@ verifying in debug the program. For ship we will always use releasefast. But I w
 working with rust, to find weird memory problems."
 
 **Part 1 is built (Dec 28)**: how it works and how to use it is in `claude.md`, "A DEBUG BUILD FINDS ITS OWN MEMORY
-BUGS". **Part 2, below, waits for Simon's choices.** Nothing here costs a release or a ship build anything.
+BUGS". To see each kind of bug and its report: `zbuild run-planted-bugs` (`examples/planted_bugs`). **Of part 2, below,
+choice 1 is decided; the others wait for Simon.** Nothing here costs a release or a ship build anything.
 
 ## What Rust refuses, and what finds it here
 
@@ -14,6 +15,7 @@ BUGS". **Part 2, below, waits for Simon's choices.** Nothing here costs a releas
 | a function returns a pointer to its own variable | does not compile | the linter, as far as one file shows it; the rest `-Dsanitize=address`, as it runs |
 | a pointer used after its memory was freed | does not compile | every debug build stops at that line |
 | a pointer into a list, used after the list has grown | does not compile | every debug build stops at that line, in the run in which the list was full |
+| a pointer into a list, used after an entry before it was removed | does not compile | only where the list is locked (`lockPointers`) |
 | a pointer kept past the frame of its arena | does not compile | every debug build stops at that line (`FrameArena`) |
 | two threads on the same memory | does not compile | `-Dsanitize=thread`, in a run in which both touch it |
 | a value read before it was given one | does not compile | a pointer: every debug build. A number: nothing |
@@ -89,7 +91,8 @@ A debug page runs on wasm's own allocator, unwatched: wasm has no pages to close
 
 ## Decisions
 
-None yet.
+- **Choice 1 (Dec 28): a, the rule in the linter**, with a clear way to mark a place that is correct. The leader decided
+  it on what the first checker found, below.
 
 ## Journal
 
@@ -98,3 +101,13 @@ None yet.
   that returned a pointer to their own variable, and three places where a thread read what another was writing, two in
   `jobs.zig` and one in the new heap. The fast tests, the game's tests, its server and its first minutes, 12,352
   frames, are clean with the address checks; the threads' tests and a walk of 912 frames with the thread sanitizer.
+- **Dec 28, the lock of a list.** Simon asked whether the locks of std's lists would find bugs here. Locks at all of the
+  1,250 places in a copy of zimr that hold a pointer into a list stopped only correct code, for a lock knows nothing of
+  whether the pointer is used again. So the lock stands where foreign code runs: in `zimrphysics.step`, around the
+  callbacks. A checker outside of the build, which reads the code and follows calls through functions and function
+  pointers, found three real bugs in about 1,600 places: a click on a table's header in `ui.zig`, and two in the game.
+  It named five correct places beside them and four in tests. It is the model for the rule of choice 1.
+- **Dec 28, the example.** `examples/planted_bugs`: 40 bugs with their reports, in a window and in a terminal.
+  `memory-bugs` runs the same ones, so what the example says of debug and ship is what the check saw. A message of
+  Vulkan's validation layer now shows the lines that made the call (`MessageCalls`, wgpu_vulkan.zig). The example's
+  window, under the thread sanitizer, found that `native_os.servicesIo` was not safe at its first use by two threads.

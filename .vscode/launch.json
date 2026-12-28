@@ -1850,6 +1850,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: planted-bugs",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/planted_bugs/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build planted-bugs",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: platonic-solids",
             "type": "chrome",
             "request": "launch",
@@ -5610,6 +5621,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build pipeline-uniforms (windows)"
+        },
+        {
+            "name": "Debug: planted-bugs (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/planted_bugs.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build planted-bugs (windows)"
         },
         {
             "name": "Debug: platonic-solids (windows)",

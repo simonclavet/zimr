@@ -285,8 +285,31 @@ pub fn restoreConsoleMode(before: ConsoleMode) void {
 
 // ---- The services' Io ----
 
+/// Lets whichever thread comes first prepare what all of them use.
+const Once = struct {
+    progress: std.atomic.Value(enum(u8) { not_yet, running, done }) = .init(.not_yet),
+
+    /// True for one caller, which prepares it and then calls `finish`. All others return when that is done.
+    fn begin(self: *Once) bool {
+        if (self.progress.cmpxchgStrong(.not_yet, .running, .acquire, .acquire) == null) {
+            return true;
+        }
+        while (self.progress.load(.acquire) != .done) {
+            // lint:off catch-suppression: a system that can't hand over the processor is asked again at once
+            std.Thread.yield() catch {};
+        }
+        return false;
+    }
+
+    fn finish(self: *Once) void {
+        self.progress.store(.done, .release);
+    }
+};
+
 // lint:off module-var: the program's one `std.Io`, started at its first use and kept for the program's life
-var program_threaded: ?Io.Threaded = null;
+var program_threaded: Io.Threaded = undefined;
+// lint:off module-var: whether `program_threaded` is started
+var program_threaded_once: Once = .{};
 
 /// This program's own environment, as an `std.Io.Threaded` hands it to the programs it starts (`ChildProgram`): on
 /// Windows the live environment itself; elsewhere the block the program started with, which Zig's start code reads
@@ -310,11 +333,16 @@ fn programEnvironment() std.process.Environ {
 /// signatures - shared with the web's - carry no `Io`, and an app, which has no `main` of its own to receive one.
 /// Everything else in this file takes the caller's `io`. `std.Io.Threaded`'s, on the program's thread-safe
 /// allocator, with the program's environment for the programs it starts, started at its first use.
+///
+/// Any thread may ask, also the first time (`Once`). An optional that is `null` until then won't do. Two threads could
+/// both find it so. And in a debug build `program_threaded == null` copies the whole value to look at it, with the
+/// mutex that other threads are using, which the thread sanitizer named (Dec 28).
 pub fn servicesIo() Io {
-    if (program_threaded == null) {
+    if (program_threaded_once.begin()) {
         program_threaded = Io.Threaded.init(host.heap, .{ .environ = programEnvironment() });
+        program_threaded_once.finish();
     }
-    return program_threaded.?.io();
+    return program_threaded.io();
 }
 
 // ---- Saved values ----
@@ -1017,6 +1045,39 @@ test "native_os: a child program's end is recorded - its exit code - and one tha
     defer missing.deinit();
     missing.start(io, &.{"/no/such/program"});
     try testing.expectEqual(ChildState.not_started, missing.currentState());
+}
+
+test "native_os: of threads that come at the same moment one prepares, and all see it prepared" {
+    const Shared = struct {
+        once: Once = .{},
+        may_go: std.atomic.Value(bool) = .init(false),
+        // No atomic: `Once` alone has to keep the one that writes it and those that read it apart.
+        prepared_count: u32 = 0,
+
+        fn use(self: *@This(), out_seen: *u32) void {
+            while (!self.may_go.load(.acquire)) {
+                std.atomic.spinLoopHint();
+            }
+            if (self.once.begin()) {
+                self.prepared_count += 1;
+                self.once.finish();
+            }
+            out_seen.* = self.prepared_count;
+        }
+    };
+    for (0..50) |_| {
+        var shared: Shared = .{};
+        var seen: [4]u32 = @splat(0);
+        var users: [4]std.Thread = undefined;
+        for (&users, &seen) |*user, *out_seen| {
+            user.* = try std.Thread.spawn(.{}, Shared.use, .{ &shared, out_seen });
+        }
+        shared.may_go.store(true, .release);
+        for (users) |user| {
+            user.join();
+        }
+        try testing.expectEqualSlices(u32, &.{ 1, 1, 1, 1 }, &seen);
+    }
 }
 
 test "native_os: a child program started through the services' Io inherits the program's environment" {

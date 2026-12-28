@@ -2229,10 +2229,10 @@ pub const MessageCounts = struct {
 
 <details class="src-fold" data-src="src/wgpu_vulkan.zig" data-decl="fn debugMessage("><summary><code>debugMessage</code></summary><pre><code class="zig">/// The debug messenger's callback. The validation layer calls it - usually during the call it reports, on that call's
 /// thread - for each message at the severities the messenger asked for, warnings and errors. Each is logged and counted
-/// in the host's `MessageCounts` (passed as `user_data`); an error also fails the report at exit. The message types
-/// (general, validation, performance) are not needed: the severity decides how a message is logged. The return value
-/// tells the layer whether to abort the call it reports; Vulkan reserves `true` for developing layers, so it is
-/// `false`.
+/// by the host, which is `user_data`, and the first of each kind shows the calls that led to it. An error also fails
+/// the report at exit. The message types (general, validation, performance) are not needed: the severity decides how a
+/// message is logged. The return value tells the layer whether to abort the call it reports; Vulkan reserves `true` for
+/// developing layers, so it is `false`.
 fn debugMessage(
     message_severity: vk.DebugUtilsMessageSeverityFlagsEXT,
     message_types: vk.DebugUtilsMessageTypeFlagsEXT,
@@ -2240,14 +2240,17 @@ fn debugMessage(
     user_data: ?*anyopaque,
 ) callconv(vk.call_conv) vk.Bool32 {
     _ = message_types;
-    const counts: *MessageCounts = @ptrCast(@alignCast(user_data orelse return vk.bool_false));
+    const self: *Host = @ptrCast(@alignCast(user_data orelse return vk.bool_false));
     const text: [*:0]const u8 = callback_data.p_message orelse "(no message)";
     if (message_severity.@"error") {
-        counts.errors += 1;
+        self.counts.errors += 1;
         log.err("validation: {s}", .{text});
     } else {
-        counts.warnings += 1;
+        self.counts.warnings += 1;
         log.warn("validation: {s}", .{text});
+    }
+    if (self.message_calls.isNew(callback_data.message_id_number)) {
+        MessageCalls.print(@returnAddress());
     }
     return vk.bool_false;
 }</code></pre></details>
@@ -2302,7 +2305,7 @@ fn createInstance(self: *Host, get_instance_proc_address: vk.PfnGetInstanceProcA
         .message_severity = .{ .warning = true, .@"error" = true },
         .message_type = .{ .general = true, .validation = true, .performance = true },
         .pfn_user_callback = @ptrCast(&amp;debugMessage),
-        .p_user_data = &amp;self.counts,
+        .p_user_data = self,
     };
     const instance_info: vk.InstanceCreateInfo = .{
         .p_next = if (validate) &amp;messenger_info else null,

@@ -1849,6 +1849,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: planted-bugs",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/planted_bugs/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build planted-bugs"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: platonic-solids",
         "type": "chrome",
         "request": "launch",
@@ -5775,6 +5786,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build pipeline-uniforms (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: planted-bugs (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/planted_bugs.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build planted-bugs (windows)"
     },
     {
         "adapter": "CodeLLDB",

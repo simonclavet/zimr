@@ -408,6 +408,14 @@
       "functions": []
     },
     {
+      "name": "planted_bugs",
+      "module": "core",
+      "stars": 3,
+      "title": "zimr - planted bugs",
+      "description": "40 bugs that a debug build finds and a ship build lets pass, each with its code, the report, and how to write it right; natively, a click runs one",
+      "functions": []
+    },
+    {
       "name": "input_actions",
       "module": "core",
       "stars": 2,

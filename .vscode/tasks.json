@@ -6084,6 +6084,42 @@
             "problemMatcher": []
         },
         {
+            "label": "zig: build planted-bugs",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "planted-bugs",
+                "-Dplatform=web"
+            ],
+            "dependsOn": [
+                "zig: serve-only (background)"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: release planted-bugs",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "planted-bugs",
+                "-Dplatform=web",
+                "-Dmode=release"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
             "label": "zig: build platonic-solids",
             "type": "shell",
             "command": "zig",
@@ -15046,6 +15082,22 @@
             "args": [
                 "build",
                 "pipeline-uniforms",
+                "-Dplatform=windows"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: build planted-bugs (windows)",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "planted-bugs",
                 "-Dplatform=windows"
             ],
             "presentation": {

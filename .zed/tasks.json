@@ -3875,6 +3875,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build planted-bugs",
+        "command": "zig",
+        "args": [
+            "build",
+            "planted-bugs",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release planted-bugs",
+        "command": "zig",
+        "args": [
+            "build",
+            "planted-bugs",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build platonic-solids",
         "command": "zig",
         "args": [
@@ -9731,6 +9754,17 @@
         "args": [
             "build",
             "pipeline-uniforms",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build planted-bugs (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "planted-bugs",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

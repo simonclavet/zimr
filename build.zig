@@ -6324,39 +6324,114 @@ fn addVorbisReferenceStep(
     step.dependOn(&reference_run.step);
 }
 
-/// `memory-bugs`: `tools/memory_bugs.zig` built on the heap that checks, with the address checks and with the thread
-/// sanitizer; the first runs all three, each with the bugs it should find.
-fn addMemoryBugsStep(b: *std.Build, steps: *StepRegistry, zimrmath_mod: *Module) void {
-    const target: ResolvedTarget = b.graph.host;
+/// One of the builds that the planted bugs are tried in (`memory-bugs`).
+const BugBuild = struct {
+    name: []const u8,
+    optimize: std.builtin.OptimizeMode = .debug,
+    heap: Heap = .checked,
+    sanitize: Sanitize = .none,
+
+    /// Whether this is what players get: no check of any kind is left in it.
+    fn isShip(tried: BugBuild) bool {
+        return tried.optimize == .fast;
+    }
+
+    /// `base` for this build: the engine, its options and the libraries both share, for the build's own machine and
+    /// without a window. One command builds all of them, whatever `-Dmode` it was given.
+    fn context(tried: BugBuild, base: AppContext) AppContext {
+        const b: *std.Build = base.b;
+        const target: ResolvedTarget = b.graph.host;
+        const has_checks: bool = !tried.isShip();
+        const math_options: *Options = b.addOptions();
+        math_options.addOption(bool, "assert_log", has_checks);
+        const math_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/zimrmath.zig") });
+        math_mod.addOptions("build_options", math_options);
+        const interface_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/shader_interface.zig") });
+        interface_mod.addImport("zm", math_mod);
+        const numerics: NumericsModules = addNumericsModules(b, target, tried.optimize, math_mod);
+        const engine_options: *Options = b.addOptions();
+        engine_options.addOption(bool, "assert_log", has_checks);
+        engine_options.addOption(bool, "profile_enabled", has_checks);
+        engine_options.addOption(bool, "vulkan_validation", has_checks);
+        engine_options.addOption(bool, "ui_backend_wgpu", true);
+        engine_options.addOption([]const u8, "host", "headless");
+        engine_options.addOption([]const u8, "heap", @tagName(tried.heap));
+        const engine_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/zimr.zig"),
+            .target = target,
+            .optimize = tried.optimize,
+            // Linux opens the Vulkan loader with the C library's `dlopen`.
+            .link_libc = target.result.os.tag != .windows,
+        });
+        engine_mod.addImport("shader_interface", interface_mod);
+        engine_mod.addImport("zm", math_mod);
+        engine_mod.addImport("zn", numerics.zimrnum);
+        engine_mod.addImport("zrl", numerics.zimrrl);
+        _ = addEngineOptionsAndRobot(b, engine_mod, engine_options, math_mod);
+        const common_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/example_common/example_common.zig"),
+            .target = target,
+            .optimize = tried.optimize,
+        });
+        common_mod.addImport("zimr", engine_mod);
+        common_mod.addImport("zm", math_mod);
+        var ctx: AppContext = base;
+        ctx.target = target;
+        ctx.optimize = tried.optimize;
+        ctx.sanitize = tried.sanitize;
+        ctx.zimr_mod = engine_mod;
+        ctx.zimrmath_mod = math_mod;
+        ctx.shader_interface_mod = interface_mod;
+        ctx.common_mod = common_mod;
+        ctx.kompute_mod = numerics.kompute;
+        ctx.zimrnum_mod = numerics.zimrnum;
+        ctx.zimrrl_mod = numerics.zimrrl;
+        ctx.shader_cache = newShaderCache(b);
+        ctx.module_cache = newModuleCache(b);
+        return ctx;
+    }
+};
+
+/// The four of them. The thread sanitizer watches the C library's heap.
+const bug_builds = [_]BugBuild{
+    .{ .name = "debug" },
+    .{ .name = "address", .sanitize = .address },
+    .{ .name = "thread", .sanitize = .thread, .heap = .libc },
+    .{ .name = "ship", .optimize = .fast, .heap = .plain },
+};
+
+/// `memory-bugs`: `tools/memory_bugs.zig` with the bugs of `examples/planted_bugs`, in each of `bug_builds`. The debug
+/// one runs all four. The two with a sanitizer leave the graphics out, for no bug there is theirs to find. On four
+/// cores the building takes 40 s, most of them for ship, and the trials 22 s (Dec 28).
+fn addMemoryBugsStep(b: *std.Build, steps: *StepRegistry, headless_ctx: AppContext) void {
     const memory_bugs_step: *Step = steps.check(
         "memory-bugs",
-        "Plant every kind of memory bug: the debug heap and the sanitizers must each find theirs, on the right line",
+        "Plant every kind of bug: a debug build or a sanitizer must find each, on the right line, and ship none",
         .{ .tier = .everything },
     );
     var check: ?*Run = null;
-    for ([_]Sanitize{ .none, .address, .thread }) |sanitize| {
-        const can_run: bool = sanitize != .thread or target.result.os.tag == .linux;
+    for (bug_builds) |tried| {
+        const can_run: bool = tried.sanitize != .thread or b.graph.host.result.os.tag == .linux;
         if (!can_run) {
             continue;
         }
-        const module: *Module = b.createModule(.{
-            .root_source_file = b.path("tools/memory_bugs.zig"),
-            .target = target,
-            .optimize = .Debug,
-        });
-        module.addAnonymousImport("checked_heap", .{ .root_source_file = b.path("src/checked_heap.zig") });
-        const frame_arena_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/frame_arena.zig") });
-        frame_arena_mod.addImport("zm", zimrmath_mod);
-        module.addImport("frame_arena", frame_arena_mod);
-        const found_by: []const u8 = if (sanitize == .none) "heap" else @tagName(sanitize);
+        const ctx: AppContext = tried.context(headless_ctx);
+        const bugs_mod: *Module = ctx.userModule(b.path("examples/planted_bugs/bugs.zig"));
+        ctx.addShaderDepShared(bugs_mod, "pipeline_basic_vs");
+        ctx.addShaderDepShared(bugs_mod, "pipeline_basic_fs");
+        const program_options: *Options = b.addOptions();
+        program_options.addOption(bool, "has_graphics", tried.sanitize == .none);
+        const program_mod: *Module = ctx.userModule(b.path("tools/memory_bugs.zig"));
+        program_mod.addImport("planted_bugs", bugs_mod);
+        program_mod.addOptions("build_options", program_options);
         const compiled: *Compile = b.addExecutable(.{
-            .name = b.fmt("memory_bugs_{s}", .{found_by}),
-            .root_module = module,
+            .name = b.fmt("memory_bugs_{s}", .{tried.name}),
+            .root_module = program_mod,
         });
-        const program: *Compile = sanitizedExe(b, compiled, sanitize);
+        const program: *Compile = sanitizedExe(b, compiled, tried.sanitize);
         const run: *Run = check orelse b.addRunArtifact(program);
         check = run;
-        run.addPrefixedArtifactArg(b.fmt("--{s}=", .{found_by}), program);
+        run.addPrefixedArtifactArg(b.fmt("--{s}=", .{tried.name}), program);
     }
     check.?.addPassthruArgs();
     memory_bugs_step.dependOn(&check.?.step);
@@ -9367,6 +9442,13 @@ pub fn build(b: *std.Build) void {
         .{ .name = "hello_world", .title = "zimr - WebGPU - hello world" },
         // hello_world with its own `main`: the example is the program's root, so no launcher can host it.
         .{ .name = "hello_world_owned_main", .title = "zimr - WebGPU - hello world, own main", .own_frame = true },
+        // Its own `main` too: with `plant <name>` on its command line the program is one of the bugs, and no window.
+        .{
+            .name = "planted_bugs",
+            .title = "zimr - planted bugs",
+            .own_frame = true,
+            .shaders = &.{ "pipeline_basic_vs", "pipeline_basic_fs" },
+        },
         .{ .name = "life", .title = "zimr - WebGPU - life" },
         .{ .name = "colors_palette", .title = "zimr - WebGPU - colors" },
         .{ .name = "easings_ball", .title = "zimr - WebGPU - easings" },
@@ -13019,7 +13101,7 @@ pub fn build(b: *std.Build) void {
         }
 
         addVorbisReferenceStep(b, &steps, native_target, zimrmath_mod, zimrnum_mod, test_assets);
-        addMemoryBugsStep(b, &steps, zimrmath_mod);
+        addMemoryBugsStep(b, &steps, headless_app_ctx);
 
         // -- THE ENGINE's TESTS ON ZIMR's RUNNER, ACROSS THE CORES --
         //

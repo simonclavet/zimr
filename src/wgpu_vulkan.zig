@@ -86,6 +86,7 @@ const _u64 = zm._u64;
 const _f64 = zm._f64;
 const inf = zm.inf;
 const _u32 = zm._u32;
+const _usize = zm._usize;
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -796,6 +797,55 @@ const KeptFrame = struct {
     is_bgra: bool = false,
 };
 
+/// WHERE A MESSAGE COMES FROM. The layer reports during the very call it is about, so the program's own line that made
+/// that call is on the stack at the moment, and is shown under the message as a panic shows its calls. Once for each
+/// kind of message: one that comes back in every frame would bury the log.
+const MessageCalls = struct {
+    /// The layer's numbers for the kinds shown already, and how many there are.
+    shown_kinds: [64]i32 = undefined,
+    shown_count: usize = 0,
+
+    /// glibc's walk up the stack, which reads the unwinding tables of any library. std's own ends in the layer: some
+    /// tables of its C++ are in a form std does not read yet.
+    extern "c" fn backtrace(addresses: [*]usize, max_count: c_int) c_int;
+
+    /// Whether the calls of a message of this kind are to be shown: the first time, while there is room to remember it.
+    fn isNew(calls: *MessageCalls, kind: i32) bool {
+        const is_known: bool = indexOfScalar(i32, calls.shown_kinds[0..calls.shown_count], kind) != null;
+        if (is_known or calls.shown_count == calls.shown_kinds.len) {
+            return false;
+        }
+        calls.shown_kinds[calls.shown_count] = kind;
+        calls.shown_count += 1;
+        return true;
+    }
+
+    /// Prints the program's own calls that led into the layer, from the innermost. `layer_address` is the one the
+    /// callback returns to. The layer's and the driver's calls have no names to show and are left out: libraries are
+    /// loaded far away from the program's code.
+    fn print(layer_address: usize) void {
+        const library_distance: usize = 1 << 30;
+        const own_code: usize = @intFromPtr(&print);
+        var address_buffer: [96]usize = undefined;
+        var addresses: []const usize = undefined;
+        if (comptime builtin.target.isGnuLibC()) {
+            const count: c_int = backtrace(&address_buffer, address_buffer.len);
+            addresses = address_buffer[0.._usize(count)];
+        } else {
+            addresses = std.debug.captureCurrentStackTrace(.{}, &address_buffer).return_addresses;
+        }
+        const first: usize = indexOfScalar(usize, addresses, layer_address) orelse 0;
+        var own_buffer: [address_buffer.len]usize = undefined;
+        var own_addresses: ArrayList(usize) = .initBuffer(&own_buffer);
+        for (addresses[first..]) |address| {
+            if (@max(address, own_code) - @min(address, own_code) < library_distance) {
+                own_addresses.appendAssumeCapacity(address);
+            }
+        }
+        std.debug.dumpStackTrace(&.{ .return_addresses = own_addresses.items, .skipped = .none });
+    }
+};
+
 /// The format a screen draws in: 8-bit RGBA, read back byte for byte in that order.
 const screen_format: gpu_abi.TextureFormat = .rgba8_unorm;
 
@@ -810,6 +860,7 @@ const Host = struct {
     keeps_presented_frames: bool = false,
     kept_frame: KeptFrame = .{},
     counts: MessageCounts = .{},
+    message_calls: MessageCalls = .{},
     library: ?native_os.VulkanLibrary = null,
     global: vk.GlobalDispatch = undefined,
     instance: vk.Instance = .null_handle,
@@ -1038,10 +1089,10 @@ const BringUpError = error{
 
 /// The debug messenger's callback. The validation layer calls it - usually during the call it reports, on that call's
 /// thread - for each message at the severities the messenger asked for, warnings and errors. Each is logged and counted
-/// in the host's `MessageCounts` (passed as `user_data`); an error also fails the report at exit. The message types
-/// (general, validation, performance) are not needed: the severity decides how a message is logged. The return value
-/// tells the layer whether to abort the call it reports; Vulkan reserves `true` for developing layers, so it is
-/// `false`.
+/// by the host, which is `user_data`, and the first of each kind shows the calls that led to it. An error also fails
+/// the report at exit. The message types (general, validation, performance) are not needed: the severity decides how a
+/// message is logged. The return value tells the layer whether to abort the call it reports; Vulkan reserves `true` for
+/// developing layers, so it is `false`.
 fn debugMessage(
     message_severity: vk.DebugUtilsMessageSeverityFlagsEXT,
     message_types: vk.DebugUtilsMessageTypeFlagsEXT,
@@ -1049,14 +1100,17 @@ fn debugMessage(
     user_data: ?*anyopaque,
 ) callconv(vk.call_conv) vk.Bool32 {
     _ = message_types;
-    const counts: *MessageCounts = @ptrCast(@alignCast(user_data orelse return vk.bool_false));
+    const self: *Host = @ptrCast(@alignCast(user_data orelse return vk.bool_false));
     const text: [*:0]const u8 = callback_data.p_message orelse "(no message)";
     if (message_severity.@"error") {
-        counts.errors += 1;
+        self.counts.errors += 1;
         log.err("validation: {s}", .{text});
     } else {
-        counts.warnings += 1;
+        self.counts.warnings += 1;
         log.warn("validation: {s}", .{text});
+    }
+    if (self.message_calls.isNew(callback_data.message_id_number)) {
+        MessageCalls.print(@returnAddress());
     }
     return vk.bool_false;
 }
@@ -1164,7 +1218,7 @@ fn createInstance(self: *Host, get_instance_proc_address: vk.PfnGetInstanceProcA
         .message_severity = .{ .warning = true, .@"error" = true },
         .message_type = .{ .general = true, .validation = true, .performance = true },
         .pfn_user_callback = @ptrCast(&debugMessage),
-        .p_user_data = &self.counts,
+        .p_user_data = self,
     };
     const instance_info: vk.InstanceCreateInfo = .{
         .p_next = if (validate) &messenger_info else null,

@@ -2,7 +2,7 @@
 
 *Generated 2026-12-28 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1082 .zig files, 1,068,661 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1084 .zig files, 1,072,084 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -377,7 +377,7 @@ Sourceable PATH exports for the vendored toolchains, and a check for lavapipe an
 
 Note: AGENTS.md - working on zimr, for any coding agent
 
-*111 lines*  
+*112 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -401,7 +401,7 @@ Project license.
 
 The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.
 
-*13,960 lines · 162 fns*  
+*14,042 lines · 164 fns*  
 **Deps:** `../X.zig`, `../shader_interface.zig`, `../spv2wgsl.zig`, `../x.zig`, `default_shapes_vs.zig`, `math.zig`, `src/asset_pipeline.zig`, `src/gpu/zn_mlp_kernels.zig`, `src/robotgpu_program.zig`, `src/shader_codegen.zig`, `tools/abi_check_c.zig`, `tools/fs_space.zig`, `ui.zig`, `x.zig`, `zimr.zig`, `zn_matmul.zig`, `zn_mlp_kernel_lists.zig`, `<basename>` (module), `<name>_externs` (module), `assets` (module), `build.zig.zon` (module), `build_options` (module), `ex_<name>` (module), `io` (module), `kernels` (module), `math` (module), `shader_interface` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -1020,7 +1020,7 @@ What the light in the forest keeps from one frame to the next, on the host's sid
 
 THE NATIVE HOST'S OPERATING-SYSTEM SERVICES - what the Vulkan host asks of the operating system besides a window:
 
-*L2 · 1,053 lines · 47 fns · 9 tests*  
+*L2 · 1,114 lines · 50 fns · 10 tests*  
 **Deps:** `src/host.zig`, `src/vk.zig`, `src/win32.zig`  
 **Dependents:** `build.zig (wired)`, `src/kit_host.zig`, `src/native_loop.zig`, `src/platform/headless.zig`, `src/platform/linux.zig`, `src/platform/unwritten.zig`, `src/platform/windows.zig`, `src/robot_bench.zig`, `src/robot_stream.zig`, `src/wgpu_app.zig`, `src/wgpu_vulkan.zig`, `src/x11.zig`, `src/zimr.zig`
 
@@ -1076,7 +1076,7 @@ The dom namespace: log/now_ms/canvas-size externs with host fallbacks, plus fetc
 
 lint:alias zimrphysics physics.zig - a single-file, single-threaded rigid-body engine.
 
-*L2 · 20,404 lines · 475 fns · 12 tests*  
+*L2 · 20,423 lines · 477 fns · 12 tests*  
 **Deps:** `src/entities.zig`, `src/frame_arena.zig`, `src/physics_common.zig`, `profiler` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/robot_bench.zig`, `src/robot_control.zig`, `src/robot_dance.zig`, `src/robot_geno.zig`, `src/robot_gym.zig`, `src/robot_maximal.zig`, `src/robot_mocap_tutorial.zig`, `src/robot_physics.zig`, `src/robot_track.zig`, `src/robot_world.zig`, `src/tests.zig`, `src/tests/character_walk_test.zig`, `src/tests/zimrphysics_contact_test.zig`, `src/tests/zimrphysics_stack_test.zig`, `src/zimr.zig`
 
@@ -1188,7 +1188,7 @@ src/platform.zig - the platforms, and the contract they keep.
 
 THE VULKAN HOST - the native twin of `bridge.zig`: the same GPU calls, answered by Vulkan.
 
-*L5 · 6,355 lines · 232 fns*  
+*L5 · 6,409 lines · 234 fns*  
 **Deps:** `src/gpu_abi.zig`, `src/host.zig`, `src/native_os.zig`, `src/native_window.zig`, `src/spv_vulkan.zig`, `src/vk.zig`, `build_options` (module), `profiler` (module), `zm` (module)  
 **Dependents:** `src/native_loop.zig`, `src/wgpu.zig`
 
@@ -1636,7 +1636,7 @@ robot_track.zig - TRACKING ON THE CPU: what a tracker sees and how a predicted s
 
 The immediate-mode UI — the Dear ImGui port, and the largest file in the tree. UiContext + Ui frame handles, the full widget set (windows, docking, tables, plots, drag-drop, text editing, multiselect, style editor), the DrawList replay over a generic `gl: anytype` renderer trait, layout, persistence (typed state storage + disk), and the raster-based screenshot/snapshot pipeline (renderToBytes/renderToPng/snapshotPng). The Gl selector picks WgpuGl in wasm builds and the inert TestGlStub (alias of shapes2d.TestGl) in host-test builds.
 
-*L13 · 48,395 lines · 816 fns · 719 tests*  
+*L13 · 48,441 lines · 816 fns · 720 tests*  
 **Deps:** `src/codecs.zig`, `src/draw2d.zig`, `src/easings.zig`, `src/frame_arena.zig`, `src/host.zig`, `src/platform.zig`, `src/raster.zig`, `src/runtime.zig`, `src/shapes2d.zig`, `src/sprite.zig`, `src/text2d.zig`, `src/types.zig`, `src/utils.zig`, `src/web.zig`, `src/wgpu_gl.zig`, `build_options` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `src/plot3d.zig`, `src/plot_ui.zig`, `src/profiler_ui.zig`, `src/tests.zig`, `src/tests/snapshot_regression_test.zig`, `src/tests/ui_dock_builder_test.zig`, `src/tests/ui_dock_screenshot_test.zig`, `src/tests/ui_screenshot_test.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -2436,7 +2436,7 @@ Note: spv2wgsl-rewrite-changelog.md
 
 Note: ★ NAME THINGS SO THE CODE READS WITHOUT THE COMMENT
 
-*5,006 lines*  
+*5,024 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2620,7 +2620,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,233 lines*  
+*37,248 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2628,7 +2628,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,386 lines*  
+*59,402 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2884,7 +2884,7 @@ Note: memory_ownership_plan.md - examples own what they cause, and the gate says
 
 Note: Memory safety plan - as easy as Rust to find a memory bug, in debug
 
-*101 lines*  
+*114 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3644,7 +3644,7 @@ Note: architecture-tutorial.md — zimr's UI engine, end-to-end
 
 (no description yet — add a //! header or a dict entry)
 
-*7,349 lines*  
+*7,352 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -5581,7 +5581,7 @@ src/web/demo_loader.zig - the landing page's demo loader: Zig, carried to JavaSc
 
 Gallery metadata (names, descriptions, stars, filters) consumed by the wgpu gallery example's picker UI.
 
-*3,405 lines*  
+*3,413 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -54820,6 +54820,22 @@ examples/pipeline_uniforms_vs_io.zig - typed interface for the pipeline_uniforms
 **Deps:** `shader_interface` (module), `zm` (module)  
 **Dependents:** `examples/pipeline_uniforms_vs.zig`
 
+### `examples/planted_bugs/bugs.zig`
+
+THE PLANTED BUGS: small pieces of a game, each with a mistake that a debug build finds and a ship build lets pass.
+
+*2,080 lines · 127 fns*  
+**Deps:** `examples/planted_bugs/pipeline_basic_fs_io.zig`, `examples/planted_bugs/pipeline_basic_vs_io.zig`, `zimr` (module), `zm` (module)  
+**Dependents:** `build.zig (wired)`, `examples/planted_bugs/planted_bugs.zig`
+
+### `examples/planted_bugs/planted_bugs.zig`
+
+planted_bugs.zig - the window of the planted bugs: choose one, read its code, run it, and see who finds it.
+
+*1,158 lines · 42 fns*  
+**Deps:** `examples/planted_bugs/bugs.zig`, `zimr` (module), `zm` (module)  
+**Dependents:** —
+
 ### `examples/platonic_solids/platonic_solids.zig`
 
 platonic_solids - the four platonic solids the shape library gained, shown in a row: tetrahedron, octahedron, dodecahedron, icosahedron. They're built FLAT-shaded (each face carries its own normal), so you should see crisp, faceted faces with sharp edges - not the rounded look you'd get from smooth normals. They slowly spin so you can appreciate the geometry.
@@ -58037,10 +58053,10 @@ measure - run a command and record wall time, peak RSS, cache delta and free-dis
 
 ### `tools/memory_bugs.zig`
 
-tools/memory_bugs - THE MEMORY BUGS, one planted of every kind, and the check that each is found: `memory-bugs`.
+tools/memory_bugs - THE CHECK OF WHAT FINDS BUGS: `memory-bugs`.
 
-*548 lines · 31 fns*  
-**Deps:** `checked_heap` (module), `frame_arena` (module)  
+*471 lines · 20 fns*  
+**Deps:** `build_options` (module), `planted_bugs` (module), `zimr` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `tools/mesh_bake.zig`

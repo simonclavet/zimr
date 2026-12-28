@@ -898,8 +898,22 @@ wrong access, with a report that says where the memory was made and freed. Relea
 | `undefined` used as a pointer; a stack used up, with the calls that did it | every debug build |
 | a pointer to a function's own variable, used after it returned; a value that points into itself and was moved | `-Dsanitize=address` |
 | two threads on the same memory, one of them writing, with nothing that orders them | `-Dsanitize=thread`, Linux |
-| a number read before it was given a value (Zig fills such memory with 0xaa) | nothing yet but Valgrind |
+| a list or a map that moves or removes entries in its own block while somebody holds a pointer into it | its lock (`lockPointers`), in debug and release |
+| an index past the end, a number too large for its type, the wrong field of a union, a rule written as an assert | Zig's own checks, in debug and release |
+| the graphics card used wrongly | Vulkan's validation layer, in debug and release; below its message stand the lines of your own code that made the call |
+| a number read before it was given a value (Zig fills such memory with 0xaa) | nothing yet but Valgrind; the linter knows one form (`whole-init-first`) |
 
+- **See them: `zbuild run-planted-bugs`.** `examples/planted_bugs` holds 40 of these bugs, small pieces of a game, each
+  beside the same piece written right. Read one, run it, and see the report. Built with `-Dmode=ship`, the same window
+  runs the same bugs and notices none.
+- **A pointer into a list or a map ends at the next call that may change it**, also at a call through a function pointer.
+  Note the numbers you need before the call, and look the entry up again after it. About 1,600 places in zimr and the
+  game hold such a pointer. Three were wrong (Dec 28), each across a call whose name says nothing of the list: a click
+  on a table's header, and something picked up.
+- **`list.lockPointers()` ... `list.unlockPointers()`** stops whoever changes the list in between, in debug and release.
+  It is for code that calls foreign code while it holds pointers: `zimrphysics.step` locks its lists while the callbacks
+  of a `ContactListener` run. Put at every place that holds a pointer into a list (1,250, in a copy), it stopped only
+  correct code.
 - **How.** The heap of a debug build (`host.heap`, `src/checked_heap.zig`) gives each block pages of its own, ends it at
   a closed page, closes it when it is freed and never hands an address out twice; the processor refuses the rest. Every
   heap of a program is `host.heap`, and an arena that is reset is a `FrameArena`, never std's: std's hands its memory
@@ -908,15 +922,19 @@ wrong access, with a report that says where the memory was made and freed. Relea
 - **The two options** build for longer (`address`: twice), so they are for a doubt, for work on pointers or threads, and
   before a landing. They work on every native app, on `<app>-headless` and on every test step, zimr's and a project's.
   `address` on Linux and Windows, with nothing to install: its other half is `src/address_checks.zig`.
-- **`zig build memory-bugs`** plants one bug of every kind in each build and fails unless the report names the right
-  line; `zig build memory-bugs -- list` prints what finds what. Run it on a compiler bump: `sanitizedExe` (build.zig)
-  leans on options of the LLVM inside Zig.
+- **`zbuild memory-bugs`** runs the example's bugs and a few more, wrong and right, in debug, with each sanitizer and in
+  ship. It fails unless the report names the right line, ship says nothing, and the right side is silent everywhere.
+  `-- list` prints what finds what. Run it on a compiler bump: `sanitizedExe` (build.zig) leans on options of the LLVM
+  inside Zig.
 - **A program that is its own root** declares `pub const debug = z.host.debug;` beside `std_options`, or a crash is
   reported by a bare address.
 - **What it found on its first day**: two places in `jobs.zig` where a thread read what another was writing, one of the
   same in the new heap itself, and two functions of the robot's scenes that returned a struct pointing at their own
   variable: `.geoms = &.{...}` is a constant only when everything in it is known at compile time, and `splat(...)` is a
   call. The linter's rule was widened on them, so that such a function no longer compiles.
+- **`optional == null` copies the whole value in a debug build** to look at it. For a large thing that threads share, a
+  mutex inside it is read with the rest, without its lock: the thread sanitizer named it in `native_os.servicesIo`, on
+  the example's first run under it. What several threads may start is `Once` there: one starts it, the others wait.
 
 ## Disk and the zig cache
 

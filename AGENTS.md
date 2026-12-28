@@ -50,7 +50,8 @@ steps succeeded.
 - **Tests:** `zbuild test-<stem> [-Dtest-filter=<name>]` runs one root's tests (`test-zimrnum`, `test-robot`, ...) -
   the fast loop. The whole suite (`zig build test`, the gate) is long: run it only when asked.
 - **Memory bugs: a debug build finds its own.** Memory used after it was freed, past its end or past the frame of its
-  arena stops the program, or the test, at that line, and the report says where the memory was made and freed. Two
+  arena stops the program, or the test, at that line, and the report says where the memory was made and freed.
+  `zbuild run-planted-bugs` shows 40 such mistakes, each with its report and with the same code written right. Two
   mistakes need a build of their own: `-Dsanitize=address` finds a pointer to a variable of a function that has
   returned, `-Dsanitize=thread` (Linux) two threads on the same memory. They work on any native app, `<app>-headless`
   and every test step. After work on pointers, arenas or threads run them: `zbuild test-<stem> -Dsanitize=address`.
