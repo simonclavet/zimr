@@ -644,8 +644,8 @@ const Tape = struct {
         const first: u64 = self.event_seq;
         const has_its_zones: bool = store.zone_seq - frame.zone_first <= zone_cap;
         if (has_its_zones) {
-            for (frame.zone_first..frame.zone_first + frame.zone_count) |seq| {
-                const event: *const ZoneEvent = &store.zones[@intCast(seq % zone_cap)];
+            for (0..frame.zone_count) |place| {
+                const event: *const ZoneEvent = &store.zones[@intCast((frame.zone_first + place) % zone_cap)];
                 self.put(.{
                     .t0 = @floatCast(event.t0 - frame.t0),
                     .ms = @floatCast(event.t1 - event.t0),
@@ -655,8 +655,9 @@ const Tape = struct {
                 });
             }
         }
-        for (@max(frame.span_first, store.span_seq -| span_cap)..store.span_seq) |seq| {
-            const span: *const Span = &store.spans[@intCast(seq % span_cap)];
+        const oldest_span: u64 = @max(frame.span_first, store.span_seq -| span_cap);
+        for (0..@intCast(store.span_seq - oldest_span)) |place| {
+            const span: *const Span = &store.spans[@intCast((oldest_span + place) % span_cap)];
             if (span.frame != frame.index) {
                 continue;
             }
@@ -1637,7 +1638,8 @@ const Timings = struct {
             own_ms -= if (is_in_its_time) part.msIn(at) else 0;
             inside = part.next_beside;
         }
-        return own_ms;
+        // Where nothing is left, the sums differ in their last digits.
+        return @max(own_ms, 0);
     }
 
     fn costsMore(self: *const Timings, a: u16, b: u16) bool {
