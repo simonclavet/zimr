@@ -1540,7 +1540,8 @@ zig build --fork=../zimr serve</code></pre>
                 functions</a>, or a program with its own <code>main</code> like <code>myproject3</code> - and a row
                 here. A row takes more when its app needs it: Zig shaders (<code>.shaders</code>), GPU compute
                 (<code>.compute_kernels</code>), Web Workers (<code>.job_kernels</code>), rows of the asset table the
-                build bakes (<code>.assets</code>), the Android app's ID, name and icon, and for what a row cannot say
+                build bakes (<code>.assets</code>), rows that a page loads only once the app asks for them
+                (<code>.assets_beside_page</code>), the Android app's ID, name and icon, and for what a row cannot say
                 a function that is given the app's module (<code>.configure</code>). Then a card in
                 <code>public/index.html</code>, the project's gallery, and <code>zig build editor-configs</code>,
                 which gives VS Code and Zed the app's debug configurations: in Chrome, with breakpoints in the Zig

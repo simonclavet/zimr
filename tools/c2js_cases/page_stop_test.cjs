@@ -19,7 +19,7 @@ const source = fs.readFileSync(sourcePath, 'utf8').split('\n');
 const lineOf = (comment) => {
   const line = source.findIndex((text) => text.endsWith(`// ${comment}`));
   assert.ok(line >= 0, `the source has the comment: ${comment}`);
-  return `page_stop_case.zig:${line + 1}`;
+  return `zimr/tools/c2js_cases/page_stop_case.zig:${line + 1}`; // so named wherever this repository lies
 };
 
 // A page just opened: its first script, its log and its program, in a document of stand-ins.
@@ -125,7 +125,8 @@ const checks = {
     const [place, name] = first.split('  ');
     const line = (text) => Number(text.split(':')[1]);
     const near = line(lineOf('stops here: memory')) - line(place);
-    assert.ok(place.startsWith('page_stop_case.zig:') && near >= 0 && near <= 2, `${place}, ${near} lines before`);
+    const file = 'zimr/tools/c2js_cases/page_stop_case.zig:';
+    assert.ok(place.startsWith(file) && near >= 0 && near <= 2, `${place}, ${near} lines before`);
     assert.strictEqual(name, 'page_stop_case.readOutside');
   },
 
