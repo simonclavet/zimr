@@ -1206,6 +1206,10 @@ const BridgeGlobals = struct {
         /// How long the card was busy with the last frame that was read, and which frame that was.
         last_ms: f64 = 0,
         last_page_frame: u32 = 0,
+        /// The end of the last pass that was read, on the card's clock (`readFrameStamps`).
+        busy_until_ms: f64 = 0,
+        /// The next frame begins at most this long before that end. If it seems earlier, the clock was set back.
+        const most_shared_ms: f64 = 1000;
     };
     /// Text-input overlay state (the DOM <input> shared across show/poll/hide).
     const Overlay = struct {
@@ -7841,14 +7845,8 @@ const ZimrBoot = struct {
             return;
         }
         times.page_frame += 1;
-        for (&times.frames) |*frame| {
-            if (frame.state != .mapping) {
-                continue;
-            }
+        while (firstArrived(times)) |frame| {
             const status: u32 = js_promise_status(frame.map_promise);
-            if (status == 0) {
-                continue; // the card is not there yet
-            }
             _ = js_promise_take(frame.map_promise);
             frame.state = .free;
             const is_mapped: bool = status == 1;
@@ -7859,7 +7857,30 @@ const ZimrBoot = struct {
         ZimrWgpu.openFrameStamps();
     }
 
+    /// Of the frames whose stamps have arrived, the one that was drawn first; null while the card is not there yet.
+    fn firstArrived(times: *BridgeGlobals.PassTimes) ?*BridgeGlobals.PassTimes.FrameStamps {
+        var first: ?*BridgeGlobals.PassTimes.FrameStamps = null;
+        for (&times.frames) |*frame| {
+            if (frame.state != .mapping or js_promise_status(frame.map_promise) == 0) {
+                continue;
+            }
+            if (first) |other| {
+                if (other.page_frame <= frame.page_frame) {
+                    continue;
+                }
+            }
+            first = frame;
+        }
+        return first;
+    }
+
     /// Reads one frame's stamps out of its mapped buffer: 64-bit nanoseconds, two for each pass.
+    ///
+    /// A pass begins, by its stamp, when the card gets to it, and that may be before the card is done with the pass
+    /// before it, or with the frame before it. Time that two passes share is the earlier one's:
+    ///
+    ///     by the stamps    [ shadows        ]              told    [ shadows        ]
+    ///                          [ land                ]                             [ land ]
     fn readFrameStamps(frame: *BridgeGlobals.PassTimes.FrameStamps) void {
         const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
         const byte_count: u32 = frame.pass_count * 2 * 8;
@@ -7874,7 +7895,7 @@ const ZimrBoot = struct {
         // A nanosecond count since the machine started fits a 64-bit float without loss for a hundred days.
         const high_word: f64 = 4294967296.0;
         var busy_ms: f64 = 0;
-        var busy_until: f64 = 0;
+        var is_first: bool = true;
         for (0..frame.pass_count) |pass| {
             const at: usize = pass * 4;
             const begin_low: f64 = @floatFromInt(words[at]);
@@ -7888,11 +7909,15 @@ const ZimrBoot = struct {
             if (!was_submitted or !has_run) {
                 continue; // its stamps were not written before they were read, and are an older pass's, or none
             }
-            const begin_ms: f64 = begin_ns / 1.0e6;
-            const end_ms: f64 = end_ns / 1.0e6;
-            // The card may run passes side by side: time that two of them share counts once.
-            busy_ms += @max(0, end_ms - @max(begin_ms, busy_until));
-            busy_until = @max(busy_until, end_ms);
+            const stamped_begin_ms: f64 = begin_ns / 1.0e6;
+            if (is_first and times.busy_until_ms > stamped_begin_ms + BridgeGlobals.PassTimes.most_shared_ms) {
+                times.busy_until_ms = 0;
+            }
+            is_first = false;
+            const begin_ms: f64 = @max(stamped_begin_ms, times.busy_until_ms);
+            const end_ms: f64 = @max(end_ns / 1.0e6, begin_ms);
+            busy_ms += end_ms - begin_ms;
+            times.busy_until_ms = end_ms;
             const has_room: bool = times.row_count + 2 <= BridgeGlobals.PassTimes.most_rows;
             if (frame.tags[pass] == 0 or !has_room) {
                 continue;
