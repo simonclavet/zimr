@@ -62,7 +62,8 @@
 //! lines. A lake or a wide river is a closed line around it, its shore, with the level of the water at each point; an
 //! island is one more closed line. A stream is the line of its middle, from its spring down to where it ends, with a
 //! level at each point and a width. The `current` is the same line inside a lake or a wide river: it says which way the
-//! water goes there.
+//! water goes there. A `path` is the line of a way that feet have worn, with a width and no level: it lies on the same
+//! ground, and whoever builds that asks for both at once.
 //!
 //!     var waters: land_map.Waters = try .unpack(gpa, @embedFile("land_waters"));
 //!     defer waters.deinit(gpa);
@@ -659,6 +660,9 @@ pub const LineKind = enum(u32) {
     stream,
     /// The middle of the water that runs through a lake or a wide river, downward.
     current,
+    /// The middle of a path that feet have worn into the ground, from one end to the other. It is no water, but it lies
+    /// on the same land and is asked for at the same places.
+    path,
 
     pub fn isClosed(self: LineKind) bool {
         return self == .shore;
@@ -698,6 +702,9 @@ pub const WaterHere = struct {
     stream_level_m: f32,
     /// Which way that stream or current runs, one meter long, or zero without one.
     downstream: [2]f32,
+    /// How far it is to the middle of the path whose edge is nearest, or the reach, and how wide that path is.
+    to_path_m: f32,
+    path_width_m: f32,
 };
 
 /// A straight piece of a line of water, with all that belongs to it.
@@ -780,6 +787,8 @@ const WaterView = struct {
         var shore_level_m: f32 = 0.0;
         var stream_squared: f32 = reach_squared;
         var current_squared: f32 = reach_squared;
+        var to_path_m: f32 = self.reach_m;
+        var path_width_m: f32 = 0.0;
         var stream_width_m: f32 = 0.0;
         var stream_level_m: f32 = 0.0;
         var stream_step: [2]f32 = .{ 0.0, 0.0 };
@@ -822,6 +831,14 @@ const WaterView = struct {
                         current_step = step;
                     }
                 },
+                .path => {
+                    // Where a narrow path meets a wide one, the wide one goes on.
+                    const middle_m: f32 = sqrt(squared);
+                    if (middle_m - 0.5 * piece.width_m < to_path_m - 0.5 * path_width_m) {
+                        to_path_m = middle_m;
+                        path_width_m = piece.width_m;
+                    }
+                },
             }
         }
         const has_current: bool = current_step[0] != 0.0 or current_step[1] != 0.0;
@@ -836,6 +853,8 @@ const WaterView = struct {
             .stream_width_m = stream_width_m,
             .stream_level_m = stream_level_m,
             .downstream = .{ runs_as[0] * per_length, runs_as[1] * per_length },
+            .to_path_m = to_path_m,
+            .path_width_m = path_width_m,
         };
     }
 
@@ -1418,7 +1437,7 @@ pub fn packWaters(gpa: Allocator, lines: []const LineSource) ![]u8 {
                 along.* = new_step;
                 coordinate.* = next;
             }
-            // In a stream a level that would rise stays.
+            // In a stream a level that would rise stays. A path has none.
             const wanted_level: i32 = @round(point.level_m / unit_m);
             const next_level: i32 = if (line.kind.isClosed()) wanted_level else @min(level, wanted_level);
             const drop: i32 = level - next_level;
@@ -1646,6 +1665,11 @@ const test_current = [_]WaterPoint{
     .{ .x_m = 60.0, .y_m = 200.0, .level_m = 12.0 },
     .{ .x_m = 60.0, .y_m = 0.0, .level_m = 12.0 },
 };
+/// A path that crosses the brook.
+const test_path = [_]WaterPoint{
+    .{ .x_m = 20.0, .y_m = 260.0, .level_m = 0.0 },
+    .{ .x_m = 90.0, .y_m = 260.0, .level_m = 0.0 },
+};
 
 fn testWaters(gpa: Allocator) !Waters {
     const bytes: []u8 = try packWaters(gpa, &.{
@@ -1653,6 +1677,7 @@ fn testWaters(gpa: Allocator) !Waters {
         .{ .kind = .shore, .width_m = 0.0, .points = &test_island },
         .{ .kind = .stream, .width_m = 3.25, .points = &test_brook },
         .{ .kind = .current, .width_m = 0.0, .points = &test_current },
+        .{ .kind = .path, .width_m = 1.25, .points = &test_path },
     });
     defer gpa.free(bytes);
     return Waters.unpack(gpa, bytes);
@@ -1669,7 +1694,7 @@ fn testWaterAt(waters: *const Waters, nearby: *Nearby, place: [2]f32) !WaterHere
 test "lines of water come back from their bits" {
     var waters: Waters = try testWaters(testing_allocator);
     defer waters.deinit(testing_allocator);
-    try expectEqual(4, waters.lines.len);
+    try expectEqual(5, waters.lines.len);
     try expectEqual(LineKind.stream, waters.lines[2].kind);
     try expectEqual(3.25, waters.lines[2].width_m);
     for (test_brook, waters.points[waters.lines[2].first_point..][0..test_brook.len]) |wanted, point| {
@@ -1716,6 +1741,10 @@ test "beside a brook one knows how far it is, how high it stands and which way i
     try expectEqual(3.25, water.stream_width_m);
     try expectEqual([2]f32{ 0.0, -1.0 }, water.downstream);
     try expect(water.in_shore_m < 0.0);
+    // The path ten meters to the north, and none in the middle of the lake.
+    try expectApproxEqAbs(10.0, water.to_path_m, 1.0e-3);
+    try expectEqual(1.25, water.path_width_m);
+    try expectEqual(24.0, (try testWaterAt(&waters, &nearby, .{ 60.0, 60.0 })).to_path_m);
     // In the lake the current goes on.
     const in_the_lake: WaterHere = try testWaterAt(&waters, &nearby, .{ 64.0, 100.0 });
     try expectEqual([2]f32{ 0.0, -1.0 }, in_the_lake.downstream);
