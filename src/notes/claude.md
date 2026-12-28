@@ -883,6 +883,41 @@ session read "failed command: zimrlint" and re-ran the linter by hand to see why
 **Only `zig build lint-fix` rewrites sources** (and `zig build fmt` / `doc-folds`, for the layout or the tutorials
 alone). Read a file again after one of those before editing it by exact text - the diff it printed says what moved.
 
+## ★★★ A DEBUG BUILD FINDS ITS OWN MEMORY BUGS (Dec 28)
+
+Simon, Dec 27: "I want to make zimr as safe as possible, and alleviate zig memory problems relative to rust, when
+verifying in debug the program." What Rust refuses to compile, zimr's native debug builds stop at, on the line of the
+wrong access, with a report that says where the memory was made and freed. Release and ship builds pay nothing.
+
+| what went wrong | found by |
+| --- | --- |
+| a function that returns a pointer to its own variable, or a value that points into itself, as far as one file shows it | the linter, in every build (`returned-stack-reference`) |
+| a pointer used after its memory was freed, or into a list or a map that has grown since | every debug build |
+| a pointer kept past the reset of its `FrameArena` | every debug build |
+| a read or a write past the end of a block; a wrong free; a leak | every debug build |
+| `undefined` used as a pointer; a stack used up, with the calls that did it | every debug build |
+| a pointer to a function's own variable, used after it returned; a value that points into itself and was moved | `-Dsanitize=address` |
+| two threads on the same memory, one of them writing, with nothing that orders them | `-Dsanitize=thread`, Linux |
+| a number read before it was given a value (Zig fills such memory with 0xaa) | nothing yet but Valgrind |
+
+- **How.** The heap of a debug build (`host.heap`, `src/checked_heap.zig`) gives each block pages of its own, ends it at
+  a closed page, closes it when it is freed and never hands an address out twice; the processor refuses the rest. Every
+  heap of a program is `host.heap`, and an arena that is reset is a `FrameArena`, never std's: std's hands its memory
+  out again, and a pointer kept too long reads the next frame's values. (The few that are std's still, and why:
+  `memory_safety_plan.md`, choice 3.)
+- **The two options** build for longer (`address`: twice), so they are for a doubt, for work on pointers or threads, and
+  before a landing. They work on every native app, on `<app>-headless` and on every test step, zimr's and a project's.
+  `address` on Linux and Windows, with nothing to install: its other half is `src/address_checks.zig`.
+- **`zig build memory-bugs`** plants one bug of every kind in each build and fails unless the report names the right
+  line; `zig build memory-bugs -- list` prints what finds what. Run it on a compiler bump: `sanitizedExe` (build.zig)
+  leans on options of the LLVM inside Zig.
+- **A program that is its own root** declares `pub const debug = z.host.debug;` beside `std_options`, or a crash is
+  reported by a bare address.
+- **What it found on its first day**: two places in `jobs.zig` where a thread read what another was writing, one of the
+  same in the new heap itself, and two functions of the robot's scenes that returned a struct pointing at their own
+  variable: `.geoms = &.{...}` is a constant only when everything in it is known at compile time, and `splat(...)` is a
+  call. The linter's rule was widened on them, so that such a function no longer compiles.
+
 ## Disk and the zig cache
 
 The container has about **10 GB of headroom**, and a full `zig build test` compiles every tier-A
@@ -3503,6 +3538,9 @@ counter never reset, and the assert fired on frame 2, then 3, then 4.
 is a per-frame counter that never resets. Read the SEQUENCE of an assert's numbers before
 believing its message; the message names the invariant, the sequence names the mechanism.
 
+(Since Dec 28 `-Dsanitize=address` stops at the first read through such a pointer: "MEMORY USED AFTER ITS FUNCTION
+RETURNED", with the function.)
+
 FIX: assign the global FIRST, then take `const s: *State = &(state.?)` and run every sub-init
 through that pointer. `zig build check` went green on this alone. Swept `examples/` and
 `webtests/`: bringup was the only instance (the two webtest `var st: State = .{}` hits are
@@ -3981,6 +4019,9 @@ one by value if the struct never moves. The real rule is **any struct that hands
 itself cannot be returned by value**, which also covers `std.heap.MemoryPool` and anything with a
 self-referential handle. Store `arena: *ArenaAllocator`, allocate it with `gpa.create`, and free
 it in `deinit`.
+
+Since Dec 28 `-Dsanitize=address` finds it on the first run: the first allocation through the copied arena's allocator
+is "MEMORY USED AFTER ITS FUNCTION RETURNED".
 
 ★★ WHY IT TOOK TWO SESSIONS: the leak reports named the *innermost* allocation, so the search
 went to the array being allocated instead of the allocator handing it out. **A leak report names

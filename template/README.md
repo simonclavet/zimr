@@ -96,6 +96,7 @@ zig build run-myproject1           # build it, then run it: the program, or with
 zig build run                      # run-<name> of the first app in build.zig
 zig build myproject1-headless      # run it without a window; its pictures go to zig-out/headless/myproject1/
 zig build test                     # host unit tests (see "Tests" below)
+zig build test -Dsanitize=address  # the same with every access to memory checked (see "Memory bugs" below)
 zig build lint                     # zimr's linter over src/ (rules: `.lint` in build.zig)
 zig build check                    # lint + host tests + every app, and the editor configs current
 zig build editor-configs           # write .vscode/ and .zed/: a debug configuration per app (see "Debugging")
@@ -221,6 +222,23 @@ offers to install them the first time the folder is opened. That file and
 `.vscode/settings.json`, which has CodeLLDB read the program's debug info with
 LLDB's own reader, are the two there written by hand.
 
+**Memory bugs.** A debug build that runs natively finds its own: a pointer used
+after its memory was freed, or after the list it pointed into has grown, a read
+past the end, a wrong `free`. The program stops at that line, and the report
+says where the memory was made and where it was freed. A leak is listed when
+the program ends. Tests do the same. Keep to it by taking memory from the `gpa`
+your app is given, and by using `z.FrameArena` for an arena you reset.
+
+Two mistakes need a build of their own, for an app, its `-headless` run or the
+tests:
+
+```sh
+zig build run -Dsanitize=address   # a pointer to a variable of a function that has returned
+zig build run -Dsanitize=thread    # two threads on the same memory, one of them writing (Linux)
+```
+
+Release and ship builds have none of this, and pay nothing for it.
+
 ---
 
 ## Adding a new app
@@ -253,7 +271,9 @@ Windows program) instead of the runner. Then:
   frame. Natively, `zimr_app.runNative()` returns when the window closes, so
   code after it runs on the way out.
 - **The root module's declarations are yours**: `std_options` (re-export
-  `z.std_options` so `std.log` reaches the page), a `panic` handler, exports.
+  `z.std_options` so `std.log` reaches the page), `debug` (re-export
+  `z.host.debug` so a crash says which memory it was), a `panic` handler,
+  exports.
 - **Each frame is yours**: `update` calls `z.beginDrawing` / `z.endDrawing`
   itself, so it can render offscreen before it opens the screen.
 

@@ -6,8 +6,8 @@
 //! the pattern and a playhead sweeps it. All PCM - no streaming/OGG needed.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
@@ -25,7 +25,7 @@ const steps_per_loop: usize = 8;
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     audio: z.AudioState = .{},
     loop: z.Sound = .{},
     playing: bool = false,
@@ -91,7 +91,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     z.sounds.setLooping(&audio.sounds, loop_snd, true);
     s.* = .{
         .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 28),
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "composer_drum"),
         .audio = audio,
         .loop = loop_snd,
     };

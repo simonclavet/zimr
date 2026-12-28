@@ -9,9 +9,9 @@
 //
 //   * this one OWNS ITS MAIN. Registered with `.own_frame = true` in build.zig, the file itself is the program's
 //     root, on the web and natively, so it declares what the runner would have: the `z.App`, `std_options` so logs
-//     reach the page or standard error, and `main`, which hands init and update to `App.run` (which records the app
-//     as the engine's `active_app`). It opens and closes each frame itself. No launcher can host it: there is no
-//     descriptor to hand one, and a program has one root.
+//     reach the page or standard error, `debug` so a crash says which memory it was about, and `main`, which hands
+//     init and update to `App.run` (which records the app as the engine's `active_app`). It opens and closes each
+//     frame itself. No launcher can host it: there is no descriptor to hand one, and a program has one root.
 //
 // Use this shape when an example needs to do something before or after the engine runs, or drive its frames by
 // hand (the 3D demos - cube_demo, lambert_demo - do the latter). Otherwise write a descriptor like hello_world.
@@ -25,6 +25,8 @@ const _f32 = zm._f32;
 
 /// The program's root routes `std.log` - the runner's job for a descriptor, this file's here.
 pub const std_options: std.Options = z.std_options;
+/// Where std hands a crash: on a debug build's heap, it says which memory the address belonged to. This file's too.
+pub const debug = z.host.debug;
 
 /// The one app of the program: a global, so its address never changes. `App.run` records it as the engine's
 /// `active_app`, and the engine keeps pointers into it. Named `zimr_app`, the one module-level `var` zimrlint allows.

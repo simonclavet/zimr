@@ -8,8 +8,8 @@
 const std = @import("std");
 const allocPrint = std.fmt.allocPrint;
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -23,7 +23,7 @@ const sample_ogg = @embedFile("sample_ogg");
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     audio: z.AudioState = .{},
     track: z.Music = .{},
     play_requested: bool = false,
@@ -43,7 +43,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     z.music.setVolume(&audio.music, m, 0.5);
     s.* = .{
         .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 28),
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "music_streaming"),
         .audio = audio,
         .track = m,
     };

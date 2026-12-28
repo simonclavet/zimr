@@ -25,6 +25,12 @@
 //! took, into the file named, whether they passed or not: what `zig build test-times` gathers from every fast root's
 //! runs into one table (`tools/test_times.zig`). A run that passes still prints nothing.
 //!
+//! And a sixth: THE TESTS' MEMORY CHECKED AT EVERY ACCESS, in a Debug build. std's testing allocator finds leaks,
+//! double frees and some writes after a free; a READ through a pointer kept too long it cannot see, for its freed
+//! memory stays readable. Here it hands every request on to the heap that checks (`checked_heap.zig`), which closes a
+//! block's pages as it is freed: the test stops at the line of the access, and the report says where the memory was
+//! made and freed. `--heap=plain` leaves that out.
+//!
 //! * Everything else is std's runner as of the pinned 0.17 (`lib/compiler/test_runner.zig`): the same
 //! server protocol, a fresh `testing.allocator` and `testing.io` for every test, the same leak and
 //! logged-error accounting. Fuzzing and the simple-backend path are left out - no zimr test fuzzes, and
@@ -32,6 +38,9 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
+/// A copy beside this file's own (build.zig, `testRunner`): a file belongs to one module, and the tested one may import
+/// it.
+const checked_heap = @import("checked_heap.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -145,6 +154,8 @@ const Options = struct {
     shard: Shard = .{},
     /// `--filter=TEXT` (`Shard.select`).
     filter: []const u8 = "",
+    /// `--heap=plain`: the testing allocator on the system's pages, as std's runner has it.
+    is_heap_checked: bool = builtin.mode == .debug and checked_heap.is_supported,
     /// `--skip-prefix=PREFIX`, one each (`Shard.select`): the first `skip_prefix_count` hold them.
     skip_prefix_storage: [max_skip_prefixes][]const u8 = undefined,
     skip_prefix_count: u32 = 0,
@@ -186,15 +197,25 @@ pub const std_options: std.Options = .{
     .logFn = log,
 };
 
+/// Where std hands a crash (`checked_heap.handleSegfault`).
+pub const debug = struct {
+    pub const handleSegfault = checked_heap.handleSegfault;
+};
+
 /// Runs `builtin.test_functions[index]` with a fresh testing allocator and `Io`, as std's runner does, and
 /// times it.
-fn runOne(init: std.process.Init.Minimal, index: u32) Outcome {
+fn runOne(init: std.process.Init.Minimal, options: *const Options, index: u32) Outcome {
     testing.environ = init.environ;
     testing.log_level = .warn;
-    testing.allocator_instance = SafeAllocator.init(std.heap.page_allocator, .{
+    const pages: Allocator = if (options.is_heap_checked) checked_heap.allocator else std.heap.page_allocator;
+    testing.allocator_instance = SafeAllocator.init(pages, .{
         .canary = 0xc3a701ba,
         .check_write_after_free = true,
     });
+    if (options.is_heap_checked) {
+        // Every request is a block of the heap below, a small one too: none share a page.
+        testing.allocator_instance.large_alloc_threshold = 0;
+    }
     testing.io_instance = Io.Threaded.init(testing.allocator, .{
         .argv0 = Io.Threaded.Argv0.init(init.args),
         .environ = init.environ,
@@ -354,7 +375,7 @@ fn mainServer(init: std.process.Init.Minimal, options: Options) !void {
                 const local: u32 = try server.receiveBody_u32();
                 // Let the build runner know the test is starting: its clock and its timeout start here.
                 try server.serveStringMessage(.test_started, &.{});
-                const outcome: Outcome = runOne(init, options.shard.global(local));
+                const outcome: Outcome = runOne(init, &options, options.shard.global(local));
                 try server.serveTestResults(.{
                     .index = local,
                     .flags = .{
@@ -383,7 +404,7 @@ fn mainTerminal(init: std.process.Init.Minimal, options: Options) void {
     for (0..count) |local| {
         const index: u32 = options.shard.global(@intCast(local));
         print("{d}/{d} {s}...", .{ local + 1, count, builtin.test_functions[index].name });
-        const outcome: Outcome = runOne(init, index);
+        const outcome: Outcome = runOne(init, &options, index);
         log_errors += outcome.log_errors;
         if (outcome.leaks != 0) {
             leaked += 1;
@@ -454,6 +475,8 @@ pub fn main(init: std.process.Init.Minimal) void {
             options.timing_out = arg["--timing-out=".len..];
         } else if (startsWith(u8, arg, "--filter=")) {
             options.filter = arg["--filter=".len..];
+        } else if (eql(u8, arg, "--heap=plain")) {
+            options.is_heap_checked = false;
         } else if (startsWith(u8, arg, "--skip-prefix=")) {
             if (options.skip_prefix_count == max_skip_prefixes) {
                 panic("at most {d} --skip-prefix arguments, got another: {s}", .{ max_skip_prefixes, arg });

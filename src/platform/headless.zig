@@ -448,6 +448,11 @@ pub fn stopAudio() void {
     audio_output.render_callback = null;
 }
 
+/// Frees what was played: the run is over, and nothing captures it any more.
+pub fn forgetPlayedAudio() void {
+    audio_output.played_samples.clearAndFree(host.heap);
+}
+
 /// Keeps at most `most_frames` played frames, the newest: once the samples kept exceed that by `slack_frames`, the
 /// oldest are dropped and the rest moved to the front - in one move per `slack_frames`, rather than one per frame.
 fn trimPlayedSamples(

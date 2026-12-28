@@ -16,6 +16,8 @@ const z = @import("zimr");
 const user_app = @import("user_app");
 
 pub const std_options: std.Options = z.std_options;
+/// Where std hands a crash: on the heap that checks, it says what the memory was (`host.debug`).
+pub const debug = z.host.debug;
 
 const spec = user_app.app;
 const State = @TypeOf(spec).State;
@@ -217,9 +219,11 @@ pub fn main() !void {
     if (comptime z.host.drives_own_frames) {
         zimr_app.runNative();
         runnerShutdown();
-        // An unclean run - the validation layer's messages, a script line that failed - exits with status 1, so that a
-        // headless run fails as a test.
-        if (!zimr_app.finishNative()) {
+        // An unclean run - the validation layer's messages, a script line that failed, memory that an app which frees
+        // its own never freed - exits with status 1, so that a headless run fails as a test.
+        const is_run_clean: bool = zimr_app.finishNative();
+        const is_heap_clean: bool = spec.memory != .managed or z.host.isHeapEmpty();
+        if (!is_run_clean or !is_heap_clean) {
             // lint:off process-exit: the program's entry point: an unclean run's exit status
             std.process.exit(1);
         }

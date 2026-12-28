@@ -312,7 +312,7 @@ fn programEnvironment() std.process.Environ {
 /// allocator, with the program's environment for the programs it starts, started at its first use.
 pub fn servicesIo() Io {
     if (program_threaded == null) {
-        program_threaded = Io.Threaded.init(std.heap.smp_allocator, .{ .environ = programEnvironment() });
+        program_threaded = Io.Threaded.init(host.heap, .{ .environ = programEnvironment() });
     }
     return program_threaded.?.io();
 }
@@ -1004,12 +1004,14 @@ test "native_os: a child program's end is recorded - its exit code - and one tha
     if (!fileExists(io, "/bin/sh")) {
         return error.SkipZigTest;
     }
-    var exits_three: ChildProgram = .{};
-    defer exits_three.deinit();
-    exits_three.start(io, &.{ "/bin/sh", "-c", "exit 3" });
-    waitForEnd(io, &exits_three);
-    try testing.expectEqual(ChildState.failed, exits_three.currentState());
-    try testing.expectEqual(@as(u32, 3), exits_three.exit_code);
+    {
+        var exits_three: ChildProgram = .{};
+        defer exits_three.deinit();
+        exits_three.start(io, &.{ "/bin/sh", "-c", "exit 3" });
+        waitForEnd(io, &exits_three);
+        try testing.expectEqual(ChildState.failed, exits_three.currentState());
+        try testing.expectEqual(@as(u32, 3), exits_three.exit_code);
+    }
 
     var missing: ChildProgram = .{};
     defer missing.deinit();

@@ -8,8 +8,8 @@
 const std = @import("std");
 const allocPrint = std.fmt.allocPrint;
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const _f32 = zm._f32;
 const Vec2 = zm.Vec2;
@@ -31,7 +31,7 @@ const Trail = struct {
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     frame_count: usize = 0,
     trails: [max_trails]Trail = @splat(.{}),
 };
@@ -43,7 +43,7 @@ fn deinit(gpa: Allocator, s: *State) void {
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const font: z.Font = try z.loadFont(f, gpa, @embedFile("atkinson_mono_ttf"), 32);
-    s.* = .{ .font = font, .scratch = ArenaAllocator.init(gpa) };
+    s.* = .{ .font = font, .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "touch_paint") };
 }
 
 /// Map a touch ID to a stable color from a small palette.  Same

@@ -24,6 +24,7 @@
 const build_options = @import("build_options");
 const builtin = @import("builtin");
 const std = @import("std");
+const checked_heap = @import("checked_heap.zig");
 
 const stringToEnum = std.meta.stringToEnum;
 const Allocator = std.mem.Allocator;
@@ -47,8 +48,44 @@ pub const has_gpu: bool = kind != .none;
 pub const has_window: bool = kind != .none;
 pub const drives_own_frames: bool = kind == .native or kind == .headless;
 
+/// Which heap a program outside the browser runs on: the build's choice (`-Dheap`), `plain` where it makes none.
+///
+///     plain    std's thread-safe allocator, the fast one: every release and ship build
+///     checked  the heap that finds a pointer used after its memory was freed, or past its end, at the line that does
+///              it (`checked_heap.zig`): every debug build, unless the build says otherwise
+///     libc     the C library's `malloc`, which the thread sanitizer (`-Dsanitize=thread`) and Valgrind watch
+pub const HeapKind = enum { plain, checked, libc };
+
+fn chosenHeap() HeapKind {
+    if (!@hasDecl(build_options, "heap")) {
+        return .plain;
+    }
+    const chosen: HeapKind = stringToEnum(HeapKind, build_options.heap) orelse
+        @compileError("build_options.heap must be \"plain\", \"checked\" or \"libc\"");
+    return if (chosen == .checked and !checked_heap.is_supported) .plain else chosen;
+}
+
+pub const heap_kind: HeapKind = chosenHeap();
+
 /// The process heap the engine's allocators sit on: the wasm allocator in the browser (wasm's linear memory), the
-/// thread-safe general allocator everywhere else. A memory-model fact rather than a platform service, so it follows
-/// the architecture.
+/// build's choice everywhere else (`HeapKind`). A memory-model fact rather than a platform service, so it follows the
+/// architecture.
 // lint:off arch-check: wasm's own allocator grows its linear memory
-pub const heap: Allocator = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator;
+pub const heap: Allocator = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else switch (heap_kind) {
+    .plain => std.heap.smp_allocator,
+    .checked => checked_heap.allocator,
+    .libc => std.heap.c_allocator,
+};
+
+/// What a program's root declares as `pub const debug = zimr.host.debug;`, where std looks for it when the program
+/// crashes. On the checked heap, a crash at an address of a block that was freed says which block, and where it was
+/// made and freed.
+pub const debug = if (heap_kind == .checked) struct {
+    pub const handleSegfault = checked_heap.handleSegfault;
+} else struct {};
+
+/// After everything a program holds was freed: lists what was not, by the place it was made at (the checked heap
+/// alone knows). Whether nothing was left.
+pub fn isHeapEmpty() bool {
+    return heap_kind != .checked or checked_heap.logLeaks() == 0;
+}

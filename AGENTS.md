@@ -49,6 +49,13 @@ steps succeeded.
   (`examples/zimrnum_flow` -> `zimrnum-flow`). Always `-Dmode=release` for a page someone will open.
 - **Tests:** `zbuild test-<stem> [-Dtest-filter=<name>]` runs one root's tests (`test-zimrnum`, `test-robot`, ...) -
   the fast loop. The whole suite (`zig build test`, the gate) is long: run it only when asked.
+- **Memory bugs: a debug build finds its own.** Memory used after it was freed, past its end or past the frame of its
+  arena stops the program, or the test, at that line, and the report says where the memory was made and freed. Two
+  mistakes need a build of their own: `-Dsanitize=address` finds a pointer to a variable of a function that has
+  returned, `-Dsanitize=thread` (Linux) two threads on the same memory. They work on any native app, `<app>-headless`
+  and every test step. After work on pointers, arenas or threads run them: `zbuild test-<stem> -Dsanitize=address`.
+  Take memory from `z.host.heap` or the allocator you are given, and use `z.FrameArena` for an arena that is reset:
+  std's own heaps and arenas are not watched.
 - **Style is checked, never applied by a build.** After editing, `zbuild lint-fix` applies the layout and the
   linter's fixes and prints each file's diff - read it; `-Dlint-files=a.zig,b.zig` keeps it to your own files when
   other agents share the folder. 120 columns, house naming (`src/notes/claude.md`'s first section).

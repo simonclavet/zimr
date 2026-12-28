@@ -19,8 +19,8 @@
 const std = @import("std");
 const allocPrint = std.fmt.allocPrint;
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const tau = zm.tau;
 const clamp = zm.clamp;
@@ -89,7 +89,7 @@ const Turn = struct {
 
 const State = struct {
     font: z.Font,
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     gestures: z.GesturesState = .{},
 
     /// The board: false = black, true = white. Everything starts white.
@@ -191,7 +191,7 @@ fn reset(s: *State) void {
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.* = .{
         .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 20),
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "langton_ant"),
     };
 }
 

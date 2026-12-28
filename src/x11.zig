@@ -50,6 +50,7 @@ const zm = @import("zm");
 const console = @import("platform/console.zig");
 const contract = @import("platform/contract.zig");
 const native_os = @import("native_os.zig");
+const host = @import("host.zig");
 
 const clamp = zm.clamp;
 const _f32 = zm._f32;
@@ -1603,7 +1604,7 @@ pub const Window = struct {
 
     fn freeClipboardOwned(window: *Window) void {
         if (window.clipboard_owned.len > 0) {
-            std.heap.smp_allocator.free(window.clipboard_owned);
+            host.heap.free(window.clipboard_owned);
             window.clipboard_owned = &.{};
         }
     }
@@ -2472,7 +2473,7 @@ pub const Window = struct {
 
     /// Takes ownership of the X11 `CLIPBOARD` selection and stores a UTF-8 copy to serve `SelectionRequest` events.
     pub fn setClipboardText(window: *Window, text: []const u8) void {
-        const copy: []u8 = std.heap.smp_allocator.dupe(u8, text) catch return;
+        const copy: []u8 = host.heap.dupe(u8, text) catch return;
         window.freeClipboardOwned();
         window.clipboard_owned = copy;
         _ = window.xlib.XSetSelectionOwner(window.display, window.atoms.CLIPBOARD, window.handle, CurrentTime);

@@ -22,8 +22,8 @@ const std = @import("std");
 const ArrayList = std.ArrayList;
 const Allocator = std.mem.Allocator;
 const Random = std.Random;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -45,7 +45,7 @@ const Ball = struct {
 };
 
 const State = struct {
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     rng: Random.DefaultPrng,
     gpa: Allocator,
     ui_host: z.UiHost,
@@ -87,7 +87,7 @@ fn initState(
 ) !void {
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 28);
     s.* = .{
-        .scratch = ArenaAllocator.init(gpa),
+        .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "ball_physics"),
         .rng = Random.DefaultPrng.init(0xBA11_C0DE),
         .gpa = gpa,
         .ui_host = z.UiHost.init(gpa, font),

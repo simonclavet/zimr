@@ -18,8 +18,8 @@
 const std = @import("std");
 const allocPrint = std.fmt.allocPrint;
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const z = @import("zimr");
+const FrameArena = z.FrameArena;
 const zm = @import("zm");
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
@@ -38,7 +38,7 @@ const State = struct {
     /// Loaded default font (wgpu drawText takes a Font, not a cache).
     font: z.Font,
     /// Per-frame scratch arena, reset at top of update by user code.
-    scratch: ArenaAllocator,
+    scratch: FrameArena,
     frame_count: usize = 0,
 
     /// Player square position (centre).
@@ -62,7 +62,7 @@ fn deinit(gpa: Allocator, s: *State) void {
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const font: z.Font = try z.loadFont(f, gpa, @embedFile("atkinson_mono_ttf"), 32);
-    s.* = .{ .font = font, .scratch = ArenaAllocator.init(gpa) };
+    s.* = .{ .font = font, .scratch = FrameArena.init(gpa, FrameArena.usual_ceiling, "keys") };
 }
 
 fn update(f: *z.Frame, state: *State) void {

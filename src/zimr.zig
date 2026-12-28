@@ -149,6 +149,9 @@ pub const native_os = @import("native_os.zig");
 pub const wgpu = @import("wgpu.zig");
 /// Which platform the engine runs on, as three comptime facts (`is_browser`, `has_gpu`, `has_window`).
 pub const host = @import("host.zig");
+/// The arena of a frame, or of anything that is made anew again and again: in a debug build, a pointer kept past its
+/// reset stops the program. std's own arena, reset, finds none.
+pub const FrameArena = @import("frame_arena.zig").FrameArena;
 pub const wgpu_app = @import("wgpu_app.zig");
 // lint:off browser-call: the browser's module, offered to apps as z.web for what only a browser can do
 pub const web = @import("web.zig");

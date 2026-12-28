@@ -102,7 +102,20 @@ const swap = std.mem.swap;
 const log = std.log.scoped(.vulkan);
 
 /// The host's own allocations (its tables, its swapchain arrays): the process heap.
-const heap: Allocator = std.heap.smp_allocator;
+const heap: Allocator = @import("host.zig").heap;
+
+/// What the thread sanitizer (`-Dsanitize=thread`) leaves out of its report, which it asks a program for by this name:
+/// races inside the graphics driver and inside Vulkan's validation layer. They came compiled, without its marks, so it
+/// takes their own ways to order two threads for races - and they are not ours to mend.
+fn threadSanitizerSuppressions() callconv(.c) [*:0]const u8 {
+    return "race:libvulkan_\nrace:libVkLayer_\n";
+}
+
+comptime {
+    if (builtin.sanitize_thread) {
+        @export(&threadSanitizerSuppressions, .{ .name = "__tsan_default_suppressions" });
+    }
+}
 
 /// How many frames the CPU may record ahead of the GPU.
 const frames_in_flight: usize = 2;
