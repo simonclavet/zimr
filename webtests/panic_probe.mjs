@@ -1,8 +1,9 @@
 // panic_probe.mjs — run a zimr wasm far enough to trap, and PRINT THE PANIC TEXT.
 //
 // Why this exists: `webtests/runner.mjs` shims every import generically, so
-// WASI `fd_write` — which is where Zig's `defaultPanic` writes the message —
-// lands in a stub that discards it. The smoke output is then just
+// WASI `fd_write` — which is where Zig's `defaultPanic` writes the message, in
+// a wasm whose root does not name `z.panic` — lands in a stub that discards it.
+// The smoke output is then just
 // `RuntimeError: unreachable` plus a stack, which names the FUNCTION but not
 // WHICH of its asserts fired or with what values. `flushBatch` has two
 // assertfs whose messages are 300 words apart in meaning, so the text is the
@@ -48,6 +49,13 @@ const calls = [];
 const stub = (name) => new Proxy({}, {
   get(_t, fn) {
     if (name === "wasi_snapshot_preview1" && fn === "fd_write") return fdWrite;
+    // The page's log, where `z.panic` says why it stops.
+    if (fn === "js_log") {
+      return (level, ptr, len) => {
+        process.stdout.write(decoder.decode(new Uint8Array(mem.buffer, ptr, len)) + "\n");
+        return 0;
+      };
+    }
     if (name === "wasi_snapshot_preview1" && fn === "proc_exit") {
       return (code) => { throw new Error("proc_exit(" + code + ")"); };
     }

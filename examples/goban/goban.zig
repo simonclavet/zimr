@@ -94,7 +94,6 @@ const z = @import("zimr");
 const common = @import("example_common");
 const ui = z.ui_real;
 const jobs = z.jobs;
-const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const sortSlice = std.mem.sort;
@@ -11047,12 +11046,6 @@ fn update(f: *z.Frame, s: *State) void {
     s.ui_host.render(f);
     z.endDrawing(f.gl);
 }
-
-/// The panic handler: the examples' own, which reports through the engine, when this file is the program; std's
-/// default when this file is built as its own test, which has no engine to report through.
-pub const panic = if (builtin.is_test) std.debug.FullPanic(std.debug.defaultPanic) else std.debug.FullPanic(
-    common.reportPanic,
-);
 
 /// One of goban's apps, as `variant` makes it.
 pub fn appFor(comptime variant: AppVariant) z.AppSpec(State) {

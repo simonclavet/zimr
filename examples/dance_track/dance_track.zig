@@ -85,9 +85,6 @@ const tpose_bvh = @import("assets").geno_stance.bytes();
 /// the staging constant that went with it is gone, because the fixed-rate loop replaced the
 /// code it was staging.
 const harvest_contacts: bool = true;
-/// A wasm panic is a bare `RuntimeError: unreachable` without this. See `reportPanic`'s doc -
-/// it cost six turns of debugging before anyone installed one.
-pub const panic = std.debug.FullPanic(common.reportPanic);
 
 // ---- 1/2000, NOT 1/240, AND THAT IS THE WHOLE SERVO FIX ----
 //

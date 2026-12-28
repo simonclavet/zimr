@@ -37,9 +37,11 @@ const Io = std.Io;
 const bufPrint = std.fmt.bufPrint;
 const _f32 = zm._f32;
 
-/// The program's root routes `std.log`, and says which memory a crash was about: this file is the root.
+/// The program's root routes `std.log`, says which memory a crash was about, and what a panic does: this file is the
+/// root.
 pub const std_options: std.Options = z.std_options;
 pub const debug = z.host.debug;
+pub const panic = z.panic;
 
 pub var zimr_app: z.App = .{};
 

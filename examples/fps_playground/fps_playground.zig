@@ -42,10 +42,6 @@ const qmul = zm.qmul;
 const rotate = zm.rotate;
 const common = @import("example_common");
 
-/// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line.
-/// See `common.reportPanic`: six turns of debugging went to a panic that named itself in one
-/// build once a handler existed.
-pub const panic = std.debug.FullPanic(common.reportPanic);
 const render = @import("render.zig");
 
 const Vec = zm.Vec;

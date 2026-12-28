@@ -1512,13 +1512,28 @@ pub fn Registry(comptime kernels: anytype, comptime opts: Options) type {
             Worker.writeLogLine(level, scope, format, args);
         }
 
+        /// What a panic does in a kernel wasm (its root's `panic`): its words are the last line of the log, and then
+        /// the kernel traps. Its worker sends both to the page, which stops (`src/jobs_worker.zig`, `onError`).
+        pub fn workerPanic(message: []const u8, _: ?usize) noreturn {
+            @branchHint(.cold);
+            Worker.writeLogLine(.err, .default, "panic: {s}", .{message});
+            if (Worker.log_lines_dropped > 0) { // no room: these words count more than those before
+                clearKeptLogLines();
+                Worker.writeLogLine(.err, .default, "panic: {s}", .{message});
+            }
+            // The worker reads the log after the trap. The compiler, which knows no reader after a trap, left the words
+            // out.
+            asm volatile ("" ::: .{ .memory = true });
+            @trap();
+        }
+
         /// The log lines kept so far for the job running, as the worker reads them when it ends - for the tests.
         fn keptLogLines() []const u8 {
             const kept_length: usize = Worker.logLen();
             return Worker.log_buffer[0..kept_length];
         }
 
-        /// Empties the kept log lines, as a job's start does - for the tests.
+        /// Empties the kept log lines, as a job's start does.
         fn clearKeptLogLines() void {
             Worker.log_length = 0;
             Worker.log_lines_dropped = 0;

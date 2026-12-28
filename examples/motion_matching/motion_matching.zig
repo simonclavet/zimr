@@ -25,7 +25,6 @@ const sliceAsBytes = std.mem.sliceAsBytes;
 const z = @import("zimr");
 const zm = @import("zm");
 const assets = @import("assets");
-const common = @import("example_common");
 const kernels = @import("kernels.zig");
 const steering = @import("steering.zig");
 const ui = z.ui_real;
@@ -50,8 +49,6 @@ const _f32 = zm._f32;
 const _i32 = zm._i32;
 const _usize = zm._usize;
 const assertf = zm.assertf;
-
-pub const panic = std.debug.FullPanic(common.reportPanic);
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 

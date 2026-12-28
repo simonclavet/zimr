@@ -24,14 +24,10 @@ const std = @import("std");
 const z = @import("zimr");
 const zm = @import("zm");
 const _usize = zm._usize;
-const common = @import("example_common");
 const ui = z.ui;
 const codecs = z.codecs;
 const d3 = z.draw3d;
 const fitted = z.robot_geno_shapes;
-
-/// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line.
-pub const panic = std.debug.FullPanic(common.reportPanic);
 
 const Allocator = std.mem.Allocator;
 const Random = std.Random;

@@ -1866,13 +1866,23 @@ leak that took an hour by hand reads as one line:
 Give a subsystem its scope with `memwatch.pushScope(gpa, "name")` / `popScope(gpa)` at its entry
 point (a no-op unless tracing). Plan and history: `src/notes/memory_ownership_plan.md`.
 
-★★★ **INSTALL A PANIC HANDLER BEFORE DEBUGGING ANY WASM BUILD.**
+★★★ **A PAGE THAT STOPS SAYS WHY, AND IN WHICH FILE AND LINE** (Dec 28 2026).
 
-A Zig safety trap in wasm is a bare `RuntimeError: unreachable` - no message, no line, no stack.
-Six turns went to bisecting a panic that named itself in ONE build once
-`pub const panic = std.debug.FullPanic(common.reportPanic)` existed. An example is the root
-module of its own binary, so the handler goes in the example; the function lives in
-`example_common`.
+A wrong index used to end in `RuntimeError: unreachable`: no words, no line. Six turns once went to bisecting a panic
+that a handler named in one build, and then every example had to install one. Nothing has to be installed any more. The
+program's root - `src/wgpu_runner.zig`, or a main file of one's own - says `pub const panic = z.panic;`, which logs the
+panic's words and traps, and the page takes the whole screen: the words, each call of the stack with its file and line,
+the page's version (`-Dpage-version`) and the last lines of its log, with a button that copies it all. A kernel that
+stops in a worker ends the same way (`Registry.workerPanic`, and `onError` in `src/jobs_worker.zig`).
+
+- **The lines come from a table that c2js reads out of the wasm's debug information** and puts into the page
+  (`sourcePlaces`; the page's side is `stopped_page_js`). A debug build has that information, and so has
+  `-Dweb-optimize=ReleaseSafe` or `ReleaseFast`. A page made small, which `release` and `ship` are by themselves, has
+  none, and says `0x1a2b` in the line's place.
+- **Only a debug build and `ReleaseSafe` check at all.** In a page made small a wrong index reads whatever lies there.
+- **The compiler leaves out what it thinks nobody reads before a trap.** The words that a kernel had written into its
+  own memory were gone until `workerPanic` told it otherwise: an empty `asm volatile` that clobbers the memory.
+- `zig build page-stop-test` stops a small program in Node and looks the lines up in its source.
 
 ★★ **AND `usize` IS 32 BITS ON WASM, 64 NATIVELY.** That was the bug underneath: a contact id
 passed through a `usize` parameter, masked to 48 bits, silently fine on one target and trapping

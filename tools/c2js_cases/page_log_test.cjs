@@ -37,6 +37,7 @@ function openPage(path, address) {
     },
     clearTimeout: (id) => timers.delete(id),
   };
+  page.window = page;
   vm.runInNewContext(logScriptOf(path), page);
   return {
     console: page.console,

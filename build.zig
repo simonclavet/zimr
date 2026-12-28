@@ -2351,10 +2351,11 @@ fn buildPageAudioJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
     return to_js.captureStdOut(.{});
 }
 
-/// What a page has besides the app's own picture: `App.fullscreen_button` and `App.log_on_page`.
+/// What a page has besides the app's own picture: `App.fullscreen_button`, `App.log_on_page`, and `-Dpage-version`.
 const PageExtras = struct {
     fullscreen_button: bool = true,
     log_on_page: bool = true,
+    version: ?[]const u8 = null,
 };
 
 /// A wasm app's page, as c2js --html writes it: the single-file page, or its served twin (`streaming`).
@@ -2386,6 +2387,9 @@ fn bridgePage(
     }
     if (!extras.log_on_page) {
         to_html.addArg("--log-on-request");
+    }
+    if (extras.version) |version| {
+        to_html.addArgs(&.{ "--page-version", version });
     }
     if (streaming) {
         // The SERVED gallery page: STREAM the sibling .wasm (--wasm-url) and share
@@ -2767,6 +2771,9 @@ fn buildJobKernels(
         \\/// message of a zimr assert that fails - are kept in its memory, and the worker sends them home with
         \\/// the job's reply, for the page to print (`Registry.workerLogFn`).
         \\pub const std_options: std.Options = .{ .logFn = kernels.registry.workerLogFn };
+        \\
+        \\/// So does what a panic says (`Registry.workerPanic`): the page stops with it, as with one of its own.
+        \\pub const panic = std.debug.FullPanic(kernels.registry.workerPanic);
         \\
     );
 
@@ -5158,6 +5165,8 @@ pub const Project = struct {
     /// The platform the apps are built for (`-Dplatform`, read as zimr's own build reads it); null on a machine
     /// zimr has no platform for, where each app's step fails naming the choices.
     platform: ?Platform,
+    /// `-Dpage-version`: what a page calls its version when it stops, so that a report of it names its source.
+    page_version: ?[]const u8,
     mode: Mode,
     /// `-Dsanitize` and `-Dheap`, for the native apps, the tests and the programs without a window.
     sanitize: Sanitize,
@@ -5343,6 +5352,7 @@ pub const Project = struct {
             .test_filter = b.option([]const u8, "test-filter", "Host tests: only those whose name holds this"),
             .script_path = b.option([]const u8, "script", "<name>-headless: the script to play"),
             .platform = platform,
+            .page_version = b.option([]const u8, "page-version", "What a page that stops calls its version"),
             .mode = mode,
             .sanitize = sanitize,
             .heap = heap,
@@ -5655,6 +5665,7 @@ pub const Project = struct {
                 .page = bridgePage(ctx.b, ctx.c2js_exe, exe, app.title, false, kernel_wasm, .{
                     .fullscreen_button = false,
                     .log_on_page = app.log_on_page,
+                    .version = p.page_version,
                 }),
                 .app_id = app.android_app_id orelse defaultAndroidAppId(b, app.name),
                 .label = app.android_label orelse app.title,
@@ -5677,6 +5688,7 @@ pub const Project = struct {
         const page_extras: PageExtras = .{
             .fullscreen_button = app.fullscreen_button,
             .log_on_page = app.log_on_page,
+            .version = p.page_version,
         };
         const page: LazyPath = bridgePage(
             ctx.b,
@@ -11362,6 +11374,33 @@ pub fn build(b: *std.Build) void {
         page_log_test_run.addFileArg(to_page.captureStdOut(.{}));
     }
     page_log_test_step.dependOn(&page_log_test_run.step);
+
+    // WHAT A PAGE SAYS WHEN ITS PROGRAM STOPS, run in Node: a small wasm compiled with every check, made into a page by
+    // c2js, stops at a wrong index and at the browser's own refusal, and the page has to name the lines. See
+    // `tools/c2js_cases/page_stop_test.cjs`.
+    const page_stop_test_step: *Step = steps.check(
+        "page-stop-test",
+        "stop a page's program in Node: the page says why, and in which file and line",
+        .{ .tier = .gate },
+    );
+    const page_stop_case: LazyPath = b.path("tools/c2js_cases/page_stop_case.zig");
+    const page_stop_exe: *Compile = b.addExecutable(.{
+        .name = "page_stop_case",
+        .root_module = b.createModule(.{
+            .root_source_file = page_stop_case,
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    page_stop_exe.entry = .disabled;
+    page_stop_exe.rdynamic = true;
+    const to_stop_page: *Run = b.addRunArtifact(c2js_exe);
+    to_stop_page.addArgs(&.{ "--html", "--external-js", "zimr.js", "--wasm-embed" });
+    to_stop_page.addFileArg(page_stop_exe.getEmittedBin());
+    const page_stop_test_run: *Run = b.addSystemCommand(&.{ "node", "tools/c2js_cases/page_stop_test.cjs" });
+    page_stop_test_run.addFileArg(to_stop_page.captureStdOut(.{}));
+    page_stop_test_run.addFileArg(page_stop_case);
+    page_stop_test_step.dependOn(&page_stop_test_run.step);
 
     // ---- corpus: spv2wgsl's regression corpus (tools/wgsl_corpus.zig) ----
     // Every graphics shader the pipeline translated (`wgsl_corpus`, filled as each one is added), held to

@@ -107,26 +107,3 @@ pub fn genMeshCylinderCapped(
     defer z.unloadMesh(gpa, tube_and_top);
     return z.meshMerge(gpa, tube_and_top, bottom);
 }
-
-/// A panic handler that says what happened, for examples to install in one line.
-///
-/// ---- WHY EVERY EXAMPLE SHOULD HAVE THIS ----
-///
-/// A Zig safety check in a wasm build traps as a bare `RuntimeError: unreachable`: no message,
-/// no stack, no line. **Six turns of debugging in `drecon2.md` went to bisecting a panic that
-/// named itself the moment a handler was installed** - an `@intCast` overflow in
-/// `robot.addContactRows`, found in one build after days of elimination.
-///
-/// An example is the ROOT MODULE of its own wasm binary, so `pub const panic` in the example is
-/// the handler Zig uses. That means this cannot live here as a declaration - each example needs
-/// one line:
-///
-///     pub const panic = std.debug.FullPanic(common.reportPanic);
-///
-/// ** THE MESSAGE GOES TO THE PLATFORM'S LOG (the browser's console), not to the page. A panic has already happened,
-/// and the drawing path is exactly what cannot be trusted to report it.
-pub fn reportPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
-    _ = first_trace_addr;
-    z.platform.current.log(.err, msg);
-    @trap();
-}
