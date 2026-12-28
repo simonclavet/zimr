@@ -6,7 +6,7 @@ working with rust, to find weird memory problems."
 
 **Part 1 is built (Dec 28)**: how it works and how to use it is in `claude.md`, "A DEBUG BUILD FINDS ITS OWN MEMORY
 BUGS". To see each kind of bug and its report: `zbuild run-planted-bugs` (`examples/planted_bugs`). **Of part 2, below,
-choice 1 is decided; the others wait for Simon.** Nothing here costs a release or a ship build anything.
+choice 1 is decided and built; the others wait for Simon.** Nothing here costs a release or a ship build anything.
 
 ## What Rust refuses, and what finds it here
 
@@ -14,8 +14,8 @@ choice 1 is decided; the others wait for Simon.** Nothing here costs a release o
 | --- | --- | --- |
 | a function returns a pointer to its own variable | does not compile | the linter, as far as one file shows it; the rest `-Dsanitize=address`, as it runs |
 | a pointer used after its memory was freed | does not compile | every debug build stops at that line |
-| a pointer into a list, used after the list has grown | does not compile | every debug build stops at that line, in the run in which the list was full |
-| a pointer into a list, used after an entry before it was removed | does not compile | only where the list is locked (`lockPointers`) |
+| a pointer into a list, used after the list has grown | does not compile | the linter refuses it, through calls and files (`stale-pointer`); what it cannot tell stops every debug build at that line, in the run in which the list was full |
+| a pointer into a list, used after an entry before it was removed | does not compile | the linter refuses it; what it cannot tell is found only where the list is locked (`lockPointers`) |
 | a pointer kept past the frame of its arena | does not compile | every debug build stops at that line (`FrameArena`) |
 | two threads on the same memory | does not compile | `-Dsanitize=thread`, in a run in which both touch it |
 | a value read before it was given one | does not compile | a pointer: every debug build. A number: nothing |
@@ -92,7 +92,8 @@ A debug page runs on wasm's own allocator, unwatched: wasm has no pages to close
 ## Decisions
 
 - **Choice 1 (Dec 28): a, the rule in the linter**, with a clear way to mark a place that is correct. The leader decided
-  it on what the first checker found, below.
+  it on what the first checker found, below. Built the same day, and further than it is written above, for it follows
+  the calls: `stale-pointer`, `tools/stale_pointers.zig`.
 
 ## Journal
 
@@ -111,3 +112,10 @@ A debug page runs on wasm's own allocator, unwatched: wasm has no pages to close
   `memory-bugs` runs the same ones, so what the example says of debug and ship is what the check saw. A message of
   Vulkan's validation layer now shows the lines that made the call (`MessageCalls`, wgpu_vulkan.zig). The example's
   window, under the thread sanitizer, found that `native_os.servicesIo` was not safe at its first use by two threads.
+- **Dec 28, choice 1: `stale-pointer`.** Its first version named 14 places in zimr, 9 of them correct. Now it names none
+  that is correct: it goes through a function in the order in which it runs, so a pointer that was looked up again is a
+  new one; it knows which field of a struct holds the pointer, and whether the function that gets the struct reads that
+  field; and it tells the functions kept in one struct's field from those in another's. In the old code it finds the
+  three bugs, two of them seven calls away through a function pointer. In today's it found three tests that went on with
+  an old pointer, two in `ui.zig` and one in the game, now rewritten. One loop of the game was right for a reason that
+  the rule cannot see, so its list is locked while the loop runs, and a debug build sees to the reason.

@@ -37025,10 +37025,11 @@ test "cycleTableSort: plain click on the primary flips direction" {
     const id: Id = 42;
     cycleTableSort(&ctx, id, 1, false, &default_col);
     cycleTableSort(&ctx, id, 1, false, &default_col); // re-click -> flip
-    const ss: *TableSortSpecs = ctx.table_sort_state.getPtr(id).?;
+    var ss: *TableSortSpecs = ctx.table_sort_state.getPtr(id).?;
     try expectEqual(@as(u8, 1), ss.len);
     try expectEqual(TableSortDirection.descending, ss.specs[0].direction);
     cycleTableSort(&ctx, id, 1, false, &default_col);
+    ss = ctx.table_sort_state.getPtr(id).?;
     try expectEqual(TableSortDirection.ascending, ss.specs[0].direction);
 }
 
@@ -37204,7 +37205,7 @@ test "P8.6: default_sort does NOT re-seed once the user has interacted" {
     const table_id: Id = entry.key_ptr.*;
     var col2: TableColumnState = .{};
     cycleTableSort(&ctx, table_id, 2, false, &col2);
-    try expectEqual(@as(u32, 2), entry.value_ptr.specs[0].column_index);
+    try expectEqual(@as(u32, 2), ctx.table_sort_state.getPtr(table_id).?.specs[0].column_index);
 
     // Frame 2: same submission.  default_sort on col 1 must NOT
     // re-fire because the spec already exists.

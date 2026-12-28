@@ -49,7 +49,7 @@
 //!                   prefer-assert-unreachable
 //!     bugs        : returned-stack-reference, whole-init-first, state-uninit,
 //!                   scope-balance, depth-format, debug-print, no-std-timer,
-//!                   import-cycle
+//!                   import-cycle, stale-pointer
 //!     shaders     : shader-inline-fn, shader-missing-entry, shader-no-atan,
 //!                   shader-safe, sampler-in-branch, sampler-in-helper
 //!     gpu safety  : raw-pass-state-bind
@@ -70,7 +70,8 @@
 //!                           tracking position (.container vs .statement) and fn_depth.
 //!   5. The checks           ~50 checkX functions, one (or a few) per rule.
 //!   6. Whole-file checks     cross-cutting passes that need no AST walk.
-//!   7. The driver           main(): arg parsing, the per-file mtime cache, --fix.
+//!   7. The driver           main(): arg parsing, the per-file mtime cache, --fix, and the two rules that need
+//!                           every file at once: import-cycle, and stale-pointer (`stale_pointers.zig`).
 //!
 //! ADDING A RULE
 //!   Write `checkX(ctx, ...)`, call it from the walker (per node) or as a whole-file
@@ -95,8 +96,10 @@
 //! lint:off raw-pass-state-bind: this file defines the rule's own needle literals as data
 
 const std = @import("std");
+const ast_children = @import("ast_children.zig");
 const cli = @import("cli");
 const line_diff = @import("line_diff.zig");
+const stale_pointers = @import("stale_pointers.zig");
 const ArrayList = std.ArrayList;
 const allocPrint = std.fmt.allocPrint;
 const bufPrint = std.fmt.bufPrint;
@@ -126,6 +129,9 @@ const indexOfScalar = std.mem.indexOfScalar;
 /// rule (rule 5).
 const rule_divider: []const u8 = "==============================================================================";
 const Index = Ast.Node.Index;
+const allChildren = ast_children.allChildren;
+const ChildBuffer = ast_children.ChildBuffer;
+const ChildIterator = ast_children.ChildIterator;
 
 /// A mechanical source edit proposed by a rule and applied in `--fix` mode.
 /// `start`/`end` are byte offsets into the file's source (`end` exclusive);
@@ -776,6 +782,8 @@ fn isWorkInProgressIn(notes: []const RuleNote, tag: []const u8) bool {
     return false;
 }
 
+const stale_pointer_tag: []const u8 = "stale-pointer";
+
 const rule_notes = [_]RuleNote{
     .{
         .tag = "import-cycle",
@@ -799,6 +807,34 @@ const rule_notes = [_]RuleNote{
         \\full-tree gate is the run that counts. A reviewed, deliberate back edge
         \\carries `// lint:off import-cycle: <why>` on its import line and is then
         \\left out of the graph.
+        ,
+    },
+    .{
+        .tag = stale_pointer_tag,
+        .title = "stale-pointer - a pointer into a list or a map ends where that list may change",
+        .body =
+        \\A list that grows gets new memory and gives the old one back; one that loses an
+        \\item moves the others. A pointer into it - `&list.items[i]`, `map.getPtr(key)`,
+        \\a slice, an iterator, the item of a `for` - then leads to memory that is gone, or
+        \\to another item. Zig compiles the program that goes on using it, and a debug
+        \\build stops only in a run in which the list did change just there.
+        \\
+        \\The finding stands at the call. It names the list, the pointer, the line that
+        \\uses it afterwards, and the calls from here to the change. What to do, the
+        \\first that fits:
+        \\  * take what is needed out of the item BEFORE the call;
+        \\  * look the item up again AFTER the call, by its index or its id;
+        \\  * in a loop over the list: note what is to change, and change it after the
+        \\    loop;
+        \\  * where this call never changes this list: lock it, `list.lockPointers()`
+        \\    before and `list.unlockPointers()` after the call. A debug build then stops
+        \\    in the line that changes it after all;
+        \\  * where it is right for another reason: `// lint:off stale-pointer: <why>` on
+        \\    the finding's line, or alone on the line above.
+        \\
+        \\All files of the run are read together, so the full-tree gate is the run that
+        \\counts: a call into a file outside it is taken to change nothing. How it is
+        \\found, and what is let pass: the head of tools/stale_pointers.zig.
         ,
     },
     .{
@@ -2243,309 +2279,6 @@ fn childNodes(
         },
         else => return buf[0..0],
     }
-}
-
-/// Where `allChildren` keeps the children it cannot point into the AST for: the irregular ones (a condition, a
-/// callee, a type expression...) and the one- or two-node buffers std's `full*` helpers fill for their short forms.
-const ChildBuffer = struct {
-    fixed: [8]Index = undefined,
-    helper: [2]Index = undefined,
-};
-
-/// A node's children in two runs: `fixed`, the irregular children, then `list`, the list-shaped run - arguments,
-/// statements, members, elements, prongs, inputs, parameters - straight from the AST or from a helper's buffer.
-const ChildIterator = struct {
-    fixed: []const Index,
-    list: []const Index = &.{},
-    next_index: usize = 0,
-
-    fn next(self: *ChildIterator) ?Index {
-        if (self.next_index < self.fixed.len) {
-            self.next_index += 1;
-            return self.fixed[self.next_index - 1];
-        }
-        const list_index: usize = self.next_index - self.fixed.len;
-        if (list_index < self.list.len) {
-            self.next_index += 1;
-            return self.list[list_index];
-        }
-        return null;
-    }
-};
-
-/// Fills `ChildBuffer.fixed`: present children only.
-const FixedChildren = struct {
-    buffer: *[8]Index,
-    count: usize = 0,
-
-    fn add(self: *FixedChildren, child: Index) void {
-        self.buffer[self.count] = child;
-        self.count += 1;
-    }
-
-    fn addOptional(self: *FixedChildren, child: Ast.Node.OptionalIndex) void {
-        if (child.unwrap()) |present| {
-            self.add(present);
-        }
-    }
-
-    fn done(self: FixedChildren, list: []const Index) ChildIterator {
-        return .{ .fixed = self.buffer[0..self.count], .list = list };
-    }
-};
-
-/// EVERY child node of `node` - no exceptions, so a walk built on it cannot be blind anywhere. An EXHAUSTIVE switch
-/// over `Ast.Node.Tag` with NO `else` arm: a tag a future Zig adds is a compile error here, not a silent hole (the
-/// holes `childNodes` collected, one per incident, are the reason this exists). Composite shapes go through std's
-/// `full*` helpers, which decode every variant of a family; simple shapes read their node data directly.
-fn allChildren(ast: *const Ast, node: Index, buffer: *ChildBuffer) ChildIterator {
-    var fixed: FixedChildren = .{ .buffer = &buffer.fixed };
-    const data: Ast.Node.Data = ast.nodeData(node);
-    switch (ast.nodeTag(node)) {
-        .root => return fixed.done(ast.rootDecls()),
-        // Nothing below a leaf: literals, identifiers, error sets and multiline strings are tokens.
-        .anyframe_literal,
-        .char_literal,
-        .number_literal,
-        .unreachable_literal,
-        .identifier,
-        .enum_literal,
-        .string_literal,
-        .error_value,
-        .multiline_string_literal,
-        .error_set_decl,
-        => return fixed.done(&.{}),
-        // One operand.
-        .bool_not,
-        .negation,
-        .bit_not,
-        .negation_wrap,
-        .address_of,
-        .@"try",
-        .optional_type,
-        .deref,
-        .@"suspend",
-        .@"resume",
-        .@"comptime",
-        .@"nosuspend",
-        .@"defer",
-        .@"errdefer",
-        => fixed.add(data.node),
-        .field_access, .unwrap_optional, .grouped_expression, .asm_input => fixed.add(data.node_and_token[0]),
-        .asm_output => fixed.addOptional(data.opt_node_and_token[0]),
-        .anyframe_type => fixed.add(data.token_and_node[1]),
-        .@"return" => fixed.addOptional(data.opt_node),
-        .@"break", .@"continue" => fixed.addOptional(data.opt_token_and_opt_node[1]),
-        .test_decl => fixed.add(data.opt_token_and_node[1]),
-        // Two operands: every binary operator, assignment, comparison, `catch`, `orelse`, `a[i]`, `a!b`, `[n]T`.
-        .@"catch",
-        .@"orelse",
-        .equal_equal,
-        .bang_equal,
-        .less_than,
-        .greater_than,
-        .less_or_equal,
-        .greater_or_equal,
-        .assign,
-        .assign_mul,
-        .assign_div,
-        .assign_mod,
-        .assign_add,
-        .assign_sub,
-        .assign_shl,
-        .assign_shl_sat,
-        .assign_shr,
-        .assign_bit_and,
-        .assign_bit_xor,
-        .assign_bit_or,
-        .assign_mul_wrap,
-        .assign_add_wrap,
-        .assign_sub_wrap,
-        .assign_mul_sat,
-        .assign_add_sat,
-        .assign_sub_sat,
-        .merge_error_sets,
-        .mul,
-        .div,
-        .mod,
-        .mul_wrap,
-        .mul_sat,
-        .add,
-        .sub,
-        .cat,
-        .add_wrap,
-        .sub_wrap,
-        .add_sat,
-        .sub_sat,
-        .shl,
-        .shl_sat,
-        .shr,
-        .bit_and,
-        .bit_xor,
-        .bit_or,
-        .bool_and,
-        .bool_or,
-        .array_access,
-        .error_union,
-        .switch_range,
-        .fn_decl,
-        => {
-            const left: Index, const right: Index = data.node_and_node;
-            fixed.add(left);
-            fixed.add(right);
-        },
-        .for_range => {
-            const start: Index, const end: Ast.Node.OptionalIndex = data.node_and_opt_node;
-            fixed.add(start);
-            fixed.addOptional(end);
-        },
-        .simple_var_decl, .local_var_decl, .global_var_decl, .aligned_var_decl => {
-            const declaration: Ast.full.VarDecl = ast.fullVarDecl(node).?;
-            fixed.addOptional(declaration.ast.type_node);
-            fixed.addOptional(declaration.ast.align_node);
-            fixed.addOptional(declaration.ast.addrspace_node);
-            fixed.addOptional(declaration.ast.section_node);
-            fixed.addOptional(declaration.ast.init_node);
-        },
-        .assign_destructure => {
-            const destructure: Ast.full.AssignDestructure = ast.assignDestructure(node);
-            fixed.add(destructure.ast.value_expr);
-            return fixed.done(destructure.ast.variables);
-        },
-        .container_field_init, .container_field_align, .container_field => {
-            const field: Ast.full.ContainerField = ast.fullContainerField(node).?;
-            fixed.addOptional(field.ast.type_expr);
-            fixed.addOptional(field.ast.align_expr);
-            fixed.addOptional(field.ast.value_expr);
-        },
-        .fn_proto_simple, .fn_proto_multi, .fn_proto_one, .fn_proto => {
-            var param_buffer: [1]Index = undefined;
-            const proto: Ast.full.FnProto = ast.fullFnProto(&param_buffer, node).?;
-            fixed.addOptional(proto.ast.return_type);
-            fixed.addOptional(proto.ast.align_expr);
-            fixed.addOptional(proto.ast.addrspace_expr);
-            fixed.addOptional(proto.ast.section_expr);
-            fixed.addOptional(proto.ast.callconv_expr);
-            // A one-parameter form keeps its parameter in the helper's buffer: copy it into ours.
-            if (proto.ast.params.len == 1 and proto.ast.params.ptr == &param_buffer) {
-                buffer.helper[0] = param_buffer[0];
-                return fixed.done(buffer.helper[0..1]);
-            }
-            return fixed.done(proto.ast.params);
-        },
-        .if_simple, .@"if" => {
-            const branch: Ast.full.If = ast.fullIf(node).?;
-            fixed.add(branch.ast.cond_expr);
-            fixed.add(branch.ast.then_expr);
-            fixed.addOptional(branch.ast.else_expr);
-        },
-        .while_simple, .while_cont, .@"while" => {
-            const loop: Ast.full.While = ast.fullWhile(node).?;
-            fixed.add(loop.ast.cond_expr);
-            fixed.addOptional(loop.ast.cont_expr);
-            fixed.add(loop.ast.then_expr);
-            fixed.addOptional(loop.ast.else_expr);
-        },
-        .for_simple, .@"for" => {
-            const loop: Ast.full.For = ast.fullFor(node).?;
-            fixed.add(loop.ast.then_expr);
-            fixed.addOptional(loop.ast.else_expr);
-            return fixed.done(loop.ast.inputs);
-        },
-        .@"switch", .switch_comma => {
-            const choice: Ast.full.Switch = ast.fullSwitch(node).?;
-            fixed.add(choice.ast.condition);
-            return fixed.done(choice.ast.cases);
-        },
-        .switch_case_one, .switch_case_inline_one, .switch_case, .switch_case_inline => {
-            const prong: Ast.full.SwitchCase = ast.fullSwitchCase(node).?;
-            fixed.add(prong.ast.target_expr);
-            return fixed.done(prong.ast.values);
-        },
-        .call_one, .call_one_comma, .call, .call_comma => {
-            const call: Ast.full.Call = ast.fullCall(buffer.helper[0..1], node).?;
-            fixed.add(call.ast.fn_expr);
-            return fixed.done(call.ast.params);
-        },
-        .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {
-            return fixed.done(ast.builtinCallParams(&buffer.helper, node).?);
-        },
-        .block_two, .block_two_semicolon, .block, .block_semicolon => {
-            return fixed.done(ast.blockStatements(&buffer.helper, node).?);
-        },
-        .struct_init_one,
-        .struct_init_one_comma,
-        .struct_init_dot_two,
-        .struct_init_dot_two_comma,
-        .struct_init_dot,
-        .struct_init_dot_comma,
-        .struct_init,
-        .struct_init_comma,
-        => {
-            const literal: Ast.full.StructInit = ast.fullStructInit(&buffer.helper, node).?;
-            fixed.addOptional(literal.ast.type_expr);
-            return fixed.done(literal.ast.fields);
-        },
-        .array_init_one,
-        .array_init_one_comma,
-        .array_init_dot_two,
-        .array_init_dot_two_comma,
-        .array_init_dot,
-        .array_init_dot_comma,
-        .array_init,
-        .array_init_comma,
-        => {
-            const literal: Ast.full.ArrayInit = ast.fullArrayInit(&buffer.helper, node).?;
-            fixed.addOptional(literal.ast.type_expr);
-            return fixed.done(literal.ast.elements);
-        },
-        .container_decl,
-        .container_decl_trailing,
-        .container_decl_two,
-        .container_decl_two_trailing,
-        .container_decl_arg,
-        .container_decl_arg_trailing,
-        .tagged_union,
-        .tagged_union_trailing,
-        .tagged_union_two,
-        .tagged_union_two_trailing,
-        .tagged_union_enum_tag,
-        .tagged_union_enum_tag_trailing,
-        => {
-            const container: Ast.full.ContainerDecl = ast.fullContainerDecl(&buffer.helper, node).?;
-            fixed.addOptional(container.ast.arg);
-            return fixed.done(container.ast.members);
-        },
-        .array_type, .array_type_sentinel => {
-            const array: Ast.full.ArrayType = ast.fullArrayType(node).?;
-            fixed.add(array.ast.elem_count);
-            fixed.addOptional(array.ast.sentinel);
-            fixed.add(array.ast.elem_type);
-        },
-        .ptr_type_aligned, .ptr_type_sentinel, .ptr_type, .ptr_type_bit_range => {
-            const pointer: Ast.full.PtrType = ast.fullPtrType(node).?;
-            fixed.addOptional(pointer.ast.align_node);
-            fixed.addOptional(pointer.ast.addrspace_node);
-            fixed.addOptional(pointer.ast.sentinel);
-            fixed.addOptional(pointer.ast.bit_range_start);
-            fixed.addOptional(pointer.ast.bit_range_end);
-            fixed.add(pointer.ast.child_type);
-        },
-        .slice_open, .slice, .slice_sentinel => {
-            const slice: Ast.full.Slice = ast.fullSlice(node).?;
-            fixed.add(slice.ast.sliced);
-            fixed.add(slice.ast.start);
-            fixed.addOptional(slice.ast.end);
-            fixed.addOptional(slice.ast.sentinel);
-        },
-        .asm_simple, .@"asm" => {
-            const assembly: Ast.full.Asm = ast.fullAsm(node).?;
-            fixed.add(assembly.ast.template);
-            fixed.addOptional(assembly.ast.clobbers);
-            return fixed.done(assembly.ast.items);
-        },
-    }
-    return fixed.done(&.{});
 }
 
 fn hasTypeSignalImpl(
@@ -9012,6 +8745,9 @@ const Args = struct {
     files: ArrayList([]const u8),
     /// `--files-from <path>`: a list naming more files to lint, one path a line (`appendListedFiles`).
     files_from: ?[]const u8 = null,
+    /// `--reads <folder>`: its .zig files are not linted, only read, so that `stale-pointer` knows what their functions
+    /// change - a project hands over zimr's `src`. Repeatable.
+    reads: []const []const u8 = &.{},
     /// `--baseline <path>` grandfathers the violations a tree already has.
     ///
     /// WHY THIS EXISTS. `childNodes` returned no children for `.assign` and `.while_cont`, so
@@ -9196,6 +8932,7 @@ fn configHash(args: *const Args) u64 {
 /// (not a rule) - more than a parser could.
 const LintCli = struct {
     @"--files-from": ?[]const u8 = null,
+    @"--reads": []const []const u8 = &.{},
     @"--enable": []const []const u8 = &.{},
     @"--decl-order-only": bool = false,
     @"--cache-dir": []const u8 = default_stamp_dir,
@@ -9217,6 +8954,7 @@ const lint_cli: cli.Config(LintCli) = .{
         "Exit 1: findings. Exit 2: a bad command line.",
     .args = .{
         .@"--files-from" = .{ .description = "a list of more files to lint, one path a line (what a build passes)" },
+        .@"--reads" = .{ .description = "a folder of sources to read, not to lint, for stale-pointer; repeatable" },
         .@"--enable" = .{ .description = "the rules to check, comma-separated; repeatable (see --list-rules)" },
         .@"--decl-order-only" = .{ .description = "run only the decl-order rule" },
         .@"--cache-dir" = .{ .description = "where the per-file clean stamps live" },
@@ -9261,6 +8999,7 @@ fn parseArgs(gpa: Allocator, arena: Allocator, argv: []const [:0]const u8) !Args
     var a: Args = .{ .files = .empty };
     errdefer a.files.deinit(gpa);
     a.files_from = parsed.@"--files-from";
+    a.reads = parsed.@"--reads";
     for (parsed.@"--enable") |list| {
         try enableRules(&a.enabled, list);
     }
@@ -10303,8 +10042,8 @@ const fix_command_default: []const u8 = "rerun this command with --fix";
 /// not reached in the fix loop's passes. Rerunning the same fix will not apply it.
 const unapplied_fix_note: []const u8 = "its autofix could not be applied: fix it by hand";
 
-/// Sort + print a file's issues (with first-hit rule notes), shared by the
-/// check path and the fix path's residual report. A finding with a mechanical
+/// Sort + print a file's issues (with first-hit rule notes), or those of a rule
+/// over all files, by file. A finding with a mechanical
 /// fix ends with ` - <fixable_note>` - in a check, `autofix: <fix command>`, the
 /// same for every rule, decided by the finding's `fix`, never by a rule's wording.
 /// Returns how many fixable findings it printed, for the summary.
@@ -10317,6 +10056,9 @@ fn printIssues(
 ) !usize {
     sortSlice(Issue, issues, {}, struct {
         fn lt(_: void, a: Issue, b: Issue) bool {
+            if (!eql(u8, a.file, b.file)) {
+                return std.mem.lessThan(u8, a.file, b.file);
+            }
             if (a.line != b.line) {
                 return a.line < b.line;
             }
@@ -10541,6 +10283,117 @@ fn checkImportCycles(
                 },
             }
         }
+    }
+}
+
+/// The lines of `source` that a `// lint:off <tag>` lets pass: its own, and the next one where it stands alone.
+fn linesLetPass(arena: Allocator, source: [:0]const u8, tag: []const u8) ![]const u32 {
+    var found: ArrayList(u32) = .empty;
+    var number: u32 = 1;
+    var lines = splitScalar(u8, source, '\n');
+    while (lines.next()) |line| : (number += 1) {
+        if (indexOf(u8, line, tag) == null) {
+            continue;
+        }
+        if (lineHasDirectiveFor(source, number, tag, .anywhere)) {
+            try found.append(arena, number);
+        }
+        if (lineHasDirectiveFor(source, number, tag, .leading_only)) {
+            try found.append(arena, number + 1);
+        }
+    }
+    return found.items;
+}
+
+/// The .zig files in the folders of `--reads` and below them, in the order of their names.
+fn filesToRead(io: Io, arena: Allocator, folders: []const []const u8) ![]const []const u8 {
+    var paths: ArrayList([]const u8) = .empty;
+    for (folders) |folder| {
+        var dir: Io.Dir = try Io.Dir.cwd().openDir(io, folder, .{ .iterate = true });
+        defer dir.close(io);
+        var walker: Io.Dir.Walker = try dir.walk(arena);
+        defer walker.deinit(io);
+        while (try walker.next(io)) |entry| {
+            if (entry.kind == .file and endsWith(u8, entry.basename, ".zig")) {
+                try paths.append(arena, try std.fs.path.join(arena, &.{ folder, entry.path }));
+            }
+        }
+    }
+    sortSlice([]const u8, paths.items, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lt);
+    return paths.items;
+}
+
+/// -- `stale-pointer`: the other rule that needs every file at once --
+///
+/// Hands the files of the run to `stale_pointers.check`, and those of `--reads` beside them. That takes over a second
+/// for zimr, so a run that finds nothing leaves a stamp like the one of a clean file: the next run is done with it as
+/// long as the list of files, their times and the linter are the same.
+fn checkStalePointers(
+    gpa: Allocator,
+    io: Io,
+    args: *const Args,
+    binary_mtime_ns: i128,
+    out_issues: *ArrayList(Issue),
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const read_files: []const []const u8 = try filesToRead(io, arena, args.reads);
+
+    var seen: StringHashMap(void) = .empty;
+    var state: std.hash.Wyhash = .init(0);
+    var sources: ArrayList(stale_pointers.Source) = .empty;
+    for ([_][]const []const u8{ args.files.items, read_files }, [_]bool{ true, false }) |paths, is_checked| {
+        for (paths) |path| {
+            const whole_path: []const u8 = try std.fs.path.resolveAlloc(arena, &.{path});
+            if (isSkipped(path) or seen.contains(whole_path)) {
+                continue;
+            }
+            try seen.put(arena, whole_path, {});
+            // A file that cannot be read is counted by the loop over the files.
+            const stat: Io.Dir.Stat = Io.Dir.cwd().statFile(io, path, .{}) catch continue;
+            state.update(path);
+            state.update(asBytes(&stat.mtime.nanoseconds));
+            state.update(asBytes(&is_checked));
+            try sources.append(arena, .{ .path = path, .text = "", .is_checked = is_checked });
+        }
+    }
+    const stamp_path: []const u8 = try stampPathFor(arena, args.cache_dir, stale_pointer_tag);
+    const now: Stamp = .{ .source_mtime_ns = 0, .binary_mtime_ns = binary_mtime_ns, .config_hash = state.final() };
+    if (loadStamp(io, gpa, stamp_path)) |before| {
+        if (before.binary_mtime_ns == now.binary_mtime_ns and before.config_hash == now.config_hash) {
+            return;
+        }
+    }
+
+    for (sources.items) |*source| {
+        source.text = try Io.Dir.cwd().readFileAllocOptions(io, source.path, arena, .unlimited, .@"1", 0);
+        source.is_checked = source.is_checked and !fileSuppressedByDirective(source.text, stale_pointer_tag);
+        source.lines_let_pass = try linesLetPass(arena, source.text, stale_pointer_tag);
+    }
+    var findings: ArrayList(stale_pointers.Finding) = .empty;
+    defer findings.deinit(gpa);
+    errdefer for (findings.items) |finding| {
+        gpa.free(finding.message);
+    };
+    try stale_pointers.check(gpa, io, sources.items, &findings);
+    try out_issues.ensureUnusedCapacity(gpa, findings.items.len);
+    for (findings.items) |finding| {
+        out_issues.appendAssumeCapacity(.{
+            .file = finding.path,
+            .line = finding.line,
+            .col = finding.column,
+            .tag = stale_pointer_tag,
+            .message = finding.message,
+            .rule = 0,
+        });
+    }
+    if (findings.items.len == 0) {
+        writeStamp(io, stamp_path, now);
     }
 }
 
@@ -10896,7 +10749,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
 
-    // -- import-cycle: the one cross-file rule. It runs over EVERY input, after the per-file
+    // -- import-cycle and stale-pointer: the cross-file rules. They run over EVERY input, after the per-file
     // reports, because the loop above skips stamped-clean files and a cycle is usually two clean
     // files. Not ratcheted: the baseline is per (file, rule), and a cycle belongs to no one file.
     if (args.enabled[ruleIndex("import-cycle").?]) {
@@ -10910,6 +10763,19 @@ pub fn main(init: std.process.Init) !u8 {
         try checkImportCycles(gpa, io, args.files.items, &cycle_issues);
         total_fixable += try printIssues(gpa, out, &seen_tags, cycle_issues.items, autofix_note);
         total_issues += cycle_issues.items.len;
+    }
+    // A fix run leaves it out: there is no fix to apply, and the check after it says the same.
+    if (args.enabled[ruleIndex(stale_pointer_tag).?] and !args.fix) {
+        var stale_issues: ArrayList(Issue) = .empty;
+        defer {
+            for (stale_issues.items) |is| {
+                is.deinit(gpa);
+            }
+            stale_issues.deinit(gpa);
+        }
+        try checkStalePointers(gpa, io, &args, binary_mtime_ns, &stale_issues);
+        total_fixable += try printIssues(gpa, out, &seen_tags, stale_issues.items, autofix_note);
+        total_issues += stale_issues.items.len;
     }
 
     if (total_work_in_progress > 0) {
@@ -12915,4 +12781,84 @@ test "--files-from: a list names one file a line, with the line ends of any syst
     for (files.items, wanted) |file, name| {
         try expect(eql(u8, file, name));
     }
+}
+
+/// Runs `stale-pointer` over `files`, and expects a finding in each of `lines` of the first one, and no other.
+fn expectStaleLines(args: *Args, files: []const []const u8, lines: []const u32) !void {
+    args.files.clearRetainingCapacity();
+    try args.files.appendSlice(testing_allocator, files);
+    var issues: ArrayList(Issue) = .empty;
+    defer {
+        for (issues.items) |issue| {
+            issue.deinit(testing_allocator);
+        }
+        issues.deinit(testing_allocator);
+    }
+    try checkStalePointers(testing_allocator, std.testing.io, args, 0, &issues);
+    try expect(issues.items.len == lines.len);
+    for (issues.items, lines) |issue, line| {
+        try expect(issue.line == line);
+        try expect(eql(u8, issue.file, files[0]));
+        try expect(eql(u8, issue.tag, stale_pointer_tag));
+    }
+}
+
+test "stale-pointer: the call and the change in two files, a folder that is only read, a mark, and the stamp" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const io: Io = std.testing.io;
+    var tmp: std.testing.TmpDir = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder: []const u8 = try allocPrint(arena, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const game: []const u8 = try allocPrint(arena, "{s}/game.zig", .{folder});
+    const engine: []const u8 = try allocPrint(arena, "{s}/engine", .{folder});
+    const store: []const u8 = try allocPrint(arena, "{s}/store.zig", .{engine});
+    try tmp.dir.createDirPath(io, "engine");
+    try writeFileWhole(io, store,
+        \\const std = @import("std");
+        \\pub const Store = struct {
+        \\    gpa: std.mem.Allocator,
+        \\    things: std.ArrayList(u32) = .empty,
+        \\    pub fn spawn(self: *Store) !void {
+        \\        try self.things.append(self.gpa, 1);
+        \\    }
+        \\};
+        \\
+    );
+    const head: []const u8 =
+        \\const Store = @import("engine/store.zig").Store;
+        \\fn step(store: *Store) !void {
+        \\    const first: *u32 = &store.things.items[0];
+        \\
+    ;
+    const tail: []const u8 =
+        \\    try store.spawn();
+        \\    first.* = 2;
+        \\}
+        \\
+    ;
+    try writeFileWhole(io, game, head ++ tail);
+    var args: Args = .{ .files = .empty, .cache_dir = folder };
+    defer args.deinit(testing_allocator);
+
+    // The file that changes the list is not there, then it is linted too, then only read.
+    try expectStaleLines(&args, &.{game}, &.{});
+    try expectStaleLines(&args, &.{ game, store }, &.{4});
+    args.reads = &.{engine};
+    try expectStaleLines(&args, &.{game}, &.{4});
+    // Named and in the folder: read once, and linted.
+    try expectStaleLines(&args, &.{ game, store }, &.{4});
+
+    try writeFileWhole(io, game, head ++ "    // lint:off stale-pointer: the list has room for it\n" ++ tail);
+    try expectStaleLines(&args, &.{game}, &.{});
+    // That run has left its stamp, and a stamp stands for these files as they were.
+    const stamp_path: []const u8 = try stampPathFor(arena, folder, stale_pointer_tag);
+    const stamp: Stamp = loadStamp(io, testing_allocator, stamp_path).?;
+    try expectStaleLines(&args, &.{game}, &.{});
+    try writeFileWhole(io, game, head ++ "    // lint:off line-length: another rule\n" ++ tail);
+    try expectStaleLines(&args, &.{game}, &.{5});
+    try writeFileWhole(io, game, "//! lint:off stale-pointer: not in this file\n" ++ head ++ tail);
+    try expectStaleLines(&args, &.{game}, &.{});
+    try expect(loadStamp(io, testing_allocator, stamp_path).?.config_hash != stamp.config_hash);
 }

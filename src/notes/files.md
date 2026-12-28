@@ -2,7 +2,7 @@
 
 *Generated 2026-12-28 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1084 .zig files, 1,072,084 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1086 .zig files, 1,077,110 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -377,7 +377,7 @@ Sourceable PATH exports for the vendored toolchains, and a check for lavapipe an
 
 Note: AGENTS.md - working on zimr, for any coding agent
 
-*112 lines*  
+*114 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -401,7 +401,7 @@ Project license.
 
 The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.
 
-*14,042 lines · 164 fns*  
+*14,056 lines · 164 fns*  
 **Deps:** `../X.zig`, `../shader_interface.zig`, `../spv2wgsl.zig`, `../x.zig`, `default_shapes_vs.zig`, `math.zig`, `src/asset_pipeline.zig`, `src/gpu/zn_mlp_kernels.zig`, `src/robotgpu_program.zig`, `src/shader_codegen.zig`, `tools/abi_check_c.zig`, `tools/fs_space.zig`, `ui.zig`, `x.zig`, `zimr.zig`, `zn_matmul.zig`, `zn_mlp_kernel_lists.zig`, `<basename>` (module), `<name>_externs` (module), `assets` (module), `build.zig.zon` (module), `build_options` (module), `ex_<name>` (module), `io` (module), `kernels` (module), `math` (module), `shader_interface` (module), `zimr` (module), `zm` (module)  
 **Dependents:** —
 
@@ -1636,7 +1636,7 @@ robot_track.zig - TRACKING ON THE CPU: what a tracker sees and how a predicted s
 
 The immediate-mode UI — the Dear ImGui port, and the largest file in the tree. UiContext + Ui frame handles, the full widget set (windows, docking, tables, plots, drag-drop, text editing, multiselect, style editor), the DrawList replay over a generic `gl: anytype` renderer trait, layout, persistence (typed state storage + disk), and the raster-based screenshot/snapshot pipeline (renderToBytes/renderToPng/snapshotPng). The Gl selector picks WgpuGl in wasm builds and the inert TestGlStub (alias of shapes2d.TestGl) in host-test builds.
 
-*L13 · 48,441 lines · 816 fns · 720 tests*  
+*L13 · 48,442 lines · 816 fns · 720 tests*  
 **Deps:** `src/codecs.zig`, `src/draw2d.zig`, `src/easings.zig`, `src/frame_arena.zig`, `src/host.zig`, `src/platform.zig`, `src/raster.zig`, `src/runtime.zig`, `src/shapes2d.zig`, `src/sprite.zig`, `src/text2d.zig`, `src/types.zig`, `src/utils.zig`, `src/web.zig`, `src/wgpu_gl.zig`, `build_options` (module), `zimr` (module), `zm` (module)  
 **Dependents:** `src/plot3d.zig`, `src/plot_ui.zig`, `src/profiler_ui.zig`, `src/tests.zig`, `src/tests/snapshot_regression_test.zig`, `src/tests/ui_dock_builder_test.zig`, `src/tests/ui_dock_screenshot_test.zig`, `src/tests/ui_screenshot_test.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -2436,7 +2436,7 @@ Note: spv2wgsl-rewrite-changelog.md
 
 Note: ★ NAME THINGS SO THE CODE READS WITHOUT THE COMMENT
 
-*5,024 lines*  
+*5,036 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2620,7 +2620,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,248 lines*  
+*37,258 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2628,7 +2628,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,402 lines*  
+*59,418 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2884,7 +2884,7 @@ Note: memory_ownership_plan.md - examples own what they cause, and the gate says
 
 Note: Memory safety plan - as easy as Rust to find a memory bug, in debug
 
-*114 lines*  
+*122 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -3172,7 +3172,7 @@ Note: robot review — findings, evidence, and the fix list
 
 Note: robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-*2,834 lines*  
+*2,836 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -9352,7 +9352,7 @@ Note: The twenty-first night: strafing and quick turns
 
 Note: The twenty-second night: a target that a body can do, soft and stiff limbs, and a price on trembling
 
-*182 lines*  
+*193 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -54824,7 +54824,7 @@ examples/pipeline_uniforms_vs_io.zig - typed interface for the pipeline_uniforms
 
 THE PLANTED BUGS: small pieces of a game, each with a mistake that a debug build finds and a ship build lets pass.
 
-*2,080 lines · 127 fns*  
+*2,089 lines · 127 fns*  
 **Deps:** `examples/planted_bugs/pipeline_basic_fs_io.zig`, `examples/planted_bugs/pipeline_basic_vs_io.zig`, `zimr` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`, `examples/planted_bugs/planted_bugs.zig`
 
@@ -56818,6 +56818,14 @@ asset_corpus - every baked file of an asset table, held to the corpus beside the
 **Deps:** `cli` (module)  
 **Dependents:** `build.zig (wired)`
 
+### `tools/ast_children.zig`
+
+ast_children - every child of a node of Zig's syntax tree, in one place for the tools that walk it.
+
+*312 lines · 5 fns*  
+**Deps:** —  
+**Dependents:** `tools/stale_pointers.zig`, `tools/zimrlint.zig`
+
 ### `tools/bake_model.zig`
 
 bake_model - a glTF binary (.glb) baked with its images made smaller, for the asset pipeline (src/asset_pipeline.zig; helmet_maps_plan.md, M2).
@@ -58187,6 +58195,14 @@ tools/spv2wgsl_check.zig - pure-Zig differential validator for `spv2wgsl`.  Phas
 **Deps:** `cli` (module), `spv2wgsl` (module)  
 **Dependents:** `build.zig (wired)`
 
+### `tools/stale_pointers.zig`
+
+stale_pointers - finds a pointer into a list or a map that is used after a call which may change the list. The linter's rule `stale-pointer` is this file.
+
+*4,743 lines · 174 fns · 14 tests*  
+**Deps:** `tools/ast_children.zig`, `tools/store.zig`  
+**Dependents:** `tools/zimrlint.zig`
+
 ### `tools/standalone_cursors.html`
 
 (no description yet — add a //! header or a dict entry)
@@ -58415,8 +58431,8 @@ zbuild - a build-log distiller for `zig build`.
 
 zimrlint -- zimr's opinionated linter: an extension of the compiler.
 
-*12,919 lines · 270 fns · 145 tests*  
-**Deps:** `tools/*.zig`, `tools/Thing.zig`, `tools/codecs.zig`, `tools/foo.zig`, `tools/gpu.zig`, `tools/line_diff.zig`, `tools/m.zig`, `tools/types.zig`, `tools/web.zig`, `tools/wgpu.zig`, `tools/x.zig`, `tools/x_test.zig`, `tools/zimrmath.zig`, `...` (module), `assets` (module), `cli` (module), `foo` (module), `zimrmath` (module), `zm` (module)  
+*12,865 lines · 270 fns · 146 tests*  
+**Deps:** `tools/*.zig`, `tools/Thing.zig`, `tools/ast_children.zig`, `tools/codecs.zig`, `tools/engine/store.zig`, `tools/foo.zig`, `tools/gpu.zig`, `tools/line_diff.zig`, `tools/m.zig`, `tools/stale_pointers.zig`, `tools/types.zig`, `tools/web.zig`, `tools/wgpu.zig`, `tools/x.zig`, `tools/x_test.zig`, `tools/zimrmath.zig`, `...` (module), `assets` (module), `cli` (module), `foo` (module), `zimrmath` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
 ### `tools/zimrnum_ref.zig`
@@ -59347,7 +59363,7 @@ Note: zimr_template
 
 (no description yet — add a //! header or a dict entry)
 
-*178 lines · 1 fns*  
+*179 lines · 1 fns*  
 **Deps:** `assets` (module), `zimr` (module)  
 **Dependents:** `build.zig (wired)`
 

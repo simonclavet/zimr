@@ -101,6 +101,7 @@ pub fn build(b: *std.Build) void {
         .lint = .{
             .enable = &.{
                 .import_cycle, // files must not import each other, directly or through others
+                .stale_pointer, // a pointer into a list or a map ends where that list may change
                 .raw_pass_state_bind, // bind pipeline/bind-groups through the PassState cache
                 .parse_error, // file failed to parse, AST checks skipped
                 .zig_fmt, // the file is laid out as `zig fmt` lays it out
