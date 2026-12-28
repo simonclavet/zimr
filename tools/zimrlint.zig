@@ -1368,8 +1368,9 @@ const rule_notes = [_]RuleNote{
         \\stage + uniform-control-flow only. Explicit-LOD accessors
         \\(`io.texLevel(uv, lod)` -> `textureSampleLevel`) take no
         \\derivatives, are uniformity-exempt, and are the only kind of
-        \\sample legal in a vertex shader — they are NOT flagged, so a
-        \\vertex shader may factor its fetches into a helper freely.
+        \\sample legal in a vertex shader. So vertex shaders are not
+        \\looked at: what they read through a call on `io` is a
+        \\storage buffer, which may be read in any branch or helper.
         ,
     },
     .{
@@ -7480,7 +7481,9 @@ fn scanMainBody(
 }
 
 fn runSamplerDiscipline(ctx: Ctx) !void {
-    if (!isShaderPath(ctx.path)) {
+    // A vertex shader has no derivatives, so it cannot sample with an implicit LOD at all. What it reads through a call
+    // on its Io is a storage buffer, and a buffer may be read anywhere.
+    if (!endsWith(u8, ctx.path, "_fs.zig")) {
         return;
     }
     const ast: *const Ast = ctx.ast;
