@@ -90,6 +90,13 @@ pub const Behavior = struct {
     white_lasts_s: f32 = 2.2,
     /// A loss of height smaller than this, for each meter that the water goes, makes no white water.
     quiet_loss: f32 = 0.06,
+    /// Where the moving part of a river borders on the part that stands still, its water is led back to its calm level
+    /// (`ShallowWater.calm`): within so many meters of the border, and in about so many seconds right at it.
+    border_m: f32 = 6.0,
+    border_calms_s: f32 = 0.4,
+    /// No water stands deeper than this, in meters; what is over it is lost. No river of a game comes near it. It
+    /// bounds what a mistake elsewhere can do, for the time step has to be the shorter the deeper the water is.
+    deepest_m: f32 = 8.0,
 };
 
 /// The cells of one row that can hold water: from `first` up to but not including `past`, along x.
@@ -179,6 +186,9 @@ fn carried(
         high - 0.5 * gentleSlope(high - low, over - high);
 }
 
+/// How many numbers a cell has: the arrays of `ShallowWater` lie one after the other in one allocation.
+const array_count: usize = 10;
+
 /// A body of water over its ground.
 pub const ShallowWater = struct {
     /// The side of a cell, in meters.
@@ -200,6 +210,10 @@ pub const ShallowWater = struct {
     flow_y: []f32,
     /// How white the water is, from 0 to 1.
     white: []f32,
+    /// How deep the water stands when all of it runs and nobody troubles it, in meters: the mean of the last seconds
+    /// of `settle`, which make up for the waves and the eddies that come and go. It says something once `knows_calm`.
+    calm: []f32,
+    knows_calm: bool = false,
     /// Where a step writes what replaces an array of the ones above.
     next_x: []f32,
     next_y: []f32,
@@ -244,7 +258,6 @@ pub const ShallowWater = struct {
             cell_count += count;
         }
 
-        const array_count: usize = 9;
         const all: []f32 = try gpa.alloc(f32, array_count * cell_count);
         @memset(all, 0.0);
         const water: ShallowWater = .{
@@ -261,13 +274,13 @@ pub const ShallowWater = struct {
             .white = all[6 * cell_count ..][0..cell_count],
             .next_x = all[7 * cell_count ..][0..cell_count],
             .next_y = all[8 * cell_count ..][0..cell_count],
+            .calm = all[9 * cell_count ..][0..cell_count],
         };
         @memset(water.bed, wall_m);
         return water;
     }
 
     pub fn deinit(water: *ShallowWater, gpa: Allocator) void {
-        const array_count: usize = 9;
         gpa.free(water.bed.ptr[0 .. array_count * water.bed.len]);
         gpa.free(water.rows);
         gpa.free(water.springs);
@@ -325,9 +338,33 @@ pub const ShallowWater = struct {
 
     /// Lets the water of the rows in `range` flow for a moment. The water of the other rows stands frozen as it is, and
     /// still feeds and takes what crosses the border. So a long river costs only the reach that somebody is near.
+    ///
+    /// Water that is deeper or faster than usual sends its waves farther in a moment. Where one would cross more than
+    /// a cell, the moment is cut in as many parts as it takes, so that no depth of water can make the numbers explode.
     pub fn step(water: *ShallowWater, range: Extent, delta_seconds: f32) void {
         const low: usize = _usize(clamp(range.first - water.first_y, margin, _i32(water.rows.len) - margin));
         const high: usize = _usize(clamp(range.past - water.first_y, _i32(low), _i32(water.rows.len) - margin));
+        const from_cell: usize = water.rows[low].offset;
+        const past_cell: usize = water.rows[high].offset;
+        var deepest_m: f32 = 0.0;
+        for (water.depth[from_cell..past_cell]) |depth_m| {
+            deepest_m = @max(deepest_m, depth_m);
+        }
+        var fastest_mps: f32 = 0.0;
+        for (water.speed_x[from_cell..past_cell], water.speed_y[from_cell..past_cell]) |u, v| {
+            fastest_mps = @max(fastest_mps, @abs(u), @abs(v));
+        }
+        const wave_mps: f32 = sqrt(water.behavior.gravity_mps2 * deepest_m);
+        const crosses_cell_s: f32 = water.cell_m / @max(wave_mps + fastest_mps, 0.1);
+        const cells_crossed: u32 = @ceil(delta_seconds / crosses_cell_s);
+        const part_count: u32 = @max(cells_crossed, 1);
+        for (0..part_count) |_| {
+            water.stepOnce(low, high, delta_seconds / _f32(part_count));
+        }
+    }
+
+    /// `step` for the rows from `low` up to but not including `high`, counted from the first row that is kept.
+    fn stepOnce(water: *ShallowWater, low: usize, high: usize, delta_seconds: f32) void {
         for (low..high) |number| {
             water.pushRow(number, delta_seconds);
         }
@@ -348,11 +385,63 @@ pub const ShallowWater = struct {
         for (low..high) |number| {
             water.moveRow(number, delta_seconds);
         }
+        // The springs and shores of the rows that move. Where the water stands still nothing carries away what a spring
+        // brings, so a spring that ran there would pile it up, and let it go all at once when the row moves again.
+        const from_cell: u32 = water.rows[low].offset;
+        const past_cell: u32 = water.rows[high].offset;
         for (water.springs) |spring| {
-            water.depth[spring.cell] += spring.rises_mps * delta_seconds;
+            if (spring.cell >= from_cell and spring.cell < past_cell) {
+                water.depth[spring.cell] += spring.rises_mps * delta_seconds;
+            }
         }
         for (water.shores) |shore| {
-            water.depth[shore.cell] = @max(shore.level_m - water.bed[shore.cell], 0.0);
+            if (shore.cell >= from_cell and shore.cell < past_cell) {
+                water.depth[shore.cell] = @max(shore.level_m - water.bed[shore.cell], 0.0);
+            }
+        }
+        water.calmBorders(low, high, delta_seconds);
+    }
+
+    /// Leads the water back to its calm depth near a border between rows that move and those that stand still.
+    ///
+    /// What crosses such a border on the frozen side is what crossed it at the moment when that row froze: a little more
+    /// than usual, or a little less, as the waves went just then. It stays so for as long as the row is frozen. A reach
+    /// that always gets a little more than it gives fills up without end. So the depth is held at both borders, and
+    /// what flows through between them finds its own measure, as in a canal between two lakes. The upper and lower ends
+    /// of the river itself are no such borders.
+    fn calmBorders(
+        water: *ShallowWater,
+        low: usize,
+        high: usize,
+        delta_seconds: f32,
+    ) void {
+        if (!water.knows_calm) {
+            return;
+        }
+        const behavior: Behavior = water.behavior;
+        const border_rows: usize = @ceil(behavior.border_m / water.cell_m);
+        const most_share: f32 = @min(delta_seconds / behavior.border_calms_s, 1.0);
+        const has_frozen_below: bool = low > _usize(margin);
+        const has_frozen_above: bool = high < water.rows.len - _usize(margin);
+        for (0..@min(border_rows, high - low)) |away| {
+            const share: f32 = most_share * (1.0 - _f32(away) / _f32(border_rows));
+            if (has_frozen_below) {
+                water.calmRow(low + away, share);
+            }
+            if (has_frozen_above) {
+                water.calmRow(high - 1 - away, share);
+            }
+        }
+    }
+
+    /// Brings the depth of a row's cells nearer to the calm one, by a `share` of what lies between.
+    fn calmRow(water: *ShallowWater, number: usize, share: f32) void {
+        const row: Row = water.rows[number];
+        const kept: usize = row.offset;
+        const depth: []f32 = water.depth[kept..][0..row.count];
+        const calm: []const f32 = water.calm[kept..][0..row.count];
+        for (depth, calm) |*depth_m, calm_m| {
+            depth_m.* += share * (calm_m - depth_m.*);
         }
     }
 
@@ -533,7 +622,7 @@ pub const ShallowWater = struct {
             const out_north: f32 = water.flow_y[north];
             const before_m: f32 = water.depth[here];
             const after_m: f32 = before_m + steps_per_cell * (in_west - out_east + in_south - out_north);
-            water.depth[here] = @max(after_m, 0.0);
+            water.depth[here] = clamp(after_m, 0.0, behavior.deepest_m);
             if (after_m <= behavior.film_m) {
                 water.white[here] = 0.0;
                 continue;
@@ -759,9 +848,18 @@ pub const ShallowWater = struct {
         }
         const step_s: f32 = water.longestStep(deepest_m, fastest_mps);
         const count: usize = @ceil(finely_s / step_s);
+        @memset(water.calm, 0.0);
+        water.knows_calm = false;
         for (0..count) |_| {
             water.step(water.rowRange(), step_s);
+            for (water.calm, water.depth) |*calm_m, depth_m| {
+                calm_m.* += depth_m / _f32(count);
+            }
         }
+        if (count == 0) {
+            @memcpy(water.calm, water.depth);
+        }
+        water.knows_calm = true;
     }
 
     /// All of the water there is, in cubic meters.
@@ -911,4 +1009,61 @@ test "shallow_water: water over a ledge falls clear of it, as much as a weir let
     // The pool under it takes the fall and turns white there.
     try expect(water.at(.{ 2.0, 10.5 }).white > 0.4);
     try expect(water.at(.{ 2.0, 18.0 }).level_m < -1.9);
+}
+
+test "shallow_water: the end of a river that stands still while somebody is far away does not fill up" {
+    const wide: i32 = 8;
+    const long: usize = 120;
+    var water: ShallowWater = try testCanal(wide, long);
+    defer water.deinit(testing_allocator);
+    const slope: f32 = 0.01;
+    for (0..long) |y| {
+        for (0.._usize(wide)) |x| {
+            const is_rock: bool = (x * 5 + y * 3) % 17 == 0 and y > 4;
+            const ground_m: f32 = -slope * 0.5 * _f32(y);
+            water.setBed(_i32(x), _i32(y), if (is_rock) ground_m + 0.7 else ground_m);
+            water.fillTo(_i32(x), _i32(y), ground_m + 0.6);
+        }
+    }
+    const springs: []Spring = try testing_allocator.alloc(Spring, _usize(wide));
+    const shores: []Shore = try testing_allocator.alloc(Shore, _usize(wide));
+    for (springs, shores, 0..) |*spring, *shore, x| {
+        spring.* = .{ .cell = water.cellAt(_i32(x), 0).?, .rises_mps = 1.0 / 0.5 };
+        shore.* = .{ .cell = water.cellAt(_i32(x), long - 1).?, .level_m = -slope * 0.5 * _f32(long - 1) + 0.6 };
+    }
+    water.springs = springs;
+    water.shores = shores;
+    try water.settle(testing_allocator, 40.0, 10.0, 1.0, 4.0);
+    const calm_m3: f32 = water.volume();
+
+    // Somebody goes down the river, stays for two minutes, and comes back to the spring.
+    const step_s: f32 = 0.03;
+    for (0..4000) |_| {
+        water.step(.{ .first = 50, .past = 90 }, step_s);
+    }
+    try expectApproxEqAbs(calm_m3, water.volume(), 0.05 * calm_m3);
+    for (0..2000) |_| {
+        water.step(.{ .first = -10, .past = 40 }, step_s);
+    }
+    try expectApproxEqAbs(calm_m3, water.volume(), 0.05 * calm_m3);
+    for (water.depth) |depth_m| {
+        try expect(depth_m < 1.5);
+    }
+}
+
+test "shallow_water: a tower of water falls down and runs off, and no number grows without end" {
+    var water: ShallowWater = try testCanal(12, 40);
+    defer water.deinit(testing_allocator);
+    for (0..12) |x| {
+        water.fillTo(_i32(x), 20, 400.0);
+    }
+    for (0..400) |_| {
+        water.step(water.rowRange(), 0.05);
+    }
+    // What was above the deepest that is allowed is lost, and the rest lies level.
+    try expect(water.volume() <= 8.0 * 12.0 * 0.25 + 0.1);
+    for (water.depth, water.speed_x, water.speed_y) |depth_m, u, v| {
+        try expect(depth_m < 0.6);
+        try expect(@abs(u) < 2.0 and @abs(v) < 2.0);
+    }
 }
