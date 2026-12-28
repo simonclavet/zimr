@@ -9,6 +9,7 @@
 //! builds on it, and nothing in it imports this file.
 
 const std = @import("std");
+const profiler = @import("profiler");
 const sortSlice = std.mem.sort;
 const ascending = std.sort.asc;
 const zm = @import("zm");
@@ -15771,11 +15772,19 @@ pub const ChunkShow = struct {
         for (0..characters) |character| {
             show.keepJoints(character);
         }
-        show.leadOn();
-        show.saveItselfOrNot();
-        show.tellNow();
-        const actor: robot_track.Actor = show.chunk_actor.actor();
-        actor.act(actor.context, show.fleet, show.actions);
+        {
+            const zone: profiler.Zone = profiler.zoneNamed(@src(), "robot.leader");
+            defer zone.end();
+            show.leadOn();
+            show.saveItselfOrNot();
+            show.tellNow();
+        }
+        {
+            const zone: profiler.Zone = profiler.zoneNamed(@src(), "robot.network");
+            defer zone.end();
+            const actor: robot_track.Actor = show.chunk_actor.actor();
+            actor.act(actor.context, show.fleet, show.actions);
+        }
         _ = show.fleet.step(show.actions);
         for (0..characters) |character| {
             const begins_episode: bool = show.fleet.steps[character] == 0;

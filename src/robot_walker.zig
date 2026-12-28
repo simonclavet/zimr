@@ -31,6 +31,7 @@ const rbt = @import("robot");
 const character_input = @import("character_input.zig");
 const codecs = @import("codecs.zig");
 const dance = @import("robot_dance.zig");
+const dynaflow_learner = @import("robot_dynaflow_learner.zig");
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const geno = @import("robot_geno.zig");
 const lab = @import("robot_lab.zig");
@@ -112,6 +113,11 @@ pub const Settings = struct {
     capsule_gravity: f32 = 24,
     /// Further than this from the capsule he is begun again beside it, in metres: the game put its player elsewhere.
     begins_again_metres: f32 = 2.5,
+    /// IN HOW MANY STEPS HIS NETWORK MAKES A PLAN TO SAVE HIMSELF, where his pose has left his leader's: after each but
+    /// the last the plan is tried in physics, all in one frame. One is enough. Measured on the same 189 s: 13.6 cm from
+    /// the capsule, never lost, and a decision of 1.2 ms, 5 at most; in five steps, as he is judged, 12.3 cm, and 2.7
+    /// ms, 32 at most, which one sees as a jerk of the whole game.
+    saving_steps: u32 = 1,
 };
 
 const land_side_bits: u5 = 5;
@@ -360,6 +366,11 @@ pub const Walker = struct {
             base,
             ChunkShow.followingSettings(&walker.player),
         );
+        const saving: *dynaflow_learner.ActorSettings = &walker.show.?.following.?.saving;
+        saving.sampler.steps = walker.settings.saving_steps;
+        if (saving.sampler.steps == 1) {
+            saving.noise_share = (dynaflow_learner.Rehearsal{}).one_step_noise;
+        }
         walker.show.?.setHelp(walker.helpNow());
         walker.times_begun += 1;
     }

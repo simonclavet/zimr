@@ -161,12 +161,26 @@ pub const HostForward = struct {
                     forward.scratch[layer % 2][0..out_width];
                 const layer_weights: []const f32 = weights[weights_at..][0 .. in_width * out_width];
                 const biases: []const f32 = weights[weights_at + in_width * out_width ..][0..out_width];
-                // Every sum at once, an input at a time: each output still begins at its bias and adds its inputs
-                // in order - the kit's order, to the bit - while the weights are read a row at a time, in the order
-                // they lie. (Column by column, each read strode a row of the weights: DF8's first run spent most of
-                // its round there.)
+                // Every sum at once, four inputs at a time: each output still begins at its bias and adds its inputs
+                // in order - the kit's order, to the bit - while the weights are read four rows at a time, in the
+                // order they lie. (Column by column, each read strode a row of the weights: DF8's first run spent
+                // most of its round there. A row at a time, every sum was fetched and put back for each input.)
                 @memcpy(layer_output, biases);
-                for (layer_input, 0..) |input, input_index| {
+                const by_four: usize = in_width - in_width % 4;
+                var first: usize = 0;
+                while (first < by_four) : (first += 4) {
+                    const four: *const [4]f32 = layer_input[first..][0..4];
+                    const rows_at: usize = first * out_width;
+                    const row_0: []const f32 = layer_weights[rows_at..][0..out_width];
+                    const row_1: []const f32 = layer_weights[rows_at + out_width ..][0..out_width];
+                    const row_2: []const f32 = layer_weights[rows_at + 2 * out_width ..][0..out_width];
+                    const row_3: []const f32 = layer_weights[rows_at + 3 * out_width ..][0..out_width];
+                    for (layer_output, row_0, row_1, row_2, row_3) |*output, weight_0, weight_1, weight_2, weight_3| {
+                        const with_two: f32 = output.* + four[0] * weight_0 + four[1] * weight_1;
+                        output.* = with_two + four[2] * weight_2 + four[3] * weight_3;
+                    }
+                }
+                for (layer_input[by_four..], by_four..) |input, input_index| {
                     const weights_row: []const f32 = layer_weights[input_index * out_width ..][0..out_width];
                     for (layer_output, weights_row) |*output, weight| {
                         output.* += input * weight;
