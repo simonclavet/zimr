@@ -204,6 +204,8 @@ extern fn js_truthy(v: Handle) u32;
 
 extern fn js_is_null(v: Handle) u32;
 
+extern fn js_undefined() Handle;
+
 extern fn js_strict_eq(a: Handle, b: Handle) u32;
 
 extern fn js_typeof(v: Handle) Handle;
@@ -297,6 +299,49 @@ extern fn js_read_into(
     src_mem: Handle,
     src_off: u32,
     len: u32,
+) void;
+
+extern fn js_write_buffer(
+    queue: Handle,
+    buffer: Handle,
+    offset: f64,
+    wasm_mem: Handle,
+    data_ptr: f64,
+    data_len: f64,
+) void;
+
+extern fn js_call_nhv(
+    o: Handle,
+    p: [*]const u8,
+    l: u32,
+    a: f64,
+    b: Handle,
+) void;
+
+extern fn js_call_hnv(
+    o: Handle,
+    p: [*]const u8,
+    l: u32,
+    a: Handle,
+    b: f64,
+) void;
+
+extern fn js_call_nhnv(
+    o: Handle,
+    p: [*]const u8,
+    l: u32,
+    a: f64,
+    b: Handle,
+    c: f64,
+) void;
+
+extern fn js_call_hhnv(
+    o: Handle,
+    p: [*]const u8,
+    l: u32,
+    a: Handle,
+    b: Handle,
+    c: f64,
 ) void;
 
 // numeric-arg fast path: args passed as raw f64, no per-arg handle minted.
@@ -427,11 +472,19 @@ inline fn f64of(x: anytype) f64 {
     };
 }
 
-fn allNumeric(comptime ArgsT: type) bool {
-    inline for (structFields(ArgsT)) |f| switch (@typeInfo(f.type)) {
-        .int, .comptime_int, .float, .comptime_float => {},
-        else => return false,
+fn isNumericType(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .int, .comptime_int, .float, .comptime_float => true,
+        else => false,
     };
+}
+
+fn allNumeric(comptime ArgsT: type) bool {
+    inline for (structFields(ArgsT)) |f| {
+        if (!isNumericType(f.type)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -677,6 +730,34 @@ pub const Value = extern struct {
                 else => unreachable,
             }
             return;
+        }
+        // Mixed numeric/handle fast paths used by WebGPU pass commands (`setBindGroup`, `setVertexBuffer`,
+        // `setIndexBuffer`, `drawIndirect`, `drawIndexedIndirect`, `Map.set`) - zero `js_num` handle boxing.
+        if (comptime n == 2) {
+            const fields = structFields(@TypeOf(args));
+            if (comptime isNumericType(fields[0].type) and !isNumericType(fields[1].type)) {
+                js_call_nhv(self.h, p, l, f64of(args[0]), toH(args[1]));
+                return;
+            }
+            if (comptime !isNumericType(fields[0].type) and isNumericType(fields[1].type)) {
+                js_call_hnv(self.h, p, l, toH(args[0]), f64of(args[1]));
+                return;
+            }
+        }
+        if (comptime n == 3) {
+            const fields = structFields(@TypeOf(args));
+            if (comptime isNumericType(fields[0].type) and !isNumericType(fields[1].type) and
+                isNumericType(fields[2].type))
+            {
+                js_call_nhnv(self.h, p, l, f64of(args[0]), toH(args[1]), f64of(args[2]));
+                return;
+            }
+            if (comptime !isNumericType(fields[0].type) and !isNumericType(fields[1].type) and
+                isNumericType(fields[2].type))
+            {
+                js_call_hhnv(self.h, p, l, toH(args[0]), toH(args[1]), f64of(args[2]));
+                return;
+            }
         }
         switch (n) {
             0 => js_call0v(self.h, p, l),
@@ -1064,6 +1145,8 @@ const BridgeGlobals = struct {
         gpu_queue: Value = undefined,
         timestamp_supported: bool = false, // adapter exposes 'timestamp-query' (GPU timing)
         module_exports: Value = undefined,
+        /// Cached `module_exports.memory` handle set in stage 3 so `jsQueueWriteBuffer` passes `.buffer` zero-alloc.
+        wasm_mem: Value = .{ .h = 0 },
         utf8_decoder: Value = undefined,
         canvas_contexts: Value = undefined, // elem handle -> GPUCanvasContext
         tick_callback: Value = undefined,
@@ -1107,6 +1190,24 @@ const BridgeGlobals = struct {
         // classic TS bridge's singleton convention.
         objects: Value = undefined, // a JS Map: id -> GPU object
         next_id: u32 = 2,
+        // Boot-minted reusable JS objects & string literals for hot WebGPU passes (`beginRenderPass`, `submit`,
+        // `setIndexBuffer`, `reportShaderCompilation`): zero per-pass JS object/handle allocations.
+        js_undef: Value = .{ .h = 0 },
+        bool_true: Value = .{ .h = 0 },
+        str_clear: Value = .{ .h = 0 },
+        str_load: Value = .{ .h = 0 },
+        str_store: Value = .{ .h = 0 },
+        str_discard: Value = .{ .h = 0 },
+        str_uint16: Value = .{ .h = 0 },
+        str_uint32: Value = .{ .h = 0 },
+        submit_list: Value = .{ .h = 0 },
+        rp_desc: Value = .{ .h = 0 },
+        rp_atts: Value = .{ .h = 0 },
+        rp_att: Value = .{ .h = 0 },
+        rp_col: Value = .{ .h = 0 },
+        rp_datt_rw: Value = .{ .h = 0 },
+        rp_datt_ro: Value = .{ .h = 0 },
+        shader_reporter: Value = .{ .h = 0 },
         // The transitional primary canvas for the classic (single-surface)
         // zimr contract - lazily created by js_get_surface. Apps written
         // against the D9 doctrine create their own canvases via dom verbs.
@@ -1997,20 +2098,25 @@ const ZimrWgpu = struct {
     fn tblInsert(v: Value) u32 {
         const id: u32 = g.wgpu.next_id;
         g.wgpu.next_id += 1;
-        _ = g.wgpu.objects.call("set", .{ Value{ .h = js_num(@floatFromInt(id)) }, v });
+        const id_f: f64 = @floatFromInt(id);
+        g.wgpu.objects.callVoid("set", .{ id_f, v });
         return id;
     }
     fn tblGet(id: f64) Value {
-        return g.wgpu.objects.call("get", .{Value{ .h = js_num(id) }});
+        return g.wgpu.objects.call("get", .{id});
     }
     fn tblRelease(id: f64) void {
-        _ = g.wgpu.objects.call("delete", .{Value{ .h = js_num(id) }});
+        g.wgpu.objects.callVoid("delete", .{id});
     }
 
     fn modBytes(ptr: f64, len: f64) Value {
         const p: u32 = @trunc(ptr);
         const l: u32 = @trunc(len);
-        const buf: Value = g.boot.module_exports.get("memory").get("buffer");
+        const mem: Value = if (g.boot.wasm_mem.h != 0)
+            g.boot.wasm_mem
+        else
+            g.boot.module_exports.get("memory");
+        const buf: Value = mem.get("buffer");
         return global().get("Uint8Array").new(.{ buf, p, l });
     }
     fn modString(ptr: f64, len: f64) Value {
@@ -3325,7 +3431,7 @@ const ZimrWgpu = struct {
     fn jsBufferDestroy(id: f64) void {
         const buf: Value = tblGet(id);
         if (!buf.isNull()) {
-            _ = buf.call("destroy", .{});
+            buf.callVoid("destroy", .{});
         }
         tblRelease(id);
     }
@@ -3340,7 +3446,11 @@ const ZimrWgpu = struct {
         if (buf.isNull()) {
             return;
         }
-        _ = g.boot.gpu_queue.call("writeBuffer", .{ buf, Value{ .h = js_num(offset) }, modBytes(data_ptr, data_len) });
+        if (g.boot.wasm_mem.h != 0) {
+            js_write_buffer(g.boot.gpu_queue.h, buf.h, offset, g.boot.wasm_mem.h, data_ptr, data_len);
+            return;
+        }
+        g.boot.gpu_queue.callVoid("writeBuffer", .{ buf, Value{ .h = js_num(offset) }, modBytes(data_ptr, data_len) });
     }
 
     // ---- shader modules / samplers ----------------------------------------
@@ -3391,33 +3501,9 @@ const ZimrWgpu = struct {
     /// says it once, plainly. A module that truly fails to compile still paints through
     /// `uncapturederror` when its pipeline is made.
     fn reportShaderCompilation(module: Value) void {
-        const fun: Value = global().get("Function");
-        const reporter: Value = fun.new(.{
-            str("m"),
-            str(
-                \\if (!m) { return; }
-                \\if (!m.getCompilationInfo) {
-                \\  if (window.__wzFail) { window.__wzFail("no getCompilationInfo on this device"); }
-                \\  return;
-                \\}
-                \\m.getCompilationInfo().then(function (info) {
-                \\  var out = [];
-                \\  for (var i = 0; i < info.messages.length; i++) {
-                \\    var g = info.messages[i];
-                \\    if (g.type !== "error") { console.warn("[wgsl] " + g.message); continue; }
-                \\    out.push("WGSL " + g.type + " at line " + g.lineNum + ":" + g.linePos +
-                \\             " of \"" + (m.label || "?") + "\"\n  " + g.message);
-                \\  }
-                \\  if (out.length && window.__wzFail) { window.__wzFail(out.join("\n\n")); }
-                \\  else if (info.messages.length === 0 && m.label && window.__wzNoteOk) {
-                \\    window.__wzNoteOk(m.label);
-                \\  }
-                \\}).catch(function (e) {
-                \\  console.warn("[wgsl] no compile report for \"" + (m.label || "?") + "\": " + e);
-                \\});
-            ),
-        });
-        _ = reporter.call("call", .{ global(), module });
+        if (g.wgpu.shader_reporter.h != 0) {
+            g.wgpu.shader_reporter.callVoid("call", .{ global(), module });
+        }
     }
     fn jsDeviceCreateSamplerAniso(
         _: f64,
@@ -3548,9 +3634,9 @@ const ZimrWgpu = struct {
         if (cmd.isNull()) {
             return;
         }
-        const list: Value = global().get("Array").new(.{});
-        _ = list.call("push", .{cmd});
-        _ = g.boot.gpu_queue.call("submit", .{list});
+        g.wgpu.submit_list.setAt(0, cmd);
+        g.boot.gpu_queue.callVoid("submit", .{g.wgpu.submit_list});
+        g.wgpu.submit_list.setAt(0, g.wgpu.js_undef);
         tblRelease(cmd_buffer);
         // The stamps these commands copied can be read once the card has run them: the map waits for that.
         const times: *BridgeGlobals.PassTimes = &g.wgpu.pass_times;
@@ -3560,7 +3646,7 @@ const ZimrWgpu = struct {
             const map_read: f64 = 1; // GPUMapMode.READ
             const promise: Value = frame.read_buffer.call(
                 "mapAsync",
-                .{ numValue(map_read), numValue(0), numValue(byte_count) },
+                .{ map_read, @as(f64, 0), byte_count },
             );
             frame.map_promise = js_promise_register(promise.h);
             frame.state = .mapping;
@@ -3589,48 +3675,61 @@ const ZimrWgpu = struct {
         if (enc.isNull() or view.isNull()) {
             return 0;
         }
-        const att: Value = global().get("Object").new(.{});
+        const undef: Value = g.wgpu.js_undef;
+        const att: Value = g.wgpu.rp_att;
         att.set("view", view);
         if (resolve_view != 0) {
             const rv: Value = tblGet(resolve_view);
-            if (!rv.isNull()) {
-                att.set("resolveTarget", rv);
-            }
+            att.set("resolveTarget", if (!rv.isNull()) rv else undef);
+        } else {
+            att.set("resolveTarget", undef);
         }
-        const col: Value = global().get("Object").new(.{});
-        col.set("r", Value{ .h = js_num(clear_r) });
-        col.set("g", Value{ .h = js_num(clear_g) });
-        col.set("b", Value{ .h = js_num(clear_b) });
-        col.set("a", Value{ .h = js_num(clear_a) });
-        att.set("clearValue", col);
-        att.set("loadOp", if (load_op == 1) str("clear") else str("load"));
-        att.set("storeOp", if (store_op == 1) str("discard") else str("store"));
-        const atts: Value = global().get("Array").new(.{});
-        _ = atts.call("push", .{att});
-        const desc: Value = global().get("Object").new(.{});
-        desc.set("colorAttachments", atts);
+        const col: Value = g.wgpu.rp_col;
+        col.set("r", clear_r);
+        col.set("g", clear_g);
+        col.set("b", clear_b);
+        col.set("a", clear_a);
+        att.set("loadOp", if (load_op == 1) g.wgpu.str_clear else g.wgpu.str_load);
+        att.set("storeOp", if (store_op == 1) g.wgpu.str_discard else g.wgpu.str_store);
+        const desc: Value = g.wgpu.rp_desc;
+        var active_datt: Value = undef;
         if (depth_view != 0) {
             const dv: Value = tblGet(depth_view);
             if (!dv.isNull()) {
-                const datt: Value = global().get("Object").new(.{});
-                datt.set("view", dv);
                 if (depth_read_only != 0) {
                     // WebGPU forbids setting depthLoadOp/depthStoreOp when depthReadOnly is true.
-                    datt.set("depthReadOnly", global().get("Boolean").call("call", .{ Value{ .h = 0 }, numValue(1) }));
+                    const datt_ro: Value = g.wgpu.rp_datt_ro;
+                    datt_ro.set("view", dv);
+                    active_datt = datt_ro;
                 } else {
-                    datt.set("depthLoadOp", if (depth_load_op == 1) str("clear") else str("load"));
-                    datt.set("depthStoreOp", str("store"));
+                    const datt_rw: Value = g.wgpu.rp_datt_rw;
+                    datt_rw.set("view", dv);
+                    datt_rw.set("depthLoadOp", if (depth_load_op == 1) g.wgpu.str_clear else g.wgpu.str_load);
                     if (depth_load_op == 1) {
-                        datt.set("depthClearValue", Value{ .h = js_num(depth_clear_value) });
+                        datt_rw.set("depthClearValue", depth_clear_value);
+                    } else {
+                        datt_rw.set("depthClearValue", undef);
                     }
+                    active_datt = datt_rw;
                 }
-                desc.set("depthStencilAttachment", datt);
             }
         }
+        desc.set("depthStencilAttachment", active_datt);
         if (stampWritesOfNextPass(encoder)) |stamp_writes| {
             desc.set("timestampWrites", stamp_writes);
+        } else {
+            desc.set("timestampWrites", undef);
         }
-        return @floatFromInt(tblInsert(enc.call("beginRenderPass", .{desc})));
+        const pass_val: Value = enc.call("beginRenderPass", .{desc});
+        // Drop GPUTextureView references so destroyed render targets are never pinned past the pass.
+        att.set("view", undef);
+        att.set("resolveTarget", undef);
+        if (active_datt.h != undef.h) {
+            active_datt.set("view", undef);
+        }
+        desc.set("depthStencilAttachment", undef);
+        desc.set("timestampWrites", undef);
+        return @floatFromInt(tblInsert(pass_val));
     }
     fn jsEncoderBeginRenderPass(
         encoder: f64,
@@ -3722,14 +3821,14 @@ const ZimrWgpu = struct {
         const p: Value = tblGet(pass);
         const pl: Value = tblGet(pipeline);
         if (!p.isNull() and !pl.isNull()) {
-            _ = p.call("setPipeline", .{pl});
+            p.callVoid("setPipeline", .{pl});
         }
     }
     fn jsRenderPassSetBindGroup(pass: f64, group_index: f64, bind_group: f64) void {
         const p: Value = tblGet(pass);
         const bg: Value = tblGet(bind_group);
         if (!p.isNull() and !bg.isNull()) {
-            _ = p.call("setBindGroup", .{ Value{ .h = js_num(group_index) }, bg });
+            p.callVoid("setBindGroup", .{ group_index, bg });
         }
     }
     fn jsRenderPassSetVertexBuffer(
@@ -3742,7 +3841,7 @@ const ZimrWgpu = struct {
         const p: Value = tblGet(pass);
         const buf: Value = tblGet(buffer);
         if (!p.isNull() and !buf.isNull()) {
-            _ = p.call("setVertexBuffer", .{ Value{ .h = js_num(slot) }, buf, Value{ .h = js_num(offset) } });
+            p.callVoid("setVertexBuffer", .{ slot, buf, offset });
         }
     }
     fn jsRenderPassSetIndexBuffer(
@@ -3755,8 +3854,8 @@ const ZimrWgpu = struct {
         const p: Value = tblGet(pass);
         const buf: Value = tblGet(buffer);
         if (!p.isNull() and !buf.isNull()) {
-            const name: Value = if (format == 1) str("uint32") else str("uint16");
-            _ = p.call("setIndexBuffer", .{ buf, name, Value{ .h = js_num(offset) } });
+            const name: Value = if (format == 1) g.wgpu.str_uint32 else g.wgpu.str_uint16;
+            p.callVoid("setIndexBuffer", .{ buf, name, offset });
         }
     }
     fn jsRenderPassDraw(
@@ -3770,12 +3869,7 @@ const ZimrWgpu = struct {
         if (p.isNull()) {
             return;
         }
-        _ = p.call("draw", .{
-            Value{ .h = js_num(vertex_count) },
-            Value{ .h = js_num(instance_count) },
-            Value{ .h = js_num(first_vertex) },
-            Value{ .h = js_num(first_instance) },
-        });
+        p.callVoid("draw", .{ vertex_count, instance_count, first_vertex, first_instance });
     }
     fn jsRenderPassDrawIndexed(
         pass: f64,
@@ -3789,13 +3883,7 @@ const ZimrWgpu = struct {
         if (p.isNull()) {
             return;
         }
-        _ = p.call("drawIndexed", .{
-            Value{ .h = js_num(index_count) },
-            Value{ .h = js_num(instance_count) },
-            Value{ .h = js_num(first_index) },
-            Value{ .h = js_num(base_vertex) },
-            Value{ .h = js_num(first_instance) },
-        });
+        p.callVoid("drawIndexed", .{ index_count, instance_count, first_index, base_vertex, first_instance });
     }
     fn jsRenderPassDrawIndirect(
         pass: f64,
@@ -3805,7 +3893,7 @@ const ZimrWgpu = struct {
         const p: Value = tblGet(pass);
         const buf: Value = tblGet(indirect_buffer);
         if (!p.isNull() and !buf.isNull()) {
-            _ = p.call("drawIndirect", .{ buf, Value{ .h = js_num(indirect_offset) } });
+            p.callVoid("drawIndirect", .{ buf, indirect_offset });
         }
     }
     fn jsRenderPassDrawIndexedIndirect(
@@ -3816,7 +3904,7 @@ const ZimrWgpu = struct {
         const p: Value = tblGet(pass);
         const buf: Value = tblGet(indirect_buffer);
         if (!p.isNull() and !buf.isNull()) {
-            _ = p.call("drawIndexedIndirect", .{ buf, Value{ .h = js_num(indirect_offset) } });
+            p.callVoid("drawIndexedIndirect", .{ buf, indirect_offset });
         }
     }
     fn jsRenderPassMultiDrawIndexedIndirect(
@@ -3837,7 +3925,7 @@ const ZimrWgpu = struct {
         while (i < n) : (i += 1) {
             const idx_f: f64 = @floatFromInt(i);
             const off: f64 = indirect_offset + idx_f * eff_stride;
-            _ = p.call("drawIndexedIndirect", .{ buf, Value{ .h = js_num(off) } });
+            p.callVoid("drawIndexedIndirect", .{ buf, off });
         }
     }
     fn jsRenderPassSetViewport(
@@ -3853,7 +3941,7 @@ const ZimrWgpu = struct {
         if (p.isNull()) {
             return;
         }
-        _ = p.call("setViewport", .{ x, y, w, h, min_depth, max_depth });
+        p.callVoid("setViewport", .{ x, y, w, h, min_depth, max_depth });
     }
     fn jsRenderPassSetScissorRect(
         pass: f64,
@@ -3866,17 +3954,12 @@ const ZimrWgpu = struct {
         if (p.isNull()) {
             return;
         }
-        _ = p.call("setScissorRect", .{
-            Value{ .h = js_num(x) },
-            Value{ .h = js_num(y) },
-            Value{ .h = js_num(w) },
-            Value{ .h = js_num(h) },
-        });
+        p.callVoid("setScissorRect", .{ x, y, w, h });
     }
     fn jsRenderPassEnd(pass: f64) void {
         const p: Value = tblGet(pass);
         if (!p.isNull()) {
-            _ = p.call("end", .{});
+            p.callVoid("end", .{});
         }
         tblRelease(pass);
     }
@@ -3898,14 +3981,14 @@ const ZimrWgpu = struct {
         const p: Value = tblGet(pass);
         const pl: Value = tblGet(pipeline);
         if (!p.isNull() and !pl.isNull()) {
-            _ = p.call("setPipeline", .{pl});
+            p.callVoid("setPipeline", .{pl});
         }
     }
     fn jsComputePassSetBindGroup(pass: f64, group_index: f64, bind_group: f64) void {
         const p: Value = tblGet(pass);
         const bg: Value = tblGet(bind_group);
         if (!p.isNull() and !bg.isNull()) {
-            _ = p.call("setBindGroup", .{ Value{ .h = js_num(group_index) }, bg });
+            p.callVoid("setBindGroup", .{ group_index, bg });
         }
     }
     fn jsComputePassDispatchWorkgroups(pass: f64, x: f64, y: f64, z: f64) void {
@@ -3913,16 +3996,12 @@ const ZimrWgpu = struct {
         if (p.isNull()) {
             return;
         }
-        _ = p.call("dispatchWorkgroups", .{
-            Value{ .h = js_num(x) },
-            Value{ .h = js_num(y) },
-            Value{ .h = js_num(z) },
-        });
+        p.callVoid("dispatchWorkgroups", .{ x, y, z });
     }
     fn jsComputePassEnd(pass: f64) void {
         const p: Value = tblGet(pass);
         if (!p.isNull()) {
-            _ = p.call("end", .{});
+            p.callVoid("end", .{});
         }
         tblRelease(pass);
     }
@@ -4052,7 +4131,7 @@ const ZimrWgpu = struct {
     fn jsTextureDestroy(texture: f64) void {
         const tex: Value = tblGet(texture);
         if (!tex.isNull()) {
-            _ = tex.call("destroy", .{});
+            tex.callVoid("destroy", .{});
         }
         tblRelease(texture);
     }
@@ -8535,6 +8614,7 @@ const ZimrBoot = struct {
             3 => {
                 const instance: Value = v.get("instance");
                 g.boot.module_exports = instance.get("exports");
+                g.boot.wasm_mem = g.boot.module_exports.get("memory");
                 g.boot.app_module = v.get("module");
                 const renderer_program: Value = global().get("ZIMR_AUDIO_WORKLET_JS");
                 page_audio.setAppExports(g.boot.module_exports.h);
@@ -8581,6 +8661,68 @@ export fn start() void {
     g.audio.objects = global().get("Map").new(.{});
     g.wgpu.text_encoder = global().get("TextEncoder").new(.{});
     g.boot.canvas_contexts = global().get("Map").new(.{});
+
+    // Boot-minted WebGPU hot-path singletons (below the frame js_mark/js_reset bracket).
+    g.wgpu.js_undef = .{ .h = js_undefined() };
+    g.wgpu.bool_true = global().get("Boolean").call("call", .{ Value{ .h = 0 }, Value{ .h = js_num(1) } });
+    g.wgpu.str_clear = str("clear");
+    g.wgpu.str_load = str("load");
+    g.wgpu.str_store = str("store");
+    g.wgpu.str_discard = str("discard");
+    g.wgpu.str_uint16 = str("uint16");
+    g.wgpu.str_uint32 = str("uint32");
+    g.wgpu.submit_list = global().get("Array").new(.{});
+    _ = g.wgpu.submit_list.call("push", .{g.wgpu.js_undef});
+    g.wgpu.rp_col = global().get("Object").new(.{});
+    g.wgpu.rp_col.set("r", @as(f64, 0));
+    g.wgpu.rp_col.set("g", @as(f64, 0));
+    g.wgpu.rp_col.set("b", @as(f64, 0));
+    g.wgpu.rp_col.set("a", @as(f64, 1));
+    g.wgpu.rp_att = global().get("Object").new(.{});
+    g.wgpu.rp_att.set("view", g.wgpu.js_undef);
+    g.wgpu.rp_att.set("resolveTarget", g.wgpu.js_undef);
+    g.wgpu.rp_att.set("clearValue", g.wgpu.rp_col);
+    g.wgpu.rp_att.set("loadOp", g.wgpu.str_clear);
+    g.wgpu.rp_att.set("storeOp", g.wgpu.str_store);
+    g.wgpu.rp_atts = global().get("Array").new(.{});
+    _ = g.wgpu.rp_atts.call("push", .{g.wgpu.rp_att});
+    g.wgpu.rp_desc = global().get("Object").new(.{});
+    g.wgpu.rp_desc.set("colorAttachments", g.wgpu.rp_atts);
+    g.wgpu.rp_desc.set("depthStencilAttachment", g.wgpu.js_undef);
+    g.wgpu.rp_desc.set("timestampWrites", g.wgpu.js_undef);
+    g.wgpu.rp_datt_rw = global().get("Object").new(.{});
+    g.wgpu.rp_datt_rw.set("view", g.wgpu.js_undef);
+    g.wgpu.rp_datt_rw.set("depthLoadOp", g.wgpu.str_clear);
+    g.wgpu.rp_datt_rw.set("depthStoreOp", g.wgpu.str_store);
+    g.wgpu.rp_datt_rw.set("depthClearValue", @as(f64, 1));
+    g.wgpu.rp_datt_ro = global().get("Object").new(.{});
+    g.wgpu.rp_datt_ro.set("view", g.wgpu.js_undef);
+    g.wgpu.rp_datt_ro.set("depthReadOnly", g.wgpu.bool_true);
+    g.wgpu.shader_reporter = global().get("Function").new(.{
+        str("m"),
+        str(
+            \\if (!m) { return; }
+            \\if (!m.getCompilationInfo) {
+            \\  if (window.__wzFail) { window.__wzFail("no getCompilationInfo on this device"); }
+            \\  return;
+            \\}
+            \\m.getCompilationInfo().then(function (info) {
+            \\  var out = [];
+            \\  for (var i = 0; i < info.messages.length; i++) {
+            \\    var g = info.messages[i];
+            \\    if (g.type !== "error") { console.warn("[wgsl] " + g.message); continue; }
+            \\    out.push("WGSL " + g.type + " at line " + g.lineNum + ":" + g.linePos +
+            \\             " of \"" + (m.label || "?") + "\"\n  " + g.message);
+            \\  }
+            \\  if (out.length && window.__wzFail) { window.__wzFail(out.join("\n\n")); }
+            \\  else if (info.messages.length === 0 && m.label && window.__wzNoteOk) {
+            \\    window.__wzNoteOk(m.label);
+            \\  }
+            \\}).catch(function (e) {
+            \\  console.warn("[wgsl] no compile report for \"" + (m.label || "?") + "\": " + e);
+            \\});
+        ),
+    });
 
     // The job pool's containers are minted HERE, at boot, and not lazily inside
     // `ZimrJobs.spawn` - because spawn() is first reached from inside a frame, and

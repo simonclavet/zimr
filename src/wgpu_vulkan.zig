@@ -295,6 +295,8 @@ const TextureSlot = struct {
     array_layers: u32,
     samples: vk.SampleCountFlags,
     texel_bytes: u32,
+    /// Last `Host.uploads_epoch` in which this texture was written inside `uploads`.
+    upload_epoch: u64 = 0,
 };
 
 /// Who gives up a reference to an object: the app, releasing its handle, or an object built on it - a pipeline on its
@@ -421,6 +423,7 @@ const PassSlot = struct {
     command_buffer: vk.CommandBuffer,
     /// Which pipelines and groups the pass binds: a render pass's, or a compute pass's.
     bind_point: vk.PipelineBindPoint = .graphics,
+    bound_pipeline: vk.Pipeline = .null_handle,
     pipeline_layout: vk.PipelineLayout = .null_handle,
     /// The bound pipeline's push-constant bytes (`PipelineSlot.push_constant_bytes`): a larger push is refused.
     pipeline_push_constant_bytes: u32 = 0,
@@ -686,6 +689,8 @@ const BufferSlot = struct {
     size: u64,
     /// A `map_read` buffer's memory, mapped for the buffer's whole life; null for device-local memory.
     mapped: ?[*]u8,
+    /// Last `Host.uploads_epoch` in which this buffer was written inside `uploads`.
+    upload_epoch: u64 = 0,
 };
 
 /// A read of a `map_read` buffer (`bufferReadStart`, WebGPU's `mapAsync`). It is ready once the timeline reaches
@@ -886,6 +891,11 @@ const Host = struct {
     completed: u64 = 0,
     /// The write calls' command buffer, begun lazily; it runs ahead of the next submit.
     uploads: vk.CommandBuffer = .null_handle,
+    /// Monotonic barrier epoch inside `uploads`; bumped on each barrier or retirement so repeat writes to the same
+    /// resource emit a transfer barrier while disjoint writes share one opening barrier.
+    uploads_epoch: u64 = 1,
+    /// Whether `uploads` already has an entry barrier separating prior queue work from its transfers.
+    uploads_has_entry_barrier: bool = false,
     /// Nesting depth of `queueBeginUploadBatch`/`queueEndUploadBatch`; > 0 coalesces per-write barriers.
     upload_batch_depth: u32 = 0,
     acquire_semaphores: [frames_in_flight]vk.Semaphore = @splat(.null_handle),
@@ -2247,6 +2257,71 @@ fn fullBarrier(self: *Host, command_buffer: vk.CommandBuffer) void {
     self.device_dispatch.cmdPipelineBarrier2(command_buffer, &dependency);
 }
 
+/// Opening barrier for `uploads`: separates all earlier queue reads and writes from subsequent transfer writes without
+/// blocking later transfers on each other.
+fn uploadsEntryBarrier(self: *Host, command_buffer: vk.CommandBuffer) void {
+    const barrier: vk.MemoryBarrier2 = .{
+        .src_stage_mask = .{ .all_commands = true },
+        .src_access_mask = .{ .memory_write = true },
+        .dst_stage_mask = .{ .all_transfer = true },
+        .dst_access_mask = .{ .transfer_write = true },
+    };
+    const dependency: vk.DependencyInfo = .{ .memory_barrier_count = 1, .p_memory_barriers = @ptrCast(&barrier) };
+    self.device_dispatch.cmdPipelineBarrier2(command_buffer, &dependency);
+}
+
+/// Narrow transfer-to-transfer barrier emitted only when the same buffer or texture is written more than once within
+/// one `uploads` batch.
+fn transferBarrier(self: *Host, command_buffer: vk.CommandBuffer) void {
+    const barrier: vk.MemoryBarrier2 = .{
+        .src_stage_mask = .{ .all_transfer = true },
+        .src_access_mask = .{ .transfer_write = true },
+        .dst_stage_mask = .{ .all_transfer = true },
+        .dst_access_mask = .{ .transfer_read = true, .transfer_write = true },
+    };
+    const dependency: vk.DependencyInfo = .{ .memory_barrier_count = 1, .p_memory_barriers = @ptrCast(&barrier) };
+    self.device_dispatch.cmdPipelineBarrier2(command_buffer, &dependency);
+}
+
+/// Narrow compute-to-compute barrier separating consecutive dispatches inside one compute pass without stalling
+/// unrelated graphics or transfer stages.
+fn computeBarrier(self: *Host, command_buffer: vk.CommandBuffer) void {
+    const barrier: vk.MemoryBarrier2 = .{
+        .src_stage_mask = .{ .compute_shader = true },
+        .src_access_mask = .{ .shader_write = true },
+        .dst_stage_mask = .{ .compute_shader = true },
+        .dst_access_mask = .{ .uniform_read = true, .shader_read = true, .shader_write = true },
+    };
+    const dependency: vk.DependencyInfo = .{ .memory_barrier_count = 1, .p_memory_barriers = @ptrCast(&barrier) };
+    self.device_dispatch.cmdPipelineBarrier2(command_buffer, &dependency);
+}
+
+/// Ensures `uploads` has an opening barrier from prior GPU work and emits a `transferBarrier` only when the target
+/// resource was already written at the current `uploads_epoch`.
+fn prepareUploadTarget(
+    self: *Host,
+    uploads: vk.CommandBuffer,
+    target_epoch: ?*u64,
+) void {
+    if (self.upload_batch_depth > 0) {
+        if (target_epoch) |epoch| {
+            epoch.* = self.uploads_epoch;
+        }
+        return;
+    }
+    if (!self.uploads_has_entry_barrier) {
+        uploadsEntryBarrier(self, uploads);
+        self.uploads_has_entry_barrier = true;
+    }
+    if (target_epoch) |epoch| {
+        if (epoch.* == self.uploads_epoch) {
+            transferBarrier(self, uploads);
+            self.uploads_epoch += 1;
+        }
+        epoch.* = self.uploads_epoch;
+    }
+}
+
 /// Makes every earlier command's writes visible to the CPU. Vulkan keeps the device's memory and the host's apart: a
 /// write the GPU made reaches a CPU read only through a barrier whose destination is the host (the `host` stage, the
 /// `host_read` access) - a full barrier stops at the queue's own stages, and a semaphore signal moves nothing to the
@@ -2299,6 +2374,10 @@ fn imageBarrier(
         .p_image_memory_barriers = @ptrCast(&barrier),
     };
     self.device_dispatch.cmdPipelineBarrier2(command_buffer, &dependency);
+    if (command_buffer == self.uploads) {
+        self.uploads_has_entry_barrier = true;
+        self.uploads_epoch += 1;
+    }
 }
 
 /// Numbers with a submitted batch everything it consumed, to be reclaimed when the timeline passes `serial`: its
@@ -2314,6 +2393,8 @@ fn retireWithBatch(
         try self.retiring_command_buffers.append(self.gpa, retiring);
     }
     self.uploads = .null_handle;
+    self.uploads_has_entry_barrier = false;
+    self.uploads_epoch += 1;
     for (self.staging.in_use.items) |index| {
         try self.staging.retiring.append(self.gpa, .{ .serial = serial, .index = index });
     }
@@ -3208,9 +3289,7 @@ fn createBuffer(
     }
     // Zeros, as WebGPU promises for a new buffer: a fill in `uploads`, which runs before anything submitted after.
     const uploads: vk.CommandBuffer = try uploadsCommandBuffer(self);
-    if (self.upload_batch_depth == 0) {
-        fullBarrier(self, uploads);
-    }
+    prepareUploadTarget(self, uploads, null);
     self.device_dispatch.cmdFillBuffer(uploads, buffer, 0, vk.whole_size, 0);
     nameObject(self, .buffer, @backingInt(buffer), label);
     return self.buffers.add(self.gpa, .{
@@ -3218,6 +3297,7 @@ fn createBuffer(
         .memory = memory_slice,
         .size = buffer_size,
         .mapped = mapped,
+        .upload_epoch = self.uploads_epoch,
     });
 }
 
@@ -3232,12 +3312,10 @@ fn writeBuffer(
     if (data.len == 0) {
         return;
     }
-    const slot: *BufferSlot = self.buffers.get(buffer_handle, "buffer");
     const staged: Staged = try stage(self, data);
     const uploads: vk.CommandBuffer = try uploadsCommandBuffer(self);
-    if (self.upload_batch_depth == 0) {
-        fullBarrier(self, uploads);
-    }
+    const slot: *BufferSlot = self.buffers.get(buffer_handle, "buffer");
+    prepareUploadTarget(self, uploads, &slot.upload_epoch);
     const region: vk.BufferCopy = .{ .src_offset = staged.offset, .dst_offset = offset, .size = data.len };
     self.device_dispatch.cmdCopyBuffer(uploads, staged.buffer, slot.buffer, 1, @ptrCast(&region));
 }
@@ -3382,6 +3460,7 @@ fn createTexture(self: *Host, request: TextureRequest) BringUpError!u32 {
         .array_layers = array_layers,
         .samples = samples,
         .texel_bytes = info.texel_bytes,
+        .upload_epoch = self.uploads_epoch,
     });
 }
 
@@ -3497,10 +3576,12 @@ fn beginScreenFrame(self: *Host, screen: *Screen) BringUpError!u32 {
     try waitTimeline(self, self.present_serials[self.frame_slot]);
     try retireCompleted(self);
     const uploads: vk.CommandBuffer = try uploadsCommandBuffer(self);
-    const image: vk.Image = self.textures.get(screen.texture, "texture").image;
+    const screen_slot: *TextureSlot = self.textures.get(screen.texture, "texture");
+    const image: vk.Image = screen_slot.image;
     imageBarrier(self, uploads, image, single_color_range, .undefined, .general);
     const zero_color: vk.ClearColorValue = .{ .float_32 = @splat(0) };
     self.device_dispatch.cmdClearColorImage(uploads, image, .general, &zero_color, 1, @ptrCast(&single_color_range));
+    screen_slot.upload_epoch = self.uploads_epoch;
     screen.is_frame_begun = true;
     return screen.view;
 }
@@ -3543,25 +3624,24 @@ fn writeTexture(
     if (data.len == 0 or region.width == 0 or region.height == 0) {
         return;
     }
-    const texture: TextureSlot = self.textures.get(texture_handle, "texture").*;
-    if (region.bytes_per_row % texture.texel_bytes != 0) {
+    const texel_bytes: u32 = self.textures.get(texture_handle, "texture").texel_bytes;
+    if (region.bytes_per_row % texel_bytes != 0) {
         panic("vulkan host: texture rows of {d} bytes are not whole {d}-byte texels", .{
             region.bytes_per_row,
-            texture.texel_bytes,
+            texel_bytes,
         });
     }
     const staged: Staged = try stage(self, data);
     const uploads: vk.CommandBuffer = try uploadsCommandBuffer(self);
-    if (self.upload_batch_depth == 0) {
-        fullBarrier(self, uploads);
-    }
+    const slot: *TextureSlot = self.textures.get(texture_handle, "texture");
+    prepareUploadTarget(self, uploads, &slot.upload_epoch);
     const copy: vk.BufferImageCopy = .{
         .buffer_offset = staged.offset,
         // Vulkan measures the data's rows in texels; 0 rows of height means "the copy's own height".
-        .buffer_row_length = region.bytes_per_row / texture.texel_bytes,
+        .buffer_row_length = region.bytes_per_row / slot.texel_bytes,
         .buffer_image_height = 0,
         .image_subresource = .{
-            .aspect_mask = aspectOf(texture.is_depth),
+            .aspect_mask = aspectOf(slot.is_depth),
             .mip_level = region.mip_level,
             .base_array_layer = region.array_layer,
             .layer_count = 1,
@@ -3569,7 +3649,7 @@ fn writeTexture(
         .image_offset = .{ .x = @intCast(region.x), .y = @intCast(region.y), .z = 0 },
         .image_extent = .{ .width = region.width, .height = region.height, .depth = 1 },
     };
-    self.device_dispatch.cmdCopyBufferToImage(uploads, staged.buffer, texture.image, .general, 1, @ptrCast(&copy));
+    self.device_dispatch.cmdCopyBufferToImage(uploads, staged.buffer, slot.image, .general, 1, @ptrCast(&copy));
 }
 
 /// What a sampler is made from, as the engine's call passes it. Each filter chooses how texels are combined: linear
@@ -4481,25 +4561,39 @@ fn bindDirtyGroups(self: *Host, pass: *PassSlot) void {
     if (pass.timing) |*timing| {
         timing.has_drawn = true;
     }
+    if (pass.dirty_groups.mask == 0) {
+        return;
+    }
     const no_dynamic_offsets = [_]u32{};
-    for (0..pass.pipeline_set_count) |index| {
-        const set: vk.DescriptorSet = pass.groups[index];
-        const is_empty_in_pipeline: bool = pass.pipeline_empty_sets.isSet(index);
-        if (!pass.dirty_groups.isSet(index) or set == .null_handle or is_empty_in_pipeline) {
+    var index: usize = 0;
+    while (index < pass.pipeline_set_count) {
+        const is_bindable: bool = pass.dirty_groups.isSet(index) and
+            pass.groups[index] != .null_handle and
+            !pass.pipeline_empty_sets.isSet(index);
+        if (!is_bindable) {
+            index += 1;
             continue;
         }
-        const sets = [_]vk.DescriptorSet{set};
+        const first: usize = index;
+        while (index < pass.pipeline_set_count and
+            pass.dirty_groups.isSet(index) and
+            pass.groups[index] != .null_handle and
+            !pass.pipeline_empty_sets.isSet(index))
+        {
+            pass.dirty_groups.unset(index);
+            index += 1;
+        }
+        const count: u32 = @intCast(index - first);
         self.device_dispatch.cmdBindDescriptorSets(
             pass.command_buffer,
             pass.bind_point,
             pass.pipeline_layout,
-            @intCast(index),
-            1,
-            &sets,
+            @intCast(first),
+            count,
+            pass.groups[first..index].ptr,
             0,
             &no_dynamic_offsets,
         );
-        pass.dirty_groups.unset(index);
     }
 }
 
@@ -4806,6 +4900,8 @@ pub fn queueBeginUploadBatch(queue: u32) void {
             panic("vulkan host: beginning an upload batch failed: {s}", .{@errorName(err)});
         };
         fullBarrier(self, uploads);
+        self.uploads_has_entry_barrier = true;
+        self.uploads_epoch += 1;
     }
     self.upload_batch_depth += 1;
 }
@@ -4820,6 +4916,8 @@ pub fn queueEndUploadBatch(queue: u32) void {
     self.upload_batch_depth -= 1;
     if (self.upload_batch_depth == 0 and self.uploads != .null_handle) {
         fullBarrier(self, self.uploads);
+        self.uploads_has_entry_barrier = true;
+        self.uploads_epoch += 1;
     }
 }
 
@@ -5674,12 +5772,17 @@ pub fn renderPassSetPipeline(
     const self: *Host = theHost();
     const slot: *PassSlot = self.render_passes.get(pass, "render pass");
     const bound: PipelineSlot = self.render_pipelines.get(pipeline, "render pipeline").*;
+    if (slot.bound_pipeline == bound.pipeline) {
+        return;
+    }
     self.device_dispatch.cmdBindPipeline(slot.command_buffer, .graphics, bound.pipeline);
-    // Every group binds again at the next draw, against this pipeline's layout.
-    slot.pipeline_layout = bound.layout;
-    slot.pipeline_set_count = bound.set_count;
-    slot.pipeline_empty_sets = bound.empty_sets;
-    slot.dirty_groups = .full;
+    slot.bound_pipeline = bound.pipeline;
+    if (slot.pipeline_layout != bound.layout) {
+        slot.pipeline_layout = bound.layout;
+        slot.pipeline_set_count = bound.set_count;
+        slot.pipeline_empty_sets = bound.empty_sets;
+        slot.dirty_groups = .full;
+    }
 }
 
 /// Sets a bind group for the pass's next draws. It is bound at the next draw, against the pipeline bound then.
@@ -5697,8 +5800,11 @@ pub fn renderPassSetBindGroup(
         panic("vulkan host: bind group index {d}; zimr binds at most {d}", .{ group_index, max_bind_groups });
     }
     const slot: *PassSlot = self.render_passes.get(pass, "render pass");
-    slot.groups[group_index] = self.bind_groups.get(bind_group, "bind group").descriptor_set.set;
-    slot.dirty_groups.set(group_index);
+    const set: vk.DescriptorSet = self.bind_groups.get(bind_group, "bind group").descriptor_set.set;
+    if (slot.groups[group_index] != set) {
+        slot.groups[group_index] = set;
+        slot.dirty_groups.set(group_index);
+    }
 }
 
 /// Binds a vertex buffer to a slot, from `offset` to the buffer's end.
@@ -5957,13 +6063,18 @@ pub fn computePassSetPipeline(
     const self: *Host = theHost();
     const slot: *PassSlot = self.compute_passes.get(pass, "compute pass");
     const bound: PipelineSlot = self.compute_pipelines.get(pipeline, "compute pipeline").*;
+    if (slot.bound_pipeline == bound.pipeline) {
+        return;
+    }
     self.device_dispatch.cmdBindPipeline(slot.command_buffer, .compute, bound.pipeline);
-    // Every group binds again at the next dispatch, against this pipeline's layout.
-    slot.pipeline_layout = bound.layout;
+    slot.bound_pipeline = bound.pipeline;
     slot.pipeline_push_constant_bytes = bound.push_constant_bytes;
-    slot.pipeline_set_count = bound.set_count;
-    slot.pipeline_empty_sets = bound.empty_sets;
-    slot.dirty_groups = .full;
+    if (slot.pipeline_layout != bound.layout) {
+        slot.pipeline_layout = bound.layout;
+        slot.pipeline_set_count = bound.set_count;
+        slot.pipeline_empty_sets = bound.empty_sets;
+        slot.dirty_groups = .full;
+    }
 }
 
 // ---- Timestamps ----
@@ -6130,16 +6241,19 @@ pub fn computePassSetBindGroup(
         panic("vulkan host: bind group index {d}; zimr binds at most {d}", .{ group_index, max_bind_groups });
     }
     const slot: *PassSlot = self.compute_passes.get(pass, "compute pass");
-    slot.groups[group_index] = self.bind_groups.get(bind_group, "bind group").descriptor_set.set;
-    slot.dirty_groups.set(group_index);
+    const set: vk.DescriptorSet = self.bind_groups.get(bind_group, "bind group").descriptor_set.set;
+    if (slot.groups[group_index] != set) {
+        slot.groups[group_index] = set;
+        slot.dirty_groups.set(group_index);
+    }
 }
 
 /// Dispatches `x * y * z` workgroups of the bound pipeline, first binding the groups set since the last dispatch.
 ///
 /// WebGPU orders the dispatches of a pass: each one sees everything the ones before it wrote - a counting pass reads
 /// the counts the pass before it cleared. Vulkan orders nothing by itself: two dispatches in one command buffer may
-/// run at once, unless a barrier stands between them. So every dispatch after the pass's first waits behind a full
-/// barrier, as every pass and transfer does (the first is ordered by the barrier that began the pass).
+/// run at once, unless a barrier stands between them. So every dispatch after the pass's first waits behind a narrow
+/// compute-to-compute barrier (the first is ordered by the full barrier that began the pass).
 pub fn computePassDispatchWorkgroups(
     pass: u32,
     x: u32,
@@ -6149,7 +6263,7 @@ pub fn computePassDispatchWorkgroups(
     const self: *Host = theHost();
     const slot: *PassSlot = self.compute_passes.get(pass, "compute pass");
     if (slot.has_dispatched) {
-        fullBarrier(self, slot.command_buffer);
+        computeBarrier(self, slot.command_buffer);
     }
     slot.has_dispatched = true;
     bindDirtyGroups(self, slot);
