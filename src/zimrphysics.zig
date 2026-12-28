@@ -70,6 +70,8 @@ const entities = @import("entities.zig");
 const physics_common = @import("physics_common.zig");
 /// The arena a step works in, public for a program that has this module and not the engine (`zimr.FrameArena`).
 pub const FrameArena = @import("frame_arena.zig").FrameArena;
+/// Water that runs over any ground: rivers, rapids and falls.
+pub const shallow_water = @import("shallow_water.zig");
 
 // zm bindings (no-qualified-zm: bind once, use bare in bodies).
 const Quat = zm.Quat;
