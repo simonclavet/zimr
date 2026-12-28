@@ -6,8 +6,9 @@
 //! WebAssembly.instantiate + fs.
 //!
 //! Behavior mirrors the TS exactly so PASS output is byte-identical:
-//!   - Single mode: --wasm=<path>  (default zig-out/wgpu/wgpu_bringup.wasm)
-//!   - Dir mode:    --web-dir=<dir> [--focus=a,b*] - smoke every *.wasm
+//!   - Single mode: --wasm=<path>  (default zig-out/wgpu/wgpu_bringup.wasm) - how
+//!     `smoke-test` runs each page
+//!   - Dir mode:    --web-dir=<dir> [--focus=a,b*] - smoke every *.wasm, by hand
 //!   - --frames=N (default 10)
 //!   - --leak-trace: attribute the second lifecycle's surviving allocations (side,
 //!     phase, scope, container growth) and print them - see `printLeakTrace`.
@@ -1132,7 +1133,7 @@ export fn _start() void {
     var label_buf: [256]u8 = undefined;
     // label = basename without ".wasm"
     var base: []const u8 = path;
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| {
+    if (std.mem.lastIndexOfAny(u8, path, "/\\")) |slash| {
         base = path[slash + 1 ..];
     }
     if (endsWith(u8, base, ".wasm")) {

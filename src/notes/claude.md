@@ -1514,8 +1514,8 @@ blocks (red when `process` stops after one).
 function import requires a callable`, while `bridge_import_check` and `verify_imports` both passed it - each found
 the NAME registered somewhere. `bridge_import_check` now resolves each registration's module (`imports.set("m", v)`,
 `Struct.install(v)`) and names the module a missing import's name was registered in instead. Proven red on the
-broken page, no false rejection over sixteen cached modules. `verify_imports` still compares names only: fold it
-into the fixed check.
+broken page, no false rejection over sixteen cached modules. The smoke test's own tool, `verify_imports`, compared
+names only until Dec 28; it is gone, and `smoke-test` and the step `verify-imports` run the fixed check on each page.
 
 ### VERIFY A ZIMRMATH CHANGE AGAINST SPIR-V IN ~1 SECOND (build nothing else)
 **When a compiler bump breaks shaders, read `src/notes/zig-spirv-compiler-interface.md`
@@ -1857,7 +1857,7 @@ zimr forbids (examples own their memory). A `WRONG-ALLOCATOR FREE` is memory fre
 side's allocator. To see WHAT survived, run the smoke runner by hand with `--leak-trace` (the command
 is printed in a failing smoke's `failed command:` line; a passing one does not print it):
 
-    node webtests/runner.mjs <bundle> --web-dir=zig-out/wgpu-smoke/web --frames=5 --focus=<ex> --leak-trace
+    node webtests/runner.mjs <bundle> --wasm=<the page's wasm> --frames=5 --leak-trace
 
 It prints each block the second lifecycle made and kept, with side, phase and subsystem scope, and
 flags a container that GREW (an allocation that replaced an older same-scope block). The glyph-atlas

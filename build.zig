@@ -1918,13 +1918,29 @@ fn firstSegmentIs(path: []const u8, dir: []const u8) bool {
     return c == '/' or c == '\\';
 }
 
+/// What `-Dfocus=tier-a` stands for: a few pages that between them reach most of the engine.
+const tier_a_names: []const []const u8 = &.{
+    "wgpu_bringup", // general 2D/UI API surface
+    "cube3d", // 3D mesh + camera/matrix path
+    "compute_smoke", // GPU compute round-trip
+    "shapes_showcase", // 2D shape primitives
+    "ui_color_picker", // ImGui-style widgets
+    "mandel_sidebyside", // CPU/GPU fragment-shader duality
+    "ui_dock_simple", // docking
+    "ecs_solar_system", // ECS
+    "plot_demo", // plotting lib + heavy immediate-mode UI
+    "damaged_helmet", // glTF model load + PBR
+    "launcher", // multi-app compose + lazy child init in frame 0
+    // (the queue-timeline clobber class: two pbr3d model draws
+    // sharing a UBO, and a lazily-init'd child seeding a UBO it
+    // also writes in frame 0 - neither shows in a single-app smoke)
+};
+
 /// Match an example name against a comma-separated focus list.
 /// Empty list (`""`) matches everything - this is the default state
 /// when no `-Dfocus` flag is passed.  Entries ending in `*` match as
-/// prefixes; bare entries match exactly.  Mirrors the syntax that
-/// `webtests/smoke.ts` uses for its `--focus` arg so a single
-/// `-Dfocus=` invocation filters both the build artifacts AND the
-/// smoke-test runs identically.
+/// prefixes; bare entries match exactly.  What it lets through is what
+/// is built, and `smoke-test` runs the pages that are.
 /// Examples:
 ///   matchesFocus("ui_log_viewer", "")                         -> true
 ///   matchesFocus("ui_log_viewer", "ui_log_viewer")            -> true
@@ -1956,22 +1972,6 @@ fn matchesFocus(example_name: []const u8, focus_list: []const u8) bool {
         // per-turn smoke set. One example per cross-cutting surface so a
         // broad breakage surfaces fast without building all ~135 examples.
         if (eql(u8, entry, "tier-a")) {
-            const tier_a_names: []const []const u8 = &.{
-                "wgpu_bringup", // general 2D/UI API surface
-                "cube3d", // 3D mesh + camera/matrix path
-                "compute_smoke", // GPU compute round-trip
-                "shapes_showcase", // 2D shape primitives
-                "ui_color_picker", // ImGui-style widgets
-                "mandel_sidebyside", // CPU/GPU fragment-shader duality
-                "ui_dock_simple", // docking
-                "ecs_solar_system", // ECS
-                "plot_demo", // plotting lib + heavy immediate-mode UI
-                "damaged_helmet", // glTF model load + PBR
-                "launcher", // multi-app compose + lazy child init in frame 0
-                // (the queue-timeline clobber class: two pbr3d model draws
-                // sharing a UBO, and a lazily-init'd child seeding a UBO it
-                // also writes in frame 0 - neither shows in a single-app smoke)
-            };
             for (tier_a_names) |t| {
                 if (eql(u8, example_name, t)) {
                     return true;
@@ -2027,10 +2027,10 @@ fn runtimeJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
     return to_js.captureStdOut(.{});
 }
 
-/// Install a built wgpu example's wasm into the shared smoke dir
-/// (zig-out/wgpu-smoke/web/) and wire it onto `wgpu_smoke_install`, but
-/// only when it passes -Dfocus.  `under` is the wasm basename (e.g.
-/// "cube3d"); the smoke harness matches focus on that same name.
+/// Install a built wgpu example's wasm into zig-out/wgpu-smoke/web/ and
+/// wire it onto `wgpu_smoke_install`, but only when it passes -Dfocus:
+/// the pages of that step are the pages that `smoke-test` runs.  `under`
+/// is the wasm basename (e.g. "cube3d"), which -Dfocus names.
 fn addWgpuSmoke(
     b: *std.Build,
     c2js_exe: *Compile,
@@ -7308,10 +7308,9 @@ pub fn build(b: *std.Build) void {
 
     // WebGPU smoke install: each live wgpu example installs a copy of its
     // wasm into zig-out/wgpu-smoke/web/, gated by -Dfocus (see
-    // addWgpuSmoke).  `smoke-test` runs webtests/wgpu_smoke.ts over that
-    // dir.  This is the live successor to the GL `smoke-install` above -
-    // the GL example smoke was retired with the WebGL backend.
-    const wgpu_smoke_install: *Step = steps.part(
+    // addWgpuSmoke), for a look by hand.  `smoke-test` runs the same pages
+    // from where they were built, so no tier makes these copies.
+    const wgpu_smoke_install: *Step = steps.runs(
         "smoke-install",
         "Install live wgpu example wasms to zig-out/wgpu-smoke/web/ (focus-gated)",
     );
@@ -7337,10 +7336,8 @@ pub fn build(b: *std.Build) void {
         []const u8,
         "focus",
         "Comma-separated example names or prefix globs (ending in '*') to " ++
-            "build/smoke-test/typecheck.  Special value 'tier-a' = " ++
-            "wgpu_bringup,cube3d,compute_smoke,shapes_showcase,ui_color_picker," ++
-            "mandel_sidebyside,ui_dock_simple,ecs_solar_system " ++
-            "(the per-turn smoke set).  Default: all.",
+            "build/smoke-test/typecheck.  Special value 'tier-a' = the per-turn " ++
+            "smoke set, `tier_a_names` in build.zig.  Default: all.",
     ) orelse "";
 
     // `zig build test` is the single inner-loop step.  It runs host
@@ -12255,65 +12252,55 @@ pub fn build(b: *std.Build) void {
     // whole wgpu gallery; -Dfocus=<names|prefix*> (or the `tier-a` magic
     // value) narrows it.  The old GL `smoke.ts` gallery was retired with
     // the WebGL backend - this is its wgpu successor.
-    // DOGFOODED (Phase 5b): same Zig logic + runner.mjs as wgpu-smoke, in
-    // directory mode over the wgpu gallery. Reuses the smoke_logic_js
-    // LazyPath transpiled above (c2js output of webtests/wgpu_smoke.zig).
+    // DOGFOODED (Phase 5b): same Zig logic + runner.mjs as wgpu-smoke.
+    // Reuses the smoke_logic_js LazyPath transpiled above (c2js output of
+    // webtests/wgpu_smoke.zig).
     const smoke_step: *Step = steps.check(
         "smoke-test",
         "Run wgpu wasm smoke tests (Zig logic via c2js + Node)",
         .{ .tier = .everything },
     );
-    const smoke_cmd: *Run = b.addSystemCommand(&.{ "node", "webtests/runner.mjs" });
-    smoke_cmd.addFileArg(smoke_logic_js);
-    smoke_cmd.addArg("--web-dir=zig-out/wgpu-smoke/web");
     // `-Dsmoke-frames=N`: how many frames each page runs (default 60). Hundreds of frames expose what
     // grows per frame - the harness prints live CPU bytes at the halfway frame and the last.
     const smoke_frames: u32 = b.option(u32, "smoke-frames", "Frames each smoke-test page runs (default 60)") orelse 60;
-    smoke_cmd.addArg(b.fmt("--frames={d}", .{smoke_frames}));
-    if (smoke_focus.len > 0) {
-        // wgpu_smoke.ts doesn't know the `tier-a` magic value (only
-        // matchesFocus does), so expand it to the literal wgpu example
-        // basenames before passing.  Keep this list in sync with the
-        // `tier_a_names` table in matchesFocus - both sides must agree so
-        // the build-side install gate and the harness filter select the
-        // same wasms.
-        const expanded: []const u8 = if (eql(u8, smoke_focus, "tier-a"))
-            "wgpu_bringup,cube3d,compute_smoke,shapes_showcase,ui_color_picker," ++
-                "mandel_sidebyside,ui_dock_simple,ecs_solar_system"
-        else
-            smoke_focus;
-        const focus_arg: []const u8 = b.fmt("--focus={s}", .{expanded});
-        smoke_cmd.addArg(focus_arg);
-    }
-    // ---- verify-imports gate ------------------------------------------------
-    // Every focused example wasm must import only host functions src/bridge.zig
-    // actually provides.  The smoke's runner.mjs auto-stubs any missing import
-    // (a Proxy), so it CANNOT catch a bridge gap that would LinkError in the
-    // browser at WebAssembly.instantiate (`js_set_mouse_cursor` / `js_open_url`
-    // shipped exactly this way).  This reads each installed wasm's import section
-    // and diffs it against bridge.zig - pure Zig, no Node, no wasm execution.
-    // Sits between install and smoke_cmd so a bridge gap fails the smoke.
-    const verify_imports_exe: *Compile = b.addExecutable(.{
-        .name = "verify_imports",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/verify_imports.zig"),
-            .target = host_target,
-            .optimize = .ReleaseFast,
-        }),
-    });
-    verify_imports_exe.root_module.addImport("cli", cli_mod);
-    const verify_imports_run: *Run = b.addRunArtifact(verify_imports_exe);
-    verify_imports_run.addFileArg(b.path("src/bridge.zig"));
-    verify_imports_run.addArg("zig-out/wgpu-smoke/web");
-    verify_imports_run.step.dependOn(wgpu_smoke_install);
     const verify_imports_step: *Step = steps.part(
         "verify-imports",
-        "Assert every installed example wasm's host imports are provided by src/bridge.zig",
+        "Assert every example page's host imports are provided by src/bridge.zig",
     );
-    verify_imports_step.dependOn(&verify_imports_run.step);
-
-    smoke_cmd.step.dependOn(&verify_imports_run.step);
-    smoke_step.dependOn(&smoke_cmd.step);
+    // EACH PAGE IS A RUN OF ITS OWN, on the wasm that this build makes: the pages run at once, one that passed runs
+    // again only when it changes, and a page that an older build left in zig-out is never run.
+    for (wgpu_smoke_install.dependencies.items) |page_install| {
+        if (page_install.tag == .install_artifact) {
+            const page_exe: *Compile = page_install.cast(InstallArtifact).?.artifact;
+            // The runner stubs any missing import (a Proxy), so it CANNOT catch a bridge gap that would LinkError in
+            // the browser at WebAssembly.instantiate (`js_set_mouse_cursor` / `js_open_url` shipped exactly this way).
+            // This check can, and the page runs only once it has passed.
+            const import_check: *Run = addBridgeImportCheck(
+                b,
+                bridge_import_check_exe,
+                b.path("src/bridge.zig"),
+                page_exe,
+            );
+            verify_imports_step.dependOn(&import_check.step);
+            const page_run: *Run = b.addSystemCommand(&.{"node"});
+            page_run.setName(b.fmt("smoke {s}", .{page_exe.name}));
+            page_run.addFileArg(b.path("webtests/runner.mjs"));
+            page_run.addFileArg(smoke_logic_js);
+            page_run.addPrefixedFileArg("--wasm=", page_exe.getEmittedBin());
+            page_run.addArg(b.fmt("--frames={d}", .{smoke_frames}));
+            // With -Dfocus somebody is looking at these pages: each prints its calls, and runs every time.
+            const is_whole_gallery: bool = smoke_focus.len == 0;
+            if (is_whole_gallery) {
+                page_run.expectExitCode(0);
+            }
+            page_run.step.dependOn(&import_check.step);
+            smoke_step.dependOn(&page_run.step);
+        }
+    }
+    const no_page_matches: bool = smoke_step.dependencies.items.len == 0;
+    if (no_page_matches) {
+        smoke_step.dependOn(&b.addFail(b.fmt("no example page to run for -Dfocus={s}", .{smoke_focus})).step);
+    }
 
     // ---- Tier A: the per-turn smoke set --------------------------------
     // Five canonical wgpu examples covering the cross-cutting surface:
@@ -12420,7 +12407,7 @@ pub fn build(b: *std.Build) void {
     // sidestepping the smoke_install_step (which obeys the build
     // command's outer -Dfocus value, not ours).
     //
-    // For simplicity: just wire to smoke_install_step + smoke_cmd
+    // For simplicity: just wire to smoke_install_step + smoke_step
     // and require the user to also pass -Dfocus=tier-a.  A future
     // refinement could inject the focus at step-construction time
     // by parameterizing smoke_install_step, but keeping it simple
@@ -12429,7 +12416,7 @@ pub fn build(b: *std.Build) void {
     //   zig build tier-a-check -Dfocus=tier-a
     tier_a_check_step.dependOn(&dag_check.step);
     tier_a_check_step.dependOn(test_step);
-    tier_a_check_step.dependOn(&smoke_cmd.step);
+    tier_a_check_step.dependOn(smoke_step);
     tier_a_check_step.dependOn(&wgpu_smoke_cmd.step);
     tier_a_check_step.dependOn(&wgsl_corpus_cmd.step);
 

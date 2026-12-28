@@ -1584,8 +1584,8 @@ The migration of `platform_api.md` (section 8), each step leaving both platforms
      declaration (`extern "wgpu"` in `web.zig`), and in the check that should have caught it: `bridge_import_check`
      compared names only, so a name registered in any module passed; it now resolves each registration's module and
      compares module and name, as a browser binds. Red on the broken page, explaining itself; no false rejection over
-     sixteen cached modules. To do: `verify_imports`, the smoke's own import check, has the same blind spot - fold
-     it into `bridge_import_check`.
+     sixteen cached modules. `verify_imports`, the smoke's own import check, had the same blind spot: folded into
+     `bridge_import_check` on Dec 28.
      **Simon's first numbers, phone, Claude's viewer (Oct 12):** wait 0.4 - 0.9 ms, queued 10.x ms - and the page
      warned that the audio worklet loaded neither from a Blob URL nor from a `data:` URL (an opaque origin: "a
      dependency or cross-origin script failed to load"), so the sound played through the script processor, whose
@@ -4224,7 +4224,8 @@ follow.
   default (decided Oct 11). The readout shows the jitter: the spread of `t2` over the last ten starts. Tested: two notes
   requested 1 ms apart begin 48 frames apart in the output.
 - *c2js:* `js_free`, and the `(&x)->field = value` it drops - each with a c2js case that fails before the fix.
-- *`verify_imports` folded into `bridge_import_check`:* one check of the page's imports, run by the gate.
+- *`verify_imports` folded into `bridge_import_check`:* DONE (Dec 28) - one check of the page's imports; `smoke-test`
+  runs it on every page, `verify-imports` alone.
 
 *Done when* each has its test and `gate` is green.
 
