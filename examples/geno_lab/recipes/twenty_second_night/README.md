@@ -1,10 +1,25 @@
-# The twenty-second night: a target that a body can do
+# The twenty-second night: a target that a body can do, soft and stiff limbs, and a price on trembling
 
 WHAT IT IS FOR. Simon, Dec 27: "We will try to be as physically correct as possible, but add magic forces to be more
-responsive and not fall". Until now motion matching showed him things no body can do: behind a wild stick, in 70 % of
-its moments it was pushed from more than ten centimetres outside its feet. Now whoever leads him goes only as his feet
-can push him, and where a quick turn asks for more, it names that push from outside, as a share of his weight. He gets
-the same push. The plan it belongs to: `robotgpu_plan.md`, 4.33.
+responsive and not fall". And: "I want to try to bring back the stiffness as action, and make sure the energy/torque is
+well minimised." At 23:28 he gave the word: "lets start the new network training on my machine, with just the lantern
+data, and tweaked so we get a better result than yesterday, using the learnings effectively. [...] We need a good robot
+base, on which we will add some magic forces." The plan it belongs to: `robotgpu_plan.md`, 4.33 and 4.34.
+
+THREE THINGS ARE NEW against last night's last run (`../twenty_first_night/06_big_steps.zon`), from whose network it
+begins (Simon, 23:31: "From last night's walker"):
+
+1. **THE TARGET.** Until now motion matching showed him things no body can do: behind a wild stick, in 70 % of its
+   moments it was pushed from more than ten centimetres outside its feet. Now whoever leads him goes only as his feet
+   can push him, and where a quick turn asks for more, it names that push from outside, as a share of his weight. He
+   gets the same push (`task.stream.balance`, `task.stream.pushes_share`).
+2. **HIS LIMBS REACH FROM SOFT TO RIGID.** The stiffness of each of his six limbs has always been a number of his
+   choice, but the softest and the stiffest were 15 and 26 Hz: a factor of 1.4 in how far a joint goes in a step. Now
+   they are 2.5 and 160 Hz (`dynaflow.stiffness_octaves = 3`).
+3. **TORQUE AND TREMBLING COST HIM**, by what his limbs get, without the flywheels on his joints
+   (`dynaflow.aux.torque`, `.acceleration`). Nothing did before.
+
+The takes are Simon's own (`lantern_nav`), the floor is flat, nobody shoves him, a fall ends the episode.
 
 TO START IT, on Simon's word or by his own hand: a double click on
 `C:\dev\zimr\zig-out\windows\ninth\run_night22.bat`, with the lab closed, the charger in and the lid open. Its window

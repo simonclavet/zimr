@@ -1,11 +1,11 @@
 @echo off
 rem THE TWENTY-SECOND NIGHT (examples/geno_lab/recipes/twenty_second_night/README.md): he follows a leader who goes only
-rem as his feet can push him, and gets the push from outside that his leader names. TO START IT: a double click on this
-rem file, on Simon's word alone, with the lab closed and the charger in. It ends by itself at eight in the morning;
-rem closing its window ends it at once.
+rem as his feet can push him, and gets the push from outside that his leader names; his limbs reach from soft to rigid,
+rem and torque and trembling cost him. TO START IT: a double click on this file, on Simon's word alone, with the lab
+rem closed and the charger in. It ends by itself at eight in the morning; closing its window ends it at once.
 rem
-rem     night22_first\01_balance          the whole push: until a quarter to five
-rem     night22_second\02_half_the_push   half of it: until the end
+rem     night22_first\01_balance       until a quarter to five
+rem     night22_second\02_thrifty      torque and trembling cost him more: until the end
 setlocal
 cd /d "%~dp0"
 rem The validation layer off: installed, it checks every call and slows the training several times over.
@@ -19,7 +19,7 @@ for /f "usebackq delims=" %%e in (`powershell -NoProfile -Command "$end = (Get-D
 for %%f in (
     %TRAINER%
     night22_first\01_balance\run.zon
-    night22_second\02_half_the_push\run.zon
+    night22_second\02_thrifty\run.zon
     night21_steps\06_big_steps\chunk_policy.znet
     lantern_nav\motions.zon
     gpu_log_night22.bat

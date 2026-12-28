@@ -1,7 +1,8 @@
-// A TARGET THAT A BODY CAN DO, the night's first five hours (README.md). Whoever leads him goes only as his feet can
-// push him (`motion_matching.BalanceSettings`), and names the push from outside that he takes beside that: a tenth of
-// his weight for each m/s that he does not go as he is asked to. He who follows gets the same push. The rest is last
-// night's last run: told where six points of him go, long steps, nobody shoves him.
+// THE NIGHT'S FIRST RUN, to a quarter to five (README.md). Last night's last run - told where six points of him go,
+// long steps, nobody shoves him - with three things new. Whoever leads him goes only as his feet can push him
+// (`motion_matching.BalanceSettings`), and names the push from outside that he takes beside that, a tenth of his weight
+// for each m/s that he does not go as he is asked to; he who follows gets the same push. His limbs reach from soft to
+// rigid. And what his limbs' torque is, and how much they tremble, costs him.
 .{
     .task = .{
         .motion = .one_minute,
@@ -35,11 +36,13 @@
                 .enabled = true,
                 .command = .pose,
                 .leans_on_leader = false,
+                .stiffness_octaves = 3,
+                .aux = .{ .torque = 0.4, .acceleration = 2.0e-4 },
                 // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
                 .deviation_end = 100,
                 .start_from = "../../night21_steps/06_big_steps/chunk_policy.znet",
-                // He learns at the full rate for three hours and a half, then settles: the rate falls to a tenth.
-                .policy_rate_fall = .{ .from_hours = 3.5, .to_hours = 4.2 },
+                // He learns at the full rate for a little over three hours, then settles: the rate falls to a tenth.
+                .policy_rate_fall = .{ .from_hours = 3.2, .to_hours = 3.9 },
                 .play_steps = 5,
                 .rise_steps = 5,
                 // The course's minutes judge him.
