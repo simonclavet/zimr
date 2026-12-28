@@ -19663,7 +19663,8 @@ pub const Fleet = struct {
         // leaves the watermark at `velocity`, and the guard above asks for no more than that.
         @memcpy(drive.speeds_before, d.joint_velocities);
         rbt.step(self.m, d);
-        // And what the step cost his body, which only its end tells: the servo's torques less what turned the flywheels.
+        // And what the step cost his body, which only its end tells: the servo's torques less what turned the
+        // flywheels.
         drive.body_effort = .{};
         for (rbt.rootDofCount(self.m)..self.m.dof_count) |dof| {
             const axis: rbt.AxisStep = self.axisStep(dof, drive.torque, drive.speeds_before, d.joint_velocities);
@@ -20015,8 +20016,8 @@ pub const Fleet = struct {
             physics_step -= 1;
             const step_record: DecisionRecord.StepRecord = record.steps[physics_step];
             try self.stepStartRemade(env, record.frame_time, step_record, scratch.task);
-            // What the step cost his body, by the speeds it ended with. The servo's torques are what the start made again
-            // has left in its scratch.
+            // What the step cost his body, by the speeds it ended with. The servo's torques are what the start made
+            // again has left in its scratch.
             const speeds_before: []const f32 = step_record.velocities;
             const speeds_after: []const f32 = step_record.velocities_after;
             for (rbt.rootDofCount(m)..m.dof_count) |dof| {
