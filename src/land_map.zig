@@ -708,6 +708,39 @@ pub const NearPiece = extern struct {
     width_m: f32,
 };
 
+/// The squares over a land, `count_x` along x.
+const Squares = struct {
+    low_x_m: f32,
+    low_y_m: f32,
+    count_x: usize,
+    count_y: usize,
+
+    const side_m: f32 = 64.0;
+
+    fn along(place_m: f32, low_m: f32, count: usize) usize {
+        const square: f32 = @floor((place_m - low_m) / side_m);
+        return @trunc(clamp(square, 0.0, _f32(count - 1)));
+    }
+
+    fn alongX(self: Squares, x_m: f32) usize {
+        return along(x_m, self.low_x_m, self.count_x);
+    }
+
+    fn alongY(self: Squares, y_m: f32) usize {
+        return along(y_m, self.low_y_m, self.count_y);
+    }
+
+    /// All squares that the box around two places touches: the first and the last along x, then along y.
+    fn touched(self: Squares, from: WaterPoint, to: WaterPoint) [4]usize {
+        return .{
+            self.alongX(@min(from.x_m, to.x_m)),
+            self.alongX(@max(from.x_m, to.x_m)),
+            self.alongY(@min(from.y_m, to.y_m)),
+            self.alongY(@max(from.y_m, to.y_m)),
+        };
+    }
+};
+
 /// Whether the corner of a square lies in water, and how high that stands.
 const Corner = extern struct {
     is_wet: u32 = 0,
@@ -872,39 +905,6 @@ fn pieceOf(line: WaterLine, number: u32, index: u32) Piece {
     const next: u32 = if (index + 1 == line.point_count) 0 else index + 1;
     return .{ .line = number, .from = line.first_point + index, .to = line.first_point + next };
 }
-
-/// The squares over a land, `count_x` along x.
-const Squares = struct {
-    low_x_m: f32,
-    low_y_m: f32,
-    count_x: usize,
-    count_y: usize,
-
-    const side_m: f32 = 64.0;
-
-    fn along(place_m: f32, low_m: f32, count: usize) usize {
-        const square: f32 = @floor((place_m - low_m) / side_m);
-        return @trunc(clamp(square, 0.0, _f32(count - 1)));
-    }
-
-    fn alongX(self: Squares, x_m: f32) usize {
-        return along(x_m, self.low_x_m, self.count_x);
-    }
-
-    fn alongY(self: Squares, y_m: f32) usize {
-        return along(y_m, self.low_y_m, self.count_y);
-    }
-
-    /// All squares that the box around two places touches: the first and the last along x, then along y.
-    fn touched(self: Squares, from: WaterPoint, to: WaterPoint) [4]usize {
-        return .{
-            self.alongX(@min(from.x_m, to.x_m)),
-            self.alongX(@max(from.x_m, to.x_m)),
-            self.alongY(@min(from.y_m, to.y_m)),
-            self.alongY(@max(from.y_m, to.y_m)),
-        };
-    }
-};
 
 /// Squares that reach over all points, with a dry margin on the side of the least x and y.
 fn squaresAround(points: []const WaterPoint) Squares {
