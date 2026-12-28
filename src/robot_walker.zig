@@ -21,6 +21,8 @@
 //! he was at his body's own moment, and walks that 0.13 s again before each decision, from what is asked now.
 //!
 //! THE LAND is the game's, told a column at a time (`Walker.setTop`): a window of 32 columns a side that goes with him.
+//! What the capsule does not get up to is a wall without a top to his body (`Walker.findWalls`), so he comes down where
+//! the capsule does.
 //!
 //! COORDINATES: z up, metres. A place in the game's world is in f64. His own world begins at `Walker.origin`, near
 //! where he was begun, so that his numbers stay small; the motions' is y up, inside.
@@ -134,10 +136,8 @@ pub const told_columns: i32 = 12;
 /// A column's top this much over or under the capsule's level is a step for his leader's feet; past it, it is a wall
 /// or a drop, and the leader, who goes where the capsule goes, treads on neither.
 const most_step: f64 = 0.9;
-/// What the capsule steps up at once, in metres: one of the game's steps, and not two (`Walker.levelLedges`).
+/// What the capsule steps up at once, in metres: one of the game's steps, and not two (`Walker.findWalls`).
 const most_single_step: f32 = 0.45;
-/// How high a wall is for his body, at most: over his head, and lower than the crown of a tree.
-const most_wall: f64 = 1.75;
 /// So far over the land, or so fast on its way up, the capsule has left it: in metres, and m/s.
 const off_the_land_metres: f64 = 0.4;
 const jumping_speed: f32 = 2;
@@ -205,6 +205,9 @@ pub const Walker = struct {
     /// The land in his world: as his body meets it, and as his leader treads on it (`layLand`).
     body_tops: [land_count]f32 = @splat(0),
     leader_tops: [land_count]f32 = @splat(0),
+    /// Which columns the capsule does not get up to (`findWalls`), and whether he stands on one of them.
+    walls: [land_count]bool = @splat(false),
+    stands_on_a_wall: bool = false,
     is_off_the_land: bool = false,
 
     /// HIS BODY, following (`robot_lab.ChunkShow`), in an arena of its own; null until his first step.
@@ -327,6 +330,7 @@ pub const Walker = struct {
         walker.layLand();
         const show: *ChunkShow = &walker.show.?;
         show.setHelp(walker.helpNow());
+        show.fleet.options.task.ground.?.walls_have_tops = walker.stands_on_a_wall;
         const jumps: bool = walker.is_off_the_land and !was_off_the_land and capsule.velocity[2] > jumping_speed;
         if (jumps) {
             walker.jump();
@@ -392,12 +396,15 @@ pub const Walker = struct {
 
     fn task(walker: *const Walker) track.Task {
         var on_the_land: track.Task = geno.tracking_task;
-        on_the_land.ground = .{ .side_bits = land_side_bits, .heights = &walker.body_tops };
+        on_the_land.ground = .{
+            .side_bits = land_side_bits,
+            .heights = &walker.body_tops,
+            .walls = &walker.walls,
+        };
         return on_the_land;
     }
 
-    /// THE LAND AS IT WAS TOLD, in his world, from the level under the capsule (`most_wall`, `most_step`); and whether
-    /// the capsule has left it.
+    /// THE LAND AS IT WAS TOLD, in his world, with what is a wall to the capsule; and whether the capsule has left it.
     fn layLand(walker: *Walker) void {
         const place: VecDouble = walker.capsule.place;
         const under: Column = .{
@@ -408,12 +415,67 @@ pub const Walker = struct {
         const base: f64 = walker.origin[2];
         for (walker.tops, &walker.body_tops, &walker.leader_tops) |top, *body_top, *leader_top| {
             const is_a_step: bool = @abs(top - level) <= most_step;
-            body_top.* = _f32(@min(top, level + most_wall) - base);
+            body_top.* = _f32(top - base);
             leader_top.* = _f32((if (is_a_step) top else level) - base);
+        }
+        walker.findWalls(under, _f32(place[2] - base));
+        walker.stands_on_a_wall = walker.isOnAWall();
+        if (walker.stands_on_a_wall) {
+            for (walker.tops, &walker.body_tops) |top, *body_top| {
+                body_top.* = _f32(top - base);
+            }
         }
         walker.levelLedges(under, level);
         walker.is_off_the_land =
             place[2] - level > off_the_land_metres or walker.capsule.velocity[2] > jumping_speed;
+    }
+
+    /// WHAT THE CAPSULE DOES NOT GET UP TO IS A WALL TO HIS BODY (`robot_ground.Field.walls`): outward from the
+    /// capsule's column `under`, every top over its `soles` that no step reaches from the ground before it. In the air
+    /// the capsule steps up nothing: there it is every such top that is higher than its soles.
+    ///
+    /// He sees a wall as low as the ground before it, as his leader does: the level that he measures heights from is a
+    /// mean of the tops about him (`robot_ground.Ground.levelAt`), and a wall without end has none.
+    ///
+    /// MEASURED on Dec 28 on 84 jumps at walls of 3 to 12 blocks, 279 s: before this he was more than 25 cm too high
+    /// for 75 s of them, on top of the wall or hanging from it, and now for 1.4 s. And walking off a ledge of 5 blocks
+    /// he hung on its edge behind the capsule, up to 93 cm from it, and now he is within 14.
+    fn findWalls(walker: *Walker, under: Column, soles: f32) void {
+        walker.walls = @splat(false);
+        const tops: []f32 = &walker.body_tops;
+        const gets_up_to: f32 = soles + if (walker.capsule.is_in_the_air) 0 else most_single_step;
+        const columns_out: usize = _usize(told_columns) + 1;
+        for ([4]Column{ .{ 1, 1 }, .{ -1, 1 }, .{ 1, -1 }, .{ -1, -1 } }) |way| {
+            for (0..columns_out) |out_y| {
+                for (0..columns_out) |out_x| {
+                    if (out_x == 0 and out_y == 0) {
+                        continue;
+                    }
+                    const here: Column = .{ under[0] + way[0] * _i32(out_x), under[1] + way[1] * _i32(out_y) };
+                    // The ground before it, toward the capsule: of two columns, the higher.
+                    const along_x: Column = .{ here[0] - way[0], here[1] };
+                    const along_y: Column = .{ here[0], here[1] - way[1] };
+                    const before_x: f32 = tops[windowIndex(if (out_x > 0) along_x else along_y)];
+                    const before_y: f32 = tops[windowIndex(if (out_y > 0) along_y else along_x)];
+                    const before: f32 = @max(before_x, before_y);
+                    const index: usize = windowIndex(here);
+                    const is_a_wall: bool = tops[index] > @max(before + most_single_step, gets_up_to);
+                    if (is_a_wall) {
+                        walker.walls[index] = true;
+                        tops[index] = before;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether he is on top of a wall: the capsule has left it, and he comes after.
+    fn isOnAWall(walker: *const Walker) bool {
+        const show: *const ChunkShow = if (walker.show) |*show| show else return false;
+        const hips: Vec = show.fleet.data[0].body_positions[show.fleet.root];
+        const index: usize = windowIndex(robot_ground.columnUnder(hips));
+        const top: f32 = _f32(walker.tops[index] - walker.origin[2]);
+        return walker.walls[index] and hips[2] > top;
     }
 
     /// A LEDGE THAT THE CAPSULE DOES NOT STEP UP IS A WALL TO HIS LEADER TOO, however low (`most_step`): outward from
@@ -705,7 +767,7 @@ const TestGame = struct {
         var next: VecDouble = capsule.place;
         next[0] += _f64(goes[0] * seconds);
         next[1] += _f64(goes[1] * seconds);
-        const highest_step: f64 = 0.45;
+        const highest_step: f64 = if (flies) 0 else 0.45;
         const is_a_wall: bool = game.topAt(columnOf(next)) - capsule.place[2] > highest_step;
         if (is_a_wall) {
             next = capsule.place;
@@ -975,6 +1037,45 @@ test "robot_walker: against a ledge that the capsule does not step up he stays b
         }
         try expect(game.capsule.place[2] == 0);
         try expect(@abs(too_high) < 0.25);
+    }
+}
+
+test "robot_walker: he jumps against a wall and comes down at its foot, where the capsule is" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    // A wall just higher than a jump, over whose edge a leg can hang, and one far higher.
+    for ([_]i32{ 6, 6, 6, 9 }, [_]f32{ 0.2, 0.3, 0.4, 0.3 }) |blocks, seconds| {
+        var game: TestGame = .beginAt(.{ .ledge = blocks }, .{ 0, 0 }, 0);
+        walker.end();
+        const ahead: Vec = vec(test_run, 0, 0);
+        try goOn(&game, walker, .{ .seconds = 0.3 });
+        try goOn(&game, walker, .{ .seconds = seconds, .velocity = ahead });
+        try goOn(&game, walker, .{ .seconds = 1.5, .velocity = ahead, .jumps = true });
+        try goOn(&game, walker, .{ .seconds = 0.5 });
+        const too_high: f32 = walker.fromCapsule()[2];
+        errdefer report.print("\n  at {d} blocks after {d:.1} s: {d:.2} m too high\n", .{ blocks, seconds, too_high });
+        try expect(game.capsule.place[2] == 0);
+        try expect(@abs(too_high) < 0.25);
+        try expect(walker.metresAway() < 0.25);
+    }
+}
+
+test "robot_walker: he walks off a ledge and does not hang on its edge" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    for ([_]f64{ 4.6, 4.7, 4.8, 4.9 }) |from| {
+        var game: TestGame = .beginAt(.{ .ledge = 5 }, .{ 0, 0 }, 0);
+        game.capsule.place[0] = from;
+        game.capsule.place[2] = game.topAt(TestGame.columnOf(game.capsule.place));
+        walker.end();
+        try goOn(&game, walker, .{ .seconds = 0.4 });
+        errdefer report.print("\n  from {d:.1} m: {d:.2} m away\n", .{ from, walker.metresAway() });
+        for (0..80) |_| {
+            try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = vec(-test_walk, 0, 0) });
+            try expect(walker.metresAway() < 0.3);
+            try expect(walker.fromCapsule()[2] < 0.25);
+        }
+        try expect(game.capsule.place[2] == 0);
     }
 }
 
