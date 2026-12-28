@@ -8626,38 +8626,7 @@ fn init(gpa: Allocator, f: *z.Frame, s: *State, variant: AppVariant) !void {
 pub const app: z.AppSpec(State) = appFor(.{});</code></pre></details>
 
 <p>The same file is also built as its own test, with nothing of the engine: the tests reach only the rules and the
-input, so only those are compiled. The one declaration the compiler always looks at, the panic handler, chooses between
-the engine's and the standard library's at compile time, so the test build never needs the engine.</p>
-
-<details class="src-fold" data-src="examples/goban/goban.zig" data-decl="pub const panic ="><summary><code>panic</code></summary><pre><code class="zig">/// The panic handler: the examples' own, which reports through the engine, when this file is the program; std's
-/// default when this file is built as its own test, which has no engine to report through.
-pub const panic = if (builtin.is_test) std.debug.FullPanic(std.debug.defaultPanic) else std.debug.FullPanic(
-    common.reportPanic,
-);
-
-/// One of goban's apps, as `variant` makes it.
-pub fn appFor(comptime variant: AppVariant) z.AppSpec(State) {
-    const VariantInit = struct {
-        fn initVariant(gpa: Allocator, f: *z.Frame, s: *State) !void {
-            try init(gpa, f, s, variant);
-        }
-    };
-    const spec: z.AppSpec(State) = .{
-        .config = .{
-            .window = .{
-                .title = variant.title,
-                .width = 900,
-                .height = 900,
-                .scale_mode = .responsive,
-            },
-        },
-        .init = VariantInit.initVariant,
-        .memory = .managed,
-        .deinit = deinit,
-        .update = update,
-    };
-    return spec;
-}</code></pre></details>
+input, so only those are compiled.</p>
 
 <h3 id="variants">11.8 Another app from the same code</h3>
 
@@ -9209,7 +9178,6 @@ const variant: goban.AppVariant = .{
 <tr><td><code>centredWindowTop</code></td><td>Where a centred window's top goes, for a window <code>window_height_px</code> tall in a screen <code>screen_height_px</code> tall, kept <code>margin_px</code> from the screen's top and bottom: the room the window leaves between the margins goes a third above it and two thirds below, so it sits high, where a menu is looked for.</td></tr>
 <tr><td><code>ProblemEvidence</code></td><td>What a problem's game has shown so far, for <code>isProblemSolved</code> to judge.</td></tr>
 <tr><td><code>isProblemSolved</code></td><td>Whether a problem is solved (the section's lesson).</td></tr>
-<tr><td><code>panic</code></td><td>The panic handler: the examples' own, which reports through the engine, when this file is the program; std's default when this file is built as its own test, which has no engine to report through.</td></tr>
 <tr><td><code>appFor</code></td><td>One of goban's apps, as <code>variant</code> makes it.</td></tr>
 <tr><td><code>app</code></td><td>The program, as the runner (a page, a window, a headless run) or the launcher starts it: goban, with its interface.</td></tr>
 </table>
