@@ -2331,6 +2331,12 @@ fn buildPageAudioJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
     return to_js.captureStdOut(.{});
 }
 
+/// What a page has besides the app's own picture: `App.fullscreen_button` and `App.log_on_page`.
+const PageExtras = struct {
+    fullscreen_button: bool = true,
+    log_on_page: bool = true,
+};
+
 /// A wasm app's page, as c2js --html writes it: the single-file page, or its served twin (`streaming`).
 ///
 /// NO PAGE'S RUN TRANSPILES THE BRIDGE. A page's main script is `runtimeJs`'s `zimr.js`, made once for the whole
@@ -2349,15 +2355,17 @@ fn bridgePage(
     /// the page as `window.ZIMR_KERNEL_WASM` - c2js refuses to inline it if its import
     /// section is non-empty, which is how kernel purity is enforced.
     kernel_wasm: ?LazyPath,
-    /// `App.fullscreen_button`.
-    fullscreen_button: bool,
+    extras: PageExtras,
 ) LazyPath {
     const to_html: *Run = b.addRunArtifact(c2js_exe);
     // Full-canvas interactive demo on every page: the fullscreen-toggle button, unless the app leaves it out,
     // no orientation lock (portrait works exactly like landscape).
     to_html.addArgs(&.{ "--html", "--title", title, "--fullscreen-landscape" });
-    if (!fullscreen_button) {
+    if (!extras.fullscreen_button) {
         to_html.addArg("--no-fullscreen-button");
+    }
+    if (!extras.log_on_page) {
+        to_html.addArg("--log-on-request");
     }
     if (streaming) {
         // The SERVED gallery page: STREAM the sibling .wasm (--wasm-url) and share
@@ -2400,14 +2408,14 @@ fn addWgpuStandalone(
     out_basename: []const u8,
     title: []const u8,
     kernel_wasm: ?LazyPath,
-    fullscreen_button: bool,
+    extras: PageExtras,
 ) *std.Build.Step {
     // ZIG_BRIDGE Phase 4a: the standalone IS the bridge page now - the
     // wasm embedded into a single-file HTML whose entire runtime was born
     // as Zig (src/bridge.zig -> C -> c2js). The TS bundle path (buildaux
     // wgpu-standalone + bun-bundled bridge JS) is superseded; its
     // params stay until the deletion sweep retires the bundle Runs.
-    const page: LazyPath = bridgePage(b, c2js_exe, exe, title, false, kernel_wasm, fullscreen_button); // embed
+    const page: LazyPath = bridgePage(b, c2js_exe, exe, title, false, kernel_wasm, extras); // embed
     const out_path: []const u8 = b.fmt("standalone/{s}", .{out_basename});
     const inst: *InstallFile = b.addInstallFile(page, out_path);
     return &inst.step;
@@ -2477,8 +2485,7 @@ fn finishWgpuApp(
     /// Set from `App.job_kernels`. Compiles examples/<name>/kernels.zig into a separate,
     /// zero-import wasm for the Web Workers, and inlines it into the page.
     kernel_wasm: ?LazyPath,
-    /// `App.fullscreen_button`.
-    fullscreen_button: bool,
+    extras: PageExtras,
     /// The example's web/<name>/source.json install (`installExampleSource`), so
     /// building the example alone also refreshes what the gallery's code pane shows.
     source_install: *Step,
@@ -2521,7 +2528,7 @@ fn finishWgpuApp(
     // shared runtime from ../zimr.js and streams <name>.wasm from its own directory.
     // Installed as web/<name>/index.html (the underscored name), the URL the gallery
     // links to and the editor debug configs open (http://localhost:8080/<name>/).
-    const page: LazyPath = bridgePage(b, c2js_exe, exe, title, true, kernel_wasm, fullscreen_button); // streaming
+    const page: LazyPath = bridgePage(b, c2js_exe, exe, title, true, kernel_wasm, extras); // streaming
     const index_install: *InstallFile = b.addInstallFileWithDir(
         page,
         install_dir,
@@ -2534,7 +2541,7 @@ fn finishWgpuApp(
     web_build.dependOn(source_install);
     web_build.dependOn(runtime_install);
     const standalone_basename: []const u8 = b.fmt("{s}.html", .{under});
-    web_build.dependOn(addWgpuStandalone(b, c2js_exe, exe, standalone_basename, title, kernel_wasm, fullscreen_button));
+    web_build.dependOn(addWgpuStandalone(b, c2js_exe, exe, standalone_basename, title, kernel_wasm, extras));
     web_build.dependOn(&addBridgeImportCheck(b, bridge_import_check_exe, b.path("src/bridge.zig"), exe).step);
     web_builds.put(b.allocator, name, web_build) catch @panic("oom");
     _ = buildaux_exe;
@@ -2895,6 +2902,10 @@ pub const App = struct {
     /// The page's fullscreen-toggle button, in its bottom-right corner. false for an example whose own interface
     /// sits there, or that has no use for it; the page stays full-canvas either way.
     fullscreen_button: bool = true,
+    /// Whether the page shows its log at its lower edge, over the app, from the first line on: for whoever makes the
+    /// app, on a phone without devtools. false for an app that is played: only an error shows the log there, for ten
+    /// seconds, and the page opened with `?log` behind its address shows every line.
+    log_on_page: bool = true,
     /// The Android app's ID (`-Dplatform=android`): who the app is to a phone and to the Play Store, so it never
     /// changes once the app is published. null: `org.zimr.<name>` (`defaultAndroidAppId`).
     android_app_id: ?[]const u8 = null,
@@ -5185,6 +5196,10 @@ pub const Project = struct {
         own_frame: bool = false,
         /// The page's fullscreen-toggle button, in its bottom-right corner; the page stays full-canvas without it.
         fullscreen_button: bool = true,
+        /// Whether the page shows its log at its lower edge, over the app, from the first line on: for whoever makes
+        /// the app, on a phone without devtools. false for an app that is played: only an error shows the log there,
+        /// for ten seconds, and the page opened with `?log` behind its address shows every line.
+        log_on_page: bool = true,
         /// The Android app's ID (`-Dplatform=android`): who the app is to a phone and to the Play Store, so it never
         /// changes once the app is published - give it your own before then. null: `org.zimr.<name>`.
         android_app_id: ?[]const u8 = null,
@@ -5571,7 +5586,10 @@ pub const Project = struct {
         // build instead of the web's files.
         if (p.platform == .android) {
             const android_build: AndroidBuild = addAndroidBuild(b, ctx.b, p.android_apk_exe, app.name, .{
-                .page = bridgePage(ctx.b, ctx.c2js_exe, exe, app.title, false, kernel_wasm, false),
+                .page = bridgePage(ctx.b, ctx.c2js_exe, exe, app.title, false, kernel_wasm, .{
+                    .fullscreen_button = false,
+                    .log_on_page = app.log_on_page,
+                }),
                 .app_id = app.android_app_id orelse defaultAndroidAppId(b, app.name),
                 .label = app.android_label orelse app.title,
                 .icon = app.android_icon,
@@ -5590,6 +5608,10 @@ pub const Project = struct {
         const wasm_install: *InstallArtifact = b.addInstallArtifact(exe, .{
             .dest_dir = .{ .override = app_install_dir },
         });
+        const page_extras: PageExtras = .{
+            .fullscreen_button = app.fullscreen_button,
+            .log_on_page = app.log_on_page,
+        };
         const page: LazyPath = bridgePage(
             ctx.b,
             ctx.c2js_exe,
@@ -5597,7 +5619,7 @@ pub const Project = struct {
             app.title,
             true,
             kernel_wasm,
-            app.fullscreen_button,
+            page_extras,
         );
         const page_install: *InstallFile = b.addInstallFileWithDir(page, app_install_dir, "index.html");
         b.getInstallStep().dependOn(&wasm_install.step);
@@ -5611,7 +5633,7 @@ pub const Project = struct {
             app.title,
             false,
             kernel_wasm,
-            app.fullscreen_button,
+            page_extras,
         );
         const standalone_path: []const u8 = b.fmt("standalone/{s}.html", .{app.name});
         const standalone_install: *InstallFile = b.addInstallFile(standalone, standalone_path);
@@ -8769,7 +8791,7 @@ pub fn build(b: *std.Build) void {
     addWgpuSmoke(b, c2js_exe, wgpu_smoke_install, smoke_focus, wgpu_bringup_exe, "wgpu_bringup");
 
     // Install the demo's index.html alongside the wasm + js.
-    const wgpu_page: LazyPath = bridgePage(b, c2js_exe, wgpu_bringup_exe, "zimr - WebGPU - 2D demo", false, null, true);
+    const wgpu_page: LazyPath = bridgePage(b, c2js_exe, wgpu_bringup_exe, "zimr - WebGPU - 2D demo", false, null, .{});
     const wgpu_index_install: *InstallFile = b.addInstallFileWithDir(
         wgpu_page,
         wgpu_install,
@@ -8889,7 +8911,7 @@ pub fn build(b: *std.Build) void {
         "wgpu_bringup.html",
         "zimr · WebGPU · 2D demo",
         null,
-        true,
+        .{},
     ));
 
     // ---- wgpu-shapes: the first 2D drawing demo on WebGPU (N5a gate) ----
@@ -10276,7 +10298,7 @@ pub fn build(b: *std.Build) void {
             wgpu_app.title,
             wgpu_app.own_frame,
             kernel_wasm,
-            wgpu_app.fullscreen_button,
+            .{ .fullscreen_button = wgpu_app.fullscreen_button, .log_on_page = wgpu_app.log_on_page },
             &source_install.step,
             &zimr_js_install.step,
             &web_builds,
@@ -10284,7 +10306,10 @@ pub fn build(b: *std.Build) void {
         );
         if (platform == .android) {
             android_builds.put(b.allocator, wgpu_app.name, addAndroidBuild(b, b, tools.android_apk, wgpu_app.name, .{
-                .page = bridgePage(b, c2js_exe, app_exe, wgpu_app.title, false, kernel_wasm, false),
+                .page = bridgePage(b, c2js_exe, app_exe, wgpu_app.title, false, kernel_wasm, .{
+                    .fullscreen_button = false,
+                    .log_on_page = wgpu_app.log_on_page,
+                }),
                 .app_id = wgpu_app.android_app_id orelse defaultAndroidAppId(b, wgpu_app.name),
                 .label = wgpu_app.android_label orelse wgpu_app.title,
                 .icon = wgpu_app.android_icon,
@@ -10781,7 +10806,7 @@ pub fn build(b: *std.Build) void {
             "zimr - launcher",
             false,
             launcher_kernels,
-            true,
+            .{},
             &launcher_source.step,
             &zimr_js_install.step,
             &web_builds,
@@ -10789,7 +10814,9 @@ pub fn build(b: *std.Build) void {
         );
         if (platform == .android) {
             android_builds.put(b.allocator, "launcher", addAndroidBuild(b, b, tools.android_apk, "launcher", .{
-                .page = bridgePage(b, c2js_exe, launcher_exe, "zimr - launcher", false, launcher_kernels, false),
+                .page = bridgePage(b, c2js_exe, launcher_exe, "zimr - launcher", false, launcher_kernels, .{
+                    .fullscreen_button = false,
+                }),
                 .app_id = defaultAndroidAppId(b, "launcher"),
                 .label = "zimr - launcher",
                 .icon = null,
@@ -11239,6 +11266,22 @@ pub fn build(b: *std.Build) void {
     const demo_loader_test_run: *Run = b.addSystemCommand(&.{ "node", "tools/c2js_cases/demo_loader_test.cjs" });
     demo_loader_test_run.addFileArg(demo_loader_js);
     demo_loader_test_step.dependOn(&demo_loader_test_run.step);
+
+    // A PAGE'S LOG, run in Node as c2js writes it into a page: over the app from the first line on, or kept until an
+    // error or a page opened with `?log` (`App.log_on_page`). See `tools/c2js_cases/page_log_test.cjs`.
+    const page_log_test_step: *Step = steps.check(
+        "page-log-test",
+        "run a page's log in Node: shown from the first line on, or kept until an error or a page opened with ?log",
+        .{ .tier = .gate },
+    );
+    const page_log_test_run: *Run = b.addSystemCommand(&.{ "node", "tools/c2js_cases/page_log_test.cjs" });
+    for ([_][]const []const u8{ &.{}, &.{"--log-on-request"} }) |log_args| {
+        const to_page: *Run = b.addRunArtifact(c2js_exe);
+        to_page.addArgs(&.{ "--html", "--external-js", "zimr.js" });
+        to_page.addArgs(log_args);
+        page_log_test_run.addFileArg(to_page.captureStdOut(.{}));
+    }
+    page_log_test_step.dependOn(&page_log_test_run.step);
 
     // ---- corpus: spv2wgsl's regression corpus (tools/wgsl_corpus.zig) ----
     // Every graphics shader the pipeline translated (`wgsl_corpus`, filled as each one is added), held to
@@ -12779,6 +12822,9 @@ pub fn build(b: *std.Build) void {
             "src/frame_arena.zig",
             // `zimrphysics.zig` - 3D rigid-body & CharacterVirtual physics, including Shape.voxel_grid & rebaseOrigin.
             "src/zimrphysics.zig",
+            // `shallow_water.zig` - rivers, rapids and falls on a grid: water at rest, a dam that breaks, the eddy of a
+            // rock and a weir. Its closure is `zm`.
+            "src/shallow_water.zig",
             "src/robot.zig",
             "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.

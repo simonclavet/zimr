@@ -678,8 +678,26 @@ fn onGesture(event: Handle) void {
 /// - and for touch and pen, the press ending (`pointerup`, `touchend`), not starting.
 const activation_event_names = [_][]const u8{ "keydown", "pointerdown", "pointerup", "touchend", "click" };
 
+/// The page hidden - another app or tab in front, the screen locked - suspends the context, so that a page nobody
+/// sees is not heard: its animation frames stop, but the audio thread would play on. Shown again, the sounds go on
+/// from where they were. So also for an app that runs while hidden (`z.runWhileHidden`). A phone that refuses the
+/// resume here gets it at the next gesture (`onGesture`).
+fn onVisibilityChange(event: Handle) void {
+    _ = event;
+    const scope: Handle = js_mark();
+    defer js_reset(scope);
+    // No node, no output: a context that `stop` suspended stays so.
+    if (page_audio.context == 0 or page_audio.node == 0) {
+        return;
+    }
+    const document: Handle = globalNamed("document");
+    const is_hidden: bool = js_truthy(property(document, "hidden")) == 1;
+    const change: Handle = if (is_hidden) call0(page_audio.context, "suspend") else call0(page_audio.context, "resume");
+    callVoid1(change, "catch", js_func(&ignoreRejection));
+}
+
 /// Listens, once for the page, for the gestures that resume the context (`onGesture`), on the document and before
-/// any of the page's own handlers (in the capture phase).
+/// any of the page's own handlers (in the capture phase) - and for the page hidden or shown (`onVisibilityChange`).
 fn listenForGesture() void {
     if (page_audio.is_listening_for_gesture) {
         return;
@@ -690,6 +708,11 @@ fn listenForGesture() void {
         return;
     }
     page_audio.is_listening_for_gesture = true;
+    const visibility_handler: Handle = js_func(&onVisibilityChange);
+    defer js_free(visibility_handler);
+    const visibility_event: Handle = string("visibilitychange");
+    defer js_free(visibility_event);
+    callVoid2(document, "addEventListener", visibility_event, visibility_handler);
     const gesture_handler: Handle = js_func(&onGesture);
     defer js_free(gesture_handler);
     const in_capture_phase: Handle = js_num(1);
