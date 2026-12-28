@@ -29200,11 +29200,17 @@ pub fn uploadAt(
 ///
 /// Until `submitRecording`, every `run` is RECORDED rather than submitted: its params go
 /// into a slot of a params table, a copy of that slot into the uniform is encoded before
-/// it, and the dispatch follows in its own compute pass - all in one command encoder,
+/// it, and the dispatch follows in a compute pass - all in one command encoder,
 /// submitted once, with the table uploaded in one `writeBuffer` just before (queue writes
 /// land before the submission that follows them). Unbatched `run` is one submission per
 /// dispatch - and a per-layer SuperTrack iteration is ~1,050 dispatches (a fused one, 8).
 /// `beginBatch` shares ONE params value, so it cannot carry per-dispatch offsets.
+///
+/// Dispatches in a row with the SAME params share a slot, a copy and a pass:
+///
+///     params A  A  A  B  B:   [copy A | pass: 1 2 3]  [copy B | pass: 4 5]
+///
+/// While the profiler records, every dispatch has a pass of its own: it times passes.
 /// Pipelines, bind groups and WGSL are untouched: the uniform is still the uniform,
 /// filled on the GPU timeline instead.
 ///
