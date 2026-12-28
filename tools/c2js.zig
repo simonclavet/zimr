@@ -2734,6 +2734,12 @@ const Transpiler = struct {
                 // lint:off line-length: emitted-JS template - one source line is one output line
                 \\function __copy4(dst, src) { __HEAPU32[__idx(dst, 4) >> 2] = __HEAPU32[__idx(src, 4) >> 2]; return dst; }
                 // lint:off line-length: emitted-JS template - one source line is one output line
+                \\function __copy8(dst, src) { __ckrange(dst, 8, "copy-dst"); __ckrange(src, 8, "copy-src"); if (dst & 3) __fault(dst, 4, "misaligned"); if (src & 3) __fault(src, 4, "misaligned"); const d = dst >> 2, s = src >> 2, a = __HEAPU32[s], b = __HEAPU32[s + 1]; __HEAPU32[d] = a; __HEAPU32[d + 1] = b; return dst; }
+                // lint:off line-length: emitted-JS template - one source line is one output line
+                \\function __copy12(dst, src) { __ckrange(dst, 12, "copy-dst"); __ckrange(src, 12, "copy-src"); if (dst & 3) __fault(dst, 4, "misaligned"); if (src & 3) __fault(src, 4, "misaligned"); const d = dst >> 2, s = src >> 2, a = __HEAPU32[s], b = __HEAPU32[s + 1], c = __HEAPU32[s + 2]; __HEAPU32[d] = a; __HEAPU32[d + 1] = b; __HEAPU32[d + 2] = c; return dst; }
+                // lint:off line-length: emitted-JS template - one source line is one output line
+                \\function __copy16(dst, src) { __ckrange(dst, 16, "copy-dst"); __ckrange(src, 16, "copy-src"); if (dst & 3) __fault(dst, 4, "misaligned"); if (src & 3) __fault(src, 4, "misaligned"); const d = dst >> 2, s = src >> 2, a = __HEAPU32[s], b = __HEAPU32[s + 1], c = __HEAPU32[s + 2], e = __HEAPU32[s + 3]; __HEAPU32[d] = a; __HEAPU32[d + 1] = b; __HEAPU32[d + 2] = c; __HEAPU32[d + 3] = e; return dst; }
+                // lint:off line-length: emitted-JS template - one source line is one output line
                 \\function memcpy(d, s, n) { __ckrange(d, n, "memcpy-dst"); __ckrange(s, n, "memcpy-src"); __HEAPU8.copyWithin(d, s, s + n); return d; }
                 // lint:off line-length: emitted-JS template - one source line is one output line
                 \\function memmove(d, s, n) { __ckrange(d, n, "memmove-dst"); __ckrange(s, n, "memmove-src"); __HEAPU8.copyWithin(d, s, s + n); return d; }
@@ -2746,9 +2752,15 @@ const Transpiler = struct {
             );
         } else {
             try self.emit(
-                \\// copy `n` bytes, or one aligned word, within the heap (struct-by-value copies); returns dst.
+                \\// copy `n` bytes, or 1..4 aligned words, within the heap (struct-by-value copies); returns dst.
                 \\function __copy(dst, src, n) { __HEAPU8.copyWithin(dst, src, src + n); return dst; }
                 \\function __copy4(dst, src) { __HEAPU32[dst >> 2] = __HEAPU32[src >> 2]; return dst; }
+                // lint:off line-length: emitted-JS template - one source line is one output line
+                \\function __copy8(dst, src) { const d = dst >> 2, s = src >> 2, a = __HEAPU32[s], b = __HEAPU32[s + 1]; __HEAPU32[d] = a; __HEAPU32[d + 1] = b; return dst; }
+                // lint:off line-length: emitted-JS template - one source line is one output line
+                \\function __copy12(dst, src) { const d = dst >> 2, s = src >> 2, a = __HEAPU32[s], b = __HEAPU32[s + 1], c = __HEAPU32[s + 2]; __HEAPU32[d] = a; __HEAPU32[d + 1] = b; __HEAPU32[d + 2] = c; return dst; }
+                // lint:off line-length: emitted-JS template - one source line is one output line
+                \\function __copy16(dst, src) { const d = dst >> 2, s = src >> 2, a = __HEAPU32[s], b = __HEAPU32[s + 1], c = __HEAPU32[s + 2], e = __HEAPU32[s + 3]; __HEAPU32[d] = a; __HEAPU32[d + 1] = b; __HEAPU32[d + 2] = c; __HEAPU32[d + 3] = e; return dst; }
                 \\// libc primitives the C backend sometimes emits (e.g. 64-bit moves).
                 \\function memcpy(d, s, n) { __HEAPU8.copyWithin(d, s, s + n); return d; }
                 \\function memmove(d, s, n) { __HEAPU8.copyWithin(d, s, s + n); return d; }
@@ -3275,6 +3287,12 @@ const Transpiler = struct {
             \\function js_call5v(o,p,l,a,b,c,d,e){__H[o][__jstr(p,l)].call(__H[o],__H[a],__H[b],__H[c],__H[d],__H[e]);}
             // lint:off line-length: emitted-JS template - one source line is one output line
             \\function js_read_into(dst,srcMem,srcOff,len){new Uint8Array(__MEM,dst,len).set(new Uint8Array(__H[srcMem].buffer,srcOff,len));}
+            // lint:off line-length: emitted-JS template - one source line is one output line
+            \\function js_write_buffer(q,b,off,mem,ptr,len){__H[q].writeBuffer(__H[b],off,__H[mem].buffer,ptr,len);}
+            \\function js_call_nhv(o,p,l,a,b){__H[o][__jstr(p,l)].call(__H[o],a,__H[b]);}
+            \\function js_call_hnv(o,p,l,a,b){__H[o][__jstr(p,l)].call(__H[o],__H[a],b);}
+            \\function js_call_nhnv(o,p,l,a,b,c){__H[o][__jstr(p,l)].call(__H[o],a,__H[b],c);}
+            \\function js_call_hhnv(o,p,l,a,b,c){__H[o][__jstr(p,l)].call(__H[o],__H[a],__H[b],c);}
             \\function js_calln1(o,p,l,a){return __href(__H[o][__jstr(p,l)].call(__H[o],a));}
             \\function js_calln2(o,p,l,a,b){return __href(__H[o][__jstr(p,l)].call(__H[o],a,b));}
             \\function js_calln3(o,p,l,a,b,c){return __href(__H[o][__jstr(p,l)].call(__H[o],a,b,c));}
@@ -5231,18 +5249,23 @@ const Transpiler = struct {
         return allocPrint(self.gpa, "(({s}) + ({s}) * {d})", .{ base, idx, @as(usize, 4) });
     }
 
-    /// The copy of a whole struct from one heap address to another, as an expression whose value is `dst`. Most structs
-    /// of a page are one word, the bridge's handles to the browser's things, and for so little a call of `copyWithin`
-    /// takes far longer than a load and a store: those calls were a quarter of a page's processor time in a frame.
+    /// The copy of a whole struct from one heap address to another, as an expression whose value is `dst`. Small
+    /// word-aligned structs (handles, slices, Vec2/Vec3/Vec4, f64/u64 wrappers) copy 1..4 u32 words directly instead
+    /// of calling `HEAPU8.copyWithin`, avoiding a huge chunk of per-frame bridge CPU time.
     fn structCopy(
         self: *Transpiler,
         dst: []const u8,
         src: []const u8,
         layout: StructLayout,
     ) ![]const u8 {
-        const is_one_word: bool = layout.size == 4 and layout.align_ == 4;
-        if (is_one_word) {
-            return allocPrint(self.gpa, "__copy4({s}, {s})", .{ dst, src });
+        if (layout.align_ >= 4) {
+            switch (layout.size) {
+                4 => return allocPrint(self.gpa, "__copy4({s}, {s})", .{ dst, src }),
+                8 => return allocPrint(self.gpa, "__copy8({s}, {s})", .{ dst, src }),
+                12 => return allocPrint(self.gpa, "__copy12({s}, {s})", .{ dst, src }),
+                16 => return allocPrint(self.gpa, "__copy16({s}, {s})", .{ dst, src }),
+                else => {},
+            }
         }
         return allocPrint(self.gpa, "__copy({s}, {s}, {d})", .{ dst, src, layout.size });
     }
@@ -9435,27 +9458,47 @@ const Transpiler = struct {
     /// Conservative: a name that does not resolve to a plain identifier at a known
     /// data offset falls back to the exact generic kernel call, so output stays correct.
     fn tryMonoCall(self: *Transpiler, name: []const u8) error{OutOfMemory}!?[]const u8 {
-        var numeric: bool = false;
-        var suffix: []const u8 = undefined;
-        if (startsWith(u8, name, "js_calln")) {
-            numeric = true;
-            suffix = name["js_calln".len..];
-        } else if (startsWith(u8, name, "js_call")) {
-            numeric = false;
-            suffix = name["js_call".len..];
-        } else {
-            return null;
-        }
+        // Bit i of `numeric_mask` is 1 when arg i is a raw JS number (no `__H[...]` unwrap).
+        var numeric_mask: u8 = 0;
         var void_call: bool = false;
-        var ds: []const u8 = suffix;
-        if (ds.len > 0 and ds[ds.len - 1] == 'v') {
+        var arity: usize = 0;
+        if (eql(u8, name, "js_call_nhv")) {
+            numeric_mask = 0b01;
             void_call = true;
-            ds = ds[0 .. ds.len - 1];
+            arity = 2;
+        } else if (eql(u8, name, "js_call_hnv")) {
+            numeric_mask = 0b10;
+            void_call = true;
+            arity = 2;
+        } else if (eql(u8, name, "js_call_nhnv")) {
+            numeric_mask = 0b101;
+            void_call = true;
+            arity = 3;
+        } else if (eql(u8, name, "js_call_hhnv")) {
+            numeric_mask = 0b100;
+            void_call = true;
+            arity = 3;
+        } else {
+            var suffix: []const u8 = undefined;
+            if (startsWith(u8, name, "js_calln")) {
+                numeric_mask = 0x3F;
+                suffix = name["js_calln".len..];
+            } else if (startsWith(u8, name, "js_call")) {
+                numeric_mask = 0;
+                suffix = name["js_call".len..];
+            } else {
+                return null;
+            }
+            var ds: []const u8 = suffix;
+            if (ds.len > 0 and ds[ds.len - 1] == 'v') {
+                void_call = true;
+                ds = ds[0 .. ds.len - 1];
+            }
+            if (ds.len != 1 or ds[0] < '0' or ds[0] > '6') {
+                return null; // not js_callN / excludes js_call_n
+            }
+            arity = ds[0] - '0';
         }
-        if (ds.len != 1 or ds[0] < '0' or ds[0] > '6') {
-            return null; // not js_callN / excludes js_call_n
-        }
-        const arity: usize = ds[0] - '0';
 
         if (!self.atText("(")) {
             return null;
@@ -9493,7 +9536,8 @@ const Transpiler = struct {
             if (i > 0) {
                 try ca.appendSlice(self.gpa, ", ");
             }
-            if (numeric) {
+            const bit: u8 = @as(u8, 1) << @as(u3, @intCast(i));
+            if ((numeric_mask & bit) != 0) {
                 try ca.appendSlice(self.gpa, a); // raw number, no handle
             } else {
                 try ca.appendSlice(self.gpa, "__H[");
