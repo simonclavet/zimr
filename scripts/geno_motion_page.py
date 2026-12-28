@@ -11,7 +11,7 @@ WHY THIS EXISTS
     holds everything itself, about half a megabyte a stick, and needs no graphics card.
 
 WHAT IT MAKES
-    A button for each stick of the first file; behind it one to three figures, all asked the same,
+    A button for each stick of the first file; behind it one to four figures, all asked the same,
     each the FIRST character judged and not the best one. The first figure named is large on a
     phone, above those he is compared with. The marks on the floor are where a foot stood; the arrow
     is the way he is asked to go; the darker side is his right.
@@ -47,7 +47,7 @@ def cut(figure, count):
 
 
 def main():
-    is_whole = 4 <= len(sys.argv) <= 6 and all("=" in named for named in sys.argv[3:])
+    is_whole = 4 <= len(sys.argv) <= 7 and all("=" in named for named in sys.argv[3:])
     if not is_whole:
         sys.exit(__doc__)
     out_path, title = Path(sys.argv[1]), sys.argv[2]

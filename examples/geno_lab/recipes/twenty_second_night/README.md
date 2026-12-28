@@ -108,47 +108,47 @@ The last network of each run, judged as the trials were, 64 characters, beside t
 
 ## The night, as it went
 
-**THE FIRST RUN, `01_balance`,** 00:15 to 4:45, 11,521 rounds. Its last network, judged as the trials were, 32
-characters, pushed as in training:
+**THE FIRST RUN, `01_balance`,** 00:15 to 4:45, 11,521 rounds, **and the second, `02_quick`,** 4:46 to 8:01, 8,309
+rounds. Their last networks, judged as the trials were, 32 characters, pushed as in training:
 
-| The stick | | last night's walker | the first run |
-|---|---|---|---|
-| gentle | never fell | 32 of 32 | 32 of 32 |
-|  | a step | 1.64 m | 1.83 m |
-|  | of the way asked, first second | 85 % | 87 % |
-|  | of the speed asked, after it | 104 % | 105 % |
-|  | off its leader's poses | 8.2 cm | 7.8 cm |
-|  | trembling | 28 rad/s² | 11 rad/s² |
-|  | work a kilogram and metre | 7.9 J | 4.7 J |
-|  | the spring of a leg on the floor | 19.2 Hz | 3.4 Hz |
-|  | asked to stand, he goes at | 0.10 m/s | 0.15 m/s |
-| wild | never fell | 24 of 32 | 32 of 32 |
-|  | a step | 1.70 m | 1.96 m |
-|  | of the way asked, first second | 49 % | 47 % |
-|  | of the speed asked, after it | 93 % | 97 % |
-|  | off its leader's poses | 10.7 cm | 9.8 cm |
-|  | trembling | 35 rad/s² | 16 rad/s² |
-|  | work a kilogram and metre | 11.8 J | 6.9 J |
-|  | the spring of a leg on the floor | 20.6 Hz | 3.8 Hz |
-|  | asked to stand, he goes at | 0.10 m/s | 0.19 m/s |
-| a run turned back | never fell | 28 of 32 | 32 of 32 |
-|  | a step | 1.71 m | 2.02 m |
-|  | of the way asked, first second | 8 % | -1 % |
-|  | of the speed asked, after it | 92 % | 96 % |
-|  | off its leader's poses | 10.7 cm | 9.8 cm |
-|  | trembling | 37 rad/s² | 16 rad/s² |
-|  | work a kilogram and metre | 12.6 J | 7.2 J |
-|  | the spring of a leg on the floor | 20.7 Hz | 4.0 Hz |
-| a walk, the facing held | never fell | 32 of 32 | 32 of 32 |
-|  | a step | 1.18 m | 1.52 m |
-|  | of the way asked, first second | 33 % | 20 % |
-|  | of the speed asked, after it | 93 % | 104 % |
-|  | off its leader's poses | 9.8 cm | 9.2 cm |
-|  | trembling | 28 rad/s² | 12 rad/s² |
-|  | work a kilogram and metre | 10.9 J | 7.3 J |
-|  | the spring of a leg on the floor | 20.4 Hz | 3.6 Hz |
+| The stick | | last night's walker | the first run | the second run |
+|---|---|---|---|---|
+| gentle | never fell | 32 of 32 | 32 of 32 | 31 of 32 |
+|  | a step | 1.64 m | 1.83 m | 1.86 m |
+|  | of the way asked, first second | 85 % | 87 % | 92 % |
+|  | of the speed asked, after it | 104 % | 105 % | 110 % |
+|  | off its leader's poses | 8.2 cm | 7.8 cm | 8.2 cm |
+|  | trembling | 28 rad/s² | 11 rad/s² | 17 rad/s² |
+|  | work a kilogram and metre | 7.9 J | 4.7 J | 6.4 J |
+|  | the spring of a leg on the floor | 19.2 Hz | 3.4 Hz | 6.5 Hz |
+|  | asked to stand, he goes at | 0.10 m/s | 0.15 m/s | 0.19 m/s |
+| wild | never fell | 24 of 32 | 32 of 32 | 26 of 32 |
+|  | a step | 1.70 m | 1.96 m | 2.00 m |
+|  | of the way asked, first second | 49 % | 47 % | 50 % |
+|  | of the speed asked, after it | 93 % | 97 % | 102 % |
+|  | off its leader's poses | 10.7 cm | 9.8 cm | 10.2 cm |
+|  | trembling | 35 rad/s² | 16 rad/s² | 23 rad/s² |
+|  | work a kilogram and metre | 11.8 J | 6.9 J | 9.2 J |
+|  | the spring of a leg on the floor | 20.6 Hz | 3.8 Hz | 7.4 Hz |
+|  | asked to stand, he goes at | 0.10 m/s | 0.19 m/s | 0.24 m/s |
+| a run turned back | never fell | 28 of 32 | 32 of 32 | 31 of 32 |
+|  | a step | 1.71 m | 2.02 m | 2.06 m |
+|  | of the way asked, first second | 8 % | -1 % | 1 % |
+|  | of the speed asked, after it | 92 % | 96 % | 101 % |
+|  | off its leader's poses | 10.7 cm | 9.8 cm | 10.2 cm |
+|  | trembling | 37 rad/s² | 16 rad/s² | 23 rad/s² |
+|  | work a kilogram and metre | 12.6 J | 7.2 J | 9.5 J |
+|  | the spring of a leg on the floor | 20.7 Hz | 4.0 Hz | 7.4 Hz |
+| a walk, the facing held | never fell | 32 of 32 | 32 of 32 | 32 of 32 |
+|  | a step | 1.18 m | 1.52 m | 1.51 m |
+|  | of the way asked, first second | 33 % | 20 % | 25 % |
+|  | of the speed asked, after it | 93 % | 104 % | 110 % |
+|  | off its leader's poses | 9.8 cm | 9.2 cm | 9.8 cm |
+|  | trembling | 28 rad/s² | 12 rad/s² | 17 rad/s² |
+|  | work a kilogram and metre | 10.9 J | 7.3 J | 9.0 J |
+|  | the spring of a leg on the floor | 20.4 Hz | 3.6 Hz | 7.2 Hz |
 
-READ BY THE RULE:
+THE FIRST RUN IS THE ONE FOR THE GAME. Read by the rule:
 
 1. HE STAYS UP. Nobody fell, behind any of the four sticks, in 91 minutes, all of them together. Of last night's
    walkers 12 of 128 fell.
@@ -179,3 +179,14 @@ is on, and the game must.
 not have mended it. So the second run is another walker instead of a thriftier one: from last night's walker again, a
 quarter of the first run's price, springs no softer than 7 Hz, and his hips asked to go as fast as his leader's. Its
 own lines are without the push too: its trainer is the one of the first run.
+
+WHAT IT GAVE. 2 to 5 points more of the first second and 5 more of the speed after it, and for that 8 of 128 fell, he
+works a fifth to a third more and trembles half as much again. So a quarter of the price, stiffer limbs and hips that
+are asked to hurry bring back a part of the slow start sideways, 25 % for the first run's 20, not the 33 of last night's
+walker and of his leader; the plain trial, without any price, had already come down to 27. Where a run is turned back,
+his leader makes no more than 1 % of the way himself. What is left to try is in `robotgpu_plan.md`, 4.32 c: he is told
+where he goes 0.13 s ahead, and sees a turn no sooner.
+
+ON THE GAME'S OWN SEVEN TAKES, which none of them learned from, 16 characters a stick, pushed: of 64 fell 8 of last
+night's walkers, 3 of the first run's, 2 of the second's. The first run's steps 1.81, 2.12, 2.21 and 1.55 m, 5.1 to 7.7
+J, 81, 47, -2 and 18 % of the first second.

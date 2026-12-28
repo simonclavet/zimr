@@ -2270,7 +2270,9 @@ THE WHOLE
   d  HE COUNTS ON THE PUSH NOW. Without it his first seconds lose 10, 22, 42 and 31 points; last night's walker, who
      never knew it, loses 7, 15, 22 and 18. It belongs to him as his joints do: who plays him gives it to him.
   e  THE SECOND RUN is another walker, not a thriftier one (`02_quick.zon`): from last night's walker again, a quarter
-     of the price, springs no softer than 7 Hz, and his hips' speed counted.
+     of the price, springs no softer than 7 Hz, and his hips' speed counted. 2 to 5 points more of the first second, 8
+     of 128 fell, a fifth to a third more work. So THE FIRST RUN IS THE ONE FOR THE GAME, and most of the late start
+     sideways is neither the price nor the soft limbs.
 
 ## 5. The day
 
