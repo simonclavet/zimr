@@ -641,8 +641,8 @@ pub const ShallowWater = struct {
         return found;
     }
 
-    /// The same ground and water on cells `times` as wide, with a gpa that owns its arrays. What is narrower than one
-    /// of them becomes a mean over it. It has far fewer cells and may take longer steps, so it settles many times sooner.
+    /// The same ground and water on cells `times` as wide, with a gpa that owns its arrays. What is narrower than
+    /// one of them becomes a mean over it. It has far fewer cells and may take longer steps, so it settles sooner.
     fn coarser(
         water: *const ShallowWater,
         gpa: Allocator,
