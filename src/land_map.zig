@@ -59,10 +59,10 @@
 //! All sums are of whole numbers, and `heightAt` uses only plus, minus and times. So every machine gets the same bits.
 //!
 //! WATER. A grid of heights is too coarse for a shore, and a brook would fall between its points. So water is kept as
-//! lines. A lake is a closed line around it, its shore, with one level; an island is one more closed line. A wide river
-//! is drawn by its two banks the same way. A stream is the line of its middle, from its spring down to where it ends,
-//! with a level at each point and a width. The `current` is the same line inside a lake or a wide river: it says which
-//! way the water goes there, and how high it stands.
+//! lines. A lake or a wide river is a closed line around it, its shore, with the level of the water at each point; an
+//! island is one more closed line. A stream is the line of its middle, from its spring down to where it ends, with a
+//! level at each point and a width. The `current` is the same line inside a lake or a wide river: it says which way the
+//! water goes there.
 //!
 //!     var waters: land_map.Waters = try .unpack(gpa, @embedFile("land_waters"));
 //!     defer waters.deinit(gpa);
@@ -73,9 +73,9 @@
 //! the work, and `Cutout.init` reads it there.
 //!
 //! INSIDE OR OUTSIDE. A place lies in a lake when a way from outside crosses shores an odd number of times. That way
-//! would be long. So the land is cut into squares, and for the corner of each it is known whether it lies in water.
-//! From there to the place are at most two short steps, one along x and one along y, and only the shores that touch
-//! the square can be crossed.
+//! would be long. So the land is cut into squares, and for the corner of each it is known whether it lies in water, and
+//! how high that stands. From there to the place are at most two short steps, one along x and one along y, and only the
+//! shores that touch the square can be crossed.
 //!
 //!          corner o---->.        crossed once: the place lies in the water, if the corner does not
 //!                 |     |
@@ -83,11 +83,14 @@
 //!                 |     v
 //!                 |     x
 //!
+//! HOW HIGH the water stands at a place is what the nearest shore says. In the middle of a large lake no shore is near.
+//! There it is what the last shore says that was crossed on the way from the corner, or the corner itself.
+//!
 //! THE FILE of the waters, little endian: "ZWATERS1", u32 how many lines, u32 how many points, then bits as above. A
 //! line has 2 bits for its kind, 8 for its width in quarters of a meter, 16 for how many points, 16 and 16 for its
 //! first place in steps of `place_unit_m`, 16 for its first level, and 4 and 4 for the powers of two of its places and
 //! levels. Each further point has the change of its step along x and along y, for a line goes on much as it came, and
-//! in a stream how many units it lies lower. A stream never rises, so that number has no sign.
+//! how many units it lies lower. A stream never rises, so there that number has no sign.
 
 const std = @import("std");
 const zm = @import("zm");
@@ -108,6 +111,7 @@ const assert = zm.assert;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const eql = std.mem.eql;
+const floatMax = zm.floatMax;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
@@ -649,17 +653,15 @@ pub fn packHeights(gpa: Allocator, source: HeightSource) ![]u8 {
 pub const place_unit_m: f32 = 0.5;
 
 pub const LineKind = enum(u32) {
-    /// A closed line around still water, or around an island in it.
+    /// A closed line around a lake or a wide river, or around an island in one.
     shore,
-    /// A closed line around a wide river, whose level is that of the nearest `current`.
-    bank,
     /// The middle of a stream, downward.
     stream,
     /// The middle of the water that runs through a lake or a wide river, downward.
     current,
 
     pub fn isClosed(self: LineKind) bool {
-        return self == .shore or self == .bank;
+        return self == .shore;
     }
 };
 
@@ -685,10 +687,10 @@ pub const Piece = struct {
 
 /// What water there is at a place.
 pub const WaterHere = struct {
-    /// How far it is to the nearest shore or bank: over zero in the water, under zero on land. Beyond the reach of
+    /// How far it is to the nearest shore: over zero in the water, under zero on land. Beyond the reach of
     /// `gather` it is the reach.
     in_shore_m: f32,
-    /// How high the water of that shore or bank stands.
+    /// How high the water stands, at that shore or at the place itself.
     shore_level_m: f32,
     /// How far it is to the middle of the nearest stream, or the reach.
     to_stream_m: f32,
@@ -706,24 +708,47 @@ pub const NearPiece = extern struct {
     width_m: f32,
 };
 
+/// Whether the corner of a square lies in water, and how high that stands.
+const Corner = extern struct {
+    is_wet: u32 = 0,
+    level_m: f32 = 0.0,
+};
+
+/// The corners of some squares next to each other, row after row. It owns nothing.
+const Corners = struct {
+    low_x_m: f32,
+    low_y_m: f32,
+    count_x: usize,
+    count_y: usize,
+    all: []align(1) const Corner,
+};
+
 /// Pieces of water around one part of the land. It owns nothing.
 const WaterView = struct {
     pieces: []align(1) const NearPiece,
-    corner: [2]f32,
-    corner_is_wet: bool,
+    corners: Corners,
     reach_m: f32,
 
     fn at(self: WaterView, place: [2]f32) WaterHere {
         const reach_squared: f32 = self.reach_m * self.reach_m;
-        var is_wet: bool = self.corner_is_wet;
+        const corners: Corners = self.corners;
+        const column: usize = Squares.along(place[0], corners.low_x_m, corners.count_x);
+        const row: usize = Squares.along(place[1], corners.low_y_m, corners.count_y);
+        const square_corner: Corner = corners.all[row * corners.count_x + column];
+        const corner: [2]f32 = .{
+            corners.low_x_m + Squares.side_m * _f32(column),
+            corners.low_y_m + Squares.side_m * _f32(row),
+        };
+        var is_wet: bool = square_corner.is_wet != 0;
+        // How far on the way from the corner the last shore was crossed, and its level.
+        var crossed_after_m: f32 = 0.0;
+        var crossed_level_m: f32 = square_corner.level_m;
         var shore_squared: f32 = reach_squared;
         var shore_level_m: f32 = 0.0;
-        var is_by_a_bank: bool = false;
         var stream_squared: f32 = reach_squared;
         var current_squared: f32 = reach_squared;
         var stream_width_m: f32 = 0.0;
         var stream_level_m: f32 = 0.0;
-        var current_level_m: f32 = 0.0;
         var stream_step: [2]f32 = .{ 0.0, 0.0 };
         var current_step: [2]f32 = .{ 0.0, 0.0 };
         for (self.pieces) |piece| {
@@ -736,14 +761,18 @@ const WaterView = struct {
             const squared: f32 = beside[0] * beside[0] + beside[1] * beside[1];
             const level_m: f32 = piece.from.level_m + part * (piece.to.level_m - piece.from.level_m);
             switch (piece.kind) {
-                .shore, .bank => {
-                    if (isCrossed(piece, self.corner, place)) {
+                .shore => {
+                    for (crossingsOf(piece, corner, place)) |crossing| {
+                        const after_m: f32 = crossing orelse continue;
                         is_wet = !is_wet;
+                        if (after_m >= crossed_after_m) {
+                            crossed_after_m = after_m;
+                            crossed_level_m = piece.from.level_m;
+                        }
                     }
                     if (squared < shore_squared) {
                         shore_squared = squared;
                         shore_level_m = level_m;
-                        is_by_a_bank = piece.kind == .bank;
                     }
                 },
                 .stream => {
@@ -757,7 +786,6 @@ const WaterView = struct {
                 .current => {
                     if (squared < current_squared) {
                         current_squared = squared;
-                        current_level_m = level_m;
                         current_step = step;
                     }
                 },
@@ -770,7 +798,7 @@ const WaterView = struct {
         const per_length: f32 = if (run_length > 0.0) 1.0 / run_length else 0.0;
         return .{
             .in_shore_m = if (is_wet) shore_m else -shore_m,
-            .shore_level_m = if (is_by_a_bank and has_current) current_level_m else shore_level_m,
+            .shore_level_m = if (is_wet and shore_squared >= reach_squared) crossed_level_m else shore_level_m,
             .to_stream_m = sqrt(stream_squared),
             .stream_width_m = stream_width_m,
             .stream_level_m = stream_level_m,
@@ -778,43 +806,57 @@ const WaterView = struct {
         };
     }
 
-    /// Whether the way from the corner along x, and then along y to the place, crosses a piece of a shore an odd number
-    /// of times. Each end of a piece belongs to one side of the way only, so a way through a point where two pieces
-    /// meet counts them once.
-    fn isCrossed(piece: NearPiece, corner: [2]f32, place: [2]f32) bool {
-        var crossings: u32 = 0;
+    /// Where the way from the corner along x, and then along y to the place, crosses a piece of a shore: after how many
+    /// meters. Each end of a piece belongs to one side of the way only, so a way through a point where two pieces meet
+    /// counts them once.
+    fn crossingsOf(piece: NearPiece, corner: [2]f32, place: [2]f32) [2]?f32 {
+        var crossings: [2]?f32 = .{ null, null };
         // Along x, at the corner's y.
         if ((piece.from.y_m > corner[1]) != (piece.to.y_m > corner[1])) {
             const part: f32 = (corner[1] - piece.from.y_m) / (piece.to.y_m - piece.from.y_m);
             const x_m: f32 = piece.from.x_m + part * (piece.to.x_m - piece.from.x_m);
-            crossings += @intFromBool((x_m > corner[0]) != (x_m > place[0]));
+            if ((x_m > corner[0]) != (x_m > place[0])) {
+                crossings[0] = @abs(x_m - corner[0]);
+            }
         }
         // Along y, at the place's x.
         if ((piece.from.x_m > place[0]) != (piece.to.x_m > place[0])) {
             const part: f32 = (place[0] - piece.from.x_m) / (piece.to.x_m - piece.from.x_m);
             const y_m: f32 = piece.from.y_m + part * (piece.to.y_m - piece.from.y_m);
-            crossings += @intFromBool((y_m > corner[1]) != (y_m > place[1]));
+            if ((y_m > corner[1]) != (y_m > place[1])) {
+                crossings[1] = @abs(place[0] - corner[0]) + @abs(y_m - corner[1]);
+            }
         }
-        return crossings == 1;
+        return crossings;
     }
 };
+
 /// The water around one part of the land. The caller owns its memory and frees it with `deinit`.
 pub const Nearby = struct {
     pieces: ArrayList(NearPiece) = .empty,
-    corner: [2]f32 = .{ 0.0, 0.0 },
-    corner_is_wet: bool = false,
+    /// The corners of all squares that the box touches: the place of the first, and how many there are along x.
+    corners: ArrayList(Corner) = .empty,
+    low_x_m: f32 = 0.0,
+    low_y_m: f32 = 0.0,
+    count_x: usize = 0,
     reach_m: f32 = 0.0,
 
     pub fn deinit(self: *Nearby, gpa: Allocator) void {
         self.pieces.deinit(gpa);
+        self.corners.deinit(gpa);
     }
 
     /// What water there is at a place of the box that was gathered for.
     pub fn at(self: *const Nearby, place: [2]f32) WaterHere {
         const view: WaterView = .{
             .pieces = self.pieces.items,
-            .corner = self.corner,
-            .corner_is_wet = self.corner_is_wet,
+            .corners = .{
+                .low_x_m = self.low_x_m,
+                .low_y_m = self.low_y_m,
+                .count_x = self.count_x,
+                .count_y = self.corners.items.len / self.count_x,
+                .all = self.corners.items,
+            },
             .reach_m = self.reach_m,
         };
         return view.at(place);
@@ -885,15 +927,22 @@ fn squaresAround(points: []const WaterPoint) Squares {
 }
 
 /// Whether the corner of each square lies in the water. Along the lower side of each row of squares every shore that
-/// is crossed turns water into land, or land into water, for all corners behind it. The caller owns the answer.
-fn wetCorners(
+/// is crossed turns water into land, or land into water, for all corners behind it, and the last one before a corner
+/// says how high the water stands there. The caller owns the answer.
+fn cornersOf(
     gpa: Allocator,
     squares: Squares,
     lines: []const WaterLine,
     points: []const WaterPoint,
-) Allocator.Error![]bool {
-    const is_wet: []bool = try gpa.alloc(bool, squares.count_x * squares.count_y);
-    @memset(is_wet, false);
+) Allocator.Error![]Corner {
+    const square_count: usize = squares.count_x * squares.count_y;
+    const corners: []Corner = try gpa.alloc(Corner, square_count);
+    errdefer gpa.free(corners);
+    @memset(corners, .{});
+    // Between each corner and the one before it: where the last shore is crossed.
+    const last_x_m: []f32 = try gpa.alloc(f32, square_count);
+    defer gpa.free(last_x_m);
+    @memset(last_x_m, -floatMax(f32));
     for (lines, 0..) |line, number| {
         if (!line.kind.isClosed()) {
             continue;
@@ -912,20 +961,29 @@ fn wetCorners(
                 const x_m: f32 = from.x_m + part * (to.x_m - from.x_m);
                 const behind: usize = @ceil((x_m - squares.low_x_m) / Squares.side_m);
                 if (behind < squares.count_x) {
-                    const corner: *bool = &is_wet[row * squares.count_x + behind];
-                    corner.* = !corner.*;
+                    const square: usize = row * squares.count_x + behind;
+                    corners[square].is_wet ^= 1;
+                    if (x_m > last_x_m[square]) {
+                        last_x_m[square] = x_m;
+                        corners[square].level_m = from.level_m;
+                    }
                 }
             }
         }
     }
     for (0..squares.count_y) |row| {
-        var turned: bool = false;
-        for (is_wet[row * squares.count_x ..][0..squares.count_x]) |*corner| {
-            turned = turned != corner.*;
-            corner.* = turned;
+        var before: Corner = .{};
+        const first: usize = row * squares.count_x;
+        for (corners[first..][0..squares.count_x], last_x_m[first..][0..squares.count_x]) |*corner, crossed_x_m| {
+            const is_crossed: bool = crossed_x_m > -floatMax(f32);
+            corner.* = .{
+                .is_wet = before.is_wet ^ corner.is_wet,
+                .level_m = if (is_crossed) corner.level_m else before.level_m,
+            };
+            before = corner.*;
         }
     }
-    return is_wet;
+    return corners;
 }
 
 /// The lines of all water of a land, and which of them are where. It owns its memory.
@@ -936,7 +994,7 @@ pub const Waters = struct {
     /// Where the pieces of each square begin in `pieces`, and behind the last square's the end.
     first_piece: []u32,
     pieces: []Piece,
-    corner_is_wet: []bool,
+    corners: []Corner,
 
     /// Notes for each square which pieces touch it. The first round counts them, the second puts them in their places.
     /// The waters take over `lines` and `points`, which `gpa` made.
@@ -994,7 +1052,7 @@ pub const Waters = struct {
             .squares = squares,
             .first_piece = first_piece,
             .pieces = pieces,
-            .corner_is_wet = try wetCorners(gpa, squares, lines, points),
+            .corners = try cornersOf(gpa, squares, lines, points),
         };
     }
 
@@ -1031,9 +1089,8 @@ pub const Waters = struct {
                         along.* += unfolded(reader.takeRice(place_power));
                         coordinate.* += along.*;
                     }
-                    if (!kind.isClosed()) {
-                        level -= @intCast(reader.takeRice(level_power));
-                    }
+                    const drop: u32 = reader.takeRice(level_power);
+                    level -= if (kind.isClosed()) unfolded(drop) else @intCast(drop);
                 }
                 point.* = .{
                     .x_m = _f32(place[0]) * place_unit_m,
@@ -1054,7 +1111,7 @@ pub const Waters = struct {
         gpa.free(self.points);
         gpa.free(self.first_piece);
         gpa.free(self.pieces);
-        gpa.free(self.corner_is_wet);
+        gpa.free(self.corners);
         self.* = undefined;
     }
 
@@ -1075,11 +1132,17 @@ pub const Waters = struct {
         const last_x: usize = squares.alongX(high[0] + reach_m);
         const first_y: usize = squares.alongY(low[1] - reach_m);
         const last_y: usize = squares.alongY(high[1] + reach_m);
-        out_nearby.corner = .{
-            squares.low_x_m + Squares.side_m * _f32(first_x),
-            squares.low_y_m + Squares.side_m * _f32(first_y),
-        };
-        out_nearby.corner_is_wet = self.corner_is_wet[first_y * squares.count_x + first_x];
+        const first_corner_x: usize = squares.alongX(low[0]);
+        const first_corner_y: usize = squares.alongY(low[1]);
+        const corner_count_x: usize = squares.alongX(high[0]) - first_corner_x + 1;
+        out_nearby.low_x_m = squares.low_x_m + Squares.side_m * _f32(first_corner_x);
+        out_nearby.low_y_m = squares.low_y_m + Squares.side_m * _f32(first_corner_y);
+        out_nearby.count_x = corner_count_x;
+        out_nearby.corners.clearRetainingCapacity();
+        for (first_corner_y..squares.alongY(high[1]) + 1) |row| {
+            const first: usize = row * squares.count_x + first_corner_x;
+            try out_nearby.corners.appendSlice(gpa, self.corners[first..][0..corner_count_x]);
+        }
         for (first_y..last_y + 1) |row| {
             for (first_x..last_x + 1) |column| {
                 const square: usize = row * squares.count_x + column;
@@ -1111,6 +1174,7 @@ pub const Cutout = struct {
     head: Head,
     /// Row after row, `head.count_x` in a row.
     heights: []align(1) const i16,
+    corners: []align(1) const Corner,
     waters: []align(1) const NearPiece,
 
     const Head = extern struct {
@@ -1120,12 +1184,13 @@ pub const Cutout = struct {
         count_x: u32,
         count_y: u32,
         water_count: u32,
-        corner_is_wet: u32,
+        corner_count_x: u32,
+        corner_count_y: u32,
         cell_m: f32,
         map_x_m: f32,
         map_y_m: f32,
         reach_m: f32,
-        corner: [2]f32,
+        first_corner: [2]f32,
         low: [2]f32,
         high: [2]f32,
     };
@@ -1154,18 +1219,21 @@ pub const Cutout = struct {
             .count_x = @intCast(last_x - first_x + 1),
             .count_y = @intCast(last_y - first_y + 1),
             .water_count = @intCast(nearby.pieces.items.len),
-            .corner_is_wet = @intFromBool(nearby.corner_is_wet),
+            .corner_count_x = @intCast(nearby.count_x),
+            .corner_count_y = @intCast(nearby.corners.items.len / nearby.count_x),
             .cell_m = heights.cell_m,
             .map_x_m = heights.first_x_m,
             .map_y_m = heights.first_y_m,
             .reach_m = reach_m,
-            .corner = nearby.corner,
+            .first_corner = .{ nearby.low_x_m, nearby.low_y_m },
             .low = low,
             .high = high,
         };
         const height_count: usize = @as(usize, head.count_x) * head.count_y;
+        const corner_bytes: []const u8 = sliceAsBytes(nearby.corners.items);
+        const water_bytes: []const u8 = sliceAsBytes(nearby.pieces.items);
         const byte_count: usize =
-            @sizeOf(Head) + height_count * @sizeOf(i16) + nearby.pieces.items.len * @sizeOf(NearPiece);
+            @sizeOf(Head) + height_count * @sizeOf(i16) + corner_bytes.len + water_bytes.len;
         var bytes: ArrayList(u8) = try .initCapacity(gpa, byte_count);
         errdefer bytes.deinit(gpa);
         bytes.appendSliceAssumeCapacity(asBytes(&head));
@@ -1175,7 +1243,8 @@ pub const Cutout = struct {
                 bytes.appendSliceAssumeCapacity(asBytes(&height));
             }
         }
-        bytes.appendSliceAssumeCapacity(sliceAsBytes(nearby.pieces.items));
+        bytes.appendSliceAssumeCapacity(corner_bytes);
+        bytes.appendSliceAssumeCapacity(water_bytes);
         return bytes.toOwnedSlice(gpa);
     }
 
@@ -1186,14 +1255,18 @@ pub const Cutout = struct {
         }
         const head: Head = bytesToValue(Head, bytes[0..@sizeOf(Head)]);
         const height_bytes: usize = @as(usize, head.count_x) * head.count_y * @sizeOf(i16);
+        const corner_bytes: usize = @as(usize, head.corner_count_x) * head.corner_count_y * @sizeOf(Corner);
         const water_bytes: usize = @as(usize, head.water_count) * @sizeOf(NearPiece);
-        if (bytes.len != @sizeOf(Head) + height_bytes + water_bytes) {
+        const corners_at: usize = @sizeOf(Head) + height_bytes;
+        const waters_at: usize = corners_at + corner_bytes;
+        if (bytes.len != waters_at + water_bytes) {
             return error.NoCutout;
         }
         return .{
             .head = head,
-            .heights = bytesAsSlice(i16, bytes[@sizeOf(Head)..][0..height_bytes]),
-            .waters = bytesAsSlice(NearPiece, bytes[@sizeOf(Head) + height_bytes ..]),
+            .heights = bytesAsSlice(i16, bytes[@sizeOf(Head)..corners_at]),
+            .corners = bytesAsSlice(Corner, bytes[corners_at..waters_at]),
+            .waters = bytesAsSlice(NearPiece, bytes[waters_at..]),
         };
     }
 
@@ -1236,20 +1309,70 @@ pub const Cutout = struct {
         return smoothUnits(around, along_x - _f32(x), along_y - _f32(y)) * unit_m;
     }
 
+    fn allCorners(self: *const Cutout) Corners {
+        return .{
+            .low_x_m = self.head.first_corner[0],
+            .low_y_m = self.head.first_corner[1],
+            .count_x = self.head.corner_count_x,
+            .count_y = self.head.corner_count_y,
+            .all = self.corners,
+        };
+    }
+
     /// What water there is at a place of the box.
     pub fn waterAt(self: *const Cutout, place: [2]f32) WaterHere {
         assert(self.holds(place), @src());
         const view: WaterView = .{
             .pieces = self.waters,
-            .corner = self.head.corner,
-            .corner_is_wet = self.head.corner_is_wet != 0,
+            .corners = self.allCorners(),
             .reach_m = self.head.reach_m,
         };
         return view.at(place);
     }
+
+    /// Collects the water around a smaller box in this one, as `Waters.gather` does. A question there looks at every
+    /// piece of water it is given, so whoever asks for a thousand places close together gathers their water first.
+    /// `gpa` holds what `out_nearby` collects, which stays its caller's.
+    pub fn gather(
+        self: *const Cutout,
+        gpa: Allocator,
+        low: [2]f32,
+        high: [2]f32,
+        out_nearby: *Nearby,
+    ) Allocator.Error!void {
+        const reach_m: f32 = self.head.reach_m;
+        out_nearby.pieces.clearRetainingCapacity();
+        out_nearby.reach_m = reach_m;
+        const corners: Corners = self.allCorners();
+        const first_x: usize = Squares.along(low[0], corners.low_x_m, corners.count_x);
+        const last_x: usize = Squares.along(high[0], corners.low_x_m, corners.count_x);
+        const first_y: usize = Squares.along(low[1], corners.low_y_m, corners.count_y);
+        const last_y: usize = Squares.along(high[1], corners.low_y_m, corners.count_y);
+        out_nearby.low_x_m = corners.low_x_m + Squares.side_m * _f32(first_x);
+        out_nearby.low_y_m = corners.low_y_m + Squares.side_m * _f32(first_y);
+        out_nearby.count_x = last_x - first_x + 1;
+        out_nearby.corners.clearRetainingCapacity();
+        for (first_y..last_y + 1) |row| {
+            for (first_x..last_x + 1) |column| {
+                try out_nearby.corners.append(gpa, corners.all[row * corners.count_x + column]);
+            }
+        }
+        // The way from a square's corner to a place in the box may lead through land that lies before the box.
+        const from_x_m: f32 = @min(low[0] - reach_m, out_nearby.low_x_m);
+        const from_y_m: f32 = @min(low[1] - reach_m, out_nearby.low_y_m);
+        for (self.waters) |piece| {
+            const is_beside: bool = @max(piece.from.x_m, piece.to.x_m) < from_x_m or
+                @min(piece.from.x_m, piece.to.x_m) > high[0] + reach_m or
+                @max(piece.from.y_m, piece.to.y_m) < from_y_m or
+                @min(piece.from.y_m, piece.to.y_m) > high[1] + reach_m;
+            if (!is_beside) {
+                try out_nearby.pieces.append(gpa, piece);
+            }
+        }
+    }
 };
 
-/// A line for `packWaters`. In a closed one the levels of all points are the first one's.
+/// A line for `packWaters`.
 pub const LineSource = struct {
     kind: LineKind,
     width_m: f32,
@@ -1295,9 +1418,11 @@ pub fn packWaters(gpa: Allocator, lines: []const LineSource) ![]u8 {
                 along.* = new_step;
                 coordinate.* = next;
             }
-            // A level that would rise stays.
-            const next_level: i32 = @min(level, roundi(i32, point.level_m / unit_m));
-            try drops.append(gpa, @intCast(level - next_level));
+            // In a stream a level that would rise stays.
+            const wanted_level: i32 = @round(point.level_m / unit_m);
+            const next_level: i32 = if (line.kind.isClosed()) wanted_level else @min(level, wanted_level);
+            const drop: i32 = level - next_level;
+            try drops.append(gpa, if (line.kind.isClosed()) folded(drop) else @intCast(drop));
             level = next_level;
         }
         const place_power: u4 = bestRicePower(turns.items);
@@ -1317,9 +1442,7 @@ pub fn packWaters(gpa: Allocator, lines: []const LineSource) ![]u8 {
         for (drops.items, 0..) |drop, index| {
             try writer.putRice(gpa, turns.items[2 * index], place_power);
             try writer.putRice(gpa, turns.items[2 * index + 1], place_power);
-            if (!line.kind.isClosed()) {
-                try writer.putRice(gpa, drop, level_power);
-            }
+            try writer.putRice(gpa, drop, level_power);
         }
     }
     try writer.finish(gpa);
@@ -1574,6 +1697,10 @@ test "a lake is wet inside its shore and dry on its island, wherever one asks" {
     const by_the_shore: WaterHere = try testWaterAt(&waters, &nearby, .{ 190.0, 60.0 });
     try expectApproxEqAbs(10.0, by_the_shore.in_shore_m, 1.0e-3);
     try expectEqual(12.0, by_the_shore.shore_level_m);
+    // In the middle no shore is near, and the water stands as high.
+    const in_the_middle: WaterHere = try testWaterAt(&waters, &nearby, .{ 60.0, 60.0 });
+    try expectEqual(24.0, in_the_middle.in_shore_m);
+    try expectEqual(12.0, in_the_middle.shore_level_m);
     const far_out: WaterHere = try testWaterAt(&waters, &nearby, .{ -29.0, 60.0 });
     try expectEqual(-24.0, far_out.in_shore_m);
 }
@@ -1623,6 +1750,20 @@ test "a piece that is cut out of the land gives the same answers as the whole" {
         };
         try expectEqual(reader.heightAt(place[0], place[1]), piece.heightAt(place[0], place[1]));
         try expectEqual(try testWaterAt(&waters, &nearby, place), piece.waterAt(place));
+    }
+    // The water around a small box in it.
+    var closer: Nearby = .{};
+    defer closer.deinit(testing_allocator);
+    const small_low: [2]f32 = .{ 60.0, 170.0 };
+    const small_high: [2]f32 = .{ 90.0, 200.0 };
+    try piece.gather(testing_allocator, small_low, small_high, &closer);
+    try expect(closer.pieces.items.len < piece.waters.len);
+    for (0..500) |_| {
+        const place: [2]f32 = .{
+            small_low[0] + (small_high[0] - small_low[0]) * random.float(f32),
+            small_low[1] + (small_high[1] - small_low[1]) * random.float(f32),
+        };
+        try expectEqual(piece.waterAt(place), closer.at(place));
     }
     try expect(!piece.holds(.{ 0.0, 0.0 }));
     try expectError(error.NoCutout, Cutout.init(bytes[1..]));
