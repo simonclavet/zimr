@@ -15373,7 +15373,7 @@ pub const ChunkShow = struct {
     /// him to his leader (`Help.holds`); pushed only as his leader is, he goes by himself.
     ///
     /// HELD, he is handed his leader's motion whole; his leader goes on without ever waiting for him
-    /// (`Following.goes_on`) - in the game, the player's own capsule; and no toe sticks to a step's wall
+    /// (`Following.goes_on`) - in the game, the player's own capsule; and a step lifts him and holds no toe back
     /// (`robot_ground.Field.wall_grip`). Fallen, he is pulled up where his leader is. BY HIMSELF, all is as it was
     /// begun: he plays as his policy learned to (`followingSettings`), his leader begins again from his body, and a
     /// wall holds him as the floor does.
