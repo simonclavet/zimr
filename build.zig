@@ -4955,6 +4955,22 @@ fn heapOption(b: *std.Build, mode: Mode, sanitize: Sanitize) Heap {
     ) orelse by_default;
 }
 
+/// `-Dweb-optimize`: what the pages of `release` and `ship` are compiled for. A page travels before it runs, so by itself
+/// each is made small, and then Zig leaves its own checks out even of `release`. `ReleaseSafe` has them all: a wrong
+/// index, an overflow or a bad cast stops the page. `ReleaseFast` has none and is made for speed. Declared by zimr's own
+/// build and by a project's, which forwards it, with the project's choice as `by_default`.
+fn webOptimizeOption(
+    b: *std.Build,
+    mode: Mode,
+    by_default: std.builtin.OptimizeMode,
+) std.builtin.OptimizeMode {
+    return b.option(
+        std.builtin.OptimizeMode,
+        "web-optimize",
+        "What a page is compiled for, in release and ship (default: the project's choice, or ReleaseSmall)",
+    ) orelse if (mode == .debug) .Debug else by_default;
+}
+
 /// What zimr's `build()` leaves for projects: the example build context, plus the
 /// dev server. `package` is zimr's package instance, the key `Project.init` looks it up by.
 const PublishedEngine = struct {
@@ -5198,6 +5214,12 @@ pub const Project = struct {
         /// `App.assets` names, every baked file held to the corpus beside the table (`zig build asset-corpus`, in
         /// `check`; `zig build asset-corpus-refresh` pins). null: no table.
         assets: ?[]const u8 = null,
+        /// What the project's pages are compiled for, under `-Dmode=release` and under `-Dmode=ship`: small by itself,
+        /// because a page travels before it runs. `.ReleaseSafe` keeps Zig's own checks, so that a wrong index, an
+        /// overflow or a bad cast stops the page; `.ReleaseFast` is made for speed. Both make the page about 1.6 times
+        /// as large. `-Dweb-optimize` wins over both.
+        web_release: std.builtin.OptimizeMode = .ReleaseSmall,
+        web_ship: std.builtin.OptimizeMode = .ReleaseSmall,
     };
 
     pub const Lint = struct {
@@ -5272,10 +5294,13 @@ pub const Project = struct {
         const mode: Mode = b.option(Mode, "mode", "debug | release | ship (default: debug)") orelse .debug;
         const sanitize: Sanitize = sanitizeOption(b);
         const heap: Heap = heapOption(b, mode, sanitize);
+        const web_optimize: std.builtin.OptimizeMode =
+            webOptimizeOption(b, mode, if (mode == .ship) config.web_ship else config.web_release);
         const dep: *std.Build.Dependency = b.dependency(config.dependency_name, .{
             .mode = mode,
             .heap = heap,
             .sanitize = sanitize,
+            .@"web-optimize" = web_optimize,
         });
         const engine: PublishedEngine = for (published_engines.items) |e| {
             if (e.package == dep.package) {
@@ -6755,6 +6780,8 @@ pub fn build(b: *std.Build) void {
     //   debug    Debug          Debug                        on
     //   release  ReleaseSmall   ReleaseSafe                  on
     //   ship     ReleaseSmall   ReleaseFast                  off
+    // For the web that is only the default (`webOptimizeOption`): a game whose pages are played for hours may want
+    // the checks in the one and the speed in the other.
     // `release` keeps zimr's asserts on purpose: in ReleaseSmall, Zig's
     // built-in runtime safety (`std.debug.assert`, integer overflow,
     // unreachable, etc.) is stripped no matter what we do.  The only asserts
@@ -6794,10 +6821,7 @@ pub fn build(b: *std.Build) void {
         "platform",
         "web | windows | linux | android (default: this machine's platform, when zimr has one)",
     ) orelse hostPlatform();
-    const wasm_optimize: std.builtin.OptimizeMode = switch (mode) {
-        .debug => .Debug,
-        .release, .ship => .ReleaseSmall,
-    };
+    const wasm_optimize: std.builtin.OptimizeMode = webOptimizeOption(b, mode, .ReleaseSmall);
     const native_optimize: std.builtin.OptimizeMode = switch (mode) {
         .debug => .Debug,
         .release => .ReleaseSafe,

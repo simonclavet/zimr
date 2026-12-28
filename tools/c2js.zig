@@ -826,6 +826,37 @@ fn wasmExports(bytes: []const u8, want: []const u8) bool {
     return false;
 }
 
+/// `wasm` without what is known about its source: the `.debug_*` sections, which are several times the program itself. A
+/// page is sent without them. The section `name` stays: it is about one byte in fifty of the code, and by it a browser
+/// writes the functions' names into the stack of an error.
+fn withoutDebugSections(gpa: Allocator, wasm: []const u8) ![]const u8 {
+    if (wasm.len < 8 or !eql(u8, wasm[0..4], "\x00asm")) {
+        return wasm; // not a wasm we understand; leave it alone
+    }
+    var kept: ArrayList(u8) = try .initCapacity(gpa, wasm.len);
+    kept.appendSliceAssumeCapacity(wasm[0..8]);
+    var i: usize = 8;
+    while (i < wasm.len) {
+        const section_start: usize = i;
+        const section_id: u8 = wasm[i];
+        i += 1;
+        const section_len: u32 = readLeb(wasm, &i) orelse return wasm;
+        const section_end: usize = i + section_len;
+        if (section_end > wasm.len) {
+            return wasm;
+        }
+        const is_about_source: bool = section_id == 0 and blk: { // a custom section, which begins with its name
+            const name_len: u32 = readLeb(wasm, &i) orelse return wasm;
+            break :blk i + name_len <= section_end and startsWith(u8, wasm[i..][0..name_len], ".debug_");
+        };
+        if (!is_about_source) {
+            kept.appendSliceAssumeCapacity(wasm[section_start..section_end]);
+        }
+        i = section_end;
+    }
+    return kept.items;
+}
+
 fn base64Encode(gpa: Allocator, bytes: []const u8) ![]u8 {
     const tbl: []const u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     var out: ArrayList(u8) = .empty;
@@ -11185,7 +11216,7 @@ pub fn main(init: std.process.Init) !void {
         //                        gzip-of-base64 wire penalty on hosts like Netlify)
         const title_text: []const u8 = title_opt orelse "Zig &rarr; C &rarr; JS";
         const wasm_setup: []const u8 = if (wasm_embed_opt) |wpath| blk: {
-            const wbytes: []u8 = try readFileAlloc(init.io, gpa, wpath);
+            const wbytes: []const u8 = try withoutDebugSections(gpa, try readFileAlloc(init.io, gpa, wpath));
             var gz_writer: Io.Writer.Allocating = try .initCapacity(gpa, 256);
             defer gz_writer.deinit();
             const window_buf: []u8 = try gpa.alloc(u8, std.compress.flate.max_window_len);
@@ -11330,7 +11361,7 @@ pub fn main(init: std.process.Init) !void {
         } else "";
 
         const kernel_setup: []const u8 = if (kernel_wasm_opt) |kpath| blk: {
-            const kbytes: []u8 = try readFileAlloc(init.io, gpa, kpath);
+            const kbytes: []const u8 = try withoutDebugSections(gpa, try readFileAlloc(init.io, gpa, kpath));
 
             // A kernel wasm with no `zimr_job_alloc` export has no kernels in it - the
             // root forgot to call `registry.exportWorkerEntry()`. That would sail through
