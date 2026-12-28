@@ -138,7 +138,7 @@ const has_job_threads: bool = !host.is_browser and !builtin.single_threaded;
 /// read with acquire ordering - so the result is complete when the flag is seen. `poll` reads the flag without
 /// waiting; the future is awaited only once the flag is set, when it returns at once: the app's thread never waits for
 /// a kernel. Every buffer a job holds - its input, its kernel's arena, its output, allocated by its thread as it starts
-/// so that a waiting job holds no output - comes from the program's thread-safe allocator (`std.heap.smp_allocator`),
+/// so that a waiting job holds no output - comes from the program's thread-safe allocator (`host.heap`),
 /// never the app's, which the app may have made for one thread. The result reaches the app's allocator only at
 /// `take`, on the app's thread. A running job cancelled is abandoned rather than waited for, and its slot reclaimed
 /// once it lands (`reapAbandoned`).
@@ -231,15 +231,17 @@ const native_jobs = struct {
     // lint:off module-var: how many jobs may run at once, worked out at the first job (`runningLimit`)
     var cached_running_limit: ?usize = null;
 
-    const job_allocator: Allocator = std.heap.smp_allocator;
+    const job_allocator: Allocator = host.heap;
 
     /// The job threads' `Io`, the pool started at its first use. The jobs' own, not the program's services'
     /// (`native_os.servicesIo`): `native_os` needs the C library on Linux, and jobs are also built without it - their
     /// tests.
     fn jobIo() Io {
-        if (threaded == null) {
-            threaded = Io.Threaded.init(job_allocator, .{});
+        // By pointer: `threaded == null` reads the whole pool, while its threads write in it.
+        if (threaded) |*pool| {
+            return pool.io();
         }
+        threaded = Io.Threaded.init(job_allocator, .{});
         return threaded.?.io();
     }
 
@@ -453,7 +455,8 @@ const native_jobs = struct {
         name_id: u32,
     ) u32 {
         reapAbandoned();
-        const free_index: usize = for (slots, 0..) |slot, slot_index| {
+        // By pointer: a loop over the table by value would copy every slot, with what the threads write in theirs.
+        const free_index: usize = for (&slots, 0..) |*slot, slot_index| {
             if (slot.state == .free) {
                 break slot_index;
             }
