@@ -1014,6 +1014,9 @@ const ZoneSumIter = struct {
     }
 };
 
+/// Who did the work that a place's name stands for.
+pub const Worked = enum { main_thread, gpu, workers };
+
 /// Per-source-location aggregate over the rolling window (the "statistics").
 pub const SrcStat = struct {
     src: u32 = 0,
@@ -1026,11 +1029,22 @@ pub const SrcStat = struct {
     worker_ms: f64 = 0, // the workers' time on the jobs that have it
     waits: bool = false, // the thread only waited in it: none of this is work (`zoneWait`)
 
+    /// The work done in it by one of the three. What was only waited is nobody's work.
+    fn workOf(self: SrcStat, who: Worked) f64 {
+        return switch (who) {
+            .main_thread => if (self.waits) 0 else self.self_ms,
+            .gpu => self.gpu_ms,
+            .workers => self.worker_ms,
+        };
+    }
+
+    fn hasMoreWork(who: Worked, a: SrcStat, b: SrcStat) bool {
+        return a.workOf(who) > b.workOf(who);
+    }
+
     /// What it is ranked by: its own time on the main thread, the card's or the workers', whichever is the longest.
-    /// What was only waited is nobody's work.
     fn cost(self: SrcStat) f64 {
-        const own_ms: f64 = if (self.waits) 0 else self.self_ms;
-        return @max(own_ms, @max(self.gpu_ms, self.worker_ms));
+        return @max(self.workOf(.main_thread), @max(self.workOf(.gpu), self.workOf(.workers)));
     }
 
     fn costsMore(_: void, a: SrcStat, b: SrcStat) bool {
@@ -1147,6 +1161,34 @@ pub fn writeCosts(out: *Io.Writer, most_lines: usize) Io.Writer.Error!void {
                 }
             }
             try out.print("  {s}\n", .{srcOf(stat.src).name});
+        }
+    }
+}
+
+/// The same in one line for a small screen, about the work of one of the three: up to `most_places` names, the
+/// costliest first, each with its milliseconds in an average frame, and how many zones of it a frame has where it has
+/// several: `"land 2.93; write a buffer 1.90 in 61; sky 0.41"`. Without a word where there is nothing to say.
+pub fn writeCostliest(
+    out: *Io.Writer,
+    who: Worked,
+    most_places: usize,
+) Io.Writer.Error!void {
+    if (enabled) {
+        const frames: f64 = _f64(@max(windowMeans().frame_count, 1));
+        var room: [src_cap]SrcStat = undefined;
+        const all: []SrcStat = room[0..aggregate(&room)];
+        sortSlice(SrcStat, all, who, SrcStat.hasMoreWork);
+        for (all[0..@min(all.len, most_places)], 0..) |stat, rank| {
+            const a_frame_ms: f64 = stat.workOf(who) / frames;
+            const is_worth_a_word: bool = a_frame_ms >= 0.01;
+            if (!is_worth_a_word) {
+                return;
+            }
+            try out.print("{s}{s} {d:.2}", .{ if (rank > 0) "; " else "", srcOf(stat.src).name, a_frame_ms });
+            const zones_a_frame: f64 = _f64(stat.count) / frames;
+            if (who == .main_thread and zones_a_frame >= 1.5) {
+                try out.print(" in {d:.0}", .{zones_a_frame});
+            }
         }
     }
 }
@@ -1436,6 +1478,53 @@ test "the costliest places are told in words, and waiting is none of them" {
     out = .fixed(&text);
     try writeCosts(&out, 100);
     try expectEqualStrings(told ++ "     1.00     8.25     8.25     1.00                    update\n", out.buffered());
+}
+
+test "the costliest places of the main thread and of the card fit in a line each" {
+    if (!enabled) {
+        return;
+    }
+    testStart(0);
+    frameMark();
+    for (0..2) |_| {
+        const update: Zone = zoneNamed(@src(), "update");
+        for (0..3) |_| {
+            const write: Zone = zoneNamed(@src(), "write a buffer");
+            test_now += 0.5;
+            write.end();
+        }
+        const card: Zone = zoneWait(@src(), "wait for the card");
+        test_now += 8;
+        card.end();
+        const land: Zone = zoneNamed(@src(), "land");
+        const land_tag: u32 = openTag();
+        test_now += 0.25;
+        land.end();
+        const sky: Zone = zoneNamed(@src(), "sky");
+        const sky_tag: u32 = openTag();
+        test_now += 0.004; // too little to be told
+        sky.end();
+        test_now += 1;
+        update.end();
+        frameMark();
+        recordGpuSpans(&.{
+            .{ .tag = _f64(sky_tag), .submitted_ms = test_now, .begin_ms = test_now, .end_ms = test_now + 1 },
+            .{ .tag = _f64(land_tag), .submitted_ms = test_now, .begin_ms = test_now + 1, .end_ms = test_now + 4.5 },
+        });
+    }
+    var text: [256]u8 = undefined;
+    var out: Io.Writer = .fixed(&text);
+    try writeCostliest(&out, .main_thread, 10);
+    try expectEqualStrings("write a buffer 1.50 in 3; update 1.00; land 0.25", out.buffered());
+    out = .fixed(&text);
+    try writeCostliest(&out, .gpu, 10);
+    try expectEqualStrings("land 3.50; sky 1.00", out.buffered());
+    out = .fixed(&text);
+    try writeCostliest(&out, .gpu, 1);
+    try expectEqualStrings("land 3.50", out.buffered());
+    out = .fixed(&text);
+    try writeCostliest(&out, .workers, 10);
+    try expectEqualStrings("", out.buffered());
 }
 
 /// A function with two sections, left from inside the second.
