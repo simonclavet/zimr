@@ -11649,8 +11649,8 @@ const DecidedOn = struct {
     /// By how many octaves a stiffness of 1 raises the frequency of a limb's springs.
     stiffness_octaves: f32 = (robot_track.Gains{}).stiffness_octaves,
     /// How far the slope and the differences may lie apart, as a share of an input's largest. The solve's f32 rounding
-    /// is the floor: the filter's state before, its derivatives the smallest at 0.2, agrees within 0.26 % of its largest
-    /// where every other input agrees within 0.15 % (measured at this seed).
+    /// is the floor: the filter's state before, its derivatives the smallest at 0.2, agrees within 0.26 % of its
+    /// largest where every other input agrees within 0.15 % (measured at this seed).
     within: f32 = 5.0e-3,
 };
 

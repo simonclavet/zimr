@@ -4801,11 +4801,12 @@ test "robot_dynaflow_trainer: a policy keeps its springs in a run whose stiffnes
     try expect(startsWith(u8, rigid.problem().?, "learner.supertrack.dynaflow.stiffness_octaves"));
     var paid: dynaflow_trainer.Recipe = narrow_recipe;
     paid.aux.power = -1;
-    try expect(startsWith(u8, paid.problem().?, "learner.supertrack.dynaflow.aux: torque and power are weights"));
+    const names_the_three: []const u8 = "learner.supertrack.dynaflow.aux: torque, power and acceleration";
+    try expect(startsWith(u8, paid.problem().?, names_the_three));
     var uncounted: dynaflow_trainer.Recipe = narrow_recipe;
     uncounted.aux.torque = 1;
     uncounted.objective = .kernels;
-    try expect(startsWith(u8, uncounted.problem().?, "learner.supertrack.dynaflow.aux: torque and power are the"));
+    try expect(startsWith(u8, uncounted.problem().?, names_the_three));
 }
 
 test "robot_dynaflow_trainer: a policy that leans on its leader's pose says so, in its file and its player's (4.26)" {
