@@ -12918,6 +12918,8 @@ pub fn build(b: *std.Build) void {
             "src/kompute.zig",
             // `fixed_clock.zig` - how many steps of a simulation a displayed frame owes. Its closure is `zm`.
             "src/fixed_clock.zig",
+            // `tool_swing.zig` - a tool swung by one arm or two, by force and weight. Its closure is `zm`.
+            "src/tool_swing.zig",
             // `fastest_clock.zig` - how many steps a frame has room for at 60 frames a second. Its closure is `zm`, the
             // host's facts and the frame pacer.
             "src/fastest_clock.zig",
