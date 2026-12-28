@@ -863,23 +863,117 @@ fn withoutDebugSections(gpa: Allocator, wasm: []const u8) ![]const u8 {
     return kept.items;
 }
 
-/// What a source file is called on every computer, out of the path that the compiler on this one knew it by:
-/// `zimr/src/ui.zig`, `std/debug.zig`. Where the project's folder lies is left out: it is nobody's business, and two
-/// computers would make two different pages of the same source.
-fn sourceName(gpa: Allocator, folder: []const u8, path: []const u8) ![]const u8 {
-    const full: []u8 = try std.mem.join(gpa, "/", &.{ folder, path });
-    std.mem.replaceScalar(u8, full, '\\', '/');
+/// Where the sources of a program lay on the computer that compiled it.
+const SourceFolders = struct {
+    /// Where the compiler ran: the folder of the project that the program belongs to.
+    project: []const u8,
+    /// zimr's own folder, where the build has said it (`--zimr-folder`).
+    zimr: ?[]const u8 = null,
+};
+
+/// Whether `path` says by itself where it is, as Linux or Windows writes it.
+fn isWholePath(path: []const u8) bool {
+    return startsWith(u8, path, "/") or (path.len > 2 and path[1] == ':');
+}
+
+/// `parts`, each from the one before it on, as one path with `/` between the names, and without `.` and `..`.
+fn wholePath(gpa: Allocator, parts: []const []const u8) ![]const u8 {
+    const joined: []u8 = try std.mem.join(gpa, "/", parts);
+    std.mem.replaceScalar(u8, joined, '\\', '/');
+    return std.fs.path.resolvePosix(gpa, &.{joined});
+}
+
+/// `path` from `folder` on, with the `/` at its beginning. null where it lies elsewhere.
+fn pathInside(path: []const u8, folder: []const u8) ?[]const u8 {
+    const is_inside: bool = startsWith(u8, path, folder) and path.len > folder.len and path[folder.len] == '/';
+    return if (is_inside) path[folder.len..] else null;
+}
+
+fn fileNameOf(path: []const u8) []const u8 {
+    const last_folder_ends: usize = lastIndexOfScalar(u8, path, '/') orelse return path;
+    return path[last_folder_ends + 1 ..];
+}
+
+/// What a source file is called on every computer, out of the path that the compiler on this one knew it by, from
+/// `folder` on: `src/game.zig` for the project's own, `zimr/src/ui.zig`, `std/debug.zig`. Where the folders lie and
+/// what they are called on this computer is left out: it is nobody's business, and two folders would make two different
+/// pages of the same source.
+fn sourceName(
+    gpa: Allocator,
+    folders: SourceFolders,
+    folder: []const u8,
+    path: []const u8,
+) ![]const u8 {
+    const parts = [_][]const u8{ folders.project, folder, path };
+    var first: usize = 0;
+    for (parts, 0..) |part, index| {
+        if (isWholePath(part)) {
+            first = index;
+        }
+    }
+    const full: []const u8 = try wholePath(gpa, parts[first..]);
     const zig_library: []const u8 = "/lib/std/";
     if (lastIndexOf(u8, full, zig_library)) |at| {
         return full[at + "/lib/".len ..];
     }
-    for ([_][]const u8{ "/src/", "/examples/" }) |sources| {
-        const at: usize = lastIndexOf(u8, full, sources) orelse continue;
-        const project: usize = lastIndexOfScalar(u8, full[0..at], '/') orelse continue;
-        return full[project + 1 ..];
+    // What the build has written itself lies in a cache, a folder whose name begins with a dot.
+    if (folders.zimr) |zimr| {
+        const inside: ?[]const u8 = pathInside(full, try wholePath(gpa, &.{zimr}));
+        if (inside) |name| {
+            return if (indexOf(u8, name, "/.") == null) try allocPrint(gpa, "zimr{s}", .{name}) else fileNameOf(full);
+        }
     }
-    const file_name_start: usize = if (lastIndexOfScalar(u8, full, '/')) |at| at + 1 else 0;
-    return full[file_name_start..];
+    const inside: ?[]const u8 = pathInside(full, try wholePath(gpa, &.{folders.project}));
+    if (inside) |name| {
+        return if (indexOf(u8, name, "/.") == null) name[1..] else fileNameOf(full);
+    }
+    // Another package's, by the folder that it is kept in.
+    if (lastIndexOf(u8, full, "/src/")) |at| {
+        const package: usize = lastIndexOfScalar(u8, full[0..at], '/') orelse return full;
+        return full[package + 1 ..];
+    }
+    return fileNameOf(full);
+}
+
+test "a source file is called the same whatever the folders of a computer are called" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const gpa: Allocator = arena.allocator();
+
+    const Computer = struct {
+        folders: SourceFolders,
+        game: [2][]const u8,
+        zimr: [2][]const u8,
+        std: [2][]const u8,
+        made: [2][]const u8,
+    };
+    const computers = [_]Computer{
+        .{
+            .folders = .{ .project = "/home/user/JustHike", .zimr = "/home/user/zimr/." },
+            .game = .{ "/home/user/JustHike", "src/game.zig" },
+            .zimr = .{ "/home/user/JustHike", "../zimr/src/shaders/ui_io.zig" },
+            .std = .{ "/opt/zig/lib", "std/debug.zig" },
+            .made = .{ "/home/user/JustHike", ".zig-cache/o/2f/assets.zig" },
+        },
+        .{
+            .folders = .{ .project = "C:\\dev\\second copy", .zimr = "C:\\dev\\zimr_of_somebody" },
+            .game = .{ "", "src\\game.zig" },
+            .zimr = .{ "..\\zimr_of_somebody\\src", "shaders\\ui_io.zig" },
+            .std = .{ "C:\\zig\\lib\\std", "debug.zig" },
+            .made = .{ "C:\\dev\\zimr_of_somebody\\.zig-cache\\o\\9a", "assets.zig" },
+        },
+    };
+    for (computers) |computer| {
+        const folders: SourceFolders = computer.folders;
+        const game: []const u8 = try sourceName(gpa, folders, computer.game[0], computer.game[1]);
+        try expectEqualStrings("src/game.zig", game);
+        const zimr: []const u8 = try sourceName(gpa, folders, computer.zimr[0], computer.zimr[1]);
+        try expectEqualStrings("zimr/src/shaders/ui_io.zig", zimr);
+        const library: []const u8 = try sourceName(gpa, folders, computer.std[0], computer.std[1]);
+        try expectEqualStrings("std/debug.zig", library);
+        const made: []const u8 = try sourceName(gpa, folders, computer.made[0], computer.made[1]);
+        try expectEqualStrings("assets.zig", made);
+    }
 }
 
 fn appendLeb(gpa: Allocator, bytes: *ArrayList(u8), value: u64) !void {
@@ -945,7 +1039,7 @@ fn packedString(gpa: Allocator, bytes: []const u8) ![]const u8 {
 /// how much further in the wasm it begins than the row before, how many names further its file is, how many lines
 /// further its line - the last two zigzag, as they go back too. Null for a wasm without debug information, as a page
 /// made small has it.
-fn sourcePlaces(gpa: Allocator, wasm: []const u8) !?[]const u8 {
+fn sourcePlaces(gpa: Allocator, wasm: []const u8, zimr_folder: ?[]const u8) !?[]const u8 {
     if (wasm.len < 8 or !eql(u8, wasm[0..4], "\x00asm")) {
         return null; // not a wasm we understand
     }
@@ -995,11 +1089,15 @@ fn sourcePlaces(gpa: Allocator, wasm: []const u8) !?[]const u8 {
         const unit: Dwarf.CompileUnit.Index = @fromBackingInt(unit_index);
         dwarf.populateSrcLocCache(gpa, unit) catch continue; // a unit that knows no lines
         const lines: *const Dwarf.CompileUnit.SrcLocCache = &unit.ptr(&dwarf).src_loc_cache.?;
+        const folders: SourceFolders = .{
+            .project = if (lines.directories.len > 0) lines.directories[0].path else "",
+            .zimr = zimr_folder,
+        };
         const file_of_entry: []u32 = try gpa.alloc(u32, lines.files.len);
         for (lines.files, file_of_entry) |file, *number| {
             const has_folder: bool = file.dir_index < lines.directories.len;
             const folder: []const u8 = if (has_folder) lines.directories[file.dir_index].path else "";
-            const name: []const u8 = try sourceName(gpa, folder, file.path);
+            const name: []const u8 = try sourceName(gpa, folders, folder, file.path);
             number.* = @intCast((try file_names.getOrPut(gpa, name)).index);
         }
         const first_file: u32 = if (lines.version < 5) 1 else 0;
@@ -1067,8 +1165,13 @@ fn sourcePlaces(gpa: Allocator, wasm: []const u8) !?[]const u8 {
 
 /// The table of `wasm`'s places (`sourcePlaces`) as a script that keeps it under `name` on the window, packed until a
 /// page stops. Nothing for a wasm that has none.
-fn placesScript(gpa: Allocator, wasm: []const u8, name: []const u8) ![]const u8 {
-    const places: []const u8 = try sourcePlaces(gpa, wasm) orelse return "";
+fn placesScript(
+    gpa: Allocator,
+    wasm: []const u8,
+    name: []const u8,
+    zimr_folder: ?[]const u8,
+) ![]const u8 {
+    const places: []const u8 = try sourcePlaces(gpa, wasm, zimr_folder) orelse return "";
     return allocPrint(gpa, "<script>window.{s} =\n{s};</script>\n", .{ name, try packedString(gpa, places) });
 }
 
@@ -11215,6 +11318,7 @@ const C2jsArgs = struct {
     @"--wasm-url": ?[]const u8 = null,
     @"--wasm-embed": ?[]const u8 = null,
     @"--kernel-wasm-embed": ?[]const u8 = null,
+    @"--zimr-folder": ?[]const u8 = null,
     @"--worker-js-embed": ?[]const u8 = null,
     @"--audio-worklet-js-embed": ?[]const u8 = null,
     @"--external-js": ?[]const u8 = null,
@@ -11238,6 +11342,7 @@ const c2js_cli: cli.Config(C2jsArgs) = .{
         .@"--wasm-url" = .{ .description = "set window.WASM_URL, so the page fetches a sibling .wasm" },
         .@"--wasm-embed" = .{ .description = "base64-inline this .wasm into the page (self-contained)" },
         .@"--kernel-wasm-embed" = .{ .description = "base64-inline the compute kernels' .wasm too" },
+        .@"--zimr-folder" = .{ .description = "where zimr lies: a stopped page calls its files zimr/..." },
         // Injected as window.ZIMR_WORKER_JS: the bridge is compiled in several places (`addBridgeSource`'s callers in
         // build.zig), and threading a module import through all of them to carry one string would be worse than
         // reading a global.
@@ -11634,7 +11739,7 @@ pub fn main(init: std.process.Init) !void {
             const wbytes: []const u8 = try readFileAlloc(init.io, gpa, wpath);
             // Decompression runs at once, in parallel with WebGPU adapter/device acquisition.
             const program: []const u8 = try packedString(gpa, try withoutDebugSections(gpa, wbytes));
-            const places: []const u8 = try placesScript(gpa, wbytes, "ZIMR_PLACES");
+            const places: []const u8 = try placesScript(gpa, wbytes, "ZIMR_PLACES", args.@"--zimr-folder");
             break :blk try allocPrint(
                 gpa,
                 "<script>window.WASM_BYTES_PROMISE = window.__wzUnpack(\n{s}\n);</script>\n{s}",
@@ -11749,7 +11854,7 @@ pub fn main(init: std.process.Init) !void {
                 gpa,
                 "<script>window.ZIMR_KERNEL_WASM = Uint8Array.from(atob(\"{s}\"), " ++
                     "function (c) {{ return c.charCodeAt(0); }});</script>\n{s}",
-                .{ b64, try placesScript(gpa, kernel_wasm, "ZIMR_KERNEL_PLACES") },
+                .{ b64, try placesScript(gpa, kernel_wasm, "ZIMR_KERNEL_PLACES", args.@"--zimr-folder") },
             );
         } else "";
         // The fullscreen button. Where the browser has a Fullscreen API it toggles the page's fullscreen; where it has

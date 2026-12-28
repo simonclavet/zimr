@@ -2411,6 +2411,11 @@ fn bridgePage(
         to_html.addArg("--main-js-embed");
         to_html.addFileArg(runtimeJs(b, c2js_exe));
     }
+    // zimr's files have the same names in a page that stops, wherever zimr lies and whatever its folder is called here:
+    // the same source makes the same page on every computer.
+    to_html.addArg("--zimr-folder");
+    to_html.addDirectoryArg2(b.path("."), .{ .make_absolute = true });
+
     // The kernel wasm rides along on BOTH paths - inlined even on the streamed page,
     // because at ~20 KB it is not worth a second request.
     if (kernel_wasm) |kw| {
@@ -5317,6 +5322,11 @@ pub const Project = struct {
         /// The baked files the app embeds, by their rows' names in the project's asset table (`Config.assets`): its
         /// `assets` module declares each by that name - `@import("assets").logo`.
         assets: []const []const u8 = &.{},
+        /// Rows of that table that a page loads after it has started, so that nobody waits for them before the first
+        /// picture: something heavy that the first minutes do without, such as a song. The build puts each beside the
+        /// page as a file of its own, and the app asks for it with a `z.LateFile`. Off the web they are inside the
+        /// program.
+        assets_beside_page: []const []const u8 = &.{},
         /// What the row cannot say, given to the app's module - a build option, a module of the project's, a kernel or
         /// a shader's file of zimr's own. It is called for each module the app is built as: the one for `-Dplatform`,
         /// and the one of its run without a window, each with the context it is made in, whose `userModule` makes a
@@ -5586,6 +5596,12 @@ pub const Project = struct {
         }
     }
 
+    /// The project's asset table, for the app `app_name`, which names rows of it.
+    fn assetTable(p: *const Project, app_name: []const u8) *AssetPipeline {
+        return p.assets orelse
+            std.debug.panic("{s} names assets, and the project's Config names no asset table (`.assets`)", .{app_name});
+    }
+
     /// The app's module in `ctx`: its root, with all that its row asks for.
     fn appModule(p: *Project, ctx: AppContext, app: Project.App) *Module {
         const root: LazyPath = app.root_source_file orelse p.defaultRoot(app.name);
@@ -5599,12 +5615,12 @@ pub const Project = struct {
         if (app.engine_wgsl) {
             wireEngineShaders(ctx, user_mod);
         }
-        if (app.assets.len > 0) {
-            const project_assets: *AssetPipeline = p.assets orelse
-                std.debug.panic("{s} names assets, and the project's Config names no asset table (`.assets`)", .{
-                    app.name,
-                });
-            user_mod.addImport("assets", project_assets.module(app.name, app.assets));
+        if (app.assets.len + app.assets_beside_page.len > 0) {
+            user_mod.addImport("assets", p.assetTable(app.name).programModule(app.name, .{
+                .embedded = app.assets,
+                .beside_page = app.assets_beside_page,
+                .is_page_alone = p.platform == .android,
+            }));
         }
         if (app.configure) |configure| {
             configure(p, ctx, user_mod);
@@ -5751,6 +5767,15 @@ pub const Project = struct {
         const standalone_path: []const u8 = b.fmt("standalone/{s}.html", .{app.name});
         const standalone_install: *InstallFile = b.addInstallFile(standalone, standalone_path);
         b.getInstallStep().dependOn(&standalone_install.step);
+
+        // What the app loads after it has started lies beside both pages, under the one name it asks for.
+        const files_beside: *Step = gatheringStep(b, b.fmt("the files beside the page of {s}", .{app.name}));
+        for (app.assets_beside_page) |row_name| {
+            const late: AssetPipeline.BesidePage = p.assetTable(app.name).besidePage(row_name, app.name);
+            files_beside.dependOn(&b.addInstallFileWithDir(late.file, app_install_dir, late.name).step);
+            files_beside.dependOn(&b.addInstallFile(late.file, b.fmt("standalone/{s}", .{late.name})).step);
+        }
+        b.getInstallStep().dependOn(files_beside);
         // A machine zimr has no platform for builds nothing it would have to guess at.
         if (p.platform == null) {
             const message: []const u8 = b.fmt("zimr has no platform for this machine yet: build {s} with " ++
@@ -5762,6 +5787,7 @@ pub const Project = struct {
         app_step.dependOn(&wasm_install.step);
         app_step.dependOn(&page_install.step);
         app_step.dependOn(&standalone_install.step);
+        app_step.dependOn(files_beside);
         // The page loads ../zimr.js, one of the site's shared files: never an older one than the app beside it.
         app_step.dependOn(p.site_step);
         if (ctx.bridge_import_check) |check_exe| {
@@ -11441,6 +11467,8 @@ pub fn build(b: *std.Build) void {
     const to_stop_page: *Run = b.addRunArtifact(c2js_exe);
     to_stop_page.addArgs(&.{ "--html", "--external-js", "zimr.js", "--wasm-embed" });
     to_stop_page.addFileArg(page_stop_exe.getEmittedBin());
+    to_stop_page.addArg("--zimr-folder");
+    to_stop_page.addDirectoryArg2(b.path("."), .{ .make_absolute = true });
     const page_stop_test_run: *Run = b.addSystemCommand(&.{ "node", "tools/c2js_cases/page_stop_test.cjs" });
     page_stop_test_run.addFileArg(to_stop_page.captureStdOut(.{}));
     page_stop_test_run.addFileArg(page_stop_case);
