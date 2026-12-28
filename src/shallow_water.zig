@@ -404,9 +404,9 @@ pub const ShallowWater = struct {
 
     /// Leads the water back to its calm depth near a border between rows that move and those that stand still.
     ///
-    /// What crosses such a border on the frozen side is what crossed it at the moment when that row froze: a little more
-    /// than usual, or a little less, as the waves went just then. It stays so for as long as the row is frozen. A reach
-    /// that always gets a little more than it gives fills up without end. So the depth is held at both borders, and
+    /// What crosses such a border on the frozen side is what crossed it at the moment when that row froze: a little
+    /// more than usual, or a little less, as the waves went just then. It stays so for as long as the row is frozen. A
+    /// reach that always gets more than it gives fills up without end. So the depth is held at both borders, and
     /// what flows through between them finds its own measure, as in a canal between two lakes. The upper and lower ends
     /// of the river itself are no such borders.
     fn calmBorders(
@@ -1060,10 +1060,13 @@ test "shallow_water: a tower of water falls down and runs off, and no number gro
     for (0..400) |_| {
         water.step(water.rowRange(), 0.05);
     }
-    // What was above the deepest that is allowed is lost, and the rest lies level.
-    try expect(water.volume() <= 8.0 * 12.0 * 0.25 + 0.1);
+    // In its first moment the tower pours into the rows beside it. No cell keeps more than the deepest that is allowed,
+    // so what is left would fill three rows to there. After 20 s it has spread over the canal and only rocks gently.
+    const three_rows_m3: f32 = 3.0 * 12.0 * water.behavior.deepest_m * water.cell_m * water.cell_m;
+    try expect(water.volume() <= three_rows_m3 + 0.1);
+    const spread_m: f32 = three_rows_m3 / (12.0 * 40.0 * water.cell_m * water.cell_m);
     for (water.depth, water.speed_x, water.speed_y) |depth_m, u, v| {
-        try expect(depth_m < 0.6);
+        try expect(depth_m < 2.0 * spread_m);
         try expect(@abs(u) < 2.0 and @abs(v) < 2.0);
     }
 }
