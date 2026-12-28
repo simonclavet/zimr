@@ -100,6 +100,15 @@ local. This automatically skips the ~40 legit `return &…` sites in zimr, which
 all `&self.field`, `&arr[i]`, `&.{}`, `&[_]T{}` (none are bare local identifiers).
 No name resolution beyond the local-name set.
 
+**Widened Dec 28**, after the address checks (`-Dsanitize=address`) found a robot scene that returned
+`.{ .geoms = &.{... splat(0.05) ...} }`. It follows the returned value now - through literals, branches, the value of a
+`const` and what was stored in a part of a `var` - to a variable's address, an array's slice, a literal that holds a
+call or a variable, an allocator of the function's own arena, and a value that points into itself. A name's type is
+what its declaration spells, and a struct's fields are looked up in the same file; where that says nothing, so does the
+rule. The first run over zimr and the game named the two real places and one function meant for compile time, which
+says so with a `comptime` block now. Pointers STORED through another pointer (`share.report = &report`) are left alone:
+the tree has 14, all right, since the owner waits.
+
 ### 5. unused-decls  (compiler blind spot; uses (a))
 The compiler errors on unused *locals*, params, and captures — but says nothing
 about unused *file-scope* declarations. Flag only **non-`pub`, file-scope**

@@ -1375,17 +1375,36 @@ const rule_notes = [_]RuleNote{
     },
     .{
         .tag = "returned-stack-reference",
-        .title = "returned-stack-reference - never return a pointer to a local",
+        .title = "returned-stack-reference - never return a pointer into the function's own memory",
         .body =
-        \\`return &x` where `x` is a `var`/`const` declared in THIS function hands
-        \\the caller a pointer to a stack slot freed the instant the function
-        \\returns - a dangling pointer, undefined behavior to read.  The compiler
-        \\does not catch this.  Return by value, or return a pointer into
-        \\caller-owned / heap / `self` memory instead.
+        \\A function's variables and parameters are gone once it has returned: the
+        \\next call writes over them, and a pointer to them reads what it wrote.
+        \\Rust refuses to compile such a function; Zig compiles it. Four ways to
+        \\write one, each found in what is returned, in the `const` or in the part
+        \\of a `var` that it came from:
         \\
-        \\Only a bare `return &<identifier>` naming a local fires; `&self.field`,
-        \\`&arr[i]`, `&global`, and `&literal` are fine and skipped.  A genuine
-        \\exception carries `// lint:off returned-stack-reference: <why>`.
+        \\    return &x;    return room[0..n];    const s = bufPrint(&room, ...)
+        \\a pointer to a variable. Return the value, or let the caller give the
+        \\room.
+        \\
+        \\    return .{ .geoms = &.{ .{ .half_extent = splat(1) } } };
+        \\`&` of a literal is a constant only when ALL of it is known at compile
+        \\time. One call in it, or one variable, and it is a variable of this
+        \\function. Make it a constant (`comptime`, or a `const` outside the
+        \\function), or allocate it. (Both robot scenes had this one, Dec 28.)
+        \\
+        \\    return .{ .arena = arena, .gpa = arena.allocator() };
+        \\an allocator points at its arena, and the caller gets a copy of the arena.
+        \\
+        \\    shop.gpa = shop.arena.allocator();
+        \\    return shop;
+        \\a value that points into itself, and is copied by the return. Give the
+        \\part pointed at an address of its own (`gpa.create`), or fill it in where
+        \\it will stay.
+        \\
+        \\The rule reads one file: where a type or a call hides the pointer it is
+        \\silent, and `-Dsanitize=address` finds it as the program runs. A function
+        \\that only runs at compile time says so with a `comptime` block.
         ,
     },
     .{
@@ -5302,90 +5321,6 @@ fn walkContainerChildren(
     }
 }
 
-/// Walk one node, run every per-node check, then recurse into
-/// children.  `pos` says whether we're at container or
-/// statement scope; `fn_depth` says how many fn/test bodies we're
-/// nested inside (0 means module scope, >=1 means inside a fn).
-// returned-stack-reference: `return &<local>` hands the caller a pointer to a
-// stack variable that dies when the function returns.  We approximate scope with
-// a per-function set of local var/const names (the plan's "(a)" machinery), and
-// flag only a bare `return &<identifier>` naming one of them -- so `&self.field`,
-// `&arr[i]`, `&global`, and `&literal` are skipped (none is a bare local ident).
-const StackRefCand = struct { name: []const u8, tok: u32 };
-
-// Walk a function body's STATEMENT constructs, collecting local var/const names
-// into `locals` and every `return &<ident>` into `cands`.  Statement-level only
-// (blocks, if/while/for/switch bodies) -- decls and returns don't live in plain
-// expressions, so this stays small and needs no childNodes descent.
-fn collectStackRef(
-    ast: *const Ast,
-    node: Index,
-    locals: *ArrayList([]const u8),
-    cands: *ArrayList(StackRefCand),
-    gpa: Allocator,
-    depth: u8,
-) anyerror!void {
-    if (depth > 64) {
-        return;
-    }
-    if (ast.fullVarDecl(node)) |vd| {
-        try locals.append(gpa, ast.tokenSlice(vd.ast.mut_token + 1));
-    }
-    const tag: Ast.Node.Tag = ast.nodeTag(node);
-    if (tag == .@"return") {
-        if (ast.nodeData(node).opt_node.unwrap()) |operand| {
-            if (ast.nodeTag(operand) == .address_of) {
-                const inner: Index = ast.nodeData(operand).node;
-                if (ast.nodeTag(inner) == .identifier) {
-                    try cands.append(gpa, .{
-                        .name = ast.tokenSlice(ast.nodeMainToken(inner)),
-                        .tok = ast.nodeMainToken(node),
-                    });
-                }
-            }
-        }
-    }
-    // Descend into statement bodies (fullIf/While/For cover simple + full forms).
-    if (ast.fullIf(node)) |f| {
-        try collectStackRef(ast, f.ast.then_expr, locals, cands, gpa, depth + 1);
-        if (f.ast.else_expr.unwrap()) |e| {
-            try collectStackRef(ast, e, locals, cands, gpa, depth + 1);
-        }
-        return;
-    }
-    if (ast.fullWhile(node)) |w| {
-        try collectStackRef(ast, w.ast.then_expr, locals, cands, gpa, depth + 1);
-        if (w.ast.else_expr.unwrap()) |e| {
-            try collectStackRef(ast, e, locals, cands, gpa, depth + 1);
-        }
-        return;
-    }
-    if (ast.fullFor(node)) |fo| {
-        try collectStackRef(ast, fo.ast.then_expr, locals, cands, gpa, depth + 1);
-        if (fo.ast.else_expr.unwrap()) |e| {
-            try collectStackRef(ast, e, locals, cands, gpa, depth + 1);
-        }
-        return;
-    }
-    switch (tag) {
-        .block, .block_semicolon, .block_two, .block_two_semicolon => {
-            const bs: BlockSlice = blockStmts(ast, node);
-            for (bs.items()) |stmt| {
-                try collectStackRef(ast, stmt, locals, cands, gpa, depth + 1);
-            }
-        },
-        .@"switch", .switch_comma => {
-            const sw: Ast.full.Switch = ast.fullSwitch(node).?;
-            for (sw.ast.cases) |case_node| {
-                if (ast.fullSwitchCase(case_node)) |case_full| {
-                    try collectStackRef(ast, case_full.ast.target_expr, locals, cands, gpa, depth + 1);
-                }
-            }
-        },
-        else => {},
-    }
-}
-
 fn isIdentifierNamed(ast: *const Ast, node: Index, name: []const u8) bool {
     return ast.nodeTag(node) == .identifier and eql(u8, ast.tokenSlice(ast.nodeMainToken(node)), name);
 }
@@ -5521,27 +5456,441 @@ fn runWholeInitFirst(ctx: Ctx) !void {
     }
 }
 
-fn checkReturnedStackRef(ctx: Ctx, body: Index) !void {
-    var locals: ArrayList([]const u8) = .empty;
-    defer locals.deinit(ctx.alloc);
-    var cands: ArrayList(StackRefCand) = .empty;
-    defer cands.deinit(ctx.alloc);
-    try collectStackRef(ctx.ast, body, &locals, &cands, ctx.alloc, 0);
-    for (cands.items) |cand| {
-        var is_local: bool = false;
-        for (locals.items) |name| {
-            if (eql(u8, name, cand.name)) {
-                is_local = true;
+// ---- returned-stack-reference ----
+//
+// What a function hands back must not point into the function's own memory, which is another's once it has returned.
+// Rust refuses to compile such a function; Zig compiles it. The rule follows each returned value - through literals, an
+// `if`, a `switch`, an `orelse`, a `catch`, into the value of a `const` and into what was stored in a part of a `var` -
+// to what points at
+//
+//     &x, x[0..n], &x.field                    a variable or a parameter of the function
+//     &.{ .{ .size = splat(1) } }              a literal that is no constant, for it holds a call or a variable
+//     x.allocator(), bufPrint(&x, ...)         a variable, through the call that was given it
+//     x, after x.gpa = x.arena.allocator()     itself: the caller's copy of `x` points back at the one that is gone
+//
+// It reads one file, so it takes a type for what its name says, and is silent where it cannot tell.
+
+/// A part of a value that points into the function's own memory.
+const Escape = struct {
+    node: Index,
+    /// The variable pointed at; for a literal, what in it is no constant.
+    name: []const u8,
+    how: enum { points_at_variable, literal_is_variable, copy_points_back },
+};
+
+/// A variable or a parameter of a function, as it is declared.
+const OwnName = struct {
+    /// Its type, where one is written.
+    type_node: ?Index,
+    /// All that a `const` will ever be; null for the rest.
+    value: ?Index = null,
+    /// What is known as the program is compiled outlives the function.
+    is_constant: bool = false,
+    /// What was stored in a part of it that points into the function's own memory.
+    stored: ?Escape = null,
+};
+
+/// A place in a function's own memory: a variable, or a part of one.
+const OwnPlace = struct {
+    name: []const u8,
+    type_node: ?Index,
+};
+
+/// Calls whose result lies in, or points at, what they were given.
+const views_of_arguments = [_][]const u8{
+    "bufPrint", "bufPrintZ", "bufPrintSentinel", "asBytes", "sliceAsBytes", "bytesAsSlice", "bytesAsValue",
+    "trim",     "trimStart", "trimEnd",          "sliceTo", "span",
+};
+
+/// Calls whose result points at the object they were asked of.
+const views_of_object = [_][]const u8{ "allocator", "reader", "writer" };
+
+/// Whether a value of the type `type_node` holds its parts itself, as far as the type's spelling says.
+fn isStoredInPlace(ast: *const Ast, type_node: Index) bool {
+    if (ast.fullPtrType(type_node) != null) {
+        return false;
+    }
+    return switch (ast.nodeTag(type_node)) {
+        .identifier => !eql(u8, ast.tokenSlice(ast.nodeMainToken(type_node)), "type"),
+        .field_access, .call, .call_comma, .call_one, .call_one_comma => true,
+        else => ast.fullArrayType(type_node) != null,
+    };
+}
+
+/// The names a function declares, with its returns and assignments: what the rule asks about a returned value.
+const OwnMemory = struct {
+    ctx: Ctx,
+    /// The file's structs, by name (`namedContainers`).
+    containers: *const StringHashMap(Index),
+    names: StringHashMap(OwnName) = .empty,
+    returned: ArrayList(Index) = .empty,
+    assignments: ArrayList(Index) = .empty,
+
+    const deepest: u8 = 64;
+
+    /// Takes in the names between two bars, from the first: `|item, *place, 0..|` has no more than names there.
+    fn collectNames(own: *OwnMemory, first_token: u32) !void {
+        const ast: *const Ast = own.ctx.ast;
+        var token: u32 = first_token;
+        while (ast.tokenTag(token) != .pipe) : (token += 1) {
+            if (ast.tokenTag(token) == .identifier) {
+                try own.names.put(own.ctx.alloc, ast.tokenSlice(token), .{ .type_node = null });
             }
         }
-        if (is_local) {
-            try ctx.emitAt(
-                cand.tok,
-                "returned-stack-reference",
+    }
+
+    /// Takes in what `node` captures, each a variable of the function: `for (items) |item|`, `if (found) |it|`.
+    fn collectCaptures(own: *OwnMemory, node: Index) !void {
+        const ast: *const Ast = own.ctx.ast;
+        const payload_tokens: [2]?u32 = if (ast.fullIf(node)) |branches|
+            .{ branches.payload_token, branches.error_token }
+        else if (ast.fullWhile(node)) |loop|
+            .{ loop.payload_token, loop.error_token }
+        else if (ast.fullFor(node)) |loop|
+            .{ if (loop.inline_token == null) loop.payload_token else null, null }
+        else if (ast.fullSwitchCase(node)) |case|
+            .{ if (case.inline_token == null) case.payload_token else null, null }
+        else
+            .{ null, null };
+        for (payload_tokens) |payload_token| {
+            try own.collectNames(payload_token orelse continue);
+        }
+    }
+
+    /// Takes in what stands below `node`, but not another function's or container's part of it, nor what runs at
+    /// compile time: a constant made there outlives the function.
+    fn collect(own: *OwnMemory, node: Index, depth: u8) !void {
+        const ast: *const Ast = own.ctx.ast;
+        const tag: Ast.Node.Tag = ast.nodeTag(node);
+        if (depth > deepest or tag == .fn_decl or tag == .@"comptime" or isContainerDeclTag(tag)) {
+            return;
+        }
+        if (ast.fullVarDecl(node)) |declaration| {
+            const is_const: bool = ast.tokenTag(declaration.ast.mut_token) == .keyword_const;
+            const value: ?Index = if (is_const) declaration.ast.init_node.unwrap() else null;
+            const is_constant: bool = declaration.comptime_token != null or
+                (value != null and own.runtimePart(value.?, 0) == null);
+            const entry: StringHashMap(OwnName).GetOrPutResult =
+                try own.names.getOrPut(own.ctx.alloc, ast.tokenSlice(declaration.ast.mut_token + 1));
+            // Two blocks may use one name for two things. Then nothing is known of it.
+            entry.value_ptr.* = if (entry.found_existing) .{ .type_node = null, .is_constant = true } else .{
+                .type_node = declaration.ast.type_node.unwrap(),
+                .value = value,
+                .is_constant = is_constant,
+            };
+        }
+        try own.collectCaptures(node);
+        switch (tag) {
+            .@"return" => try own.returned.append(own.ctx.alloc, node),
+            .assign => try own.assignments.append(own.ctx.alloc, node),
+            else => {},
+        }
+        var buffer: ChildBuffer = .{};
+        var children: ChildIterator = allChildren(ast, node, &buffer);
+        while (children.next()) |child| {
+            try own.collect(child, depth + 1);
+        }
+    }
+
+    /// What in `node` is known only as the program runs, as the source spells it: a call, or one of the names.
+    fn runtimePart(own: *const OwnMemory, node: Index, depth: u8) ?[]const u8 {
+        const ast: *const Ast = own.ctx.ast;
+        const tag: Ast.Node.Tag = ast.nodeTag(node);
+        if (depth > deepest or tag == .@"comptime" or isContainerDeclTag(tag)) {
+            return null;
+        }
+        switch (tag) {
+            .call, .call_comma, .call_one, .call_one_comma => {
+                var call_buffer: [1]Index = undefined;
+                return ast.getNodeSource(ast.fullCall(&call_buffer, node).?.ast.fn_expr);
+            },
+            .identifier => {
+                const name: []const u8 = ast.tokenSlice(ast.nodeMainToken(node));
+                const known: OwnName = own.names.get(name) orelse return null;
+                return if (known.is_constant) null else name;
+            },
+            else => {},
+        }
+        var buffer: ChildBuffer = .{};
+        var children: ChildIterator = allChildren(ast, node, &buffer);
+        while (children.next()) |child| {
+            if (own.runtimePart(child, depth + 1)) |part| {
+                return part;
+            }
+        }
+        return null;
+    }
+
+    /// The type of `field` in the struct that `type_node` names, when this file declares it.
+    fn fieldType(own: *const OwnMemory, type_node: Index, field: []const u8) ?Index {
+        const ast: *const Ast = own.ctx.ast;
+        if (ast.nodeTag(type_node) != .identifier) {
+            return null;
+        }
+        const named: Index = own.containers.get(ast.tokenSlice(ast.nodeMainToken(type_node))) orelse return null;
+        var member_buffer: [2]Index = undefined;
+        for (ast.fullContainerDecl(&member_buffer, named).?.ast.members) |member| {
+            const member_field: Ast.full.ContainerField = ast.fullContainerField(member) orelse continue;
+            if (eql(u8, ast.tokenSlice(member_field.ast.main_token), field)) {
+                return member_field.ast.type_expr.unwrap();
+            }
+        }
+        return null;
+    }
+
+    /// The place `node` names, when it lies in the function's own memory. A pointer on the way leads out of it, and a
+    /// type that is not known may be one.
+    fn placeOf(own: *const OwnMemory, node: Index) ?OwnPlace {
+        const ast: *const Ast = own.ctx.ast;
+        switch (ast.nodeTag(node)) {
+            .identifier => {
+                const name: []const u8 = ast.tokenSlice(ast.nodeMainToken(node));
+                const known: OwnName = own.names.get(name) orelse return null;
+                return if (known.is_constant) null else .{ .name = name, .type_node = known.type_node };
+            },
+            .grouped_expression => return own.placeOf(ast.nodeData(node).node_and_token[0]),
+            .field_access => {
+                const object: Index, const field_token: u32 = ast.nodeData(node).node_and_token;
+                const whole: OwnPlace = own.placeOf(object) orelse return null;
+                const whole_type: Index = whole.type_node orelse return null;
+                if (!isStoredInPlace(ast, whole_type)) {
+                    return null;
+                }
+                return .{ .name = whole.name, .type_node = own.fieldType(whole_type, ast.tokenSlice(field_token)) };
+            },
+            .array_access => {
+                const whole: OwnPlace = own.placeOf(ast.nodeData(node).node_and_node[0]) orelse return null;
+                const array_type: Index = whole.type_node orelse return null;
+                const array: Ast.full.ArrayType = ast.fullArrayType(array_type) orelse return null;
+                return .{ .name = whole.name, .type_node = array.ast.elem_type };
+            },
+            else => return null,
+        }
+    }
+
+    /// The first of `values` that would leave the function with a pointer into it.
+    fn firstEscape(own: *const OwnMemory, values: []const Index, depth: u8) ?Escape {
+        for (values) |value| {
+            if (own.escapeOf(value, depth)) |escape| {
+                return escape;
+            }
+        }
+        return null;
+    }
+
+    /// How `value`, handed to the caller, would point into the function's own memory; null when it does not.
+    fn escapeOf(own: *const OwnMemory, value: Index, depth: u8) ?Escape {
+        const ast: *const Ast = own.ctx.ast;
+        if (depth > deepest) {
+            return null;
+        }
+        const next: u8 = depth + 1;
+        const tag: Ast.Node.Tag = ast.nodeTag(value);
+        var struct_buffer: [2]Index = undefined;
+        if (ast.fullStructInit(&struct_buffer, value)) |literal| {
+            return own.firstEscape(literal.ast.fields, next);
+        }
+        var array_buffer: [2]Index = undefined;
+        if (ast.fullArrayInit(&array_buffer, value)) |literal| {
+            return own.firstEscape(literal.ast.elements, next);
+        }
+        if (ast.fullIf(value)) |branches| {
+            const from_then: ?Escape = own.escapeOf(branches.ast.then_expr, next);
+            return from_then orelse own.escapeOf(branches.ast.else_expr.unwrap() orelse return null, next);
+        }
+        if (ast.fullSlice(value)) |slice| {
+            const place: OwnPlace = own.placeOf(slice.ast.sliced) orelse return null;
+            const is_array: bool = ast.fullArrayType(place.type_node orelse return null) != null;
+            return if (is_array) .{ .node = value, .name = place.name, .how = .points_at_variable } else null;
+        }
+        switch (tag) {
+            .identifier => {
+                const name: []const u8 = ast.tokenSlice(ast.nodeMainToken(value));
+                const known: OwnName = own.names.get(name) orelse return null;
+                return known.stored orelse own.escapeOf(known.value orelse return null, next);
+            },
+            .address_of => {
+                const target: Index = ast.nodeData(value).node;
+                if (own.placeOf(target)) |place| {
+                    return .{ .node = value, .name = place.name, .how = .points_at_variable };
+                }
+                const is_literal: bool = ast.fullStructInit(&struct_buffer, target) != null or
+                    ast.fullArrayInit(&array_buffer, target) != null;
+                if (!is_literal) {
+                    return null;
+                }
+                if (own.runtimePart(target, 0)) |part| {
+                    return .{ .node = value, .name = part, .how = .literal_is_variable };
+                }
+                return own.escapeOf(target, next);
+            },
+            .grouped_expression => return own.escapeOf(ast.nodeData(value).node_and_token[0], next),
+            .@"try" => return own.escapeOf(ast.nodeData(value).node, next),
+            .@"catch", .@"orelse" => {
+                const first: Index, const second: Index = ast.nodeData(value).node_and_node;
+                return own.firstEscape(&.{ first, second }, next);
+            },
+            .@"switch", .switch_comma => {
+                for (ast.fullSwitch(value).?.ast.cases) |case_node| {
+                    const case: Ast.full.SwitchCase = ast.fullSwitchCase(case_node) orelse continue;
+                    if (own.escapeOf(case.ast.target_expr, next)) |escape| {
+                        return escape;
+                    }
+                }
+                return null;
+            },
+            .call, .call_comma, .call_one, .call_one_comma => {
+                var call_buffer: [1]Index = undefined;
+                const call: Ast.full.Call = ast.fullCall(&call_buffer, value).?;
+                const called: []const u8 = ast.tokenSlice(ast.lastToken(call.ast.fn_expr));
+                if (isOneOf(called, &views_of_arguments)) {
+                    // A tuple among them is what gets printed: copied.
+                    for (call.ast.params) |argument| {
+                        const is_tuple: bool = ast.fullStructInit(&struct_buffer, argument) != null or
+                            ast.fullArrayInit(&array_buffer, argument) != null;
+                        if (is_tuple) {
+                            continue;
+                        }
+                        if (own.escapeOf(argument, next)) |escape| {
+                            return escape;
+                        }
+                    }
+                    return null;
+                }
+                if (ast.nodeTag(call.ast.fn_expr) != .field_access or !isOneOf(called, &views_of_object)) {
+                    return null;
+                }
+                const asked: Index = ast.nodeData(call.ast.fn_expr).node_and_token[0];
+                const object: OwnPlace = own.placeOf(asked) orelse return null;
+                const is_inside: bool = isStoredInPlace(ast, object.type_node orelse return null);
+                return if (is_inside) .{ .node = value, .name = object.name, .how = .points_at_variable } else null;
+            },
+            .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {
+                const builtin_name: []const u8 = ast.tokenSlice(ast.nodeMainToken(value));
+                if (!isOneOf(builtin_name, &.{ "@as", "@ptrCast", "@alignCast", "@constCast", "@volatileCast" })) {
+                    return null;
+                }
+                var argument_buffer: [2]Index = undefined;
+                const arguments: []const Index = ast.builtinCallParams(&argument_buffer, value).?;
+                return own.escapeOf(arguments[arguments.len - 1], next);
+            },
+            else => return null,
+        }
+    }
+
+    /// Notes for each variable what an assignment to a part of it made it point at.
+    fn followAssignments(own: *OwnMemory) void {
+        const ast: *const Ast = own.ctx.ast;
+        for (own.assignments.items) |assignment| {
+            const target: Index, const value: Index = ast.nodeData(assignment).node_and_node;
+            const place: OwnPlace = own.placeOf(target) orelse continue;
+            var stored: Escape = own.escapeOf(value, 0) orelse continue;
+            if (ast.nodeTag(target) == .identifier) {
+                continue; // the whole of it, which the next assignment may replace
+            }
+            if (stored.how == .points_at_variable and eql(u8, stored.name, place.name)) {
+                stored = .{ .node = assignment, .name = place.name, .how = .copy_points_back };
+            }
+            own.names.getPtr(place.name).?.stored = stored;
+        }
+    }
+};
+
+/// One function of `runReturnedStackReference`. What it keeps on the way goes to `arena`.
+fn checkReturnedStackReference(
+    ctx: Ctx,
+    arena: Allocator,
+    containers: *const StringHashMap(Index),
+    function: Index,
+) !void {
+    const ast: *const Ast = ctx.ast;
+    var proto_buffer: [1]Index = undefined;
+    const proto: Ast.full.FnProto = ast.fullFnProto(&proto_buffer, function) orelse return;
+    var own_ctx: Ctx = ctx;
+    own_ctx.alloc = arena;
+    var own: OwnMemory = .{ .ctx = own_ctx, .containers = containers };
+    var parameters: Ast.full.FnProto.Iterator = proto.iterate(ast);
+    while (parameters.next()) |parameter| {
+        const name_token: u32 = parameter.name_token orelse continue;
+        const is_comptime: bool = if (parameter.comptime_noalias) |token|
+            ast.tokenTag(token) == .keyword_comptime
+        else
+            false;
+        try own.names.put(own.ctx.alloc, ast.tokenSlice(name_token), .{
+            .type_node = parameter.type_expr,
+            .is_constant = is_comptime,
+        });
+    }
+    _, const body: Index = ast.nodeData(function).node_and_node;
+    try own.collect(body, 0);
+    own.followAssignments();
+    var last_reported: ?Index = null;
+    for (own.returned.items) |returned| {
+        const value: Index = ast.nodeData(returned).opt_node.unwrap() orelse continue;
+        const escape: Escape = own.escapeOf(value, 0) orelse continue;
+        if (last_reported == escape.node) {
+            continue;
+        }
+        last_reported = escape.node;
+        const token: u32 = ast.firstToken(escape.node);
+        const line: usize = ast.tokenLocation(0, ast.firstToken(returned)).line + 1;
+        const tag: []const u8 = "returned-stack-reference";
+        switch (escape.how) {
+            .points_at_variable => try ctx.emitAt(
+                token,
+                tag,
                 0,
-                "returning `&{s}` hands back a pointer to a stack local; it dangles once the function returns",
-                .{cand.name},
-            );
+                "this points into `{s}`, a variable of this function, and line {d} returns it: return the value " ++
+                    "itself, or point at memory that outlives the call",
+                .{ escape.name, line },
+            ),
+            .literal_is_variable => try ctx.emitAt(
+                token,
+                tag,
+                0,
+                "`&` of a literal is a constant only when all of it is known at compile time, and `{s}` is not; " ++
+                    "line {d} returns it: make the literal a constant (`comptime`, or a `const` outside the " ++
+                    "function), or allocate it",
+                .{ escape.name, line },
+            ),
+            .copy_points_back => try ctx.emitAt(
+                token,
+                tag,
+                0,
+                "here `{s}` comes to point into itself, and line {d} returns a copy, which points back at this one: " ++
+                    "give the part pointed at an address of its own (`gpa.create`), or fill it in where it will stay",
+                .{ escape.name, line },
+            ),
+        }
+    }
+}
+
+/// The structs, unions and enums that the file gives a name: `const Name = struct { ... };`.
+fn namedContainers(ast: *const Ast, arena: Allocator) !StringHashMap(Index) {
+    var containers: StringHashMap(Index) = .empty;
+    for (0..ast.nodes.len) |i| {
+        const node: Index = @fromBackingInt(@intCast(i));
+        const declaration: Ast.full.VarDecl = ast.fullVarDecl(node) orelse continue;
+        const value: Index = declaration.ast.init_node.unwrap() orelse continue;
+        if (isContainerDeclTag(ast.nodeTag(value))) {
+            try containers.put(arena, ast.tokenSlice(declaration.ast.mut_token + 1), value);
+        }
+    }
+    return containers;
+}
+
+/// returned-stack-reference over every function of the file, those of a generic type's struct too.
+fn runReturnedStackReference(ctx: Ctx) !void {
+    var file_arena: ArenaAllocator = .init(ctx.alloc);
+    defer file_arena.deinit();
+    const containers: StringHashMap(Index) = try namedContainers(ctx.ast, file_arena.allocator());
+    var function_arena: ArenaAllocator = .init(ctx.alloc);
+    defer function_arena.deinit();
+    for (0..ctx.ast.nodes.len) |i| {
+        const node: Index = @fromBackingInt(@intCast(i));
+        if (ctx.ast.nodeTag(node) == .fn_decl) {
+            try checkReturnedStackReference(ctx, function_arena.allocator(), &containers, node);
+            _ = function_arena.reset(.retain_capacity);
         }
     }
 }
@@ -6005,6 +6354,10 @@ fn checkDuplicateCase(ctx: Ctx, node: Index) !void {
     }
 }
 
+/// Walk one node, run every per-node check, then recurse into
+/// children.  `pos` says whether we're at container or
+/// statement scope; `fn_depth` says how many fn/test bodies we're
+/// nested inside (0 means module scope, >=1 means inside a fn).
 fn walkNode(
     ctx: Ctx,
     node: Index,
@@ -6082,7 +6435,6 @@ fn walkNode(
                     }
                 }
             }
-            try checkReturnedStackRef(ctx, body);
             try walkNode(ctx, proto_n, .expression, fn_depth);
             try walkBlockBody(ctx, body, fn_depth + 1);
         },
@@ -8186,6 +8538,7 @@ fn runChecks(ctx: Ctx) !void {
     try runImportAtRoot(ctx);
     try runFileAsStruct(ctx);
     try runWholeInitFirst(ctx);
+    try runReturnedStackReference(ctx);
     try runRedundantImports(ctx);
     try runUnusedPrivateGlobals(ctx);
     try runRenamedZm(ctx);
@@ -10716,6 +11069,73 @@ test "a file-level //! lint:off directive suppresses a rule" {
 
 test "returned-stack-reference fires on return &local" {
     try expectFires("fn f() *u32 {\n    var x: u32 = 1;\n    return &x;\n}\n", "returned-stack-reference");
+}
+
+test "returned-stack-reference fires on a parameter, an array's slice, and a const that leads to one" {
+    const tag: []const u8 = "returned-stack-reference";
+    try expectFires("fn f(x: u32) *const u32 {\n    return &x;\n}\n", tag);
+    try expectFires("fn f() []u8 {\n    var room: [8]u8 = undefined;\n    return room[0..4];\n}\n", tag);
+    try expectFires(
+        "fn f(n: u32) []const u8 {\n    var room: [8]u8 = undefined;\n" ++
+            "    const text: []const u8 = bufPrint(&room, \"{d}\", .{n}) catch \"\";\n    return text;\n}\n",
+        tag,
+    );
+}
+
+test "returned-stack-reference fires on a literal that holds a call, returned at once or by way of an array" {
+    const tag: []const u8 = "returned-stack-reference";
+    try expectFires("fn f() Body {\n    return .{ .geoms = &.{.{ .half_extent = splat(1) }} };\n}\n", tag);
+    try expectFires(
+        "fn f() [2]Body {\n    var bodies: [2]Body = undefined;\n    for (0..2) |i| {\n" ++
+            "        bodies[i] = .{ .geoms = &.{splat(1)} };\n    }\n    return bodies;\n}\n",
+        tag,
+    );
+}
+
+test "returned-stack-reference fires on what points at its own variable: an arena's allocator, a value into itself" {
+    const tag: []const u8 = "returned-stack-reference";
+    try expectFires(
+        "fn f(gpa: Allocator) Shop {\n    var arena: ArenaAllocator = .init(gpa);\n" ++
+            "    return .{ .arena = arena, .gpa = arena.allocator() };\n}\n",
+        tag,
+    );
+    try expectFires(
+        "const Shop = struct { arena: ArenaAllocator, gpa: Allocator };\n" ++
+            "fn f(gpa: Allocator) Shop {\n    var shop: Shop = .{ .arena = .init(gpa), .gpa = undefined };\n" ++
+            "    shop.gpa = shop.arena.allocator();\n    return shop;\n}\n",
+        tag,
+    );
+}
+
+test "returned-stack-reference stays quiet on constants" {
+    const tag: []const u8 = "returned-stack-reference";
+    try expectClean("fn f() Names {\n    return .{ .names = &.{ \"a\", \"b\" }, .rest = &.{} };\n}\n", tag);
+    try expectClean("fn f() []const u32 {\n    const two: [2]u32 = .{ 1, 2 };\n    return &two;\n}\n", tag);
+    try expectClean(
+        "fn f() *u32 {\n    const S = struct {\n        var x: u32 = 0;\n    };\n    return &S.x;\n}\n",
+        tag,
+    );
+    try expectClean(
+        "fn f(comptime n: u32) []const u32 {\n    comptime {\n        const all: [1]u32 = .{g(n)};\n" ++
+            "        return &all;\n    }\n}\n",
+        tag,
+    );
+}
+
+test "returned-stack-reference stays quiet on what lies elsewhere: behind a pointer, copied, or read" {
+    const tag: []const u8 = "returned-stack-reference";
+    try expectClean(
+        "fn f(gpa: Allocator) !Shop {\n    const arena: *ArenaAllocator = try gpa.create(ArenaAllocator);\n" ++
+            "    arena.* = .init(gpa);\n    return .{ .arena = arena, .gpa = arena.allocator() };\n}\n",
+        tag,
+    );
+    try expectClean(
+        "fn f(room: []u8) []const u8 {\n    var tail_room: [8]u8 = undefined;\n" ++
+            "    const tail: []const u8 = bufPrint(&tail_room, \"{d}\", .{7}) catch \"\";\n" ++
+            "    const name: []const u8 = bufPrint(room, \"{s}\", .{tail}) catch \"\";\n    return name;\n}\n",
+        tag,
+    );
+    try expectClean("fn f(x: u32) u32 {\n    const p: *const u32 = &x;\n    return p.*;\n}\n", tag);
 }
 
 test "returned-stack-reference stays quiet on return &self.field" {
