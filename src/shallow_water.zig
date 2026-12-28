@@ -1,0 +1,785 @@
+//! shallow_water.zig - water that runs over any ground: rivers, rapids, falls, dams and floods, on a grid of cells.
+//!
+//! WHAT IT COMPUTES
+//!
+//! Water in a river is wide and shallow: over its few decimetres of depth it moves nearly as one. The shallow water
+//! equations use that. Instead of a full volume of fluid they keep three numbers for each column of water, seen from
+//! above: how deep it is, and how fast it goes along x and along y. Two laws tie them together.
+//!
+//!   CONTINUITY. Water is neither made nor lost: a column rises by what flows in through its four sides, less what
+//!   flows out.
+//!
+//!       d(depth)/dt = -d(depth * u)/dx - d(depth * v)/dy
+//!
+//!   MOMENTUM. Water speeds up toward where its surface lies lower, takes its speed along with it, and is slowed by the
+//!   bed it runs over.
+//!
+//!       du/dt = - u du/dx - v du/dy            (its speed travels with it)
+//!               - g d(level)/dx                (down the slope of the surface; level = bed + depth)
+//!               - drag * speed * u / depth     (the rough bed)
+//!               + stirring * (d2u/dx2 + d2u/dy2)   (small whirls mix neighbours)
+//!
+//! Nothing in them knows of rocks, eddies or rapids. A rock is ground that stands higher than the water. The pillow
+//! before it, the quiet eddy that turns behind it, the smooth tongue between two rocks, the standing waves under a
+//! drop and the hydraulic jump at its foot all come out of the two laws by themselves.
+//!
+//! WHERE THE NUMBERS LIE
+//!
+//! Depth is known in the middle of a cell. Speed is known on the sides, where water crosses from one cell to the next:
+//! `speed_x[i]` on the low-x side of cell `i`, and `speed_y[i]` on its low-y side. This staggered layout needs no
+//! averaging for the two terms that matter most, the slope of the surface and the flow through a side, and keeps a
+//! lake over an uneven bed perfectly still.
+//!
+//!                 speed_y[north]
+//!              +--------^--------+
+//!              |                 |
+//!   speed_x[i] >     depth[i]    > speed_x[i + 1]
+//!              |                 |
+//!              +--------^--------+
+//!                 speed_y[i]
+//!
+//! STEEP GROUND
+//!
+//! Between two cells the higher of the two beds is a sill. Only water above the sill can cross it, so `overSill`
+//! measures both surfaces from there. Over a cliff the lower surface is far under the sill and counts as zero: the
+//! water is driven by its own depth on the edge, as over a weir, and never by the height of the cliff. That one maximum
+//! is what makes dry ground, dams, ledges and falls work without a special case. The scheme is the one of Stelling and
+//! Duinmeijer, "A staggered conservative scheme for every Froude number in rapidly varied shallow water flows" (2003).
+//!
+//! WHICH CELLS THERE ARE
+//!
+//! A river is long and winds, and the rectangle around it is mostly dry land. So each row of cells keeps only the
+//! stretch, from its first to its last cell, that can ever hold water (`Extent`). The rows lie one after the other in
+//! one array for each quantity.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const expect = std.testing.expect;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const testing_allocator = std.testing.allocator;
+
+const zm = @import("zm");
+const Vec2 = zm.Vec2;
+const _f32 = zm._f32;
+const _i32 = zm._i32;
+const _u32 = zm._u32;
+const _usize = zm._usize;
+const clamp = zm.clamp;
+const clamp01 = zm.clamp01;
+const maxInt = zm.maxInt;
+const minInt = zm.minInt;
+const splat2 = zm.splat2;
+const sqrt = zm.sqrt;
+
+/// How the water behaves. The defaults are a mountain river over boulders and gravel.
+pub const Behavior = struct {
+    gravity_mps2: f32 = 9.81,
+    /// How rough the bed is: the friction on it is this times the square of the speed. A canal has 0.003, a river over
+    /// gravel 0.01, and one between boulders 0.03 and more. On a steady slope the water runs at
+    /// `sqrt(gravity * depth * slope / bed_drag)`.
+    bed_drag: f32 = 0.025,
+    /// How strongly whirls too small for the grid mix the speeds of neighbouring cells, in square meters per second.
+    stirring_m2ps: f32 = 0.03,
+    /// A film thinner than this does not flow, in meters.
+    film_m: f32 = 0.004,
+    /// No water runs faster than this, in meters per second.
+    fastest_mps: f32 = 9.0,
+    /// White water: how much of it a meter of lost height makes, for each meter that the water goes, and how long it
+    /// lasts, in seconds.
+    white_per_loss: f32 = 5.0,
+    white_lasts_s: f32 = 2.2,
+    /// A loss of height smaller than this, for each meter that the water goes, makes no white water.
+    quiet_loss: f32 = 0.06,
+};
+
+/// The cells of one row that can hold water: from `first` up to but not including `past`, along x.
+pub const Extent = struct {
+    first: i32,
+    past: i32,
+
+    pub const empty: Extent = .{ .first = 0, .past = 0 };
+
+    fn isEmpty(extent: Extent) bool {
+        return extent.past <= extent.first;
+    }
+};
+
+/// A cell that water comes into from outside, such as the upper end of a river: so many meters of depth in a second.
+pub const Spring = struct {
+    cell: u32,
+    rises_mps: f32,
+};
+
+/// A cell whose surface is held at a level, such as the lake at the lower end of a river.
+pub const Shore = struct {
+    cell: u32,
+    level_m: f32,
+};
+
+/// What the water is like at a place.
+pub const Water = struct {
+    /// How deep it is, in meters, and 0 where the ground is dry.
+    depth_m: f32 = 0.0,
+    /// The height of the surface, in meters.
+    level_m: f32 = 0.0,
+    /// How it moves, in meters per second.
+    velocity: Vec2 = .{ 0.0, 0.0 },
+    /// How much the surface rises for each meter along x and along y.
+    slope: Vec2 = .{ 0.0, 0.0 },
+    /// From 0, clear, to 1, all white.
+    white: f32 = 0.0,
+};
+
+/// One row as it is kept: `offset` is where its cell number `first` lies in the arrays.
+const Row = struct {
+    /// The cells that may hold water.
+    active: Extent,
+    /// The first cell that is kept. A few cells of dry wall lie on both sides of the active ones, so that a cell can
+    /// look at its neighbours without asking whether there are any.
+    first: i32,
+    count: u32,
+    offset: u32,
+
+    /// What to add to an x to have the place of that cell in the arrays.
+    fn shift(row: Row) i32 {
+        return _i32(row.offset) - row.first;
+    }
+};
+
+/// How many rows of wall lie below the first active row and above the last, and cells beside the active ones.
+const margin: i32 = 3;
+/// How high the ground of a cell of wall is: more than any water.
+const wall_m: f32 = 1.0e6;
+
+/// The mean of two slopes that never overshoots: 0 where they point opposite ways, and near the smaller of the two
+/// where they differ much (van Leer). With it, speeds are carried along to second order, so that an eddy keeps its
+/// edge for many meters, and a sharp front still makes no ripples of its own.
+fn gentleSlope(before: f32, after: f32) f32 {
+    const product: f32 = before * after;
+    return if (product <= 0.0) 0.0 else 2.0 * product / (before + after);
+}
+
+/// How deep the water with its surface at `level` stands over a sill.
+fn overSill(level: f32, sill: f32) f32 {
+    return @max(level - sill, 0.0);
+}
+
+/// The speed that crosses between two values of it, `low` and `high`, carried by `flow`: the one on the side that the
+/// flow comes from, and half a cell of its slope. `under` and `over` lie beyond them.
+fn carried(
+    flow: f32,
+    under: f32,
+    low: f32,
+    high: f32,
+    over: f32,
+) f32 {
+    return if (flow >= 0.0)
+        low + 0.5 * gentleSlope(low - under, high - low)
+    else
+        high - 0.5 * gentleSlope(high - low, over - high);
+}
+
+/// A body of water over its ground.
+pub const ShallowWater = struct {
+    /// The side of a cell, in meters.
+    cell_m: f32,
+    behavior: Behavior,
+    /// The y of the first row in `rows`.
+    first_y: i32,
+    rows: []Row,
+
+    /// The height of the ground in the middle of each cell, in meters.
+    bed: []f32,
+    /// How deep the water stands on it, in meters.
+    depth: []f32,
+    /// The speed through the low-x side and the low-y side of each cell, in meters per second.
+    speed_x: []f32,
+    speed_y: []f32,
+    /// What flows through those sides, in square meters per second: the speed times the depth that crosses the sill.
+    flow_x: []f32,
+    flow_y: []f32,
+    /// How white the water is, from 0 to 1.
+    white: []f32,
+    /// Where a step writes what replaces an array of the ones above.
+    next_x: []f32,
+    next_y: []f32,
+
+    springs: []Spring = &.{},
+    shores: []Shore = &.{},
+
+    /// Dry ground with room for water in `extents`, the first of which is the row `first_y`. All of the ground is wall
+    /// until `setBed` says otherwise. The arrays belong to the caller, who frees them with `deinit`.
+    pub fn init(
+        gpa: Allocator,
+        cell_m: f32,
+        behavior: Behavior,
+        first_y: i32,
+        extents: []const Extent,
+    ) Allocator.Error!ShallowWater {
+        const row_count: usize = extents.len + 2 * _usize(margin);
+        const rows: []Row = try gpa.alloc(Row, row_count);
+        errdefer gpa.free(rows);
+        var cell_count: u32 = 0;
+        for (rows, 0..) |*row, number| {
+            const middle: i32 = _i32(number) - margin;
+            // A cell looks two rows down and up, so a row is kept as far as the active cells of its neighbours reach.
+            var first: i32 = maxInt(i32);
+            var past: i32 = minInt(i32);
+            var near: i32 = @max(middle - margin, 0);
+            while (near <= @min(middle + margin, _i32(extents.len) - 1)) : (near += 1) {
+                const extent: Extent = extents[_usize(near)];
+                if (!extent.isEmpty()) {
+                    first = @min(first, extent.first - margin);
+                    past = @max(past, extent.past + margin);
+                }
+            }
+            const is_inside: bool = middle >= 0 and middle < extents.len;
+            const count: u32 = if (past > first) _u32(past - first) else 0;
+            row.* = .{
+                .active = if (is_inside) extents[_usize(middle)] else .empty,
+                .first = if (count > 0) first else 0,
+                .count = count,
+                .offset = cell_count,
+            };
+            cell_count += count;
+        }
+
+        const array_count: usize = 9;
+        const all: []f32 = try gpa.alloc(f32, array_count * cell_count);
+        @memset(all, 0.0);
+        const water: ShallowWater = .{
+            .cell_m = cell_m,
+            .behavior = behavior,
+            .first_y = first_y - margin,
+            .rows = rows,
+            .bed = all[0..cell_count],
+            .depth = all[cell_count..][0..cell_count],
+            .speed_x = all[2 * cell_count ..][0..cell_count],
+            .speed_y = all[3 * cell_count ..][0..cell_count],
+            .flow_x = all[4 * cell_count ..][0..cell_count],
+            .flow_y = all[5 * cell_count ..][0..cell_count],
+            .white = all[6 * cell_count ..][0..cell_count],
+            .next_x = all[7 * cell_count ..][0..cell_count],
+            .next_y = all[8 * cell_count ..][0..cell_count],
+        };
+        @memset(water.bed, wall_m);
+        return water;
+    }
+
+    pub fn deinit(water: *ShallowWater, gpa: Allocator) void {
+        const array_count: usize = 9;
+        gpa.free(water.bed.ptr[0 .. array_count * water.bed.len]);
+        gpa.free(water.rows);
+        gpa.free(water.springs);
+        gpa.free(water.shores);
+        water.* = undefined;
+    }
+
+    /// Where the cell (`x`, `y`) lies in the arrays, or null where it can hold no water.
+    pub fn cellAt(water: *const ShallowWater, x: i32, y: i32) ?u32 {
+        const number: i32 = y - water.first_y;
+        if (number < 0 or number >= water.rows.len) {
+            return null;
+        }
+        const row: Row = water.rows[_usize(number)];
+        return if (x >= row.active.first and x < row.active.past) _u32(row.shift() + x) else null;
+    }
+
+    /// The rows that hold cells: the first, and the one past the last.
+    pub fn rowRange(water: *const ShallowWater) Extent {
+        return .{ .first = water.first_y + margin, .past = water.first_y + _i32(water.rows.len) - margin };
+    }
+
+    /// The cells of a row that may hold water.
+    pub fn extentOf(water: *const ShallowWater, y: i32) Extent {
+        const number: i32 = y - water.first_y;
+        return if (number < 0 or number >= water.rows.len) .empty else water.rows[_usize(number)].active;
+    }
+
+    /// Changes the ground of a cell: of the land when the water is made, and later where somebody digs or builds. The
+    /// water that stands there goes up or down with it, and runs off or in by itself.
+    pub fn setBed(water: *ShallowWater, x: i32, y: i32, height_m: f32) void {
+        const cell: u32 = water.cellAt(x, y) orelse return;
+        water.bed[cell] = height_m;
+    }
+
+    /// Fills a cell up to a level, for a start that is near to how the water will settle.
+    pub fn fillTo(water: *ShallowWater, x: i32, y: i32, level_m: f32) void {
+        const cell: u32 = water.cellAt(x, y) orelse return;
+        water.depth[cell] = @max(level_m - water.bed[cell], 0.0);
+    }
+
+    /// The longest time step in which water `deepest_m` deep stays stable: no wave may cross more than a cell.
+    pub fn longestStep(water: *const ShallowWater, deepest_m: f32, fastest_mps: f32) f32 {
+        const wave_mps: f32 = sqrt(water.behavior.gravity_mps2 * deepest_m);
+        return 0.7 * water.cell_m / (wave_mps + fastest_mps);
+    }
+
+    /// Lets the water of the rows in `range` flow for a moment. The water of the other rows stands frozen as it is, and
+    /// still feeds and takes what crosses the border. So a long river costs only the reach that somebody is near.
+    pub fn step(water: *ShallowWater, range: Extent, delta_seconds: f32) void {
+        const low: usize = _usize(clamp(range.first - water.first_y, margin, _i32(water.rows.len) - margin));
+        const high: usize = _usize(clamp(range.past - water.first_y, _i32(low), _i32(water.rows.len) - margin));
+        for (low..high) |number| {
+            water.pushRow(number, delta_seconds);
+        }
+        for (low..high) |number| {
+            const row: Row = water.rows[number];
+            if (row.active.isEmpty()) {
+                continue;
+            }
+            const from: usize = _usize(row.shift() + row.active.first);
+            const past: usize = _usize(row.shift() + row.active.past);
+            @memcpy(water.speed_x[from..past], water.next_x[from..past]);
+            @memcpy(water.speed_y[from..past], water.next_y[from..past]);
+            water.crossSills(number);
+        }
+        for (low..high) |number| {
+            water.keepFromRunningDry(number, delta_seconds);
+        }
+        for (low..high) |number| {
+            water.moveRow(number, delta_seconds);
+        }
+        for (water.springs) |spring| {
+            water.depth[spring.cell] += spring.rises_mps * delta_seconds;
+        }
+        for (water.shores) |shore| {
+            water.depth[shore.cell] = @max(shore.level_m - water.bed[shore.cell], 0.0);
+        }
+    }
+
+    /// Momentum: the new speed through the two low sides of every cell of a row, written to `next_x` and `next_y`.
+    ///
+    /// Both sides follow the same law, with x and y in each other's place. For the low-x side of cell `i`, between
+    /// the cells `i - 1` and `i`, what the water carries along is the sum over the four sides of the square around that
+    /// side, whose own middle has the speed `u`:
+    ///
+    ///     what flows out through a side of the square * (the speed there - u)
+    ///
+    /// divided by the water in the square. Written with `- u` it conserves momentum and yet needs no change of depth.
+    fn pushRow(water: *ShallowWater, number: usize, delta_seconds: f32) void {
+        const row: Row = water.rows[number];
+        const behavior: Behavior = water.behavior;
+        const steps_per_cell: f32 = delta_seconds / water.cell_m;
+        const pull: f32 = behavior.gravity_mps2 * steps_per_cell;
+        const mixing: f32 = behavior.stirring_m2ps * delta_seconds / (water.cell_m * water.cell_m);
+        const drag: f32 = behavior.bed_drag * delta_seconds;
+
+        const own: i32 = row.shift();
+        const to_south: i32 = water.rows[number - 1].shift() - own;
+        const to_far_south: i32 = water.rows[number - 2].shift() - own;
+        const to_north: i32 = water.rows[number + 1].shift() - own;
+        const to_far_north: i32 = water.rows[number + 2].shift() - own;
+
+        const bed: []const f32 = water.bed;
+        const depth: []const f32 = water.depth;
+        const u: []const f32 = water.speed_x;
+        const v: []const f32 = water.speed_y;
+        const flow_x: []const f32 = water.flow_x;
+        const flow_y: []const f32 = water.flow_y;
+
+        var x: i32 = row.active.first;
+        while (x < row.active.past) : (x += 1) {
+            const here: usize = _usize(own + x);
+            const west: usize = here - 1;
+            const east: usize = here + 1;
+            const south: usize = _usize(own + x + to_south);
+            const north: usize = _usize(own + x + to_north);
+            const far_south: usize = _usize(own + x + to_far_south);
+            const far_north: usize = _usize(own + x + to_far_north);
+            const level: f32 = bed[here] + depth[here];
+
+            // The low-x side: water between `west` and `here`.
+            const west_sill: f32 = @max(bed[west], bed[here]);
+            const from_west: f32 = overSill(bed[west] + depth[west], west_sill);
+            const from_here: f32 = overSill(level, west_sill);
+            water.next_x[here] = if (@max(from_west, from_here) <= behavior.film_m) 0.0 else blk: {
+                const speed: f32 = u[here];
+                const out_east: f32 = 0.5 * (flow_x[here] + flow_x[east]);
+                const in_west: f32 = 0.5 * (flow_x[west] + flow_x[here]);
+                const out_north: f32 = 0.5 * (flow_y[north - 1] + flow_y[north]);
+                const in_south: f32 = 0.5 * (flow_y[west] + flow_y[here]);
+                const gain: f32 =
+                    in_west * (carried(in_west, u[west - 1], u[west], speed, u[east]) - speed) -
+                    out_east * (carried(out_east, u[west], speed, u[east], u[east + 1]) - speed) +
+                    in_south * (carried(in_south, u[far_south], u[south], speed, u[north]) - speed) -
+                    out_north * (carried(out_north, u[south], speed, u[north], u[far_north]) - speed);
+                // More than all of the water in the square cannot be replaced in one step.
+                const comes_in: f32 = @max(in_west, 0.0) + @max(-out_east, 0.0) +
+                    @max(in_south, 0.0) + @max(-out_north, 0.0);
+                const in_square: f32 = @max(0.5 * (depth[west] + depth[here]), behavior.film_m);
+                const share: f32 = @min(steps_per_cell / in_square, 0.8 / @max(comes_in, 1.0e-6));
+                const aside: f32 = 0.25 * (v[west] + v[here] + v[north - 1] + v[north]);
+                const smoothing: f32 = mixing * (u[west] + u[east] + u[south] + u[north] - 4.0 * speed);
+                const pushed: f32 = speed + share * gain + smoothing + pull * (from_west - from_here);
+                const crossing: f32 = if (pushed > 0.0) from_west else from_here;
+                const total: f32 = sqrt(pushed * pushed + aside * aside);
+                const slowed: f32 = pushed / (1.0 + drag * total / @max(crossing, behavior.film_m));
+                break :blk clamp(slowed, -behavior.fastest_mps, behavior.fastest_mps);
+            };
+
+            // The low-y side: water between `south` and `here`.
+            const south_sill: f32 = @max(bed[south], bed[here]);
+            const from_south: f32 = overSill(bed[south] + depth[south], south_sill);
+            const from_here_south: f32 = overSill(level, south_sill);
+            water.next_y[here] = if (@max(from_south, from_here_south) <= behavior.film_m) 0.0 else blk: {
+                const speed: f32 = v[here];
+                const out_north: f32 = 0.5 * (flow_y[here] + flow_y[north]);
+                const in_south: f32 = 0.5 * (flow_y[south] + flow_y[here]);
+                const out_east: f32 = 0.5 * (flow_x[south + 1] + flow_x[east]);
+                const in_west: f32 = 0.5 * (flow_x[south] + flow_x[here]);
+                const gain: f32 =
+                    in_south * (carried(in_south, v[far_south], v[south], speed, v[north]) - speed) -
+                    out_north * (carried(out_north, v[south], speed, v[north], v[far_north]) - speed) +
+                    in_west * (carried(in_west, v[west - 1], v[west], speed, v[east]) - speed) -
+                    out_east * (carried(out_east, v[west], speed, v[east], v[east + 1]) - speed);
+                const comes_in: f32 = @max(in_west, 0.0) + @max(-out_east, 0.0) +
+                    @max(in_south, 0.0) + @max(-out_north, 0.0);
+                const in_square: f32 = @max(0.5 * (depth[south] + depth[here]), behavior.film_m);
+                const share: f32 = @min(steps_per_cell / in_square, 0.8 / @max(comes_in, 1.0e-6));
+                const aside: f32 = 0.25 * (u[south] + u[south + 1] + u[here] + u[east]);
+                const smoothing: f32 = mixing * (v[west] + v[east] + v[south] + v[north] - 4.0 * speed);
+                const pushed: f32 = speed + share * gain + smoothing + pull * (from_south - from_here_south);
+                const crossing: f32 = if (pushed > 0.0) from_south else from_here_south;
+                const total: f32 = sqrt(pushed * pushed + aside * aside);
+                const slowed: f32 = pushed / (1.0 + drag * total / @max(crossing, behavior.film_m));
+                break :blk clamp(slowed, -behavior.fastest_mps, behavior.fastest_mps);
+            };
+        }
+    }
+
+    /// What flows through the two low sides of every cell of a row: the speed there, times the depth over the sill of
+    /// the water that comes. Taking that depth from the side the water comes from keeps it from going below zero.
+    fn crossSills(water: *ShallowWater, number: usize) void {
+        const row: Row = water.rows[number];
+        const to_south: i32 = water.rows[number - 1].shift() - row.shift();
+        var x: i32 = row.active.first;
+        while (x < row.active.past) : (x += 1) {
+            const here: usize = _usize(row.shift() + x);
+            const west: usize = here - 1;
+            const south: usize = _usize(row.shift() + x + to_south);
+            const u: f32 = water.speed_x[here];
+            const comes_x: usize = if (u > 0.0) west else here;
+            const sill_x: f32 = @max(water.bed[west], water.bed[here]);
+            water.flow_x[here] = u * overSill(water.bed[comes_x] + water.depth[comes_x], sill_x);
+            const v: f32 = water.speed_y[here];
+            const comes_y: usize = if (v > 0.0) south else here;
+            const sill_y: f32 = @max(water.bed[south], water.bed[here]);
+            water.flow_y[here] = v * overSill(water.bed[comes_y] + water.depth[comes_y], sill_y);
+        }
+    }
+
+    /// Where more would leave a cell in this step than it holds, all that leaves it is scaled down to what is there.
+    fn keepFromRunningDry(water: *ShallowWater, number: usize, delta_seconds: f32) void {
+        const row: Row = water.rows[number];
+        const to_north: i32 = water.rows[number + 1].shift() - row.shift();
+        const steps_per_cell: f32 = delta_seconds / water.cell_m;
+        var x: i32 = row.active.first;
+        while (x < row.active.past) : (x += 1) {
+            const here: usize = _usize(row.shift() + x);
+            const north: usize = _usize(row.shift() + x + to_north);
+            const sides = [4]*f32{
+                &water.flow_x[here],
+                &water.flow_x[here + 1],
+                &water.flow_y[here],
+                &water.flow_y[north],
+            };
+            const signs = [4]f32{ -1.0, 1.0, -1.0, 1.0 };
+            var leaves: f32 = 0.0;
+            for (sides, signs) |side, sign| {
+                leaves += @max(sign * side.*, 0.0);
+            }
+            const leaves_m: f32 = leaves * steps_per_cell;
+            if (leaves_m <= water.depth[here]) {
+                continue;
+            }
+            const share: f32 = water.depth[here] / leaves_m;
+            for (sides, signs) |side, sign| {
+                if (sign * side.* > 0.0) {
+                    side.* *= share;
+                }
+            }
+        }
+    }
+
+    /// Continuity: every cell of a row takes what comes in and gives what goes out. Along with it goes the white of the
+    /// water, and more of it is made where the water loses height without gaining speed: at the foot of a drop, in a
+    /// breaking wave, and against a rock.
+    fn moveRow(water: *ShallowWater, number: usize, delta_seconds: f32) void {
+        const row: Row = water.rows[number];
+        const behavior: Behavior = water.behavior;
+        const to_north: i32 = water.rows[number + 1].shift() - row.shift();
+        const to_south: i32 = water.rows[number - 1].shift() - row.shift();
+        const steps_per_cell: f32 = delta_seconds / water.cell_m;
+        const white_stays: f32 = @max(1.0 - delta_seconds / behavior.white_lasts_s, 0.0);
+        var x: i32 = row.active.first;
+        while (x < row.active.past) : (x += 1) {
+            const here: usize = _usize(row.shift() + x);
+            const east: usize = here + 1;
+            const west: usize = here - 1;
+            const north: usize = _usize(row.shift() + x + to_north);
+            const south: usize = _usize(row.shift() + x + to_south);
+            const in_west: f32 = water.flow_x[here];
+            const out_east: f32 = water.flow_x[east];
+            const in_south: f32 = water.flow_y[here];
+            const out_north: f32 = water.flow_y[north];
+            const before_m: f32 = water.depth[here];
+            const after_m: f32 = before_m + steps_per_cell * (in_west - out_east + in_south - out_north);
+            water.depth[here] = @max(after_m, 0.0);
+            if (after_m <= behavior.film_m) {
+                water.white[here] = 0.0;
+                continue;
+            }
+
+            // What comes in from each side brings its white, and the height it had. A height is the level and what the
+            // speed is worth, `speed^2 / 2g`.
+            const own_head: f32 = water.headOf(here, north);
+            var brings_white: f32 = 0.0;
+            var loses: f32 = 0.0;
+            const neighbours = [4]usize{ west, east, south, north };
+            const comes = [4]f32{ in_west, -out_east, in_south, -out_north };
+            for (neighbours, comes) |other, flow| {
+                if (flow > 0.0) {
+                    brings_white += flow * (water.white[other] - water.white[here]);
+                    const its_head: f32 = water.bed[other] + water.depth[other] +
+                        water.speedWorth(other);
+                    loses += flow * @max(its_head - own_head - behavior.quiet_loss * water.cell_m, 0.0);
+                }
+            }
+            const holds_m: f32 = @max(after_m, 0.05);
+            const renewed: f32 = @min(steps_per_cell / holds_m, 1.0);
+            const made: f32 = behavior.white_per_loss * renewed * loses;
+            const carried_white: f32 = water.white[here] + renewed * brings_white;
+            water.white[here] = clamp01(carried_white * white_stays + made);
+        }
+    }
+
+    /// The height that the speed in a cell is worth, in meters: how far up it would carry the water.
+    fn speedWorth(water: *const ShallowWater, cell: usize) f32 {
+        const u: f32 = 0.5 * (water.speed_x[cell] + water.speed_x[cell + 1]);
+        // The speed through the far y side lies in another row; the near one stands for both.
+        const v: f32 = water.speed_y[cell];
+        return (u * u + v * v) / (2.0 * water.behavior.gravity_mps2);
+    }
+
+    /// The whole height of the water in a cell: its level and what its speed is worth.
+    fn headOf(water: *const ShallowWater, cell: usize, north: usize) f32 {
+        const u: f32 = 0.5 * (water.speed_x[cell] + water.speed_x[cell + 1]);
+        const v: f32 = 0.5 * (water.speed_y[cell] + water.speed_y[north]);
+        const worth_m: f32 = (u * u + v * v) / (2.0 * water.behavior.gravity_mps2);
+        return water.bed[cell] + water.depth[cell] + worth_m;
+    }
+
+    /// The velocity in the middle of a cell.
+    pub fn velocityIn(water: *const ShallowWater, x: i32, y: i32) Vec2 {
+        const cell: u32 = water.cellAt(x, y) orelse return .{ 0.0, 0.0 };
+        const above: Row = water.rows[_usize(y - water.first_y + 1)];
+        const north: usize = _usize(above.shift() + x);
+        return .{
+            0.5 * (water.speed_x[cell] + water.speed_x[cell + 1]),
+            0.5 * (water.speed_y[cell] + water.speed_y[north]),
+        };
+    }
+
+    /// The water at a place, in meters along x and y from the corner of cell (0, 0). Between the middles of four cells
+    /// it is a mean of those that are wet. Dry where the place itself lies in a dry cell.
+    pub fn at(water: *const ShallowWater, place: Vec2) Water {
+        const film_m: f32 = water.behavior.film_m;
+        const x_in_cells: f32 = place[0] / water.cell_m;
+        const y_in_cells: f32 = place[1] / water.cell_m;
+        const own_x: i32 = @floor(x_in_cells);
+        const own_y: i32 = @floor(y_in_cells);
+        const own: u32 = water.cellAt(own_x, own_y) orelse return .{};
+        if (water.depth[own] <= film_m) {
+            return .{};
+        }
+        const low_x: i32 = @floor(x_in_cells - 0.5);
+        const low_y: i32 = @floor(y_in_cells - 0.5);
+        const part_x: f32 = x_in_cells - 0.5 - _f32(low_x);
+        const part_y: f32 = y_in_cells - 0.5 - _f32(low_y);
+
+        var found: Water = .{};
+        var weight_sum: f32 = 0.0;
+        var levels: [4]f32 = undefined;
+        const own_level: f32 = water.bed[own] + water.depth[own];
+        for (0..4) |which| {
+            const is_east: bool = which % 2 == 1;
+            const is_north: bool = which / 2 == 1;
+            const x: i32 = low_x + @intFromBool(is_east);
+            const y: i32 = low_y + @intFromBool(is_north);
+            // A dry corner counts as level with the place, so that a bank does not tilt the water beside it.
+            levels[which] = own_level;
+            const cell: u32 = water.cellAt(x, y) orelse continue;
+            if (water.depth[cell] <= film_m) {
+                continue;
+            }
+            const weight: f32 = (if (is_east) part_x else 1.0 - part_x) * (if (is_north) part_y else 1.0 - part_y);
+            const velocity: Vec2 = water.velocityIn(x, y);
+            levels[which] = water.bed[cell] + water.depth[cell];
+            found.depth_m += weight * water.depth[cell];
+            found.level_m += weight * levels[which];
+            found.velocity += velocity * splat2(weight);
+            found.white += weight * water.white[cell];
+            weight_sum += weight;
+        }
+        const scale: f32 = 1.0 / @max(weight_sum, 1.0e-6);
+        found.depth_m *= scale;
+        found.level_m *= scale;
+        found.velocity *= splat2(scale);
+        found.white *= scale;
+        const rise_x: f32 = (levels[1] - levels[0]) * (1.0 - part_y) + (levels[3] - levels[2]) * part_y;
+        const rise_y: f32 = (levels[2] - levels[0]) * (1.0 - part_x) + (levels[3] - levels[1]) * part_x;
+        found.slope = .{ rise_x / water.cell_m, rise_y / water.cell_m };
+        return found;
+    }
+
+    /// All of the water there is, in cubic meters.
+    pub fn volume(water: *const ShallowWater) f32 {
+        var sum: f64 = 0.0;
+        for (water.depth) |depth_m| {
+            sum += depth_m;
+        }
+        return _f32(sum) * water.cell_m * water.cell_m;
+    }
+};
+
+/// A straight canal for the tests: `wide` cells along x, `long` rows along y, all of its ground at height 0.
+fn testCanal(wide: i32, comptime long: usize) !ShallowWater {
+    const extents: [long]Extent = @splat(.{ .first = 0, .past = wide });
+    var water: ShallowWater = try .init(testing_allocator, 0.5, .{}, 0, &extents);
+    for (0..long) |y| {
+        for (0.._usize(wide)) |x| {
+            water.setBed(_i32(x), _i32(y), 0.0);
+        }
+    }
+    return water;
+}
+
+test "shallow_water: a lake over uneven ground lies still, round an island too" {
+    var water: ShallowWater = try testCanal(12, 16);
+    defer water.deinit(testing_allocator);
+    for (0..16) |y| {
+        for (0..12) |x| {
+            const is_island: bool = x > 4 and x < 8 and y > 5 and y < 9;
+            const bump_m: f32 = 0.13 * _f32((x * 7 + y * 5) % 6);
+            water.setBed(_i32(x), _i32(y), if (is_island) 3.0 else bump_m);
+            water.fillTo(_i32(x), _i32(y), 1.0);
+        }
+    }
+    for (0..200) |_| {
+        water.step(water.rowRange(), 0.03);
+    }
+    for (0..16) |y| {
+        for (0..12) |x| {
+            const cell: u32 = water.cellAt(_i32(x), _i32(y)).?;
+            const velocity: Vec2 = water.velocityIn(_i32(x), _i32(y));
+            try expect(@abs(velocity[0]) + @abs(velocity[1]) < 1.0e-4);
+            if (water.depth[cell] > 0.0) {
+                try expectApproxEqAbs(@as(f32, 1.0), water.bed[cell] + water.depth[cell], 1.0e-4);
+            }
+        }
+    }
+    try expect(water.at(.{ 3.0, 3.5 }).depth_m == 0.0);
+}
+
+test "shallow_water: a dam that breaks floods the dry side, loses no water and comes to rest level" {
+    var water: ShallowWater = try testCanal(6, 40);
+    defer water.deinit(testing_allocator);
+    for (0..20) |y| {
+        for (0..6) |x| {
+            water.fillTo(_i32(x), _i32(y), 1.0);
+        }
+    }
+    const before_m3: f32 = water.volume();
+    for (0..40) |_| {
+        water.step(water.rowRange(), 0.02);
+    }
+    // After 0.8 s the front has run a few meters over the dry bed, and no farther than theory allows it to:
+    // twice the speed of a wave, 6.3 m/s.
+    const front: Water = water.at(.{ 1.5, 11.5 });
+    try expect(front.depth_m > 0.05 and front.velocity[1] > 1.0);
+    try expect(water.at(.{ 1.5, 15.6 }).depth_m == 0.0);
+    for (0..6000) |_| {
+        water.step(water.rowRange(), 0.02);
+    }
+    try expectApproxEqAbs(before_m3, water.volume(), 0.002 * before_m3);
+    try expectApproxEqAbs(water.at(.{ 1.5, 1.0 }).level_m, water.at(.{ 1.5, 19.0 }).level_m, 0.03);
+}
+
+test "shallow_water: a rock in a river holds up the water before it and has an eddy behind it" {
+    const wide: i32 = 24;
+    const long: usize = 60;
+    var water: ShallowWater = try testCanal(wide, long);
+    defer water.deinit(testing_allocator);
+    const slope: f32 = 0.01;
+    for (0..long) |y| {
+        for (0.._usize(wide)) |x| {
+            const is_rock: bool = x >= 10 and x < 14 and y >= 20 and y < 24;
+            const ground_m: f32 = -slope * 0.5 * _f32(y);
+            water.setBed(_i32(x), _i32(y), if (is_rock) 5.0 else ground_m);
+            water.fillTo(_i32(x), _i32(y), ground_m + 0.6);
+        }
+    }
+    // One cubic meter in a second for each meter of the river's width.
+    const springs: []Spring = try testing_allocator.alloc(Spring, _usize(wide));
+    const shores: []Shore = try testing_allocator.alloc(Shore, _usize(wide));
+    for (springs, shores, 0..) |*spring, *shore, x| {
+        spring.* = .{ .cell = water.cellAt(_i32(x), 0).?, .rises_mps = 1.0 / 0.5 };
+        shore.* = .{ .cell = water.cellAt(_i32(x), long - 1).?, .level_m = -slope * 0.5 * _f32(long - 1) + 0.6 };
+    }
+    water.springs = springs;
+    water.shores = shores;
+    for (0..4000) |_| {
+        water.step(water.rowRange(), 0.03);
+    }
+    // As much passes the end as came in at the start.
+    var through_m3ps: f32 = 0.0;
+    for (0.._usize(wide)) |x| {
+        through_m3ps += 0.5 * water.flow_y[water.cellAt(_i32(x), 50).?];
+    }
+    try expectApproxEqAbs(0.5 * _f32(wide), through_m3ps, 0.02 * 0.5 * _f32(wide));
+    const open: Water = water.at(.{ 1.5, 11.0 });
+    const pillow: Water = water.at(.{ 6.0, 9.75 });
+    const eddy: Water = water.at(.{ 6.0, 13.0 });
+    try expect(open.velocity[1] > 1.0);
+    try expect(pillow.level_m > open.level_m + 0.02);
+    try expect(eddy.velocity[1] < 0.0);
+    // Frozen rows keep their water: only the reach that is stepped changes.
+    const far_before: Water = water.at(.{ 6.0, 25.0 });
+    for (0..10) |_| {
+        water.step(.{ .first = 0, .past = 30 }, 0.03);
+    }
+    try expect(far_before.level_m == water.at(.{ 6.0, 25.0 }).level_m);
+}
+
+test "shallow_water: water over a ledge falls clear of it, as much as a weir lets through" {
+    const wide: i32 = 8;
+    const long: usize = 40;
+    var water: ShallowWater = try testCanal(wide, long);
+    defer water.deinit(testing_allocator);
+    for (0..long) |y| {
+        for (0.._usize(wide)) |x| {
+            water.setBed(_i32(x), _i32(y), if (y < 20) 0.0 else -3.0);
+            water.fillTo(_i32(x), _i32(y), if (y < 20) 0.8 else -2.0);
+        }
+    }
+    const springs: []Spring = try testing_allocator.alloc(Spring, _usize(wide));
+    const shores: []Shore = try testing_allocator.alloc(Shore, _usize(wide));
+    for (springs, shores, 0..) |*spring, *shore, x| {
+        spring.* = .{ .cell = water.cellAt(_i32(x), 0).?, .rises_mps = 1.0 / 0.5 };
+        shore.* = .{ .cell = water.cellAt(_i32(x), long - 1).?, .level_m = -2.0 };
+    }
+    water.springs = springs;
+    water.shores = shores;
+    for (0..4000) |_| {
+        water.step(water.rowRange(), 0.02);
+    }
+    // One square meter in a second goes over an edge where it is `(q^2 / g)^(1/3)` = 0.47 m deep, and needs one and a
+    // half times that behind it, or somewhat more for the friction of the bed: its depth and what its speed is worth.
+    const before: Water = water.at(.{ 2.0, 7.0 });
+    const head_m: f32 = before.level_m + before.velocity[1] * before.velocity[1] / (2.0 * 9.81);
+    try expect(head_m > 0.68 and head_m < 0.85);
+    // The pool under it takes the fall and turns white there.
+    try expect(water.at(.{ 2.0, 10.5 }).white > 0.4);
+    try expect(water.at(.{ 2.0, 18.0 }).level_m < -1.9);
+}

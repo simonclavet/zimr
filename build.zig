@@ -12820,6 +12820,9 @@ pub fn build(b: *std.Build) void {
             "src/frame_arena.zig",
             // `zimrphysics.zig` - 3D rigid-body & CharacterVirtual physics, including Shape.voxel_grid & rebaseOrigin.
             "src/zimrphysics.zig",
+            // `shallow_water.zig` - rivers, rapids and falls on a grid: water at rest, a dam that breaks, the eddy of a
+            // rock and a weir. Its closure is `zm`.
+            "src/shallow_water.zig",
             "src/robot.zig",
             "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.
