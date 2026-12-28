@@ -3376,11 +3376,24 @@ const RunCourse = struct {
         steepness: f32 = 0,
         /// How much of the floor's friction the steps' walls have (`robot_ground.Field.wall_grip`).
         wall_grip: f32 = 1,
-        /// The force that helps him; none, unless asked for.
-        help: track.Help = .{},
+        /// The force that helps him: by itself only his leader's push, as much of it as he trained with. A run judges
+        /// its policy with this, so that its own lines and `--judge-course`'s tell of the same walker.
+        help: track.Help = .{ .leaders_share = as_in_training },
+
+        /// For `help.leaders_share` (`--course-help-leaders`), as any share below 0: the one he trained with.
+        const as_in_training: f32 = -1;
 
         /// The hills he is judged on: not those he was trained on.
         const hills: robot_ground.Hills = .{ .seed = 2 };
+
+        /// The force that helps a policy that got `trained_share` of its leader's push in its training.
+        fn helpOf(watch: Watch, trained_share: f32) track.Help {
+            var help: track.Help = watch.help;
+            if (help.leaders_share < 0) {
+                help.leaders_share = trained_share;
+            }
+            return help;
+        }
 
         /// `trial`'s shove as this judgement gives it.
         fn shoveOf(watch: Watch, trial: Trial) ?robot_course.Shove {
@@ -3448,11 +3461,7 @@ const RunCourse = struct {
             saving.sampler.steps = watch.saves_steps;
         }
         judged.saving = saving;
-        const trained_with: f32 = judged.options.task.help.leaders_share;
-        judged.options.task.help = watch.help;
-        if (watch.help.leaders_share < 0) {
-            judged.options.task.help.leaders_share = trained_with;
-        }
+        judged.options.task.help = watch.helpOf(judged.options.task.help.leaders_share);
         const is_on_the_land: bool = watch.steepness > 0;
         if (is_on_the_land) {
             const hills: robot_ground.Hills = Watch.hills;
@@ -3538,6 +3547,15 @@ const RunCourse = struct {
         }
     }
 };
+
+test "geno_trainer: a run judges its policy with the push it trained with, and another judge with the one he names" {
+    const of_the_run: RunCourse.Watch = .{};
+    try expectEqual(@as(f32, 1), of_the_run.helpOf(1).leaders_share);
+    try expectEqual(@as(f32, 0.5), of_the_run.helpOf(0.5).leaders_share);
+    try expect(!of_the_run.helpOf(0).isOn());
+    const without_it: RunCourse.Watch = .{ .help = .{ .leaders_share = 0 } };
+    try expect(!without_it.helpOf(1).isOn());
+}
 
 // ---- A folder of runs, reported ----
 
