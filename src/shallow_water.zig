@@ -131,7 +131,7 @@ pub const Water = struct {
 };
 
 /// One row as it is kept: `offset` is where its cell number `first` lies in the arrays.
-const Row = struct {
+pub const Row = struct {
     /// The cells that may hold water.
     active: Extent,
     /// The first cell that is kept. A few cells of dry wall lie on both sides of the active ones, so that a cell can
@@ -141,7 +141,7 @@ const Row = struct {
     offset: u32,
 
     /// What to add to an x to have the place of that cell in the arrays.
-    fn shift(row: Row) i32 {
+    pub fn shift(row: Row) i32 {
         return _i32(row.offset) - row.first;
     }
 };
@@ -307,6 +307,14 @@ pub const ShallowWater = struct {
     pub fn fillTo(water: *ShallowWater, x: i32, y: i32, level_m: f32) void {
         const cell: u32 = water.cellAt(x, y) orelse return;
         water.depth[cell] = @max(level_m - water.bed[cell], 0.0);
+    }
+
+    /// Sets the water of a cell going, for a start that is near to how it will settle: a river that has to fill from
+    /// its upper end takes minutes.
+    pub fn setGoing(water: *ShallowWater, x: i32, y: i32, velocity: Vec2) void {
+        const cell: u32 = water.cellAt(x, y) orelse return;
+        water.speed_x[cell] = velocity[0];
+        water.speed_y[cell] = velocity[1];
     }
 
     /// The longest time step in which water `deepest_m` deep stays stable: no wave may cross more than a cell.
@@ -633,6 +641,125 @@ pub const ShallowWater = struct {
         return found;
     }
 
+    /// The same ground and water on cells `times` as wide, with a gpa that owns its arrays. What is narrower than one of
+    /// them becomes a mean over it. It has far fewer cells and may take longer steps, so it settles many times sooner.
+    fn coarser(water: *const ShallowWater, gpa: Allocator, times: i32) Allocator.Error!ShallowWater {
+        const range: Extent = water.rowRange();
+        const first_y: i32 = @divFloor(range.first, times);
+        const past_y: i32 = @divFloor(range.past - 1, times) + 1;
+        const extents: []Extent = try gpa.alloc(Extent, _usize(past_y - first_y));
+        defer gpa.free(extents);
+        for (extents, 0..) |*wide, row| {
+            wide.* = .{ .first = maxInt(i32), .past = minInt(i32) };
+            for (0.._usize(times)) |part| {
+                const fine: Extent = water.extentOf((first_y + _i32(row)) * times + _i32(part));
+                if (!fine.isEmpty()) {
+                    wide.first = @min(wide.first, @divFloor(fine.first, times));
+                    wide.past = @max(wide.past, @divFloor(fine.past - 1, times) + 1);
+                }
+            }
+        }
+        var coarse: ShallowWater = try .init(gpa, water.cell_m * _f32(times), water.behavior, first_y, extents);
+        errdefer coarse.deinit(gpa);
+
+        var y: i32 = first_y;
+        while (y < past_y) : (y += 1) {
+            const extent: Extent = coarse.extentOf(y);
+            var x: i32 = extent.first;
+            while (x < extent.past) : (x += 1) {
+                var bed_sum: f32 = 0.0;
+                var depth_sum: f32 = 0.0;
+                var velocity: Vec2 = .{ 0.0, 0.0 };
+                var ground_count: f32 = 0.0;
+                for (0.._usize(times * times)) |part| {
+                    const fine_x: i32 = x * times + @mod(_i32(part), times);
+                    const fine_y: i32 = y * times + @divFloor(_i32(part), times);
+                    const cell: u32 = water.cellAt(fine_x, fine_y) orelse continue;
+                    if (water.bed[cell] < wall_m) {
+                        bed_sum += water.bed[cell];
+                        depth_sum += water.depth[cell];
+                        velocity += water.velocityIn(fine_x, fine_y);
+                        ground_count += 1.0;
+                    }
+                }
+                if (ground_count > 0.0) {
+                    const cell: u32 = coarse.cellAt(x, y).?;
+                    coarse.bed[cell] = bed_sum / ground_count;
+                    coarse.depth[cell] = depth_sum / ground_count;
+                    coarse.setGoing(x, y, velocity * splat2(1.0 / ground_count));
+                }
+            }
+        }
+
+        // What wells up in all of the narrow cells wells up in the wide ones.
+        const per_cell: f32 = _f32(times * times);
+        coarse.springs = try gpa.alloc(Spring, water.springs.len);
+        coarse.shores = try gpa.alloc(Shore, water.shores.len);
+        for (water.springs, coarse.springs) |fine, *wide| {
+            const place: [2]i32 = water.placeOf(fine.cell);
+            const cell: u32 = coarse.cellAt(@divFloor(place[0], times), @divFloor(place[1], times)).?;
+            wide.* = .{ .cell = cell, .rises_mps = fine.rises_mps / per_cell };
+        }
+        for (water.shores, coarse.shores) |fine, *wide| {
+            const place: [2]i32 = water.placeOf(fine.cell);
+            const cell: u32 = coarse.cellAt(@divFloor(place[0], times), @divFloor(place[1], times)).?;
+            wide.* = .{ .cell = cell, .level_m = fine.level_m };
+        }
+        return coarse;
+    }
+
+    /// The x and y of a cell in the arrays.
+    fn placeOf(water: *const ShallowWater, cell: u32) [2]i32 {
+        const number: usize = for (water.rows, 0..) |row, number| {
+            if (cell >= row.offset and cell < row.offset + row.count) {
+                break number;
+            }
+        } else unreachable;
+        return .{ _i32(cell) - water.rows[number].shift(), water.first_y + _i32(number) };
+    }
+
+    /// Lets a new body of water flow until it has found its level: the first `roughly_s` seconds on cells three times
+    /// as wide, which costs a small part of the work, and the last `finely_s` on its own cells, where the eddies and
+    /// waves of single rocks form. `gpa` is only used meanwhile. `deepest_m` and `fastest_mps` are about how deep and
+    /// how fast the water gets, for the length of the steps.
+    pub fn settle(
+        water: *ShallowWater,
+        gpa: Allocator,
+        roughly_s: f32,
+        finely_s: f32,
+        deepest_m: f32,
+        fastest_mps: f32,
+    ) Allocator.Error!void {
+        const times: i32 = 3;
+        if (roughly_s > 0.0) {
+            var coarse: ShallowWater = try water.coarser(gpa, times);
+            defer coarse.deinit(gpa);
+            const long_step_s: f32 = coarse.longestStep(deepest_m, fastest_mps);
+            const long_count: usize = @ceil(roughly_s / long_step_s);
+            for (0..long_count) |_| {
+                coarse.step(coarse.rowRange(), long_step_s);
+            }
+            const range: Extent = water.rowRange();
+            var y: i32 = range.first;
+            while (y < range.past) : (y += 1) {
+                const extent: Extent = water.extentOf(y);
+                var x: i32 = extent.first;
+                while (x < extent.past) : (x += 1) {
+                    const wide: [2]i32 = .{ @divFloor(x, times), @divFloor(y, times) };
+                    const cell: u32 = coarse.cellAt(wide[0], wide[1]) orelse continue;
+                    const is_wet: bool = coarse.depth[cell] > coarse.behavior.film_m;
+                    water.fillTo(x, y, if (is_wet) coarse.bed[cell] + coarse.depth[cell] else -wall_m);
+                    water.setGoing(x, y, coarse.velocityIn(wide[0], wide[1]));
+                }
+            }
+        }
+        const step_s: f32 = water.longestStep(deepest_m, fastest_mps);
+        const count: usize = @ceil(finely_s / step_s);
+        for (0..count) |_| {
+            water.step(water.rowRange(), step_s);
+        }
+    }
+
     /// All of the water there is, in cubic meters.
     pub fn volume(water: *const ShallowWater) f32 {
         var sum: f64 = 0.0;
@@ -729,9 +856,7 @@ test "shallow_water: a rock in a river holds up the water before it and has an e
     }
     water.springs = springs;
     water.shores = shores;
-    for (0..4000) |_| {
-        water.step(water.rowRange(), 0.03);
-    }
+    try water.settle(testing_allocator, 60.0, 60.0, 1.0, 4.0);
     // As much passes the end as came in at the start.
     var through_m3ps: f32 = 0.0;
     for (0.._usize(wide)) |x| {
