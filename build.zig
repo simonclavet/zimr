@@ -194,6 +194,7 @@ const EngineShader = struct {
 /// rejects a name that is not a rule, so this list cannot silently drift. The comment is the rule's title.
 pub const LintRule = enum {
     import_cycle, // files must not import each other, directly or through others
+    stale_pointer, // a pointer into a list or a map ends where that list may change
     raw_pass_state_bind, // bind pipeline/bind-groups through the PassState cache
     parse_error, // file failed to parse, AST checks skipped
     zig_fmt, // the file is laid out as `zig fmt` lays it out
@@ -264,6 +265,7 @@ pub const LintRule = enum {
 /// directive, and ui.zig - kept in feature order, each widget beside its helpers - an explained file-level one.)
 const zimr_lint_rules = [_]LintRule{
     .import_cycle,
+    .stale_pointer,
     .raw_pass_state_bind,
     .parse_error,
     .zig_fmt,
@@ -394,6 +396,9 @@ pub fn addLint(b: *std.Build, zimr_dep: *std.Build.Dependency, opts: LintOptions
     run.addArg(lintEnableArg(b, opts.enable));
     run.addArg("--cache-dir");
     run.addDirectoryArg(LazyPath.cache_root.path(b, "zimrlint"));
+    // `stale-pointer` wants to know what zimr's functions change when a project calls them.
+    run.addArg("--reads");
+    run.addDirectoryArg(zimr_dep.path("src"));
     if (opts.fix) {
         run.addArg("--fix");
     }
@@ -12563,11 +12568,11 @@ pub fn build(b: *std.Build) void {
     bridge_import_check_test.root_module.addImport("cli", cli_mod);
     tools_test_step.dependOn(&b.addRunArtifact(bridge_import_check_test).step);
     // `zig build lint-test`: the linter's own tests - every rule's fires/clean pairs, the fix loop, and through its
-    // import `line_diff.zig`'s - with zbuild's (which lines are findings) and doc_folds'. In `gate`, not `tripwires`:
-    // zimrlint is the biggest tool, and its test build is the slow one.
+    // imports those of `line_diff.zig` and `stale_pointers.zig` - with zbuild's (which lines are findings) and
+    // doc_folds'. In `gate`, not `tripwires`: zimrlint is the biggest tool, and its test build is the slow one.
     const lint_test_step: *Step = steps.check(
         "lint-test",
-        "Test zimrlint (with line_diff), zbuild and doc_folds",
+        "Test zimrlint (with line_diff and stale_pointers), zbuild and doc_folds",
         .{ .tier = .gate },
     );
     for ([_][]const u8{ "tools/zimrlint.zig", "tools/zbuild.zig", "tools/doc_folds.zig" }) |tool_root| {
@@ -13801,6 +13806,8 @@ pub fn build(b: *std.Build) void {
         while (it.next()) |f| {
             lint_files.append(b.allocator, f) catch @panic("OOM");
         }
+        // `stale-pointer` reads the engine and the examples beside them: these files call into the others.
+        lint_run.addArgs(&.{ "--reads", "src", "--reads", "examples" });
     }
     // The files go in a list, not one argument each: Windows starts no program whose command line is over 32,767
     // characters, and the tree passed that at 907 files (Dec 22). The list names them from the project's root, so the

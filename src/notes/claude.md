@@ -892,6 +892,7 @@ wrong access, with a report that says where the memory was made and freed. Relea
 | what went wrong | found by |
 | --- | --- |
 | a function that returns a pointer to its own variable, or a value that points into itself, as far as one file shows it | the linter, in every build (`returned-stack-reference`) |
+| a pointer into a list or a map, used after a call that may change it, however deep in other functions and files the change is | the linter, in every build (`stale-pointer`) |
 | a pointer used after its memory was freed, or into a list or a map that has grown since | every debug build |
 | a pointer kept past the reset of its `FrameArena` | every debug build |
 | a read or a write past the end of a block; a wrong free; a leak | every debug build |
@@ -910,6 +911,15 @@ wrong access, with a report that says where the memory was made and freed. Relea
   Note the numbers you need before the call, and look the entry up again after it. About 1,600 places in zimr and the
   game hold such a pointer. Three were wrong (Dec 28), each across a call whose name says nothing of the list: a click
   on a table's header, and something picked up.
+- **`stale-pointer`, the linter's rule for it.** It reads all files of a run together, follows each such pointer through
+  the function in the order in which it runs, and knows what every call may change: through other functions, in other
+  files, and through a function kept in a field. The finding stands at the call and names the pointer, the line that
+  uses it afterwards, and the calls on the way to the change. **Where the call never changes this list, lock the list**
+  (`lockPointers` before, `unlockPointers` after): the rule lets the call pass, and a debug build stops if it was not
+  so. `// lint:off stale-pointer: <why>` is for the rest; today only the three planted bugs carry it. It costs 1.3 s
+  after an edit, beside the compile, and nothing when no file changed. A project's lint reads zimr's `src` with its own
+  files (`--reads`), and so knows what zimr's functions change. How it works and what it lets pass: the head of
+  `tools/stale_pointers.zig`.
 - **`list.lockPointers()` ... `list.unlockPointers()`** stops whoever changes the list in between, in debug and release.
   It is for code that calls foreign code while it holds pointers: `zimrphysics.step` locks its lists while the callbacks
   of a `ContactListener` run. Put at every place that holds a pointer into a list (1,250, in a copy), it stopped only
@@ -3268,7 +3278,7 @@ read in the same turn it was started, or re-run.
 
 ★★★ **`import-cycle` — FILES MUST NOT IMPORT EACH OTHER, EVEN THOUGH ZIG ALLOWS IT.** A zimrlint
 rule over every `@import("*.zig")` in the run, each path resolved against its importing file, so
-`../robot.zig` and `robot.zig` are one node. It is the one cross-file rule: it reads every input
+`../robot.zig` and `robot.zig` are one node. It is a cross-file rule, as `stale-pointer` is: it reads every input
 itself because the per-file loop skips stamped-clean files, and a cycle is two clean files.
 `zig build dag-check` was never going to catch most of these: it scans top-level `src/*.zig`
 only, by basename, so `tools/`, the fixtures and a file importing itself (it drops self-edges)

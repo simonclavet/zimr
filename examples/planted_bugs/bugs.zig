@@ -128,6 +128,9 @@ fn fromOutside(comptime T: type, value: T) T {
 /// In ship the arrow hits the copy in the old block. The archer in the list loses nothing, and whoever is given that
 /// memory next finds a number changed.
 ///
+/// zimr's linter refuses this before it ever runs, unless the call is told to pass, as here. It would do so too if the
+/// wolves came in three functions further down, in another file.
+///
 /// Right: keep the archer's place in the list, and look there when the arrow lands.
 pub const grown_list = struct {
     pub const facts: Facts = .{
@@ -143,6 +146,7 @@ pub const grown_list = struct {
         defer enemies.deinit(gpa);
         try enemies.append(gpa, .{ .name = "archer", .health = 100 });
         const target: *Enemy = &enemies.items[0];
+        // lint:off stale-pointer: planted
         try enemies.appendNTimes(gpa, .{ .name = "wolf", .health = 40 }, 30);
         target.health -= 30; // the bug: this is where the list was before the wolves came
         try out.print("the archer has {d} health", .{enemies.items[0].health});
@@ -164,6 +168,8 @@ pub const grown_list = struct {
 ///
 /// Ship pays the 50 gold into the old table, and Ana stays at 20.
 ///
+/// The linter knows maps too, and has to be told to let the `put` pass.
+///
 /// Right: ask the map again after anything was put into it.
 pub const grown_map = struct {
     pub const facts: Facts = .{
@@ -180,6 +186,7 @@ pub const grown_map = struct {
         try gold.put(gpa, "Ana", 20);
         const purse: *u32 = gold.getPtr("Ana").?;
         for (newcomers) |name| {
+            // lint:off stale-pointer: planted
             try gold.put(gpa, name, 5);
         }
         purse.* += 50; // the bug: the map moved while the others came in
@@ -976,7 +983,8 @@ pub const removed_while_held = struct {
 ///
 /// Ship cools the first spark and leaves the 15 others hot.
 ///
-/// The heap would stop too, one spark later, at the loop's next touch. The lock stops where the mistake is.
+/// The heap would stop too, one spark later, at the loop's next touch. The lock stops where the mistake is. And the
+/// linter refuses the line before it runs: a loop over a list holds a pointer into it.
 ///
 /// Right: walk by number, up to the count of before, and look each spark up.
 pub const grows_while_walked = struct {
@@ -1005,6 +1013,7 @@ pub const grows_while_walked = struct {
             defer sparks.unlockPointers();
             for (sparks.items) |*spark| {
                 spark.heat -= 4;
+                // lint:off stale-pointer: planted
                 try sparks.append(gpa, .{ .heat = 1 }); // the bug: the loop walks this list
             }
         }
