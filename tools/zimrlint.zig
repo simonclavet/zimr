@@ -110,7 +110,6 @@ const Allocator = std.mem.Allocator;
 const Ast = std.zig.Ast;
 const expect = std.testing.expect;
 const expectEqualStrings = std.testing.expectEqualStrings;
-const expectError = std.testing.expectError;
 const Io = std.Io;
 const StringHashMap = std.StringHashMap;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -8881,9 +8880,6 @@ fn writeStamp(
     writeFileWhole(io, sp, asBytes(&stamp)) catch @panic("OOM");
 }
 
-/// A malformed command line. The message has already been printed.
-const UsageError = error{Usage};
-
 /// Prints every rule tag - the valid values for `--enable`.
 fn printRuleTags() void {
     std.debug.print("rules:", .{});
@@ -8893,18 +8889,15 @@ fn printRuleTags() void {
     std.debug.print("\n", .{});
 }
 
-/// Turns on each rule named in the comma-separated `list`. A tag that is not a
-/// rule is a usage error, printed here with the list of real ones.
-fn enableRules(enabled: *EnabledRules, list: []const u8) UsageError!void {
+/// Turns on each rule named in the comma-separated `list`. Returns the first tag
+/// that is not a rule, for the caller to complain about, or null: all are on.
+fn enableRules(enabled: *EnabledRules, list: []const u8) ?[]const u8 {
     var it: std.mem.TokenIterator(u8, .scalar) = std.mem.tokenizeScalar(u8, list, ',');
     while (it.next()) |tag| {
-        const i: usize = ruleIndex(tag) orelse {
-            std.debug.print("zimrlint: --enable: '{s}' is not a rule\n", .{tag});
-            printRuleTags();
-            return error.Usage;
-        };
+        const i: usize = ruleIndex(tag) orelse return tag;
         enabled[i] = true;
     }
+    return null;
 }
 
 /// Hash of the run's configuration that a per-file verdict depends on - see
@@ -9004,7 +8997,11 @@ fn parseArgs(gpa: Allocator, arena: Allocator, argv: []const [:0]const u8) !Args
     a.files_from = parsed.@"--files-from";
     a.reads = parsed.@"--reads";
     for (parsed.@"--enable") |list| {
-        try enableRules(&a.enabled, list);
+        if (enableRules(&a.enabled, list)) |unknown_tag| {
+            std.debug.print("zimrlint: --enable: '{s}' is not a rule\n", .{unknown_tag});
+            printRuleTags();
+            return error.Usage;
+        }
     }
     if (parsed.@"--decl-order-only") {
         a.enabled[ruleIndex("decl-order").?] = true;
@@ -11311,7 +11308,7 @@ fn withAlias(src: []const u8, stem: []const u8, alias: []const u8) !bool {
     const decls = [_]AliasDecl{.{ .stem = stem, .alias = alias }};
     var args: Args = .{ .files = .empty, .aliases = &decls };
     // Every rule is opt-in: the rule under test must be switched on.
-    try enableRules(&args.enabled, "canonical-alias");
+    try expect(enableRules(&args.enabled, "canonical-alias") == null);
     return ruleFiresArgs(arena.allocator(), src, "canonical-alias", &args);
 }
 
@@ -11416,7 +11413,7 @@ test "a rule reports nothing unless enabled" {
     const src: []const u8 = "fn f(x: bool) void {\n    if (x) return;\n}\n";
     var args: Args = .{ .files = .empty };
     try expect(!try ruleFiresArgs(arena.allocator(), src, "branch-braces", &args));
-    try enableRules(&args.enabled, "branch-braces");
+    try expect(enableRules(&args.enabled, "branch-braces") == null);
     try expect(try ruleFiresArgs(arena.allocator(), src, "branch-braces", &args));
 }
 
@@ -11426,25 +11423,25 @@ test "every rule is opt-in: even a bug catcher like catch-suppression reports no
     var args: Args = .{ .files = .empty };
     const src: []const u8 = "fn f() void {\n    foo() catch {};\n}\n";
     try expect(!try ruleFiresArgs(arena.allocator(), src, "catch-suppression", &args));
-    try enableRules(&args.enabled, "catch-suppression");
+    try expect(enableRules(&args.enabled, "catch-suppression") == null);
     try expect(try ruleFiresArgs(arena.allocator(), src, "catch-suppression", &args));
 }
 
 test "--enable accepts every rule and rejects a tag that is not one" {
     var enabled: EnabledRules = @splat(false);
-    try enableRules(&enabled, "untyped-local,anon-return,line-length");
+    try expect(enableRules(&enabled, "untyped-local,anon-return,line-length") == null);
     try expect(enabled[ruleIndex("untyped-local").?]);
     try expect(enabled[ruleIndex("anon-return").?]);
     try expect(enabled[ruleIndex("line-length").?]);
-    try expectError(error.Usage, enableRules(&enabled, "no-such-rule"));
+    try expectEqualStrings("no-such-rule", enableRules(&enabled, "line-length,no-such-rule").?);
 }
 
 test "the stamp config hash follows the enabled set, not its order" {
     var a: Args = .{ .files = .empty };
     var b: Args = .{ .files = .empty };
     const none: u64 = configHash(&a);
-    try enableRules(&a.enabled, "untyped-local,branch-braces");
-    try enableRules(&b.enabled, "branch-braces,untyped-local");
+    try expect(enableRules(&a.enabled, "untyped-local,branch-braces") == null);
+    try expect(enableRules(&b.enabled, "branch-braces,untyped-local") == null);
     try expect(configHash(&a) != none);
     try expect(configHash(&a) == configHash(&b));
 }

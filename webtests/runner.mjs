@@ -74,7 +74,7 @@ const FIXED_RETURNS = {
   js_compute_pipeline_state: 1, js_compute_pipeline_milliseconds: 0,
   js_device_workgroup_storage_limit: DEVICE_LIMITS.workgroupStorageSize,
   // What this runner has none of: a GPU's name, its times.
-  js_adapter_info: 0, js_gpu_ms_last: 0, js_gpu_rows_take: 0,
+  js_adapter_info: 0, js_gpu_ms_last: 0, js_gpu_ms_of_last_pass: 0, js_gpu_rows_take: 0,
 };
 
 // The verbs that draw, each by WebGPU's name for it. All of them need what `checkDraw` asks for.
