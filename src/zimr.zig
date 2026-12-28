@@ -892,6 +892,7 @@ pub const Frame = wgpu_app.Frame;
 pub const Config = wgpu_app.Config;
 pub const ScaleMode = wgpu_app.ScaleMode;
 // 2D drawing API (free functions taking f.gl), mirroring the GL path's shape.
+pub const beginFrame = wgpu_app.beginFrame;
 pub const beginDrawing = wgpu_app.beginDrawing;
 pub const clearBackground = wgpu_app.clearBackground;
 pub const endDrawing = wgpu_app.endDrawing;

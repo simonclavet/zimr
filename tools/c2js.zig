@@ -1337,6 +1337,9 @@ const Field = struct {
 };
 const StructLayout = struct { size: u32, fields: []const Field, align_: u32 = 4 };
 
+/// What a copy of a struct goes by whose layout was never seen: one word, which may lie anywhere.
+const unknown_struct: StructLayout = .{ .size = 4, .fields = &.{}, .align_ = 1 };
+
 /// A deferred pointer relocation: write the heap offset of global `target` (a
 /// 4-byte pointer in our model) into the data image at byte address `addr`,
 /// once all globals have offsets. `width` is the slot size (4 for a pointer).
@@ -2362,6 +2365,8 @@ const Transpiler = struct {
                 // lint:off line-length: emitted-JS template - one source line is one output line
                 \\function __copy(dst, src, n) { __ckrange(dst, n, "copy-dst"); __ckrange(src, n, "copy-src"); __HEAPU8.copyWithin(dst, src, src + n); return dst; }
                 // lint:off line-length: emitted-JS template - one source line is one output line
+                \\function __copy4(dst, src) { __HEAPU32[__idx(dst, 4) >> 2] = __HEAPU32[__idx(src, 4) >> 2]; return dst; }
+                // lint:off line-length: emitted-JS template - one source line is one output line
                 \\function memcpy(d, s, n) { __ckrange(d, n, "memcpy-dst"); __ckrange(s, n, "memcpy-src"); __HEAPU8.copyWithin(d, s, s + n); return d; }
                 // lint:off line-length: emitted-JS template - one source line is one output line
                 \\function memmove(d, s, n) { __ckrange(d, n, "memmove-dst"); __ckrange(s, n, "memmove-src"); __HEAPU8.copyWithin(d, s, s + n); return d; }
@@ -2374,8 +2379,9 @@ const Transpiler = struct {
             );
         } else {
             try self.emit(
-                \\// copy `n` bytes within the heap (struct-by-value copies); returns dst.
+                \\// copy `n` bytes, or one aligned word, within the heap (struct-by-value copies); returns dst.
                 \\function __copy(dst, src, n) { __HEAPU8.copyWithin(dst, src, src + n); return dst; }
+                \\function __copy4(dst, src) { __HEAPU32[dst >> 2] = __HEAPU32[src >> 2]; return dst; }
                 \\// libc primitives the C backend sometimes emits (e.g. 64-bit moves).
                 \\function memcpy(d, s, n) { __HEAPU8.copyWithin(d, s, s + n); return d; }
                 \\function memmove(d, s, n) { __HEAPU8.copyWithin(d, s, s + n); return d; }
@@ -4859,6 +4865,22 @@ const Transpiler = struct {
         return allocPrint(self.gpa, "(({s}) + ({s}) * {d})", .{ base, idx, @as(usize, 4) });
     }
 
+    /// The copy of a whole struct from one heap address to another, as an expression whose value is `dst`. Most structs
+    /// of a page are one word, the bridge's handles to the browser's things, and for so little a call of `copyWithin`
+    /// takes far longer than a load and a store: those calls were a quarter of a page's processor time in a frame.
+    fn structCopy(
+        self: *Transpiler,
+        dst: []const u8,
+        src: []const u8,
+        layout: StructLayout,
+    ) ![]const u8 {
+        const is_one_word: bool = layout.size == 4 and layout.align_ == 4;
+        if (is_one_word) {
+            return allocPrint(self.gpa, "__copy4({s}, {s})", .{ dst, src });
+        }
+        return allocPrint(self.gpa, "__copy({s}, {s}, {d})", .{ dst, src, layout.size });
+    }
+
     /// Emit a store of `rhs` into a struct field at byte address `addr` (a JS
     /// expression string). Scalar fields become a typed-array store; a nested
     /// struct-typed field becomes a byte copy of the field's size (`rhs` is the
@@ -4869,8 +4891,9 @@ const Transpiler = struct {
         f: Field,
         rhs: []const u8,
     ) ![]const u8 {
-        if (f.struct_tag != null) {
-            return allocPrint(self.gpa, "__copy({s}, {s}, {d})", .{ addr, rhs, f.size });
+        if (f.struct_tag) |tag| {
+            const alignment: u32 = if (self.structs.get(tag)) |layout| layout.align_ else 1;
+            return self.structCopy(addr, rhs, .{ .size = f.size, .fields = &.{}, .align_ = alignment });
         }
         const e = Elem{ .bits = f.bits, .signed = f.signed, .float = f.float };
         const ety = CType{ .kind = if (f.float) .float else .int, .bits = f.bits, .signed = f.signed };
@@ -4998,11 +5021,8 @@ const Transpiler = struct {
                     var j: u32 = 0;
                     while (!self.atText("}")) {
                         const nested: []const u8 = try self.parseCompoundLiteral(nl);
-                        const cp: []u8 = try allocPrint(
-                            self.gpa,
-                            "__copy({d}, {s}, {d})",
-                            .{ off + f.offset + j * es, nested, es },
-                        );
+                        const slot: []const u8 = try allocPrint(self.gpa, "{d}", .{off + f.offset + j * es});
+                        const cp: []const u8 = try self.structCopy(slot, nested, nl);
                         try parts.appendSlice(self.gpa, cp);
                         try parts.appendSlice(self.gpa, ", ");
                         j += 1;
@@ -6084,11 +6104,7 @@ const Transpiler = struct {
                     const rhs: []const u8 = try self.parseAssign();
                     _ = self.consume(";");
                     // copy `layout.size` bytes from rhs offset to this struct's slot
-                    return try allocPrint(
-                        self.gpa,
-                        "__copy({s}, {s}, {d})",
-                        .{ try self.scratchBase(name, off), rhs, layout.size },
-                    );
+                    return try self.structCopy(try self.scratchBase(name, off), rhs, layout);
                 }
                 _ = self.consume(";");
                 return null;
@@ -6643,7 +6659,7 @@ const Transpiler = struct {
                                         "(({s}) + ({s}) * {d})",
                                         .{ base, idx, layout.size },
                                     );
-                                    return allocPrint(self.gpa, "__copy({s}, {s}, {d})", .{ saddr, rhs, layout.size });
+                                    return self.structCopy(saddr, rhs, layout);
                                 }
                             }
                             return allocPrint(self.gpa, "({s})", .{try self.heapStore(
@@ -6712,11 +6728,7 @@ const Transpiler = struct {
                         // `&t0` agree (using the raw static `off` here wrote the value to
                         // the static slot while `&t0` read the frame - silently losing it).
                         const dst: []const u8 = try self.scratchBase(head_tok.text, off);
-                        return try allocPrint(
-                            self.gpa,
-                            "__copy({s}, {s}, {d})",
-                            .{ dst, rhs, layout.size },
-                        );
+                        return try self.structCopy(dst, rhs, layout);
                     }
                 }
             }
@@ -6750,7 +6762,7 @@ const Transpiler = struct {
                                         "(({s}) + {d} + ({s}) * {d})",
                                         .{ ptr, f.offset, idx, layout.size },
                                     );
-                                    return allocPrint(self.gpa, "__copy({s}, {s}, {d})", .{ saddr, rhs, layout.size });
+                                    return self.structCopy(saddr, rhs, layout);
                                 }
                             }
                             const elem = Elem{ .bits = f.bits, .signed = f.signed, .float = f.float };
@@ -6820,7 +6832,7 @@ const Transpiler = struct {
                 if (self.structs.get(tag)) |layout| {
                     self.p += 5; // ( * ident ) =
                     const rhs: []const u8 = try self.parseAssign();
-                    return allocPrint(self.gpa, "__copy({s}, {s}, {d})", .{ nm, rhs, layout.size });
+                    return self.structCopy(nm, rhs, layout);
                 }
             }
             if (self.vars.get(nm)) |vi| {
@@ -8013,8 +8025,7 @@ const Transpiler = struct {
         const rhs: []const u8 = try self.parseAssign();
         // Whole-struct store: copy the struct's bytes (rhs is its offset).
         if (e.struct_tag) |tag| {
-            const sz: u32 = if (self.structs.get(tag)) |layout| layout.size else 4;
-            return try allocPrint(self.gpa, "__copy({s}, {s}, {d})", .{ addr, rhs, sz });
+            return try self.structCopy(addr, rhs, self.structs.get(tag) orelse unknown_struct);
         }
         const ety = CType{ .kind = if (e.float) .float else .int, .bits = e.bits, .signed = e.signed };
         return try allocPrint(self.gpa, "({s})", .{try self.heapStore(e, addr, try self.wrap(rhs, ety))});
@@ -8243,8 +8254,7 @@ const Transpiler = struct {
         self.p += 1; // =
         const rhs: []const u8 = try self.parseAssign();
         if (lv.tag) |tag| { // whole-struct store: copy bytes
-            const sz: u32 = if (self.structs.get(tag)) |layout| layout.size else 4;
-            return try allocPrint(self.gpa, "__copy({s}, {s}, {d})", .{ lv.addr, rhs, sz });
+            return try self.structCopy(lv.addr, rhs, self.structs.get(tag) orelse unknown_struct);
         }
         const ety = CType{
             .kind = if (lv.elem.float) .float else .int,
@@ -8387,9 +8397,9 @@ const Transpiler = struct {
         const off: u32 = base.offset;
         // STRUCT-element wrapper: byte-copy the element struct (rhs is its offset).
         if (elem_struct) |est| {
-            const sz: u32 = if (self.structs.get(est)) |layout| layout.size else 4;
-            const addr: []const u8 = try allocPrint(self.gpa, "(({d}) + ({s}) * {d})", .{ off, idx, sz });
-            return try allocPrint(self.gpa, "__copy({s}, {s}, {d})", .{ addr, rhs, sz });
+            const layout: StructLayout = self.structs.get(est) orelse unknown_struct;
+            const addr: []const u8 = try allocPrint(self.gpa, "(({d}) + ({s}) * {d})", .{ off, idx, layout.size });
+            return try self.structCopy(addr, rhs, layout);
         }
         const e: Elem = elem.?;
         const ety = CType{ .kind = if (e.float) .float else .int, .bits = e.bits, .signed = e.signed };
