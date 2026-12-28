@@ -6,7 +6,8 @@
 //!     land.moveWindow(ring, first_chunk);              the 16 x 16 x 32 chunks a ring's table covers from now on
 //!     const changed = try land.setChunk(ring, chunk, kinds, colors);   a chunk came, or it changed: where?
 //!     land.forgetChunk(ring, chunk);                   it is gone, or another ring draws the land there now
-//!     for (land.writes.items) |write| ...              what to send, once a frame
+//!     land.joinWrites();                               what to send, once a frame: each word once
+//!     for (land.writes.items) |write| ...
 //!     land.writes.clearRetainingCapacity();
 //!
 //! The words, from the first: `header_words` (what is known of the whole land and of each ring), the rings' tables, the
@@ -20,6 +21,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const eql = std.mem.eql;
+const sortSlice = std.mem.sort;
 
 const zm = @import("zm");
 const kernels = @import("forest_light_kernels");
@@ -37,6 +39,14 @@ const assertf = zm.assertf;
 pub const Write = struct {
     first: u32,
     count: u32,
+
+    fn end(write: Write) u32 {
+        return write.first + write.count;
+    }
+
+    fn isBefore(_: void, write: Write, other: Write) bool {
+        return write.first < other.first;
+    }
 };
 
 pub const Error = Allocator.Error || error{
@@ -190,6 +200,24 @@ pub const Land = struct {
             return .leaves;
         }
         return if ((land.words[half_at] >> in_half) & 1 != 0) .solid else .open;
+    }
+
+    /// Makes one run of those that share a word or touch, so that no word is sent twice: the header's word for the roof
+    /// is noted again with every chunk that raises it, and right after `init` a run over the whole header waits anyway.
+    pub fn joinWrites(land: *Land) void {
+        const runs: []Write = land.writes.items;
+        sortSlice(Write, runs, {}, Write.isBefore);
+        var joined_count: usize = 0;
+        for (runs) |run| {
+            if (joined_count > 0 and run.first <= runs[joined_count - 1].end()) {
+                const last: *Write = &runs[joined_count - 1];
+                last.count = @max(last.end(), run.end()) - last.first;
+            } else {
+                runs[joined_count] = run;
+                joined_count += 1;
+            }
+        }
+        land.writes.shrinkRetainingCapacity(joined_count);
     }
 
     fn setWord(land: *Land, index: u32, value: u32) Allocator.Error!void {

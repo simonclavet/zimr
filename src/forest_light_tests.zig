@@ -860,6 +860,26 @@ test "through three rings a ray meets what the referee meets, and its light is d
     try expectEqual(0, TestWalk.ringAt(both));
 }
 
+test "a word that changed several times is sent once" {
+    var land: Land = try .init(testing_allocator, .{ .ring_count = 1, .most_records = 2 });
+    defer land.deinit();
+    const Write = land_file.Write;
+    land.writes.clearRetainingCapacity();
+    // Word 5 twice and 6 to 7 beside it; 20 to 23 and 22 to 27, which share two words, then one inside them; 40 alone.
+    try land.writes.appendSlice(testing_allocator, &.{
+        .{ .first = 5, .count = 1 },  .{ .first = 20, .count = 4 }, .{ .first = 5, .count = 1 },
+        .{ .first = 40, .count = 1 }, .{ .first = 6, .count = 2 },  .{ .first = 22, .count = 6 },
+        .{ .first = 24, .count = 1 },
+    });
+    land.joinWrites();
+    try expectEqualSlices(Write, &.{
+        .{ .first = 5, .count = 3 }, .{ .first = 20, .count = 8 }, .{ .first = 40, .count = 1 },
+    }, land.writes.items);
+    land.writes.clearRetainingCapacity();
+    land.joinWrites();
+    try expectEqual(0, land.writes.items.len);
+}
+
 test "the copy sends what changed, gives records back, and says when it is full" {
     var land: Land = try .init(testing_allocator, .{ .ring_count = 1, .most_records = 2 });
     defer land.deinit();
