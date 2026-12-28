@@ -31872,9 +31872,6 @@ fn tableHeadersRowImpl(ctx: *UiContext) void {
     const header_text_col: ColorU32 = Color.toWire(ctx.style.text);
     const border_col: ColorU32 = Color.toWire(ctx.style.border);
 
-    // Look up existing sort spec for this table (may be null).
-    const sort_specs_opt: ?*const TableSortSpecs = if (ctx.table_sort_state.getPtr(ts.id)) |p| p else null;
-
     var i: u32 = 0;
     while (i < ts.n_columns) : (i += 1) {
         const col: *const TableColumnState = &ts.columns[i];
@@ -31917,8 +31914,11 @@ fn tableHeadersRowImpl(ctx: *UiContext) void {
         }
 
         // Sort indicator if this column is in the spec. Small
-        // up/down triangle to the right of the cell.
-        if (sort_specs_opt) |ss| {
+        // up/down triangle to the right of the cell. The spec is
+        // looked up here, for every column: a click above may have
+        // moved the map that it lies in.
+        const sort_specs: ?*const TableSortSpecs = ctx.table_sort_state.getPtr(ts.id);
+        if (sort_specs) |ss| {
             for (ss.specs[0..ss.len], 0..) |spec, rank| {
                 if (spec.column_index == i) {
                     const arrow_size: f32 = 6;
@@ -36958,6 +36958,52 @@ test "table: snapshotCellHeight is a no-op when no active column" {
     snapshotCellHeight(&ts, &w);
     // row_max_h unchanged because cur_col < 0 short-circuits.
     try expectEqual(@as(f32, 7), ts.row_max_h);
+}
+
+test "tableHeadersRow: the click that sorts may move the map of the sort orders" {
+    // The map is full when the click comes, so it grows, although this table's order is in it already: the orders then
+    // lie elsewhere, and the headers from the clicked one on have to read them there.
+    var env: TestEnv = .init(testing_allocator);
+    defer env.deinit();
+    const ctx: *UiContext = &env.ctx;
+    var snapshot: InputSnapshot = .{};
+    for ([_]u32{ 1, 0 }) |sorted_column| {
+        const u: Ui = env.beginFrameWith(snapshot);
+        const window: WindowHandle = u.window("sorted", .{ .initial_size = .{ 400, 300 } }) orelse unreachable;
+        defer window.close();
+        try expect(u.beginTable("t", 2, .{}));
+        defer u.endTable();
+        u.tableSetupColumn("left", .{});
+        u.tableSetupColumn("right", .{ .default_sort = .ascending });
+        u.tableHeadersRow();
+
+        // One arrow, in the column that the table is sorted by.
+        const table: *const TableState = &ctx.active_table.?;
+        const order: TableSortSpecs = ctx.table_sort_state.get(table.id).?;
+        try expectEqual(sorted_column, order.specs[0].column_index);
+        var arrow_count: u32 = 0;
+        for (window.win.draw_list.cmds.items) |command| {
+            if (command == .triangle_filled) {
+                const column: *const TableColumnState = &table.columns[sorted_column];
+                const tip_x: f32 = command.triangle_filled.a[0];
+                try expect(tip_x > column.x and tip_x < column.x + column.width);
+                arrow_count += 1;
+            }
+        }
+        try expectEqual(@as(u32, 1), arrow_count);
+
+        // The next frame clicks on the left header.
+        const left: *const TableColumnState = &table.columns[0];
+        snapshot = .{
+            .mouse_pos = .{ left.x + 0.5 * left.width, table.outer_rect.y + 5 },
+            .mouse_left_down = true,
+            .mouse_left_clicked = true,
+        };
+        var other_table: Id = 1;
+        while (ctx.table_sort_state.available > 0) : (other_table += 1) {
+            try ctx.table_sort_state.put(ctx.gpa, other_table, .{});
+        }
+    }
 }
 
 test "cycleTableSort: plain click on new column -> primary ascending" {
