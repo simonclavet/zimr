@@ -8876,8 +8876,10 @@ pub const ContactValidate = enum { accept, reject };
 /// Every field is optional; `context` is an opaque pointer handed back to each callback
 /// (point it at your own event buffer). Callbacks must treat the world as read-only and
 /// should only RECORD events to act on after try step() returns - mutating bodies mid-step
-/// is unsupported. `sub` identifies the sub-shape pair (mesh-triangle / compound-child,
-/// packed as in the warm-start cache); it is 0 for a simple convex-vs-convex pair.
+/// is unsupported, and one that removes a moving body stops there in a build with checks
+/// (`World.lockForListener`). `sub` identifies the sub-shape pair (mesh-triangle /
+/// compound-child, packed as in the warm-start cache); it is 0 for a simple convex-vs-convex
+/// pair.
 ///
 /// Sensor bodies (BodyDef.is_sensor) generate added/persisted/removed events but no
 /// collision response; without a listener set, sensor overlaps are still discarded.
@@ -9265,6 +9267,19 @@ pub const World = struct {
         const handle: BodyHandle = .pack(@intCast(idx), world.bodies.cycle[idx]);
         _ = handle.destroy(&world.bodies);
         return true;
+    }
+
+    /// Held while the callbacks of the listener run. They may look and record, never change the world
+    /// (`ContactListener`): the step has pointers to shapes then, and has noted bodies by their numbers. One that
+    /// removes a moving body, or adds a shape where the list has no room, stops there in every build with checks.
+    fn lockForListener(world: *World) void {
+        world.active.lockPointers();
+        world.shapes.items.lockPointers();
+    }
+
+    fn unlockAfterListener(world: *World) void {
+        world.shapes.items.unlockPointers();
+        world.active.unlockPointers();
     }
 
     // velocity immediately. Anything that adds energy first wakes a sleeping body.
@@ -19166,6 +19181,8 @@ pub fn step(world: *World, dt: f32) !void {
     {
         const zp4: profiler.Zone = profiler.zoneNamed(@src(), "narrowphase");
         defer zp4.end();
+        world.lockForListener();
+        defer world.unlockAfterListener();
         // Reused across pairs: the leaf manifolds collideShapes produces for a pair.
         var submanifolds: ArrayList(SubCollision) = .empty;
         for (pairs.items) |pair| {
@@ -19294,6 +19311,8 @@ pub fn step(world: *World, dt: f32) !void {
     // becomes next frame's baseline. (No-op, and no allocation, without a listener.)
     // -------------------------------------------------------------------------
     if (world.contact_listener) |cl| {
+        world.lockForListener();
+        defer world.unlockAfterListener();
         var it: @TypeOf(world.contacts_prev).Iterator = world.contacts_prev.iterator();
         while (it.next()) |entry| {
             const key: ManifoldKey = entry.key_ptr.*;
