@@ -424,6 +424,8 @@ const Tools = struct {
     cheatsheet: *Compile,
     buildaux: *Compile,
     mesh_bake: *Compile,
+    flat_mesh_bake: *Compile,
+    flat_meshes_mod: *Module,
     bvh_trim: *Compile,
     dag: *Compile,
     editor_configs: *Compile,
@@ -1182,6 +1184,22 @@ fn buildTools(
     // is the answer to "where does this live", not that portability happens to not bite here.
     mesh_bake_exe.root_module.addImport("zm", zimrmath_mod);
 
+    // flat_mesh_bake: packs .glb models of flat, plainly colored triangles for a program that embeds them
+    // (`bakeFlatMeshes`). The reader of such a pack is a module of its own, which the baker and the program share.
+    const flat_meshes_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/flat_meshes.zig") });
+    flat_meshes_mod.addImport("zm", zimrmath_mod);
+    const flat_mesh_bake_exe: *Compile = b.addExecutable(.{
+        .name = "flat_mesh_bake",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/flat_mesh_bake.zig"),
+            .target = host_target,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    flat_mesh_bake_exe.root_module.addImport("codecs", mesh_bake_codecs_mod);
+    flat_mesh_bake_exe.root_module.addImport("flat_meshes", flat_meshes_mod);
+    flat_mesh_bake_exe.root_module.addImport("zm", zimrmath_mod);
+
     // bvh_trim: cut a frame range out of a mocap capture, using zimr's OWN bvh codec, so the
     // clip `mocap_viewer` embeds is a reproducible product of the round trip the tests assert
     // rather than a blob someone trimmed by hand. Own codecs module instance, same reason as
@@ -1453,6 +1471,8 @@ fn buildTools(
         .cheatsheet = cheatsheet_exe,
         .buildaux = buildaux_exe,
         .mesh_bake = mesh_bake_exe,
+        .flat_mesh_bake = flat_mesh_bake_exe,
+        .flat_meshes_mod = flat_meshes_mod,
         .bvh_trim = bvh_trim_exe,
         .dag = dag_check_exe,
         .editor_configs = editor_configs_exe,
@@ -4394,6 +4414,9 @@ pub const AppContext = struct {
     engine_shader_embeds: []const EngineShaderEmbed,
     /// The build-time mesh baker; consumed by the `bakeMesh` helper.
     mesh_bake_exe: *Compile,
+    /// The packer of flat meshes, and the module that reads its packs; consumed by the `bakeFlatMeshes` helper.
+    flat_mesh_bake_exe: *Compile,
+    flat_meshes_mod: *Module,
     /// zimr's asset table and its bakes (src/asset_pipeline.zig), where an app's `.assets` come from; null in a
     /// context no app embeds assets through.
     asset_pipeline: ?*AssetPipeline = null,
@@ -4770,6 +4793,24 @@ pub fn bakeMesh(
     bake_run.addArg(ctx.b.fmt("{d}", .{grid}));
     bake_run.addArg(ctx.b.fmt("{d}", .{base}));
     mod.addAnonymousImport(import_name, .{ .root_source_file = baked_path });
+}
+
+/// Pack .glb models of flat, plainly colored triangles into one file at build time (tools/flat_mesh_bake.zig). `mod`
+/// embeds it as `@embedFile("<import_name>")` and reads it with `@import("flat_meshes")` (src/flat_meshes.zig). A
+/// model's name in the pack is its file's.
+pub fn bakeFlatMeshes(
+    ctx: AppContext,
+    mod: *Module,
+    models: []const LazyPath,
+    import_name: []const u8,
+) void {
+    const bake_run: *Run = ctx.b.addRunArtifact(ctx.flat_mesh_bake_exe);
+    const baked_path: LazyPath = bake_run.addOutputFileArg(ctx.b.fmt("{s}.pack", .{import_name}));
+    for (models) |model| {
+        bake_run.addFileArg(model);
+    }
+    mod.addAnonymousImport(import_name, .{ .root_source_file = baked_path });
+    mod.addImport("flat_meshes", ctx.flat_meshes_mod);
 }
 
 /// Every kernel of `src/gpu/zn_mlp.zig` - read from `src/gpu/zn_mlp_kernels.zig`, the one list of them: the pages
@@ -5741,6 +5782,16 @@ pub const Project = struct {
         base: u32,
     ) void {
         build_zig.bakeMesh(p.ctx, mod, mesh, import_name, grid, base);
+    }
+
+    /// Pack .glb models of flat, plainly colored triangles for `mod` (see zimr's `bakeFlatMeshes`).
+    pub fn bakeFlatMeshes(
+        p: *Project,
+        mod: *Module,
+        models: []const LazyPath,
+        import_name: []const u8,
+    ) void {
+        build_zig.bakeFlatMeshes(p.ctx, mod, models, import_name);
     }
 
     /// A file inside zimr, for reusing its bundled assets.
@@ -8299,6 +8350,8 @@ pub fn build(b: *std.Build) void {
         .shader_pipeline = &shader_pipeline,
         .engine_shader_embeds = web_engine_embeds.items,
         .mesh_bake_exe = mesh_bake_exe,
+        .flat_mesh_bake_exe = tools.flat_mesh_bake,
+        .flat_meshes_mod = tools.flat_meshes_mod,
         .asset_pipeline = zimr_assets,
         .common_mod = shared_common_mod,
         .music_theory_mod = shared_music_theory_mod,
@@ -11384,6 +11437,9 @@ pub fn build(b: *std.Build) void {
     // The model baker's tests too (its options): every model the check holds was baked by it.
     const model_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.model_bake.root_module });
     asset_corpus_cmd.step.dependOn(&b.addRunArtifact(model_bake_tests).step);
+    // And those of the packer of flat meshes, which read a pack again.
+    const flat_mesh_bake_tests: *Compile = b.addTest(.{ .root_module = tools.flat_mesh_bake.root_module });
+    asset_corpus_cmd.step.dependOn(&b.addRunArtifact(flat_mesh_bake_tests).step);
     // And the pipeline's: what a row's name, its paths and a folder's files can be. This file imports it, so its tests
     // are in no other binary.
     const asset_pipeline_tests: *Compile = b.addTest(.{
