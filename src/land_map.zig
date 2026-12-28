@@ -69,6 +69,9 @@
 //!     try waters.gather(gpa, .{ 0.0, 0.0 }, .{ 32.0, 32.0 }, 24.0, &nearby);
 //!     const water: land_map.WaterHere = nearby.at(.{ 10.0, 12.0 });
 //!
+//! A web worker has no map. `Cutout.cut` puts all that is known about one box into a run of bytes, to send along with
+//! the work, and `Cutout.init` reads it there.
+//!
 //! INSIDE OR OUTSIDE. A place lies in a lake when a way from outside crosses shores an odd number of times. That way
 //! would be long. So the land is cut into squares, and for the corner of each it is known whether it lies in water.
 //! From there to the place are at most two short steps, one along x and one along y, and only the shores that touch
@@ -95,6 +98,11 @@ const allEqual = std.mem.allEqual;
 const Random = std.Random;
 const _f32 = zm._f32;
 const _i32 = zm._i32;
+const asBytes = std.mem.asBytes;
+const bytesAsSlice = std.mem.bytesAsSlice;
+const bytesToValue = std.mem.bytesToValue;
+const sliceAsBytes = std.mem.sliceAsBytes;
+const floori = zm.floori;
 const cast = zm.cast;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
@@ -103,13 +111,13 @@ const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const expectError = std.testing.expectError;
-const floatMax = zm.floatMax;
 const maxInt = zm.maxInt;
 const minInt = zm.minInt;
 const readInt = std.mem.readInt;
 const roundi = zm.roundi;
 const sinRad = zm.sinRad;
 const sqrt = zm.sqrt;
+const _usize = zm._usize;
 const testing_allocator = std.testing.allocator;
 
 /// One step of a height, in meters. 16 bits reach 2 km up and down with it.
@@ -364,6 +372,21 @@ fn curveWeights(part: f32) [4]f32 {
     };
 }
 
+/// The smooth surface through four by four heights, at a place between the middle ones.
+fn smoothUnits(around: [4][4]f32, part_x: f32, part_y: f32) f32 {
+    const weights_x: [4]f32 = curveWeights(part_x);
+    const weights_y: [4]f32 = curveWeights(part_y);
+    var units: f32 = 0.0;
+    for (weights_y, around) |weight_y, row| {
+        var in_row: f32 = 0.0;
+        for (weights_x, row) |weight_x, height| {
+            in_row += weight_x * height;
+        }
+        units += weight_y * in_row;
+    }
+    return units;
+}
+
 /// Reads heights at any place, and keeps the tiles it has unpacked last. It is large (130 KB), so it lies in an
 /// allocation or in a global, never on a stack. Two threads need two of them.
 pub const Reader = struct {
@@ -414,19 +437,14 @@ pub const Reader = struct {
         const here: i16 = self.cell(x, y) orelse {
             return null;
         };
-        const weights_x: [4]f32 = curveWeights(along_x - _f32(x));
-        const weights_y: [4]f32 = curveWeights(along_y - _f32(y));
-        var units: f32 = 0.0;
-        for (weights_y, 0..) |weight_y, row| {
-            var in_row: f32 = 0.0;
-            for (weights_x, 0..) |weight_x, column| {
-                const around: ?i16 = self.cell(x + _i32(column) - 1, y + _i32(row) - 1);
+        var around: [4][4]f32 = undefined;
+        for (&around, 0..) |*row_units, row| {
+            for (row_units, 0..) |*units, column| {
                 // Over the rim of the land the ground goes on level.
-                in_row += weight_x * _f32(around orelse here);
+                units.* = _f32(self.cell(x + _i32(column) - 1, y + _i32(row) - 1) orelse here);
             }
-            units += weight_y * in_row;
         }
-        return units * unit_m;
+        return smoothUnits(around, along_x - _f32(x), along_y - _f32(y)) * unit_m;
     }
 };
 
@@ -629,7 +647,7 @@ pub fn packHeights(gpa: Allocator, source: HeightSource) ![]u8 {
 /// One step of a place on a line of water, in meters. 16 bits reach 16 km to each side with it.
 pub const place_unit_m: f32 = 0.5;
 
-pub const LineKind = enum(u2) {
+pub const LineKind = enum(u32) {
     /// A closed line around still water, or around an island in it.
     shore,
     /// A closed line around a wide river, whose level is that of the nearest `current`.
@@ -651,7 +669,7 @@ pub const WaterLine = struct {
     point_count: u32,
 };
 
-pub const WaterPoint = struct {
+pub const WaterPoint = extern struct {
     x_m: f32,
     y_m: f32,
     level_m: f32,
@@ -679,39 +697,35 @@ pub const WaterHere = struct {
     downstream: [2]f32,
 };
 
-/// The water around one part of the land. The caller owns its memory and frees it with `deinit`.
-pub const Nearby = struct {
-    pieces: ArrayList(NearPiece) = .empty,
-    corner: [2]f32 = .{ 0.0, 0.0 },
-    corner_is_wet: bool = false,
-    reach_m: f32 = 0.0,
+/// A straight piece of a line of water, with all that belongs to it.
+pub const NearPiece = extern struct {
+    from: WaterPoint,
+    to: WaterPoint,
+    kind: LineKind,
+    width_m: f32,
+};
 
-    const NearPiece = struct {
-        from: WaterPoint,
-        to: WaterPoint,
-        kind: LineKind,
-        width_m: f32,
-    };
+/// Pieces of water around one part of the land. It owns nothing.
+const WaterView = struct {
+    pieces: []align(1) const NearPiece,
+    corner: [2]f32,
+    corner_is_wet: bool,
+    reach_m: f32,
 
-    pub fn deinit(self: *Nearby, gpa: Allocator) void {
-        self.pieces.deinit(gpa);
-    }
-
-    /// What water there is at a place of the box that was gathered for.
-    pub fn at(self: *const Nearby, place: [2]f32) WaterHere {
+    fn at(self: WaterView, place: [2]f32) WaterHere {
         const reach_squared: f32 = self.reach_m * self.reach_m;
         var is_wet: bool = self.corner_is_wet;
         var shore_squared: f32 = reach_squared;
         var shore_level_m: f32 = 0.0;
         var is_by_a_bank: bool = false;
         var stream_squared: f32 = reach_squared;
-        var current_squared: f32 = floatMax(f32);
+        var current_squared: f32 = reach_squared;
         var stream_width_m: f32 = 0.0;
         var stream_level_m: f32 = 0.0;
         var current_level_m: f32 = 0.0;
         var stream_step: [2]f32 = .{ 0.0, 0.0 };
         var current_step: [2]f32 = .{ 0.0, 0.0 };
-        for (self.pieces.items) |piece| {
+        for (self.pieces) |piece| {
             const step: [2]f32 = .{ piece.to.x_m - piece.from.x_m, piece.to.y_m - piece.from.y_m };
             const away: [2]f32 = .{ place[0] - piece.from.x_m, place[1] - piece.from.y_m };
             const length_squared: f32 = step[0] * step[0] + step[1] * step[1];
@@ -783,6 +797,29 @@ pub const Nearby = struct {
         return crossings == 1;
     }
 };
+/// The water around one part of the land. The caller owns its memory and frees it with `deinit`.
+pub const Nearby = struct {
+    pieces: ArrayList(NearPiece) = .empty,
+    corner: [2]f32 = .{ 0.0, 0.0 },
+    corner_is_wet: bool = false,
+    reach_m: f32 = 0.0,
+
+    pub fn deinit(self: *Nearby, gpa: Allocator) void {
+        self.pieces.deinit(gpa);
+    }
+
+    /// What water there is at a place of the box that was gathered for.
+    pub fn at(self: *const Nearby, place: [2]f32) WaterHere {
+        const view: WaterView = .{
+            .pieces = self.pieces.items,
+            .corner = self.corner,
+            .corner_is_wet = self.corner_is_wet,
+            .reach_m = self.reach_m,
+        };
+        return view.at(place);
+    }
+};
+
 /// How many straight pieces a line has.
 fn pieceCount(line: WaterLine) u32 {
     return if (line.kind.isClosed()) line.point_count else line.point_count -| 1;
@@ -975,7 +1012,7 @@ pub const Waters = struct {
         var reader: BitReader = .{ .bytes = bytes[water_head_bytes..] };
         var next_point: u32 = 0;
         for (lines) |*line| {
-            const kind: LineKind = @fromBackingInt(@as(u2, @intCast(reader.take(2))));
+            const kind: LineKind = @fromBackingInt(reader.take(2));
             const width_m: f32 = 0.25 * _f32(reader.take(8));
             const count: u32 = reader.take(16);
             if (count == 0 or count > point_count - next_point) {
@@ -1063,6 +1100,137 @@ pub const Waters = struct {
                 }
             }
         }
+    }
+};
+
+/// All that is known about a box of the land, in one run of bytes: for a thread that has no map of its own, as a web
+/// worker. `cut` makes the bytes, `init` reads them, and the answers are the same as from the whole map. It owns
+/// nothing.
+pub const Cutout = struct {
+    head: Head,
+    /// Row after row, `head.count_x` in a row.
+    heights: []align(1) const i16,
+    waters: []align(1) const NearPiece,
+
+    const Head = extern struct {
+        /// The number of its first height along x and y, and how many there are.
+        first_x: i32,
+        first_y: i32,
+        count_x: u32,
+        count_y: u32,
+        water_count: u32,
+        corner_is_wet: u32,
+        cell_m: f32,
+        map_x_m: f32,
+        map_y_m: f32,
+        reach_m: f32,
+        corner: [2]f32,
+    };
+
+    /// Cuts out the box from `low` to `high`, with the water up to `reach_m` around it. The caller owns the bytes.
+    pub fn cut(
+        gpa: Allocator,
+        reader: *Reader,
+        waters: *const Waters,
+        low: [2]f32,
+        high: [2]f32,
+        reach_m: f32,
+    ) Allocator.Error![]u8 {
+        const heights: Heights = reader.heights;
+        var nearby: Nearby = .{};
+        defer nearby.deinit(gpa);
+        try waters.gather(gpa, low, high, reach_m, &nearby);
+        // The curve through four heights needs one more before the box and two behind it.
+        const first_x: i32 = floori(i32, (low[0] - heights.first_x_m) / heights.cell_m) - 1;
+        const first_y: i32 = floori(i32, (low[1] - heights.first_y_m) / heights.cell_m) - 1;
+        const last_x: i32 = floori(i32, (high[0] - heights.first_x_m) / heights.cell_m) + 2;
+        const last_y: i32 = floori(i32, (high[1] - heights.first_y_m) / heights.cell_m) + 2;
+        const head: Head = .{
+            .first_x = first_x,
+            .first_y = first_y,
+            .count_x = @intCast(last_x - first_x + 1),
+            .count_y = @intCast(last_y - first_y + 1),
+            .water_count = @intCast(nearby.pieces.items.len),
+            .corner_is_wet = @intFromBool(nearby.corner_is_wet),
+            .cell_m = heights.cell_m,
+            .map_x_m = heights.first_x_m,
+            .map_y_m = heights.first_y_m,
+            .reach_m = reach_m,
+            .corner = nearby.corner,
+        };
+        const height_count: usize = @as(usize, head.count_x) * head.count_y;
+        const byte_count: usize =
+            @sizeOf(Head) + height_count * @sizeOf(i16) + nearby.pieces.items.len * @sizeOf(NearPiece);
+        var bytes: ArrayList(u8) = try .initCapacity(gpa, byte_count);
+        errdefer bytes.deinit(gpa);
+        bytes.appendSliceAssumeCapacity(asBytes(&head));
+        for (0..head.count_y) |row| {
+            for (0..head.count_x) |column| {
+                const height: i16 = reader.cell(first_x + _i32(column), first_y + _i32(row)) orelse no_ground;
+                bytes.appendSliceAssumeCapacity(asBytes(&height));
+            }
+        }
+        bytes.appendSliceAssumeCapacity(sliceAsBytes(nearby.pieces.items));
+        return bytes.toOwnedSlice(gpa);
+    }
+
+    /// Reads what `cut` made. All our targets keep numbers in memory the same way round.
+    pub fn init(bytes: []const u8) error{NoCutout}!Cutout {
+        if (bytes.len < @sizeOf(Head)) {
+            return error.NoCutout;
+        }
+        const head: Head = bytesToValue(Head, bytes[0..@sizeOf(Head)]);
+        const height_bytes: usize = @as(usize, head.count_x) * head.count_y * @sizeOf(i16);
+        const water_bytes: usize = @as(usize, head.water_count) * @sizeOf(NearPiece);
+        if (bytes.len != @sizeOf(Head) + height_bytes + water_bytes) {
+            return error.NoCutout;
+        }
+        return .{
+            .head = head,
+            .heights = bytesAsSlice(i16, bytes[@sizeOf(Head)..][0..height_bytes]),
+            .waters = bytesAsSlice(NearPiece, bytes[@sizeOf(Head) + height_bytes ..]),
+        };
+    }
+
+    /// The height with this number, counted as in the whole map, or null outside of the piece and of the land.
+    fn cell(self: *const Cutout, x: i32, y: i32) ?i16 {
+        const column: i32 = x - self.head.first_x;
+        const row: i32 = y - self.head.first_y;
+        if (column < 0 or row < 0 or column >= self.head.count_x or row >= self.head.count_y) {
+            return null;
+        }
+        const place: usize = _usize(row) * self.head.count_x + _usize(column);
+        const height: i16 = self.heights[place];
+        return if (height == no_ground) null else height;
+    }
+
+    /// As `Reader.heightAt`, for a place in the box.
+    pub fn heightAt(self: *const Cutout, x_m: f32, y_m: f32) ?f32 {
+        const along_x: f32 = (x_m - self.head.map_x_m) / self.head.cell_m;
+        const along_y: f32 = (y_m - self.head.map_y_m) / self.head.cell_m;
+        const x: i32 = @floor(along_x);
+        const y: i32 = @floor(along_y);
+        const here: i16 = self.cell(x, y) orelse {
+            return null;
+        };
+        var around: [4][4]f32 = undefined;
+        for (&around, 0..) |*row_units, row| {
+            for (row_units, 0..) |*units, column| {
+                units.* = _f32(self.cell(x + _i32(column) - 1, y + _i32(row) - 1) orelse here);
+            }
+        }
+        return smoothUnits(around, along_x - _f32(x), along_y - _f32(y)) * unit_m;
+    }
+
+    /// What water there is at a place of the box.
+    pub fn waterAt(self: *const Cutout, place: [2]f32) WaterHere {
+        const view: WaterView = .{
+            .pieces = self.waters,
+            .corner = self.head.corner,
+            .corner_is_wet = self.head.corner_is_wet != 0,
+            .reach_m = self.head.reach_m,
+        };
+        return view.at(place);
     }
 };
 
@@ -1410,4 +1578,37 @@ test "beside a brook one knows how far it is, how high it stands and which way i
     const in_the_lake: WaterHere = try testWaterAt(&waters, &nearby, .{ 64.0, 100.0 });
     try expectEqual([2]f32{ 0.0, -1.0 }, in_the_lake.downstream);
     try expectEqual(24.0, in_the_lake.to_stream_m);
+}
+
+test "a piece that is cut out of the land gives the same answers as the whole" {
+    const heights: []i16 = try testHeights(testing_allocator, 5);
+    defer testing_allocator.free(heights);
+    const full: [4]u3 = @splat(halvings);
+    const height_bytes: []u8 = try packHeights(testing_allocator, testSource(heights, &full));
+    defer testing_allocator.free(height_bytes);
+    const reader: *Reader = try testing_allocator.create(Reader);
+    defer testing_allocator.destroy(reader);
+    reader.* = .{ .heights = try Heights.init(height_bytes) };
+    var waters: Waters = try testWaters(testing_allocator);
+    defer waters.deinit(testing_allocator);
+    var nearby: Nearby = .{};
+    defer nearby.deinit(testing_allocator);
+
+    const low: [2]f32 = .{ 40.0, 150.0 };
+    const high: [2]f32 = .{ 110.0, 230.0 };
+    const bytes: []u8 = try Cutout.cut(testing_allocator, reader, &waters, low, high, 24.0);
+    defer testing_allocator.free(bytes);
+    const piece: Cutout = try .init(bytes);
+    var random_state: Random.DefaultPrng = .init(11);
+    const random: Random = random_state.random();
+    for (0..500) |_| {
+        const place: [2]f32 = .{
+            low[0] + (high[0] - low[0]) * random.float(f32),
+            low[1] + (high[1] - low[1]) * random.float(f32),
+        };
+        try expectEqual(reader.heightAt(place[0], place[1]), piece.heightAt(place[0], place[1]));
+        try expectEqual(try testWaterAt(&waters, &nearby, place), piece.waterAt(place));
+    }
+    try expectEqual(null, piece.heightAt(0.0, 0.0));
+    try expectError(error.NoCutout, Cutout.init(bytes[1..]));
 }
