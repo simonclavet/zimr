@@ -32,6 +32,7 @@
 const std = @import("std");
 const indexOf = std.mem.indexOf;
 const indexOfScalar = std.mem.indexOfScalar;
+const indexOfScalarPos = std.mem.indexOfScalarPos;
 const ArrayList = std.ArrayList;
 const allocPrint = std.fmt.allocPrint;
 const bufPrint = std.fmt.bufPrint;
@@ -1951,8 +1952,6 @@ pub const Surface = struct {
 /// systems send for Backspace, nor - when typed - the Unicode private-use range, where some systems put special keys.
 /// A line break pasted into a field of one line becomes a space, so pasted words stay apart.
 pub const text_edit = struct {
-    const indexOfScalarPos = std.mem.indexOfScalarPos;
-
     // ---- Text and positions ----
 
     /// A field's text: its storage, whose length is the field's capacity in bytes, and how many bytes the text uses.
@@ -7833,9 +7832,14 @@ pub const UiContext = struct {
     /// changing the already-suppressed input.
     saved_input_when_disabled: ?InputSnapshot = null,
     /// Alpha multiplier applied to every draw command. 1.0 by
-    /// default; reduced inside a `beginDisabled` scope to
-    /// `style.disabled_alpha` so widgets render greyed-out.
+    /// default; what `pushAlpha` asks for, and that times
+    /// `style.disabled_alpha` inside a `beginDisabled` scope, so
+    /// widgets render greyed-out.
     alpha_mul: f32 = 1.0,
+    /// What `alpha_mul` was before each open `pushAlpha`.
+    alpha_stack: BoundedStack(f32, 8) = .{},
+    /// What it was before the outermost disabled scope.
+    alpha_when_enabled: f32 = 1.0,
     /// cross-widget behavior flags stack.
     /// `pushItemFlag(opts)` merges with the existing top via
     /// `mergeItemFlags`; `popItemFlag` pops one entry. Widgets
@@ -11167,38 +11171,102 @@ pub const SliderOpts = struct {
     min: f64 = 0,
     /// Upper bound (inclusive).
     max: f64 = 1,
-    /// Format string for the value display. `std.fmt`-compatible.
-    /// For ints, `{d}` is appropriate; for floats, `{d:.3}`.
+    /// How the value is shown: `{d}`, or `{d:.2}` for two decimals, with words around it if you like, as in
+    /// "{d:.1} m". Words alone stand there without the number (`NumberFormat`).
     fmt: []const u8 = "{d:.3}",
     /// Override the inline width (full row by default = window
     /// content width minus value-text width).
     width: f32 = 0,
 };
 
-/// Format a scalar (any int or float) into a fixed buffer using a
-/// type-appropriate default format. `std.fmt.bufPrint` requires
-/// comptime format strings, which means we can't honor the user's
-/// `opts.fmt` field directly without making opts itself a comptime
-/// argument - too invasive for. The defaults below match
-/// what most users want:
-///   - floats: 3 decimal places (`"{d:.3}"`) - except a value too small for three decimals to show, which is written
-///     in the fewest digits that read back as it (`"{d}"`): a learning rate of 0.0003 reads 0.0003, not 0.000, so a
-///     setting that is not zero never looks like one
-///   - integers: no decimals (`"{d}"`)
-/// may revisit with a comptime-format generic or an enum-of-
-/// styles trick to make `opts.fmt` actually wire in.
+/// How a widget writes its number: with these words around it, and with so many decimals.
+const NumberFormat = struct {
+    before: []const u8 = "",
+    behind: []const u8 = "",
+    decimals: Decimals = .{ .rounded_to = 3 },
+    /// False for a format of words alone.
+    shows_number: bool = true,
+
+    const Decimals = union(enum) {
+        rounded_to: usize,
+        /// The fewest digits that read back as the number.
+        all: void,
+    };
+
+    /// Reads a format of a widget's options. `std.fmt` reads one only while it compiles, and the options come while
+    /// the program runs, so these few forms are read here: `{d}`, `{d:.2}`, and words around either, as in
+    /// "{d:.1} m". Words without braces stand there by themselves: "off", at one end of a slider. An empty format, and
+    /// one that is none of these, gives three decimals.
+    fn of(format: []const u8) NumberFormat {
+        if (format.len == 0) {
+            return .{};
+        }
+        const opens: usize = indexOfScalar(u8, format, '{') orelse
+            return .{ .before = format, .shows_number = false };
+        const closes: usize = indexOfScalarPos(u8, format, opens, '}') orelse return .{};
+        const inside: []const u8 = format[opens + 1 .. closes];
+        var read: NumberFormat = .{ .before = format[0..opens], .behind = format[closes + 1 ..] };
+        if (indexOf(u8, inside, ":.")) |at| {
+            read.decimals = .{ .rounded_to = parseInt(usize, inside[at + 2 ..], 10) catch 3 };
+        } else {
+            read.decimals = .all;
+        }
+        return read;
+    }
+};
+
+/// A number as a widget shows it, by the format of its options (`NumberFormat`). An integer has no decimals, whatever
+/// the format says. A value too small for its decimals, but not zero, is written in the fewest digits that read back as
+/// it: a learning rate of 0.0003 reads 0.0003, not 0.000, so a setting that is not zero never looks like one. What does
+/// not fit into `buf` is cut off.
 fn formatScalar(
     buf: []u8,
     comptime T: type,
     v: T,
-    _fmt_runtime: []const u8,
+    format: []const u8,
 ) []const u8 {
-    _ = _fmt_runtime; // reserved for (see comment above)
-    return switch (@typeInfo(T)) {
-        .float => formatFloatScalar(buf, T, v),
-        .int => bufPrint(buf, "{d}", .{v}) catch buf[0..0],
-        else => buf[0..0],
-    };
+    var out: Io.Writer = .fixed(buf);
+    writeNumber(&out, T, v, .of(format)) catch return out.buffered();
+    return out.buffered();
+}
+
+/// The number with its words, for `formatScalar`.
+fn writeNumber(
+    out: *Io.Writer,
+    comptime T: type,
+    v: T,
+    format: NumberFormat,
+) Io.Writer.Error!void {
+    try out.writeAll(format.before);
+    if (!format.shows_number) {
+        return;
+    }
+    switch (@typeInfo(T)) {
+        .float => try writeFloat(out, v, format.decimals),
+        .int => try out.print("{d}", .{v}),
+        else => {},
+    }
+    try out.writeAll(format.behind);
+}
+
+/// A float with its decimals, for `formatScalar`.
+fn writeFloat(
+    out: *Io.Writer,
+    v: anytype,
+    decimals: NumberFormat.Decimals,
+) Io.Writer.Error!void {
+    switch (decimals) {
+        .all => try out.print("{d}", .{v}),
+        .rounded_to => |count| {
+            const smallest_shown: f64 = 0.5 * pow(@as(f64, 10.0), -_f64(count));
+            const rounds_to_zero: bool = v != 0 and @abs(_f64(v)) < smallest_shown;
+            if (rounds_to_zero) {
+                try out.print("{d}", .{v});
+            } else {
+                try out.print("{[value]d:.[decimals]}", .{ .value = v, .decimals = count });
+            }
+        },
+    }
 }
 
 /// The text a numeric field's EDIT starts from: the value in the fewest digits that read back as exactly it. The
@@ -11211,17 +11279,6 @@ fn formatScalarForEditing(buf: []u8, comptime T: type, v: T) []const u8 {
     };
 }
 
-/// A float as `formatScalar` writes it: three decimals, or the shortest decimal that reads back as `v` when three
-/// decimals would round a value that is not zero down to zero (below 0.0005 either side of it).
-fn formatFloatScalar(buf: []u8, comptime T: type, v: T) []const u8 {
-    const smallest_shown_by_three_decimals: T = 0.0005;
-    const rounds_to_zero: bool = v != 0 and @abs(v) < smallest_shown_by_three_decimals;
-    if (rounds_to_zero) {
-        return bufPrint(buf, "{d}", .{v}) catch buf[0..0];
-    }
-    return bufPrint(buf, "{d:.3}", .{v}) catch buf[0..0];
-}
-
 test "formatScalar: three decimals, and a small value that is not zero never reads as zero" {
     var buffer: [32]u8 = undefined;
     try expectEqualStrings("0.300", formatScalar(&buffer, f32, 0.3, ""));
@@ -11230,6 +11287,25 @@ test "formatScalar: three decimals, and a small value that is not zero never rea
     try expectEqualStrings("0.0003", formatScalar(&buffer, f32, 0.0003, ""));
     try expectEqualStrings("-0.0001", formatScalar(&buffer, f32, -0.0001, ""));
     try expectEqualStrings("0.001", formatScalar(&buffer, f32, 0.001, ""));
+}
+
+test "formatScalar: a slider shows its number with the decimals and the words that its format asks for" {
+    var buffer: [32]u8 = undefined;
+    try expectEqualStrings("2.0 m", formatScalar(&buffer, f32, 2.04, "{d:.1} m"));
+    try expectEqualStrings("8 chunks", formatScalar(&buffer, f32, 8.3, "{d:.0} chunks"));
+    try expectEqualStrings("45°", formatScalar(&buffer, f32, 45.0, "{d:.0}°"));
+    try expectEqualStrings("x 0.25", formatScalar(&buffer, f64, 0.25, "x {d}"));
+    try expectEqualStrings("0.3", formatScalar(&buffer, f32, 0.3, "{d}"));
+    // One tenth would be shown as zero, and is not.
+    try expectEqualStrings("0.04 m", formatScalar(&buffer, f32, 0.04, "{d:.1} m"));
+    try expectEqualStrings("0.0 m", formatScalar(&buffer, f32, 0.0, "{d:.1} m"));
+    // An integer has no decimals, and a format may have no number.
+    try expectEqualStrings("19 px", formatScalar(&buffer, u8, 19, "{d:.3} px"));
+    try expectEqualStrings("own eyes", formatScalar(&buffer, f32, 0.0, "own eyes"));
+    // What is no format gives three decimals, and what is too long is cut.
+    try expectEqualStrings("1.500", formatScalar(&buffer, f32, 1.5, "{d:.1"));
+    var narrow: [4]u8 = undefined;
+    try expectEqualStrings("2.0 ", formatScalar(&narrow, f32, 2.0, "{d:.1} m"));
 }
 
 /// Convert f64 back to any int/float (used to commit the new slider
@@ -11262,22 +11338,16 @@ fn sliderScalar(
     const id: Id = widgetId(ctx, w, label);
 
     // Layout: the bar fills available row width minus space for the
-    // value text on the right. Label appears AFTER the bar (matches
-    // ImGui), separated by item_spacing.
+    // label, which appears AFTER the bar (matches ImGui), separated by
+    // item_spacing. The value's text lies in the bar.
     const padding: Vec2 = ctx.style.frame_padding;
     const bar_h: f32 = ctx.style.font_size + 2 * padding[1];
     const label_size: Vec2 = measureTextS(ctx, label);
-
-    // Compute current value text for sizing.
-    var val_buf: [64]u8 = undefined;
-    const val_str = formatScalar(&val_buf, T, value.*, opts.fmt);
-    const val_size: Vec2 = measureTextS(ctx, val_str);
 
     const inner_w: f32 = contentRight(ctx, w) - (resolveCursor(
         w,
         ctx.style.item_spacing[0],
     )[0]);
-    const value_text_reserve: f32 = val_size[0] + ctx.style.item_spacing[0];
     const label_reserve: f32 = label_size[0] + ctx.style.item_spacing[0];
     const default_bar_w: f32 = inner_w - label_reserve;
     var bar_w: f32 = effectiveItemWidth(ctx, opts.width, default_bar_w);
@@ -11311,8 +11381,6 @@ fn sliderScalar(
         if (new_v != value.*) {
             value.* = new_v;
             changed = true;
-            // Re-render value text since it changed.
-            _ = formatScalar(&val_buf, T, value.*, opts.fmt);
         }
     }
 
@@ -11344,6 +11412,9 @@ fn sliderScalar(
     );
 
     // Draw value text centered in the bar.
+    var val_buf: [64]u8 = undefined;
+    const val_str: []const u8 = formatScalar(&val_buf, T, value.*, opts.fmt);
+    const val_size: Vec2 = measureTextS(ctx, val_str);
     const val_pos = Vec2{ bar.x + (bar.width - val_size[0]) / 2, bar.y + (bar.height - ctx.style.font_size) / 2 };
     drawTextAtS(ctx, val_pos, val_str, Color.toWire(ctx.style.text));
 
@@ -11362,7 +11433,6 @@ fn sliderScalar(
     markItemPost(ctx, w, changed);
 
     advanceLayout(w, .{ total_w, bar.height }, ctx.style.item_spacing, ctx.style.window_padding[0]);
-    _ = value_text_reserve; // future: position value text outside bar
     return changed;
 }
 
@@ -12013,7 +12083,7 @@ pub const DragOpts = struct {
     max: f64 = 0,
     /// Inline width override (default: 80 - narrower than slider).
     width: f32 = 80,
-    /// Reserved - see comment in `formatScalar`. Currently ignored.
+    /// How the value is shown, as for a slider (`SliderOpts.fmt`).
     fmt: []const u8 = "{d:.3}",
 };
 
@@ -15637,9 +15707,7 @@ fn vSliderDispatch(
 }
 
 pub const InputScalarOpts = struct {
-    /// std.fmt-compatible format used to render the current value
-    /// before the user starts editing. Floats default to 3
-    /// decimal places; ints to plain `{d}`.
+    /// How the value is shown while nobody edits it, as for a slider (`SliderOpts.fmt`). An integer has no decimals.
     fmt: []const u8 = "{d:.3}",
     /// Override the input box width (zero = auto-fit row).
     width: f32 = 0,
@@ -19936,6 +20004,25 @@ pub const Ui = struct {
         w.layout.cursor_pos[1] += self.ctx.style.frame_padding[1];
     }
 
+    // ---- how much of it is seen
+    /// Draws all that follows with this share of its own alpha, until
+    /// `popAlpha`. So a panel can step back while somebody drags a
+    /// slider whose effect lies behind it, and only that slider stays:
+    ///     ui.pushAlpha(if (drags) 0.1 else 1.0);
+    ///     defer ui.popAlpha();
+    /// A share counts by itself, not times the one around it: the
+    /// slider pushes 1 and is as clear as ever.
+    /// ImGui: `PushStyleVar(ImGuiStyleVar_Alpha, share)`.
+    pub fn pushAlpha(self: Ui, share: f32) void {
+        self.ctx.alpha_stack.append(self.ctx.alpha_mul) catch assertUnreachable(@src(), "OOM", .{});
+        self.ctx.alpha_mul = share;
+    }
+
+    /// Ends what the last `pushAlpha` began.
+    pub fn popAlpha(self: Ui) void {
+        self.ctx.alpha_mul = self.ctx.alpha_stack.pop() orelse return;
+    }
+
     // ---- disabled scope
     /// Open a "disabled" scope. While the disabled stack is non-empty,
     /// widgets ignore input AND render with reduced alpha (matches
@@ -19963,7 +20050,8 @@ pub const Ui = struct {
             // Wheel + position deliberately preserved - users can
             // still scroll a disabled-content panel and hover-tooltips
             // continue to work.
-            self.ctx.alpha_mul = self.ctx.style.disabled_alpha;
+            self.ctx.alpha_when_enabled = self.ctx.alpha_mul;
+            self.ctx.alpha_mul *= self.ctx.style.disabled_alpha;
         }
         self.ctx.disabled_count += 1;
     }
@@ -19983,7 +20071,7 @@ pub const Ui = struct {
                 self.ctx.input = saved;
             }
             self.ctx.saved_input_when_disabled = null;
-            self.ctx.alpha_mul = 1.0;
+            self.ctx.alpha_mul = self.ctx.alpha_when_enabled;
         }
     }
 
@@ -20017,7 +20105,8 @@ pub const Ui = struct {
             ctx.input.mouse_left_released = false;
             ctx.input.mouse_right_clicked = false;
             ctx.input.mouse_middle_clicked = false;
-            ctx.alpha_mul = ctx.style.disabled_alpha;
+            ctx.alpha_when_enabled = ctx.alpha_mul;
+            ctx.alpha_mul *= ctx.style.disabled_alpha;
             ctx.disabled_count += 1;
         } else if (merged.disabled) {
             ctx.disabled_count += 1;
@@ -20039,7 +20128,7 @@ pub const Ui = struct {
                     ctx.input = saved;
                 }
                 ctx.saved_input_when_disabled = null;
-                ctx.alpha_mul = 1.0;
+                ctx.alpha_mul = ctx.alpha_when_enabled;
             }
         }
     }
@@ -38951,6 +39040,26 @@ test " beginDisabled gates input on outermost transition" {
     ui.endDisabled();
     try expect(ctx.input.mouse_left_clicked);
     try expect(ctx.input.mouse_left_down);
+    try expectEqual(@as(f32, 1.0), ctx.alpha_mul);
+}
+
+test "pushAlpha: a panel steps back, one widget in it stays, and a disabled one is dimmer than its panel" {
+    var ctx: UiContext = .init(testing_allocator);
+    defer ctx.deinit();
+    const ui: Ui = .{ .ctx = &ctx };
+    ui.pushAlpha(0.25);
+    ui.pushAlpha(1.0);
+    try expectEqual(@as(f32, 1.0), ctx.alpha_mul);
+    ui.popAlpha();
+    try expectEqual(@as(f32, 0.25), ctx.alpha_mul);
+    ui.beginDisabled(true);
+    try expectEqual(0.25 * ctx.style.disabled_alpha, ctx.alpha_mul);
+    ui.endDisabled();
+    try expectEqual(@as(f32, 0.25), ctx.alpha_mul);
+    ui.popAlpha();
+    try expectEqual(@as(f32, 1.0), ctx.alpha_mul);
+    // One pop too many changes nothing.
+    ui.popAlpha();
     try expectEqual(@as(f32, 1.0), ctx.alpha_mul);
 }
 

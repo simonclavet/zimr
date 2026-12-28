@@ -50,6 +50,7 @@ const sliceTo = std.mem.sliceTo;
 const zeroes = std.mem.zeroes;
 const startsWith = std.mem.startsWith;
 const indexOfScalar = std.mem.indexOfScalar;
+const parseInt = std.fmt.parseInt;
 const copyForwards = std.mem.copyForwards;
 const trim = std.mem.trim;
 
@@ -1737,7 +1738,8 @@ pub fn run(
 /// size (`vulkan_host.startHeadlessWithScreen`) - and no person: a script stands for one (`script`). The script is the
 /// file `ZIMR_SCRIPT` names - followed as it grows when `ZIMR_FOLLOW` is set, for a live session - or the standard
 /// input when it names "-"; with no script, the run draws a second of frames. Replies go to the standard output, one
-/// line each; the log goes to the standard error.
+/// line each; the log goes to the standard error. `ZIMR_SCREEN=390x844` gives the screen another size than the app's:
+/// a phone's, to see an app as it looks there.
 pub const headless = struct {
     /// What a run does without a script: a second of frames.
     const default_script: []const u8 = ".{ .advance = 60 }\n";
@@ -1784,11 +1786,27 @@ pub const headless = struct {
         }
     }
 
-    /// Starts the Vulkan host without a window, with a screen of `width` by `height` pixels, and gives the platform
-    /// the screen's size.
+    /// The size of a screen as `ZIMR_SCREEN` says it, `390x844`, or null for anything else.
+    fn readScreenSize(setting: []const u8) ?[2]u32 {
+        const at: usize = indexOfScalar(u8, setting, 'x') orelse return null;
+        const width: u32 = parseInt(u32, setting[0..at], 10) catch return null;
+        const height: u32 = parseInt(u32, setting[at + 1 ..], 10) catch return null;
+        return if (width > 0 and height > 0) .{ width, height } else null;
+    }
+
+    /// Starts the Vulkan host without a window, with a screen of `width` by `height` pixels or of what `ZIMR_SCREEN`
+    /// says, and gives the platform the screen's size.
     pub fn start(width: u32, height: u32) Allocator.Error!void {
-        try vulkan_host.startHeadlessWithScreen(width, height);
-        headless_platform.setSize(_f32(width), _f32(height));
+        var screen: [2]u32 = .{ width, height };
+        var screen_buffer: [32]u8 = undefined;
+        if (native_os.environmentVariable("ZIMR_SCREEN", &screen_buffer)) |setting| {
+            screen = readScreenSize(setting) orelse blk: {
+                script_log.err("ZIMR_SCREEN is no size like 390x844: {s}", .{setting});
+                break :blk screen;
+            };
+        }
+        try vulkan_host.startHeadlessWithScreen(screen[0], screen[1]);
+        headless_platform.setSize(_f32(screen[0]), _f32(screen[1]));
         // Saved values kept as files in the folder the run names, from before the app's init - which may read them.
         var folder_buffer: [512]u8 = undefined;
         if (native_os.environmentVariable("ZIMR_VALUES_DIR", &folder_buffer)) |values_folder| {
