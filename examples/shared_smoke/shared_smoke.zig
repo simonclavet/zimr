@@ -30,7 +30,7 @@ const State = struct {
 };
 
 fn deinit(gpa: Allocator, s: *State) void {
-    _ = gpa;
+    z.unloadFont(gpa, s.font);
     s.pipe.deinit();
 }
 

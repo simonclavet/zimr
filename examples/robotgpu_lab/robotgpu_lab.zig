@@ -136,6 +136,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const started_ms: f64 = z.monotonicMilliseconds();
     const settings: Settings = .{};
     const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 24);
+    errdefer z.unloadFont(gpa, font);
     var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, .{});
     errdefer geno.deinit();
     // Stepped without its constraints: this check measures the smooth step against the twin, and the floor it is
@@ -219,6 +220,7 @@ fn deinit(gpa: Allocator, s: *State) void {
     s.twin_sim.deinit();
     s.device_sim.deinit();
     s.geno.deinit();
+    z.unloadFont(gpa, s.font);
 }
 
 /// Coordinate `coordinate` of world `world`'s pose: the reference pose moved by an amount that grows with the world

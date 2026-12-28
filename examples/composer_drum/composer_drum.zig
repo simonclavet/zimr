@@ -35,6 +35,7 @@ const State = struct {
 
 fn deinit(gpa: Allocator, s: *State) void {
     z.unloadFont(gpa, s.font);
+    z.sounds.unload(&s.audio.sounds, s.loop);
     s.scratch.deinit();
 }
 

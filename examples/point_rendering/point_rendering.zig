@@ -86,6 +86,7 @@ const State = struct {
     rng: Random.DefaultPrng,
 
     rt: z.RenderTexture,
+    font: z.Font,
     ui_host: z.UiHost,
 
     cam_yaw: f32 = 0.8,
@@ -98,6 +99,7 @@ const State = struct {
 
 fn deinit(gpa: Allocator, s: *State) void {
     gpa.free(s.scratch);
+    z.unloadFont(gpa, s.font);
     s.ui_host.deinit();
     z.wgpu.destroyRenderPipeline(s.pipeline);
     z.wgpu.destroyBuffer(s.vbo);
@@ -214,6 +216,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const pipeline: z.wgpu.RenderPipelineHandle =
         z.wgpu.createRenderPipeline(device, pl, vs_mod, fs_mod, pipe_blob, "pts_pipe");
 
+    const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 22);
     s.* = .{
         .gpa = gpa,
         .pipeline = pipeline,
@@ -223,7 +226,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .scratch = scratch,
         .rng = Random.DefaultPrng.init(0x9e3779b97f4a7c15),
         .rt = .{},
-        .ui_host = z.UiHost.init(gpa, try z.loadFont(f, gpa, atkinson_mono_ttf, 22)),
+        .font = font,
+        .ui_host = z.UiHost.init(gpa, font),
     };
     regenPoints(s, f);
 
