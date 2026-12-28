@@ -512,7 +512,7 @@ const PassTimes = struct {
     first_ticks: ?u64 = null,
     /// The times that have been read and not yet taken (`gpuRowsTake`).
     rows: ArrayList(profiler.GpuRow) = .empty,
-    /// How long the card was busy with the last frame that has been read (`gpuMsLast`), and with that frame's last pass.
+    /// How long the card was busy with the last frame that has been read (`gpuMsLast`), and with its last pass.
     last_ms: f64 = 0,
     last_pass_ms: f64 = 0,
 
