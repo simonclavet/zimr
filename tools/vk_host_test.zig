@@ -635,6 +635,47 @@ fn runEngineCompute(
     return false;
 }
 
+/// RECORDED DISPATCHES, each with its own params, in one submission: `double` over the first `counts[i]` floats, six
+/// times. A float must come back doubled once for every dispatch that reached it, so one that saw another's params
+/// would show. Dispatches in a row with the same params share a slot of the params table: four slots for the six.
+fn recordingKeepsParamsApart(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+) !void {
+    const DoubleIt: type = z.Compute(double_it);
+    const kernels = [_]DoubleIt.KernelWgsl{.{ .name = "double", .wgsl = double_it_spirv }};
+    var compute: DoubleIt = try .initGpu(gpa, device, queue, &kernels);
+    defer compute.deinit();
+
+    var input: [double_it.config.max]f32 = undefined;
+    for (&input, 0..) |*value, index| {
+        value.* = @floatFromInt(index);
+    }
+    compute.upload(.data, &input);
+
+    const counts = [_]u32{ 900, 900, 300, 300, 600, 900 };
+    compute.beginRecording();
+    for (counts) |count| {
+        compute.params = .{ .count = count };
+        compute.run("double", count);
+    }
+    try expectEqual(@as(u32, 4), compute.gpu.?.rec_count);
+    compute.submitRecording();
+
+    var output: [double_it.config.max]f32 = @splat(0);
+    try expect(readBufferInto(device, queue, compute.gpu.?.field_bufs[0], sliceAsBytes(&output)));
+    for (input, output, 0..) |written, result, index| {
+        var expected: f32 = written;
+        for (counts) |count| {
+            if (index < count) {
+                expected *= 2;
+            }
+        }
+        try expectEqual(expected, result);
+    }
+}
+
 /// Each zimrnum kernel file's SPIR-V: one module per file, holding all of the file's entries.
 const zn_train_spirv: []const u8 = @embedFile("zn_train_spv");
 const zn_mlp_spirv: []const u8 = @embedFile("zn_mlp_spv");
@@ -15534,6 +15575,20 @@ test "the engine's compute doubles its input on the device" {
     defer timer.report();
     const opened: TestDevice = try .open();
     try expect(try runEngineCompute(testing.allocator, opened.device, opened.queue));
+    try opened.expectNoNewValidationErrors();
+}
+
+test "a recording's dispatches each see their own params, also those that share a pass" {
+    const timer: TestTimer = .start("a recording's params");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    // While the profiler records, every dispatch has a pass of its own.
+    const was_recording: bool = z.profiler.isRecording();
+    defer z.profiler.setRecording(was_recording);
+    for ([_]bool{ false, true }) |is_recording| {
+        z.profiler.setRecording(is_recording);
+        try recordingKeepsParamsApart(testing.allocator, opened.device, opened.queue);
+    }
     try opened.expectNoNewValidationErrors();
 }
 

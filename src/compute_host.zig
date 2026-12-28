@@ -898,6 +898,8 @@ pub fn Compute(comptime M: type) type {
             /// Where the open recording's slots start: the table is a RING across recordings, so
             /// two recordings in one frame never write the same bytes of it (see `flushRecording`).
             rec_base: u32 = 0,
+            /// The recording's open pass: the dispatches that share the last slot's params go into it.
+            rec_pass: wgpu.ComputePassEncoderHandle = .invalid,
             read: wgpu.BufferRead = .invalid,
             have_read: bool = false,
             /// How many dispatches have been submitted, and how many are reflected in
@@ -2089,19 +2091,26 @@ pub fn Compute(comptime M: type) type {
             gp.uniform_synced = self.params;
         }
 
-        /// Slots in the params table: past this many dispatches a recording submits what it has
-        /// and carries on in a new one. A page that keeps a batch to one submission sizes it by this.
-        pub const recording_slots: u32 = 2048;
+        /// Slots in the params table (`kompute.Config.recording_slots`): past this many a recording submits what it
+        /// has and carries on in a new one. A page that keeps a batch to one submission sizes it by this.
+        pub const recording_slots: u32 =
+            if (@hasField(@TypeOf(M.config), "recording_slots")) M.config.recording_slots else 2048;
 
         /// -- MANY DISPATCHES, ONE SUBMISSION, EACH WITH ITS OWN PARAMS --
         ///
         /// Until `submitRecording`, every `run` is RECORDED rather than submitted: its params go
         /// into a slot of a params table, a copy of that slot into the uniform is encoded before
-        /// it, and the dispatch follows in its own compute pass - all in one command encoder,
+        /// it, and the dispatch follows in a compute pass - all in one command encoder,
         /// submitted once, with the table uploaded in one `writeBuffer` just before (queue writes
         /// land before the submission that follows them). Unbatched `run` is one submission per
         /// dispatch - and a per-layer SuperTrack iteration is ~1,050 dispatches (a fused one, 8).
         /// `beginBatch` shares ONE params value, so it cannot carry per-dispatch offsets.
+        ///
+        /// Dispatches in a row with the SAME params share a slot, a copy and a pass:
+        ///
+        ///     params A  A  A  B  B:   [copy A | pass: 1 2 3]  [copy B | pass: 4 5]
+        ///
+        /// While the profiler records, every dispatch has a pass of its own: it times passes.
         /// Pipelines, bind groups and WGSL are untouched: the uniform is still the uniform,
         /// filled on the GPU timeline instead.
         ///
@@ -2148,19 +2157,56 @@ pub fn Compute(comptime M: type) type {
             flushRecording(gp);
         }
 
+        /// The pass that a recorded dispatch with `params` goes into: the open one, if the dispatch before it had the
+        /// same. Otherwise the params go into the table's next slot, and a copy of that slot into the uniform is
+        /// encoded before a new pass. The copies execute in order on the GPU timeline, so every dispatch sees exactly
+        /// its own params.
+        fn recordedPass(
+            gp: *Gpu,
+            params: *const Params,
+            kernel_name: []const u8,
+        ) wgpu.ComputePassEncoderHandle {
+            var slot: u32 = gp.rec_base + gp.rec_count;
+            const has_the_same: bool = gp.rec_count > 0 and meta.eql(gp.rec_slots[slot - 1], params.*);
+            if (!has_the_same) {
+                if (slot == recording_slots) {
+                    // The ring's end: submit what is recorded, carry on from its start.
+                    flushRecording(gp);
+                    gp.rec_base = 0;
+                    gp.rec_enc = wgpu.createCommandEncoder(gp.dev);
+                    slot = 0;
+                }
+                endRecordedPass(gp);
+                gp.rec_slots[slot] = params.*;
+                const size: u32 = @sizeOf(Params);
+                wgpu.copyBufferToBuffer(gp.rec_enc, gp.rec_table, slot * size, gp.uniform, 0, size);
+                gp.rec_count += 1;
+            }
+            if (profiler.isRecording()) {
+                endRecordedPass(gp); // it times passes, so each kernel gets its own
+            }
+            if (gp.rec_pass == .invalid) {
+                gp.rec_pass = compute_pass.beginKernel(gp.rec_enc, kernel_name);
+            }
+            return gp.rec_pass;
+        }
+
+        fn endRecordedPass(gp: *Gpu) void {
+            if (gp.rec_pass != .invalid) {
+                compute_pass.end(gp.rec_pass);
+                gp.rec_pass = .invalid;
+            }
+        }
+
         fn flushRecording(gp: *Gpu) void {
             if (gp.rec_count > 0) {
                 const used: []const Params = gp.rec_slots[gp.rec_base..][0..gp.rec_count];
                 const at: u32 = gp.rec_base * @sizeOf(Params);
                 wgpu.queueWriteBuffer(gp.queue, gp.rec_table, at, sliceAsBytes(used));
             }
-            // With timings, the mark that ends the recording's last segment, in a pass of its own: every recorded
-            // dispatch closed its pass behind it.
-            if (hasOpenSegment(gp)) {
-                const end_pass: wgpu.ComputePassEncoderHandle = compute_pass.begin(gp.rec_enc);
-                timeSubmissionEnd(gp, end_pass);
-                compute_pass.end(end_pass);
-            }
+            // With timings, the mark that ends the recording's last segment, into the pass of its last dispatch.
+            timeSubmissionEnd(gp, gp.rec_pass);
+            endRecordedPass(gp);
             const cmd: wgpu.CommandBufferHandle = wgpu.finishCommandEncoder(gp.rec_enc);
             submitDispatch(gp, cmd);
             gp.rec_enc = .invalid;
@@ -2726,12 +2772,6 @@ pub fn Compute(comptime M: type) type {
             timing.open = null;
         }
 
-        /// Whether a segment is open in the submission being encoded: whether `timeSubmissionEnd` has a mark to write.
-        fn hasOpenSegment(gp: *const Gpu) bool {
-            const timing: Timing = gp.timing orelse return false;
-            return timing.open != null;
-        }
-
         /// The next mark, written into `pass`'s command stream: its timestamp reset, then the device's clock taken at
         /// the bottom of the pipeline - once the work before it has finished. Its number.
         fn writeMark(timing: *Timing, pass: wgpu.ComputePassEncoderHandle) u32 {
@@ -3014,21 +3054,7 @@ pub fn Compute(comptime M: type) type {
                     const bind_group: wgpu.BindGroupHandle = gp.bind_groups[ki];
                     gp.kernel_last_n[ki] = n; // for describe()
                     if (gp.rec_enc != .invalid) {
-                        // Recording: this dispatch's params into the next table slot, a copy of
-                        // that slot into the uniform, and the dispatch in its own pass - all in
-                        // the ONE open encoder. The copies execute in order on the GPU timeline,
-                        // so every dispatch sees exactly its own params.
-                        if (gp.rec_base + gp.rec_count == recording_slots) {
-                            // The ring's end: submit what is recorded, carry on from its start.
-                            flushRecording(gp);
-                            gp.rec_base = 0;
-                            gp.rec_enc = wgpu.createCommandEncoder(gp.dev);
-                        }
-                        const slot: u32 = gp.rec_base + gp.rec_count;
-                        gp.rec_slots[slot] = self.params;
-                        const size: u32 = @sizeOf(Params);
-                        wgpu.copyBufferToBuffer(gp.rec_enc, gp.rec_table, slot * size, gp.uniform, 0, size);
-                        const rp: wgpu.ComputePassEncoderHandle = compute_pass.beginKernel(gp.rec_enc, run_name);
+                        const rp: wgpu.ComputePassEncoderHandle = recordedPass(gp, &self.params, run_name);
                         compute_pass.setPipeline(rp, pipeline);
                         compute_pass.setBindGroup(rp, 0, bind_group);
                         if (comptime pushes) {
@@ -3036,8 +3062,6 @@ pub fn Compute(comptime M: type) type {
                         }
                         self.timeDispatch(gp, rp, ki);
                         compute_pass.dispatchWorkgroups(rp, .{ .x = grid.x, .y = grid.y });
-                        compute_pass.end(rp);
-                        gp.rec_count += 1;
                         return;
                     }
                     if (gp.batch_enc != .invalid) {
