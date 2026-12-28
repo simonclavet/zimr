@@ -714,6 +714,10 @@ pub const Config = struct {
     readback: Readback = .mirror,
     /// For `.ranges`: the staging buffer's bytes - a longer range is read in chunks of this many.
     staging_bytes: u32 = 1 << 20,
+    /// How many different params a recording takes before it goes to the device in two submissions
+    /// (`compute_host`'s `beginRecording`). Their table is this many `Params` long, here and on the device, so a
+    /// module that records a few dispatches a frame asks for a short one.
+    recording_slots: u32 = 2048,
 };
 
 /// This invocation's index in the dispatch. A one-row grid's is its x. A LARGE dispatch (`Config.large_dispatch`) lays

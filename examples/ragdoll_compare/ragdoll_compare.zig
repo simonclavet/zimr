@@ -27,8 +27,6 @@
 const std = @import("std");
 /// The page's files from the asset table (assets/assets.zon, this app's row in build.zig): its robot model.
 const assets = @import("assets");
-const common = @import("example_common");
-pub const panic = std.debug.FullPanic(common.reportPanic);
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");

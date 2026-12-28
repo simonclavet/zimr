@@ -583,12 +583,18 @@ const startsWith = std.mem.startsWith;
 const endsWith = std.mem.endsWith;
 const indexOf = std.mem.indexOf;
 const indexOfPos = std.mem.indexOfPos;
+const indexOfAny = std.mem.indexOfAny;
+const lastIndexOf = std.mem.lastIndexOf;
+const lastIndexOfScalar = std.mem.lastIndexOfScalar;
 const splitScalar = std.mem.splitScalar;
 const trimStart = std.mem.trimStart;
 const trim = std.mem.trim;
 const alignForward = std.mem.alignForward;
 const allocPrint = std.fmt.allocPrint;
 const parseInt = std.fmt.parseInt;
+const stringToEnum = std.meta.stringToEnum;
+const maxInt = std.math.maxInt;
+const Dwarf = std.debug.Dwarf;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const testing_allocator = std.testing.allocator;
@@ -855,6 +861,215 @@ fn withoutDebugSections(gpa: Allocator, wasm: []const u8) ![]const u8 {
         i = section_end;
     }
     return kept.items;
+}
+
+/// What a source file is called on every computer, out of the path that the compiler on this one knew it by:
+/// `zimr/src/ui.zig`, `std/debug.zig`. Where the project's folder lies is left out: it is nobody's business, and two
+/// computers would make two different pages of the same source.
+fn sourceName(gpa: Allocator, folder: []const u8, path: []const u8) ![]const u8 {
+    const full: []u8 = try std.mem.join(gpa, "/", &.{ folder, path });
+    std.mem.replaceScalar(u8, full, '\\', '/');
+    const zig_library: []const u8 = "/lib/std/";
+    if (lastIndexOf(u8, full, zig_library)) |at| {
+        return full[at + "/lib/".len ..];
+    }
+    for ([_][]const u8{ "/src/", "/examples/" }) |sources| {
+        const at: usize = lastIndexOf(u8, full, sources) orelse continue;
+        const project: usize = lastIndexOfScalar(u8, full[0..at], '/') orelse continue;
+        return full[project + 1 ..];
+    }
+    const file_name_start: usize = if (lastIndexOfScalar(u8, full, '/')) |at| at + 1 else 0;
+    return full[file_name_start..];
+}
+
+fn appendLeb(gpa: Allocator, bytes: *ArrayList(u8), value: u64) !void {
+    var rest: u64 = value;
+    while (rest >= 0x80) : (rest >>= 7) {
+        try bytes.append(gpa, @as(u8, @truncate(rest)) | 0x80);
+    }
+    try bytes.append(gpa, @truncate(rest));
+}
+
+/// A number that may be negative as one that is not, small where it is near zero: 0, -1, 1, -2 as 0, 1, 2, 3.
+fn zigzag(value: i64) u64 {
+    return @bitCast((value << 1) ^ (value >> 63));
+}
+
+/// `bytes` as a page holds what `window.__wzUnpack` reads: gzip, in base64, as a JavaScript string.
+///
+/// *** THE BASE64 IS WRAPPED, AND THAT IS NOT COSMETIC. Emitted as one string, the wasm becomes a SINGLE LINE as long
+/// as the encoding: measured at **1 048 385 characters** for `zimrnum_field` - just under 2^20 - where `hello_world`
+/// sat at 747 949 and had always opened fine. That page was the first to cross a megabyte on one line, and the first
+/// that Claude's Android viewer refused to open while Chrome opened it happily. A per-line buffer limit is the obvious
+/// suspect and this is the cheap way to stop provoking it.
+///
+/// ** SPLIT INTO JS STRING CONCATENATION, not by putting newlines inside the literal. `atob` tolerating whitespace is
+/// implementation behaviour, not something the spec promises, and a page that decodes on one engine and not another is
+/// worse than a long line. `"a" + "b"` is unambiguous everywhere.
+///
+/// * 64 KB per chunk: comfortably under any plausible line limit, and few enough concatenations that no parser is
+/// troubled by the expression depth.
+fn packedString(gpa: Allocator, bytes: []const u8) ![]const u8 {
+    var gz_writer: Io.Writer.Allocating = try .initCapacity(gpa, 256);
+    const window_buf: []u8 = try gpa.alloc(u8, std.compress.flate.max_window_len);
+    var compress: std.compress.flate.Compress = try .init(&gz_writer.writer, window_buf, .gzip, .best);
+    try compress.writer.writeAll(bytes);
+    try compress.finish();
+    const gz_bytes: []const u8 = gz_writer.written();
+
+    const enc: std.base64.Base64Encoder = std.base64.standard.Encoder;
+    const b64: []u8 = try gpa.alloc(u8, enc.calcSize(gz_bytes.len));
+    _ = enc.encode(b64, gz_bytes);
+
+    const chunk: usize = 64 * 1024;
+    var js: ArrayList(u8) = .empty;
+    var at: usize = 0;
+    while (at < b64.len) : (at += chunk) {
+        const end: usize = @min(at + chunk, b64.len);
+        if (at > 0) {
+            try js.appendSlice(gpa, " +\n");
+        }
+        try js.append(gpa, '"');
+        try js.appendSlice(gpa, b64[at..end]);
+        try js.append(gpa, '"');
+    }
+    return js.items;
+}
+
+/// WHERE THE PROGRAM'S CALLS STAND IN ITS SOURCE, for a page that stops. The stack of an error names places in the
+/// wasm, and with this table the page turns each into a file and a line (`findPlaces` in `stopped_page_js`). It is read
+/// out of the debug sections while the page is made, since the page goes without them. A stack is made of calls, so a
+/// row is kept where there is one, and at the start of each function, for a stop at no call.
+///
+/// The bytes: the names of the files, a line break between them, and a zero. Then for each row three numbers in LEB128:
+/// how much further in the wasm it begins than the row before, how many names further its file is, how many lines
+/// further its line - the last two zigzag, as they go back too. Null for a wasm without debug information, as a page
+/// made small has it.
+fn sourcePlaces(gpa: Allocator, wasm: []const u8) !?[]const u8 {
+    if (wasm.len < 8 or !eql(u8, wasm[0..4], "\x00asm")) {
+        return null; // not a wasm we understand
+    }
+    var dwarf: Dwarf = .empty;
+    dwarf.endian = .little;
+    var code_start: usize = 0; // the code section's contents: the debug information counts from there
+    var code_end: usize = 0;
+    var i: usize = 8;
+    while (i < wasm.len) {
+        const section_id: u8 = wasm[i];
+        i += 1;
+        const section_len: u32 = readLeb(wasm, &i) orelse return null;
+        const section_end: usize = i + section_len;
+        if (section_end > wasm.len) {
+            return null;
+        }
+        if (section_id == 10) {
+            code_start = i;
+            code_end = section_end;
+        } else if (section_id == 0) { // a custom section, which begins with its name
+            const name_len: u32 = readLeb(wasm, &i) orelse return null;
+            const name: []const u8 = wasm[i..@min(i + name_len, section_end)];
+            const is_debug: bool = startsWith(u8, name, ".debug_");
+            if (stringToEnum(Dwarf.Section.Id, if (is_debug) name[1..] else "")) |id| {
+                dwarf.sections.set(id, .{ .slice = wasm[i + name_len .. section_end] });
+            }
+        }
+        i = section_end;
+    }
+    if (code_start == 0 or dwarf.sections.get(.debug_line).slice == null) {
+        return null;
+    }
+    try dwarf.open(gpa, .{});
+
+    // Every row the compiler wrote, of all its units together, in the order of the code.
+    const Row = struct {
+        address: u64,
+        file: u32,
+        line: u32,
+        fn isBefore(_: void, a: @This(), b: @This()) bool {
+            return a.address < b.address;
+        }
+    };
+    var rows: ArrayList(Row) = .empty;
+    var file_names: std.array_hash_map.String(void) = .empty;
+    for (0..dwarf.compile_units.len) |unit_index| {
+        const unit: Dwarf.CompileUnit.Index = @fromBackingInt(unit_index);
+        dwarf.populateSrcLocCache(gpa, unit) catch continue; // a unit that knows no lines
+        const lines: *const Dwarf.CompileUnit.SrcLocCache = &unit.ptr(&dwarf).src_loc_cache.?;
+        const file_of_entry: []u32 = try gpa.alloc(u32, lines.files.len);
+        for (lines.files, file_of_entry) |file, *number| {
+            const has_folder: bool = file.dir_index < lines.directories.len;
+            const folder: []const u8 = if (has_folder) lines.directories[file.dir_index].path else "";
+            const name: []const u8 = try sourceName(gpa, folder, file.path);
+            number.* = @intCast((try file_names.getOrPut(gpa, name)).index);
+        }
+        const first_file: u32 = if (lines.version < 5) 1 else 0;
+        try rows.ensureUnusedCapacity(gpa, lines.line_table.count());
+        for (lines.line_table.keys(), lines.line_table.values()) |address, entry| {
+            const has_file: bool = !entry.isInvalid() and entry.file >= first_file and
+                entry.file - first_file < file_of_entry.len;
+            if (has_file) {
+                const file: u32 = file_of_entry[entry.file - first_file];
+                rows.appendAssumeCapacity(.{ .address = address, .file = file, .line = entry.line });
+            }
+        }
+    }
+    std.mem.sortUnstable(Row, rows.items, {}, Row.isBefore);
+
+    var names: ArrayList(u8) = .empty;
+    var table: ArrayList(u8) = .empty;
+    const unnamed: u32 = maxInt(u32);
+    const name_number: []u32 = try gpa.alloc(u32, file_names.count()); // the names are in the table as they are needed
+    @memset(name_number, unnamed);
+    var name_count: u32 = 0;
+    var kept: Row = .{ .address = 0, .file = 0, .line = 0 };
+    var next_function: usize = code_start;
+    _ = readLeb(wasm, &next_function) orelse return null; // how many functions there are
+    for (rows.items, 0..) |row, row_index| {
+        const row_start: usize = code_start + @as(usize, @intCast(row.address));
+        const is_last: bool = row_index + 1 == rows.items.len;
+        const row_end: usize = if (is_last) code_end else code_start +
+            @as(usize, @intCast(rows.items[row_index + 1].address));
+        if (row_end > code_end) {
+            break;
+        }
+        var begins_function: bool = false;
+        while (next_function <= row_start and next_function < code_end) {
+            begins_function = true;
+            const function_len: u32 = readLeb(wasm, &next_function) orelse return null;
+            next_function += function_len;
+        }
+        // A call is 0x10 or 0x11. Another instruction's number may hold such a byte: then a row too many is kept.
+        const has_call: bool = indexOfAny(u8, wasm[row_start..row_end], &.{ 0x10, 0x11 }) != null;
+        if (!begins_function and !has_call) {
+            continue;
+        }
+        if (name_number[row.file] == unnamed) {
+            name_number[row.file] = name_count;
+            name_count += 1;
+            try names.appendSlice(gpa, if (names.items.len > 0) "\n" else "");
+            try names.appendSlice(gpa, file_names.keys()[row.file]);
+        }
+        const file: u32 = name_number[row.file];
+        const is_same_place: bool = table.items.len > 0 and file == kept.file and row.line == kept.line;
+        if (is_same_place) {
+            continue;
+        }
+        const address: u64 = code_start + row.address; // in the page's own wasm, as the browser counts
+        try appendLeb(gpa, &table, address - kept.address);
+        try appendLeb(gpa, &table, zigzag(@as(i64, file) - kept.file));
+        try appendLeb(gpa, &table, zigzag(@as(i64, row.line) - kept.line));
+        kept = .{ .address = address, .file = file, .line = row.line };
+    }
+    try names.append(gpa, 0);
+    try names.appendSlice(gpa, table.items);
+    return names.items;
+}
+
+/// The table of `wasm`'s places (`sourcePlaces`) as a script that keeps it under `name` on the window, packed until a
+/// page stops. Nothing for a wasm that has none.
+fn placesScript(gpa: Allocator, wasm: []const u8, name: []const u8) ![]const u8 {
+    const places: []const u8 = try sourcePlaces(gpa, wasm) orelse return "";
+    return allocPrint(gpa, "<script>window.{s} =\n{s};</script>\n", .{ name, try packedString(gpa, places) });
 }
 
 fn base64Encode(gpa: Allocator, bytes: []const u8) ![]u8 {
@@ -10996,6 +11211,7 @@ const C2jsArgs = struct {
     @"--safe": bool = false,
     @"--html": bool = false,
     @"--title": ?[]const u8 = null,
+    @"--page-version": ?[]const u8 = null,
     @"--fullscreen-landscape": bool = false,
     @"--no-fullscreen-button": bool = false,
     @"--log-on-request": bool = false,
@@ -11018,6 +11234,7 @@ const c2js_cli: cli.Config(C2jsArgs) = .{
         .@"--safe" = .{ .description = "SAFE_HEAP: bounds/alignment/null-check every heap access (debug)" },
         .@"--html" = .{ .description = "wrap the JS in a minimal HTML page" },
         .@"--title" = .{ .description = "the page's <title> (with --html)" },
+        .@"--page-version" = .{ .description = "what the page calls its version when it stops (with --html)" },
         .@"--fullscreen-landscape" = .{ .description = "a full-canvas page with the fullscreen-toggle button" },
         .@"--no-fullscreen-button" = .{ .description = "with --fullscreen-landscape: the full-canvas page, no button" },
         .@"--log-on-request" = .{ .description = "with --html: the page shows its log at an error or for ?log" },
@@ -11039,6 +11256,207 @@ const c2js_cli: cli.Config(C2jsArgs) = .{
         .basename = .{ .description = "also write <basename>.js.map and point the JS at it" },
     },
 };
+
+/// WHAT A PAGE SAYS WHEN IT STOPS, and the first script of every page: it stands before the generated one on purpose,
+/// so that a throw while that one loads is told as well, where the page would stay white without a word. PLAIN
+/// JavaScript of the kind that old browsers read too: those that cannot run the page are told so by the same view.
+///
+///   * `window.__wzStopped(error, places)`: the program stopped, by an error that nobody caught - its own, or a job's
+///     that its worker sends (`src/bridge.zig`, `onWorkerMessage`). The view says what the panic said (`z.panic` logs
+///     it just before) and, for each call of the stack, the file and the line, out of the wasm's own table
+///     (`sourcePlaces`). `error` has a `message` and a `stack`.
+///   * `window.__wzFail(text, heading)`: something else is wrong that the page cannot show in any other way - a shader
+///     the browser refuses, say. The program goes on beneath, so this view can be closed; not where a heading is given,
+///     which says why the page cannot run at all.
+///   * `window.__wzUnpack(text)`: a promise of the bytes that `packedString` packed.
+///
+/// ONE VIEW, APPENDED TO. Each call used to make its own over the whole page, so the LAST error painted over every
+/// earlier one, and hid the one that mattered: what a shader's compiler has to say arrives in a promise's callback and
+/// can come BEFORE the cascade of refused pipelines that it explains, whereupon the page showed only "invalid due to a
+/// previous error".
+const stopped_page_js: []const u8 =
+    \\(function () {
+    \\  // Chrome keeps ten calls of a stack by itself, and the first of them are the panic's own.
+    \\  Error.stackTraceLimit = 40;
+    \\  var view = null, words = null, about = "", report = [], stopCount = 0, isClosed = false;
+    \\
+    \\  function add(parent, tag, style, text) {
+    \\    var part = document.createElement(tag);
+    \\    part.style.cssText = style;
+    \\    part.textContent = text;
+    \\    parent.appendChild(part);
+    \\    return part;
+    \\  }
+    \\  function addButton(text, act) {
+    \\    var button = add(view, "button", "margin:0 .8em .8em 0;padding:.6em 1em;font:inherit;color:#fff;" +
+    \\      "background:#7a1c1c;border:1px solid #c66;border-radius:8px;cursor:pointer", text);
+    \\    button.addEventListener("click", function () { act(button); });
+    \\  }
+    \\  function copy(button) {
+    \\    function mark() {
+    \\      getSelection().selectAllChildren(words);
+    \\      button.textContent = "Marked: copy it by hand";
+    \\    }
+    \\    if (!navigator.clipboard) { mark(); return; }
+    \\    navigator.clipboard.writeText(words.textContent).then(function () { button.textContent = "Copied"; }, mark);
+    \\  }
+    \\  // Which page this is, in which browser, and what it logged last.
+    \\  function describePage() {
+    \\    var log = (window.__wzLog || []).slice(-10).map(function (line) { return line.slice(0, 300); });
+    \\    log = log.filter(function (line) { return line.indexOf("panic: ") < 0; }); // the view has said that already
+    \\    return (window.ZIMR_VERSION ? "Version " + window.ZIMR_VERSION + ", " : "") + (location.host || "a file") +
+    \\      "\n" + navigator.userAgent + (log.length ? "\n\nThe last lines of its log:\n" + log.join("\n") : "");
+    \\  }
+    \\  function open(heading, hint, canGoOn) {
+    \\    if (view) { view.parentNode.removeChild(view); }
+    \\    about = about || describePage();
+    \\    view = document.createElement("div");
+    \\    view.id = "__wzfail";
+    \\    view.setAttribute("role", "alert");
+    \\    view.style.cssText = "position:fixed;left:0;top:0;right:0;bottom:0;z-index:99999;overflow:auto;" +
+    \\      "padding:24px;background:#2a0000;color:#fdd;font:16px/1.5 system-ui,sans-serif;cursor:auto;" +
+    \\      "-webkit-user-select:text;user-select:text";
+    \\    add(view, "div", "font-size:1.5em;font-weight:600", heading);
+    \\    add(view, "p", "margin:.4em 0 1em;max-width:40em", hint);
+    \\    addButton("Load it again", function () { location.reload(); });
+    \\    addButton("Copy the text", copy);
+    \\    if (canGoOn) {
+    \\      addButton("Go on", function () { isClosed = true; view.style.display = "none"; });
+    \\    }
+    \\    words = add(view, "pre", "margin:.6em 0;white-space:pre-wrap;overflow-wrap:anywhere;" +
+    \\      "font:14px/1.6 ui-monospace,Consolas,monospace", "");
+    \\    (document.body || document.documentElement).appendChild(view);
+    \\    // The mouse and the keys are the reader's again, not the program's.
+    \\    if (document.exitPointerLock) { document.exitPointerLock(); }
+    \\    view.addEventListener("keydown", function (event) { event.stopPropagation(); });
+    \\    view.tabIndex = -1;
+    \\    view.focus();
+    \\  }
+    \\  function show(place, text) {
+    \\    report[place] = text;
+    \\    words.textContent = report.concat(about).join("\n\n");
+    \\  }
+    \\
+    \\  window.__wzUnpack = function (text) {
+    \\    // One call of `Uint8Array.from(atob(text), mapping)` calls the mapping for every character: for a module of
+    \\    // 8 MB, eight million calls on the main thread before the page can draw - 736 ms of a 1.5 s load, measured
+    \\    // on a desktop, and several times that on a phone. The browser's own decoder where it has one; elsewhere a
+    \\    // plain loop into an array made beforehand, which engines compile to a tight one with no call per byte.
+    \\    var packed;
+    \\    if (typeof Uint8Array.fromBase64 === "function") {
+    \\      packed = Uint8Array.fromBase64(text);
+    \\    } else {
+    \\      var binary = atob(text);
+    \\      packed = new Uint8Array(binary.length);
+    \\      for (var index = 0; index < binary.length; index += 1) { packed[index] = binary.charCodeAt(index); }
+    \\    }
+    \\    // Every browser with WebGPU has it.
+    \\    var stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
+    \\    return new Response(stream).arrayBuffer();
+    \\  };
+    \\
+    \\  // The calls of the program's own in a stack, the innermost first, without the panic that ended them. Chrome
+    \\  // writes "at name (wasm://...:wasm-function[7]:0x1a2b)", Firefox "name@https://...:wasm-function[7]:0x1a2b",
+    \\  // and Safari "<?>.wasm-function[name]@[wasm code]", with no place in the code.
+    \\  function callsOf(stack) {
+    \\    var calls = [];
+    \\    String(stack).split("\n").forEach(function (line) {
+    \\      var at = /wasm-function\[([^\]]*)\](?::0x([0-9a-f]+))?/.exec(line);
+    \\      if (!at) { return; }
+    \\      var named = /^\s*at (.+) \(/.exec(line) || /^([^@<]+)@/.exec(line);
+    \\      var name = isNaN(at[1]) ? at[1] : named ? named[1] : "function " + at[1];
+    \\      // Chrome puts the module's name first, and Zig what a generic function was made for behind.
+    \\      name = name.replace(/^\S*?\.wasm\./, "").replace(/__\w+_\d+/g, "");
+    \\      while (/\([^()]*\)/.test(name)) { name = name.replace(/\([^()]*\)/g, ""); }
+    \\      calls.push({
+    \\        name: name,
+    \\        offset: at[2] ? parseInt(at[2], 16) : 0,
+    \\        place: at[2] ? "0x" + at[2] : ""
+    \\      });
+    \\    });
+    \\    while (calls.length > 1 && /panic|stopThePage|assertOnCpu/i.test(calls[0].name)) { calls.shift(); }
+    \\    return calls;
+    \\  }
+    \\
+    \\  // Writes into each call the file and the line it stands at, out of the packed table: for each, the last row
+    \\  // that begins at or before it. `sourcePlaces` in tools/c2js.zig says how the table is written.
+    \\  function findPlaces(calls, table) {
+    \\    return window.__wzUnpack(table).then(function (buffer) {
+    \\      var bytes = new Uint8Array(buffer), at = bytes.indexOf(0) + 1, offset = 0, file = 0, line = 0;
+    \\      var files = new TextDecoder().decode(bytes.subarray(0, at - 1)).split("\n");
+    \\      function number() {
+    \\        var value = 0, scale = 1, byte;
+    \\        do {
+    \\          byte = bytes[at++];
+    \\          value += (byte & 127) * scale;
+    \\          scale *= 128;
+    \\        } while (byte > 127);
+    \\        return value;
+    \\      }
+    \\      function step() {
+    \\        var value = number();
+    \\        return value % 2 ? -(value + 1) / 2 : value / 2;
+    \\      }
+    \\      while (at < bytes.length) {
+    \\        offset += number();
+    \\        file += step();
+    \\        line += step();
+    \\        calls.forEach(function (call) {
+    \\          if (call.offset >= offset) { call.file = file; call.line = line; }
+    \\        });
+    \\      }
+    \\      calls.forEach(function (call) {
+    \\        if (call.file !== undefined) { call.place = files[call.file] + (call.line ? ":" + call.line : ""); }
+    \\      });
+    \\    });
+    \\  }
+    \\
+    \\  window.__wzStopped = function (error, table) {
+    \\    stopCount += 1;
+    \\    if (stopCount > 3) { return; } // the errors after a stop are mostly what it left behind
+    \\    if (window.__wzAtStop) { window.__wzAtStop(); }
+    \\    if (stopCount === 1) {
+    \\      open(document.title + " has stopped", "Load it again to go on. The text below says what went wrong and " +
+    \\        "where in the code. Please send it to whoever made this page.", false);
+    \\    }
+    \\    // The browser knows only that the program stopped; the panic logged why, just before.
+    \\    var log = window.__wzLog || [], last = log.length ? log[log.length - 1] : "";
+    \\    var panicAt = last.indexOf("panic: ");
+    \\    var message = panicAt < 0 ? String(error.message || error) : last.slice(panicAt + 7);
+    \\    var calls = callsOf(error.stack), place = report.length;
+    \\    function tell() {
+    \\      show(place, message + "\n\n" + (calls.length === 0 ? error.stack || "" : calls.map(function (call) {
+    \\        return (call.place ? call.place + "  " : "") + call.name;
+    \\      }).join("\n")));
+    \\    }
+    \\    tell();
+    \\    if (table && calls.length > 0) { findPlaces(calls, table).then(tell); }
+    \\  };
+    \\
+    \\  window.__wzFail = function (text, heading) {
+    \\    if (isClosed || report.length >= 20) { return; }
+    \\    if (!view) {
+    \\      open(heading || document.title + " has a fault", heading ? "" : "It may still work. The text below says " +
+    \\        "what is wrong. Please send it to whoever made this page.", !heading);
+    \\    }
+    \\    show(report.length, text);
+    \\  };
+    \\
+    \\  window.addEventListener("error", function (event) {
+    \\    var place = (event.filename || "") + ":" + (event.lineno || 0);
+    \\    window.__wzStopped({ message: event.message || "error", stack: event.error && event.error.stack || place },
+    \\      window.ZIMR_PLACES);
+    \\  });
+    \\  window.addEventListener("unhandledrejection", function (event) {
+    \\    var reason = event.reason, stack = reason && reason.stack;
+    \\    if (callsOf(stack).length > 0) {
+    \\      window.__wzStopped(reason, window.ZIMR_PLACES);
+    \\    } else {
+    \\      window.__wzFail("unhandled rejection: " + (stack || reason));
+    \\    }
+    \\  });
+    \\})();
+;
 
 /// THE TRANSPILE: the C on stdin to JavaScript, the whole pipeline. Read the C, preprocess, tokenize (tagging each
 /// token with its C line for the source map), then build a Transpiler and run it; refuse output holding anything it
@@ -11216,79 +11634,15 @@ pub fn main(init: std.process.Init) !void {
         //                        gzip-of-base64 wire penalty on hosts like Netlify)
         const title_text: []const u8 = title_opt orelse "Zig &rarr; C &rarr; JS";
         const wasm_setup: []const u8 = if (wasm_embed_opt) |wpath| blk: {
-            const wbytes: []const u8 = try withoutDebugSections(gpa, try readFileAlloc(init.io, gpa, wpath));
-            var gz_writer: Io.Writer.Allocating = try .initCapacity(gpa, 256);
-            defer gz_writer.deinit();
-            const window_buf: []u8 = try gpa.alloc(u8, std.compress.flate.max_window_len);
-            var compress: std.compress.flate.Compress = try .init(
-                &gz_writer.writer,
-                window_buf,
-                .gzip,
-                .best,
+            const wbytes: []const u8 = try readFileAlloc(init.io, gpa, wpath);
+            // Decompression runs at once, in parallel with WebGPU adapter/device acquisition.
+            const program: []const u8 = try packedString(gpa, try withoutDebugSections(gpa, wbytes));
+            const places: []const u8 = try placesScript(gpa, wbytes, "ZIMR_PLACES");
+            break :blk try allocPrint(
+                gpa,
+                "<script>window.WASM_BYTES_PROMISE = window.__wzUnpack(\n{s}\n);</script>\n{s}",
+                .{ program, places },
             );
-            try compress.writer.writeAll(wbytes);
-            try compress.finish();
-            const gz_bytes: []const u8 = gz_writer.written();
-
-            const enc: std.base64.Base64Encoder = std.base64.standard.Encoder;
-            const b64: []u8 = try gpa.alloc(u8, enc.calcSize(gz_bytes.len));
-            _ = enc.encode(b64, gz_bytes);
-            // -- *** THE BASE64 IS WRAPPED, AND THAT IS NOT COSMETIC --
-            //
-            // Emitted as one string, the wasm becomes a SINGLE LINE as long as the encoding:
-            // measured at **1 048 385 characters** for `zimrnum_field` - just under 2^20 - where
-            // `hello_world` sat at 747 949 and had always opened fine. That page was the first
-            // to cross a megabyte on one line, and the first that Claude's Android viewer refused
-            // to open while Chrome opened it happily. A per-line buffer limit is the obvious
-            // suspect and this is the cheap way to stop provoking it.
-            //
-            // ** SPLIT INTO JS STRING CONCATENATION, not by putting newlines inside the literal.
-            // `atob` tolerating whitespace is implementation behaviour, not something the spec
-            // promises, and a page that decodes on one engine and not another is worse than a
-            // long line. `"a" + "b"` is unambiguous everywhere.
-            //
-            // * 64 KB per chunk: comfortably under any plausible line limit, and few enough
-            // concatenations that no parser is troubled by the expression depth.
-            //
-            // -- THE DECODE, WITHOUT A FUNCTION CALL PER BYTE --
-            //
-            // `Uint8Array.from(atob(text), mapping)` calls the mapping once for every character: for an
-            // 8 MB module, eight million calls on the main thread before the page can draw, measured at
-            // 736 ms of a 1.5 s load on a desktop, and several times that on a phone - where the page
-            // sat unresponsive while it loaded. The decoder below uses the browser's own
-            // `Uint8Array.fromBase64` where it exists; elsewhere one `atob` and a plain loop into a
-            // preallocated array, which engines compile to a tight loop with no call per byte.
-            // Decompression runs immediately via `DecompressionStream("gzip")` (supported in every
-            // WebGPU-capable browser) in parallel with WebGPU adapter/device acquisition.
-            const chunk: usize = 64 * 1024;
-            var js: ArrayList(u8) = .empty;
-            defer js.deinit(gpa);
-            try js.appendSlice(gpa,
-                \\<script>window.WASM_BYTES_PROMISE = (function (text) {
-                \\  let gz;
-                \\  if (typeof Uint8Array.fromBase64 === "function") gz = Uint8Array.fromBase64(text);
-                \\  else {
-                \\    const binary = atob(text);
-                \\    gz = new Uint8Array(binary.length);
-                \\    for (let index = 0; index < binary.length; index += 1) gz[index] = binary.charCodeAt(index);
-                \\  }
-                \\  const stream = new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"));
-                \\  return new Response(stream).arrayBuffer();
-                \\})(
-                \\
-            );
-            var at: usize = 0;
-            while (at < b64.len) : (at += chunk) {
-                const end: usize = @min(at + chunk, b64.len);
-                if (at > 0) {
-                    try js.appendSlice(gpa, " +\n");
-                }
-                try js.append(gpa, '"');
-                try js.appendSlice(gpa, b64[at..end]);
-                try js.append(gpa, '"');
-            }
-            try js.appendSlice(gpa, "\n);</script>\n");
-            break :blk try js.toOwnedSlice(gpa);
         } else if (wasm_url_opt) |url|
             try allocPrint(gpa, "<script>window.WASM_URL = \"{s}\";</script>\n", .{url})
         else
@@ -11361,7 +11715,8 @@ pub fn main(init: std.process.Init) !void {
         } else "";
 
         const kernel_setup: []const u8 = if (kernel_wasm_opt) |kpath| blk: {
-            const kbytes: []const u8 = try withoutDebugSections(gpa, try readFileAlloc(init.io, gpa, kpath));
+            const kernel_wasm: []const u8 = try readFileAlloc(init.io, gpa, kpath);
+            const kbytes: []const u8 = try withoutDebugSections(gpa, kernel_wasm);
 
             // A kernel wasm with no `zimr_job_alloc` export has no kernels in it - the
             // root forgot to call `registry.exportWorkerEntry()`. That would sail through
@@ -11396,8 +11751,8 @@ pub fn main(init: std.process.Init) !void {
             break :blk try allocPrint(
                 gpa,
                 "<script>window.ZIMR_KERNEL_WASM = Uint8Array.from(atob(\"{s}\"), " ++
-                    "function (c) {{ return c.charCodeAt(0); }});</script>\n",
-                .{b64},
+                    "function (c) {{ return c.charCodeAt(0); }});</script>\n{s}",
+                .{ b64, try placesScript(gpa, kernel_wasm, "ZIMR_KERNEL_PLACES") },
             );
         } else "";
         // The fullscreen button. Where the browser has a Fullscreen API it toggles the page's fullscreen; where it has
@@ -11508,6 +11863,7 @@ pub fn main(init: std.process.Init) !void {
             \\function (onRequest) {
             \\  var MAX = 200, SHOWN_MS = 10000, lines = [], panel = null, hiding = 0;
             \\  var showsAll = !onRequest || /[?&]log(&|=|$)/.test(location.search);
+            \\  window.__wzLog = lines; // for the view of a page that stopped
             \\  function ensure() {
             \\    if (panel) return panel;
             \\    panel = document.createElement("pre");
@@ -11552,6 +11908,10 @@ pub fn main(init: std.process.Init) !void {
         // gallery's served pages, --external-js) reference a shared zimr.js via
         // <script src> so the ~500KB runtime is fetched + cached ONCE instead of
         // per example. The wasm_setup (WASM_URL / WASM_BYTES global) precedes both.
+        const version_setup: []const u8 = if (args.@"--page-version") |version|
+            try allocPrint(gpa, "<script>window.ZIMR_VERSION = {f};</script>\n", .{std.json.fmt(version, .{})})
+        else
+            "";
         const js_section: []const u8 = if (external_js_opt) |ext|
             try allocPrint(
                 gpa,
@@ -11574,35 +11934,7 @@ pub fn main(init: std.process.Init) !void {
             \\<title>{s}</title>
             \\{s}
             \\<script>
-            \\// zimr: self-reporting page — any uncaught error (including a top-level
-            \\// throw during the runtime preamble) paints full-screen instead of a
-            \\// silent white page. Installed BEFORE the generated script on purpose.
-            \\// ONE panel, APPENDED to - not a new element per call.
-            \\//
-            \\// Each call used to create its own `position:fixed;inset:0` <pre>, so the LAST
-            \\// error painted over every earlier one. That hid the message that mattered: a
-            \\// WGSL compile diagnostic arrives in a promise microtask and can land BEFORE the
-            \\// pipeline-creation cascade it explains, whereupon the cascade covered it and the
-            \\// page showed only "invalid due to a previous error".
-            \\window.__wzFail = function (msg) {{
-            \\  var d = document.getElementById("__wzfail");
-            \\  if (!d) {{
-            \\    d = document.createElement("pre");
-            \\    d.id = "__wzfail";
-            \\    d.style.cssText = "position:fixed;inset:0;margin:0;padding:16px;background:#2a0000;" +
-            \\      "color:#fdd;font:14px/1.5 monospace;white-space:pre-wrap;z-index:99999;overflow:auto";
-            \\    d.textContent = "BRIDGE PAGE ERROR";
-            \\    (document.body || document.documentElement).appendChild(d);
-            \\  }}
-            \\  d.textContent += "\n\n" + msg;
-            \\}};
-            \\window.addEventListener("error", function (e) {{
-            \\  window.__wzFail((e.message || "error") + "\n" + (e.filename || "") + ":" + (e.lineno || 0) +
-            \\    (e.error && e.error.stack ? "\n\n" + e.error.stack : ""));
-            \\}});
-            \\window.addEventListener("unhandledrejection", function (e) {{
-            \\  window.__wzFail("unhandled rejection: " + (e.reason && e.reason.stack ? e.reason.stack : e.reason));
-            \\}});
+            \\{s}
             \\</script>
             \\<script>
             \\// zimr: what the main script needs of the browser before it can even be read, checked in plain old
@@ -11620,7 +11952,7 @@ pub fn main(init: std.process.Init) !void {
             \\}}
             \\</script>
             \\{s}
-            \\{s}
+            \\{s}{s}
             \\<script>
             \\// zimr: the main script loaded - copied from its holder into a script the browser runs, at once, or
             \\// fetched from its `data-src` - then `start()` once the page is loaded. Where the check above found
@@ -11631,9 +11963,9 @@ pub fn main(init: std.process.Init) !void {
             \\    if (!navigator.gpu) {{
             \\      lacking.push("WebGPU (Safari 26, Chrome 113, Firefox 141)");
             \\    }}
-            \\    window.__wzFail("This browser cannot run this page. It lacks " + lacking.join(", ") + ".\n" +
+            \\    window.__wzFail("It lacks " + lacking.join(", ") + ".\n" +
             \\      "zimr pages run in Chrome 113 or later, Safari 26 or later (iOS and iPadOS 26), " +
-            \\      "and Firefox 141 or later.");
+            \\      "and Firefox 141 or later.", "This browser cannot run this page");
             \\    return;
             \\  }}
             \\  function runStart() {{
@@ -11642,7 +11974,7 @@ pub fn main(init: std.process.Init) !void {
             \\        "(its top-level threw before finishing; see any error above).");
             \\      return;
             \\    }}
-            \\    try {{ start(); }} catch (err) {{ window.__wzFail("start() threw:\n" + (err.stack || err)); }}
+            \\    try {{ start(); }} catch (error) {{ window.__wzStopped(error, window.ZIMR_PLACES); }}
             \\  }}
             \\  function startOnceLoaded() {{
             \\    if (document.readyState === "loading") {{
@@ -11667,7 +11999,7 @@ pub fn main(init: std.process.Init) !void {
             \\}})();
             \\</script>
             \\
-        , .{ title_text, fs_js, log_js, js_section });
+        , .{ title_text, fs_js, stopped_page_js, log_js, version_setup, js_section });
         try writeAllStdout(init.io, html);
     } else {
         try writeAllStdout(init.io, js_out);

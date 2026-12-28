@@ -2419,7 +2419,7 @@ pub const Cube3D = struct {
     // 3D pass (or merely a second `drawMeshInstanced` in one frame) overwrote
     // the bytes an already-recorded draw still points at - only the LAST write
     // survives to the submit. The 2D shapes batch fixed this years ago by
-    // appending at a running offset (`gpu_iface.flushBatch`, `vbo_ring_vertices`);
+    // appending at a running offset (`gpu_iface.uploadBatch`, `vbo_ring_vertices`);
     // the 3D streams never did. Each cursor is an ELEMENT count into its buffer,
     // reset by the first 3D pass of each frame.
     batch_cursor: u32,
@@ -7178,11 +7178,11 @@ pub const pbr3d = struct {
             // silently black model.
             if (self.pass.batch) |shapes_batch| {
                 assertf(
-                    shapes_batch.vertex_count == 0,
+                    shapes_batch.waitingCount() == 0,
                     @src(),
                     "pbr3d immediate 3D draw with {d} pending 2D batch vertices — " ++
                         "flush the 2D batch first or it paints over the 3D (see drawModel3D / beginMode3D)",
-                    .{shapes_batch.vertex_count},
+                    .{shapes_batch.waitingCount()},
                 );
             }
             render_pass.setVertexBuffer(self.pass.pass, .{

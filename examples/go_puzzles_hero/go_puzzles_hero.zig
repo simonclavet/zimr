@@ -10,9 +10,6 @@
 //! and its sounds are all goban's. Only the choice of rounds and of the buttons are this file's.
 const goban = @import("goban");
 
-/// goban's panic handler, which reports through the engine.
-pub const panic = goban.panic;
-
 /// The pictures shown as a reward at each new level (`goban.RewardSettings`): photographs of cats from Wikimedia
 /// Commons' category "Humorous cats", each scaled to 600 pixels on its longer side (assets/textures/cats/README.md
 /// names them).

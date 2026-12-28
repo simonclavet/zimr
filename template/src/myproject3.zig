@@ -29,6 +29,9 @@ const colors = z.colors;
 /// go: for a descriptor the runner declares this, and here the root is this file.
 pub const std_options: std.Options = z.std_options;
 
+/// What a panic does. On a page, it says so there, with the file and the line; elsewhere it is Zig's own.
+pub const panic = z.panic;
+
 /// Where Zig's std hands a crash. A debug build's heap closes memory as it is freed, so that using it afterwards is a
 /// crash: this says which memory it was, and where it was made and freed.
 pub const debug = z.host.debug;

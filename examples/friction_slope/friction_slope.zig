@@ -25,12 +25,7 @@ const std = @import("std");
 /// The page's files from the asset table (assets/assets.zon, this app's row in build.zig): its robot model.
 const assets = @import("assets");
 const eql = std.mem.eql;
-const common = @import("example_common");
 
-/// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line.
-/// See `common.reportPanic`: six turns of debugging went to a panic that named itself in one
-/// build once a handler existed.
-pub const panic = std.debug.FullPanic(common.reportPanic);
 const Allocator = std.mem.Allocator;
 
 const z = @import("zimr");

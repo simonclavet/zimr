@@ -8,14 +8,16 @@
 //! coords, the SAME example body is launcher-ready: the multi-app launcher (P3)
 //! ticks it into a sub-rect via `z.pushViewport` instead of full-screen here.
 //!
-//! `std_options` lives HERE (the root) so the example's logs/asserts route to the
-//! page; a module-level `std_options` in the example would be ignored.
+//! `std_options` and `panic` live HERE (the root) so the example's logs, asserts and
+//! panics route to the page; either of them in the example would be ignored.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const user_app = @import("user_app");
 
 pub const std_options: std.Options = z.std_options;
+/// What a panic does: on a page, it says so there, with the file and the line.
+pub const panic = z.panic;
 /// Where std hands a crash: on the heap that checks, it says what the memory was (`host.debug`).
 pub const debug = z.host.debug;
 

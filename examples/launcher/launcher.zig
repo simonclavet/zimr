@@ -78,6 +78,8 @@ const flagships = [_]z.AppVtable{
 const n_apps: usize = flagships.len;
 
 pub const std_options: std.Options = z.std_options;
+/// What a panic does: on a page, it says so there, with the file and the line.
+pub const panic = z.panic;
 /// Where std hands a crash: on a debug build's heap, it says which memory the address belonged to.
 pub const debug = z.host.debug;
 

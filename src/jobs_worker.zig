@@ -709,15 +709,36 @@ fn handleMessageFromHost(event_handle: JsHandle) callconv(.c) void {
     runOneJob(message_object);
 }
 
+/// AN ERROR THAT NOBODY CAUGHT: a kernel panicked, or trapped on its own. Its job never lands and its memory is not to
+/// be trusted, so the page is told all there is to know and stops, as it does for an error of its own. Without this the
+/// worker fell silent: a part of the world was missing, and one line of the log said "unreachable".
+///
+/// Before there are kernels the page hears of an error by its worker's `onerror`, and does without this worker.
+fn onError(event_handle: JsHandle) callconv(.c) void {
+    if (kernel_wasm_exports_handle == 0) {
+        return;
+    }
+    const event_object: JsValue = .{ .handle = event_handle };
+    const thrown: JsValue = event_object.getProperty("error");
+    const report: JsValue = newEmptyJsObject();
+    report.setProperty("t", asJsString(message_tags.stopped));
+    report.setProperty("message", event_object.getProperty("message"));
+    report.setProperty("stack", if (thrown.isTruthy()) thrown.getProperty("stack") else asJsString(""));
+    report.setProperty("log", kernelLogText(.{ .handle = kernel_wasm_exports_handle }));
+    _ = globalScope().callMethod("postMessage", .{report});
+    _ = event_object.callMethod("preventDefault", .{}); // told once is enough: no `onerror` on the page beside it
+}
+
 /// THE ENTRY POINT. c2js emits this as a plain JavaScript function, and the worker bootstrap in
 /// `bridge.zig` calls it exactly once, immediately after loading the program.
 ///
-/// All it does is register the callback. Everything else in this file happens only because the
-/// browser delivers a message.
+/// All it does is register the callbacks. Everything else in this file happens only because the
+/// browser delivers a message, or an error.
 export fn start() void {
     const the_global_scope: JsValue = globalScope();
     const message_handler: JsValue = asJsFunction(&handleMessageFromHost);
     the_global_scope.setProperty("onmessage", message_handler);
+    _ = the_global_scope.callMethod("addEventListener", .{ asJsString("error"), asJsFunction(&onError) });
 }
 
 comptime {
