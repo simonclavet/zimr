@@ -65,6 +65,8 @@
 // row and reads from its `assets` module:
 //   _ = project.addApp(.{ .name = "game", .title = "Game", .assets = &.{"level1_png"} });
 //   const level1_png: []const u8 = @import("assets").level1_png.bytes();
+// A heavy one that the first picture does not need, a song for one, stands in `.assets_beside_page` instead: the page
+// loads it once the app asks, with a `z.LateFile`.
 // Extra imports go on the module `addApp` returns:
 //   const game = project.addApp(.{ .name = "game", .title = "Game" });
 //   game.module.addAnonymousImport("notes.txt", .{ .root_source_file = b.path("notes.txt") });
