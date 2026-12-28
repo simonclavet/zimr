@@ -1071,8 +1071,8 @@ fn buildTools(
     });
     spv2wgsl_tool_exe.root_module.addImport("spv2wgsl", spv2wgsl_lib_mod);
     spv2wgsl_tool_exe.root_module.addImport("cli", cli_mod);
-    // The binding/structural WGSL validator - same spv2wgsl lib, run over the
-    // corpus by `tripwires` as a build-time tripwire (duplicate @group@binding etc.).
+    // The scan of what spv2wgsl writes (duplicate @group@binding etc.) - same spv2wgsl lib, run over every graphics
+    // shader by `tripwires` and over every kernel file by `kernels-check`.
     const spv2wgsl_check_exe: *Compile = b.addExecutable(.{
         .name = "spv2wgsl_check",
         .root_module = b.createModule(.{
@@ -7834,8 +7834,9 @@ pub fn build(b: *std.Build) void {
         });
         shader_pipeline.spirvopt_exe = b.addExecutable(.{ .name = "spirvopt", .root_module = spirvopt_module });
     }
-    // Every graphics shader the pipeline translates, collected as it is added, for the `corpus` step. Only zimr's
-    // own build checks the corpus, so a project depending on zimr collects nothing.
+    // Every graphics shader and kernel file the pipeline translates, collected as it is added, for `corpus`,
+    // `tripwires` and `kernels-check`. Only zimr's own build checks them, so a project depending on zimr collects
+    // nothing.
     const wgsl_corpus: *WgslCorpus = b.allocator.create(WgslCorpus) catch @panic("OOM");
     wgsl_corpus.* = WgslCorpus.init(b);
     if (b.package.isRoot()) {
@@ -12135,8 +12136,7 @@ pub fn build(b: *std.Build) void {
     // ---- Differential validator (Phase 0 of spv2wgsl-rewrite-plan).
     // Pure-Zig corpus test that runs spv2wgsl over every shader in
     // `tests/fixtures/external/tint/*.spv` (181 fixtures extracted
-    // from Dawn `main`) AND `.zig-cache/o/*/shader.rewritten.spv` (every
-    // shader our build has produced), then for each output:
+    // from Dawn `main`), then for each output:
     //   - structurally validates the WGSL via `spv2wgsl/wgsl_check.zig`
     //   - scans for known-bug fingerprints (phi-overwrite-after-if,
     //     `__unresolved_N__`, `// ERROR:` markers)
@@ -12609,16 +12609,28 @@ pub fn build(b: *std.Build) void {
     // is the only thing standing between the uniform docs and the five palettes
     // they came from - see `src/notes/docs_style_plan.md`.
     tripwires_step.dependOn(&doc_gate_run.step);
-    // Binding/structural WGSL tripwire: run the validator over every shader in
-    // the corpus. Depends on wgpu_smoke_cmd so the shaders are compiled into
-    // .zig-cache first (the tool walks the cache).
-    // Fails the build on any duplicate @group@binding - the collision Dawn
-    // rejects on-device that the mock smoke test can't see.
-    const spv_bind_check_run: *Run = b.addRunArtifact(spv2wgsl_check_exe);
-    spv_bind_check_run.addArg("our-corpus");
-    spv_bind_check_run.has_side_effects = true; // reads .zig-cache; never cache the result
-    spv_bind_check_run.step.dependOn(&wgpu_smoke_cmd.step);
-    tripwires_step.dependOn(&spv_bind_check_run.step);
+    // Binding/structural WGSL tripwire: a scan of the WGSL of every graphics shader that this build translates
+    // (`wgsl_corpus`). Fails the build on any duplicate @group@binding, say - the collision Dawn rejects on-device
+    // that the mock smoke test can't see.
+    const shaders_check_run: *Run = b.addRunArtifact(spv2wgsl_check_exe);
+    shaders_check_run.addDirectoryArg(wgsl_corpus.files.getDirectory());
+    shaders_check_run.expectExitCode(0);
+    const shaders_check_step: *Step = steps.check(
+        "shaders-check",
+        "Look in every graphics shader's WGSL for what a browser refuses, such as two resources on one binding",
+        .{ .tier = .invariants },
+    );
+    shaders_check_step.dependOn(&shaders_check_run.step);
+    // The same scan of the compute kernels, every file of them. A step of its own, because it compiles them all.
+    const kernels_check_run: *Run = b.addRunArtifact(spv2wgsl_check_exe);
+    kernels_check_run.addDirectoryArg(wgsl_corpus.kernel_files.getDirectory());
+    kernels_check_run.expectExitCode(0);
+    const kernels_check_step: *Step = steps.check(
+        "kernels-check",
+        "Look in every compute kernel's WGSL for what a browser refuses, such as two buffers on one binding",
+        .{ .tier = .everything },
+    );
+    kernels_check_step.dependOn(&kernels_check_run.step);
     // fixture_wgsl_check.step dependency wired further below at the
     // fixture's declaration site (line ~1641).
 
