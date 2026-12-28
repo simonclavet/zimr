@@ -2,7 +2,7 @@
 
 *Generated 2026-12-28 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1090 .zig files, 1,079,707 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1090 .zig files, 1,079,839 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -977,7 +977,7 @@ SHADER-SAFE - this file may be @imported by shader sources (compiled through the
 
 shallow_water.zig - water that runs over any ground: rivers, rapids, falls, dams and floods, on a grid of cells.
 
-*L1 · 786 lines · 24 fns · 4 tests*  
+*L1 · 915 lines · 28 fns · 4 tests*  
 **Deps:** `zm` (module)  
 **Dependents:** `build.zig (wired)`, `src/zimrphysics.zig`
 
@@ -2657,7 +2657,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,436 lines*  
+*59,463 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -58476,7 +58476,7 @@ zbuild - a build-log distiller for `zig build`.
 
 zimrlint -- zimr's opinionated linter: an extension of the compiler.
 
-*12,865 lines · 270 fns · 146 tests*  
+*12,868 lines · 270 fns · 146 tests*  
 **Deps:** `tools/*.zig`, `tools/Thing.zig`, `tools/ast_children.zig`, `tools/codecs.zig`, `tools/engine/store.zig`, `tools/foo.zig`, `tools/gpu.zig`, `tools/line_diff.zig`, `tools/m.zig`, `tools/stale_pointers.zig`, `tools/types.zig`, `tools/web.zig`, `tools/wgpu.zig`, `tools/x.zig`, `tools/x_test.zig`, `tools/zimrmath.zig`, `...` (module), `assets` (module), `cli` (module), `foo` (module), `zimrmath` (module), `zm` (module)  
 **Dependents:** `build.zig (wired)`
 
