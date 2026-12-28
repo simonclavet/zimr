@@ -2363,6 +2363,8 @@ const PageExtras = struct {
     fullscreen_button: bool = true,
     log_on_page: bool = true,
     version: ?[]const u8 = null,
+    /// The build of the project that the app belongs to, where it is not zimr's own.
+    project: ?*std.Build = null,
 };
 
 /// A wasm app's page, as c2js --html writes it: the single-file page, or its served twin (`streaming`).
@@ -2411,10 +2413,14 @@ fn bridgePage(
         to_html.addArg("--main-js-embed");
         to_html.addFileArg(runtimeJs(b, c2js_exe));
     }
-    // zimr's files have the same names in a page that stops, wherever zimr lies and whatever its folder is called here:
-    // the same source makes the same page on every computer.
+    // A page that stops names its files the same wherever the folders lie and whatever they are called here: the same
+    // source makes the same page on every computer.
     to_html.addArg("--zimr-folder");
     to_html.addDirectoryArg2(b.path("."), .{ .make_absolute = true });
+    if (extras.project) |project| {
+        to_html.addArg("--project-folder");
+        to_html.addDirectoryArg2(project.path("."), .{ .make_absolute = true });
+    }
 
     // The kernel wasm rides along on BOTH paths - inlined even on the streamed page,
     // because at ~20 KB it is not worth a second request.
@@ -5717,6 +5723,7 @@ pub const Project = struct {
                     .fullscreen_button = false,
                     .log_on_page = app.log_on_page,
                     .version = p.page_version,
+                    .project = b,
                 }),
                 .app_id = app.android_app_id orelse defaultAndroidAppId(b, app.name),
                 .label = app.android_label orelse app.title,
@@ -5740,6 +5747,7 @@ pub const Project = struct {
             .fullscreen_button = app.fullscreen_button,
             .log_on_page = app.log_on_page,
             .version = p.page_version,
+            .project = b,
         };
         const page: LazyPath = bridgePage(
             ctx.b,
