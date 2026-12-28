@@ -1,0 +1,875 @@
+//! tool_swing - A TOOL SWUNG BY ONE ARM OR TWO, by force and weight: the tool leads, and the body follows it
+//!
+//!     Tool       what is swung: its weight, where the hands hold it, where its edge is
+//!     Settings   how strong the arms are, how far they swing, and what they forgive
+//!     Blow       the timing: a tap raises the tool, the next press brings it down for as long as the finger stays
+//!     Figure     a body of seventeen joints, as whoever moves it has it at this moment
+//!     Swing      the three together: the tool on its way, and the figure turned, bent and reaching to hold it
+//!
+//! NOTHING IS PLAYED BACK. A blow is one number, how far the tool still has to come (`Blow.way`), moved by forces:
+//!
+//!     raised         the arms lift the tool with a part of their strength: a heavy one goes up more slowly
+//!     let fall       they pull it down with all of it. At the touch it has the speed that work gives to weight,
+//!                    v = sqrt(2 F s / m): a longer way, a stronger pull or a lighter tool make it faster
+//!     met            what it met takes it in, throws it back or lets it through, and it moves on from there
+//!
+//! THE BEST MOMENT. An arm is strongest neither bent up nor drawn out. So there is one way from which a blow is the
+//! fastest (`Settings.best_way_m`), and a game can show it: a circle that grows with the way, beside one that stands
+//! still. Let fall too early the tool had no room to gain speed, and too late the arms are too far back to pull well.
+//!
+//! WHERE THE TOOL GOES. The arc ends where the edge meets the spot, and there the edge goes ahead (`Arc`). Back from
+//! there everything turns in one plane: the arms about the shoulders, and the tool about the hands. Both do not turn
+//! alike: up, the hands go first and the head of the tool trails; down, the arms go first and the head comes last and
+//! fastest, as a whip does. The tool is a body on springs that draw it along that arc (`Held`), so it never jumps, and
+//! what it meets goes through it into the hands.
+//!
+//! THE FIGURE COMES LAST. Whatever walks or stands there, its torso turns with the blow and leans as far as the arms
+//! are too short, the knees give way for a low spot, and each arm is bent so that its hand lies on the handle
+//! (`bendLimb`). So the same swing goes over any pose.
+//!
+//! COORDINATES: z up, metres. All places are seen from one point near the feet, chosen by the caller, who says how far
+//! it has moved between two steps (`Wish.moved`).
+
+const std = @import("std");
+const zm = @import("zm");
+
+const Quat = zm.Quat;
+const Vec = zm.Vec;
+const _f32 = zm._f32;
+const atan2Rad = zm.atan2Rad;
+const ceili = zm.ceili;
+const clamp = zm.clamp;
+const clamp01 = zm.clamp01;
+const conjugate = zm.conjugate;
+const cross = zm.cross;
+const dot3 = zm.dot3;
+const exp = zm.exp;
+const expect = std.testing.expect;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectEqual = std.testing.expectEqual;
+const fromTwoAxis = zm.fromTwoAxis;
+const length3 = zm.length3;
+const lerp = zm.lerp;
+const normalize3 = zm.normalize3;
+const pi = zm.pi;
+const pow = zm.pow;
+const qmul = zm.qmul;
+const quat2Vel = zm.quat2Vel;
+const quatFromAxisAngle = zm.quatFromAxisAngle;
+const quatFromTo = zm.quatFromTo;
+const quat_identity = zm.quat_identity;
+const rotate = zm.rotate;
+const slerp = zm.slerp;
+const smoothStep01 = zm.smoothStep01;
+const splat = zm.splat;
+const sqrt = zm.sqrt;
+const vec = zm.vec;
+const vec_zero = zm.vec_zero;
+
+const up: Vec = .{ 0.0, 0.0, 1.0, 0.0 };
+const gravity_mps2: f32 = 9.81;
+
+/// WHAT IS SWUNG, along its own axes: x along the handle to the head, y where the edge looks.
+pub const Tool = struct {
+    weight_kg: f32,
+    /// Where on the handle the strong hand holds it, along x, and the other hand if it takes both.
+    grip_m: f32,
+    other_grip_m: ?f32 = null,
+    /// Where the hand holds it while nobody swings it.
+    carried_grip_m: f32,
+    /// The middle of its edge, or its point.
+    edge: Vec,
+
+    fn takesBoth(tool: *const Tool) bool {
+        return tool.other_grip_m != null;
+    }
+
+    /// The middle between the hands, along x.
+    fn middleGrip(tool: *const Tool) f32 {
+        return if (tool.other_grip_m) |other_m| 0.5 * (tool.grip_m + other_m) else tool.grip_m;
+    }
+};
+
+/// How strong the arms are and how a blow feels. Any of it may be changed while a tool is raised.
+pub const Settings = struct {
+    /// What one arm pulls with, and both together, in newtons.
+    one_arm_n: f32 = 130.0,
+    two_arms_n: f32 = 220.0,
+    /// What of an arm goes along with the tool.
+    arm_kg: f32 = 1.2,
+    /// The way from which a blow is the fastest.
+    best_way_m: f32 = 2.2,
+    /// How far the tool can be raised, in best ways.
+    widest: f32 = 1.45,
+    /// What is left of the speed for whoever is far beside the best moment.
+    slowest: f32 = 0.55,
+    /// So far beside the best way, as a share of it, a blow has lost two thirds of what it can lose.
+    forgives: f32 = 0.30,
+    /// The arms raise the tool with this share of their strength, and no faster than `rise_mps`.
+    rise_share: f32 = 0.35,
+    rise_mps: f32 = 3.6,
+    /// Whoever holds it raised for so long lets it sink again.
+    tires_s: f32 = 4.0,
+    /// How stiffly the hands hold the tool to its arc while it rises and while it falls, in 1/s.
+    rise_hold: f32 = 26.0,
+    fall_hold: f32 = 70.0,
+    /// How far the torso turns back for a blow from the side.
+    torso_rad: f32 = 0.75,
+};
+
+/// The button that swings, in one step.
+pub const Finger = struct {
+    is_pressed: bool = false,
+    is_down: bool = false,
+};
+
+/// A blow as it meets its spot.
+pub const Touch = struct {
+    speed_mps: f32,
+    /// Its speed beside the fastest that these arms can give this tool: 1 for whoever pressed at the best moment.
+    speed_share: f32,
+    /// What the tool brings along, in joules.
+    energy_j: f32,
+};
+
+/// What is there where the tool arrives.
+pub const Met = union(enum) {
+    /// Air, or what gives way as leaves do: the tool goes through.
+    nothing,
+    /// Wood, earth: the edge goes in so far, in metres, and stays.
+    takes_it_in: f32,
+    /// Stone: the tool comes back with this share of its speed.
+    throws_it_back: f32,
+};
+
+/// THE TIMING OF A BLOW.
+///
+///     rests --press--> rises --press--> falls --touch--> stays
+///                        ^                | finger up       | finger up
+///                        +----------------+-----------------+
+///
+/// So the tool goes with the finger: down with it, and up without it, for as long as nobody puts it to rest.
+pub const Blow = struct {
+    pub const Stage = enum {
+        /// It hangs in the hand.
+        rests,
+        /// It goes up by itself, and waits where it can go no farther.
+        rises,
+        /// It comes down.
+        falls,
+        /// It has met something, and is where that has left it.
+        stays,
+    };
+
+    stage: Stage = .rests,
+    /// How far the tool has to come to the spot, in best ways: 1 is the best moment, 0 the touch. Under 0 it has gone
+    /// through.
+    way: f32 = 0.0,
+    /// How fast that grows, in 1/s.
+    speed: f32 = 0.0,
+    /// From where it was let fall.
+    fell_from: f32 = 1.0,
+    waited_s: f32 = 0.0,
+
+    /// What the arms have to do with: the tool alone, what moves with it, and what they pull with.
+    pub const Load = struct {
+        tool_kg: f32,
+        moved_kg: f32,
+        pull_n: f32,
+
+        pub fn of(tool: *const Tool, settings: *const Settings) Load {
+            const arms: f32 = if (tool.takesBoth()) 2.0 else 1.0;
+            return .{
+                .tool_kg = tool.weight_kg,
+                .moved_kg = tool.weight_kg + arms * settings.arm_kg,
+                .pull_n = if (tool.takesBoth()) settings.two_arms_n else settings.one_arm_n,
+            };
+        }
+
+        /// The speed at the touch after the best way: all the work goes into what moves.
+        pub fn bestSpeed(load: Load, settings: *const Settings) f32 {
+            return sqrt(2.0 * load.pull_n * settings.best_way_m / load.moved_kg);
+        }
+    };
+
+    /// What the speed at the touch is beside the best one, for a blow let fall `way` best ways before its spot. Close
+    /// to the spot even all the strength gives no more than the root of the way.
+    pub fn speedShare(way: f32, settings: *const Settings) f32 {
+        const beside: f32 = (way - 1.0) / @max(settings.forgives, 0.01);
+        const of_the_moment: f32 = settings.slowest + (1.0 - settings.slowest) * exp(-beside * beside);
+        return @min(of_the_moment, sqrt(@max(way, 0.0)));
+    }
+
+    /// Lets the tool sink back into the hand: whoever swings has gone away, or needs the hands.
+    pub fn rest(blow: *Blow) void {
+        blow.stage = .rests;
+        blow.speed = 0.0;
+    }
+
+    /// Goes through `seconds`, and says how the tool met its spot in the step in which it did.
+    pub fn step(
+        blow: *Blow,
+        finger: Finger,
+        load: Load,
+        settings: *const Settings,
+        seconds: f32,
+    ) ?Touch {
+        if (finger.is_pressed and blow.stage == .rests) {
+            blow.* = .{ .stage = .rises };
+        } else if (finger.is_pressed and blow.stage == .rises) {
+            blow.stage = .falls;
+            blow.fell_from = @max(blow.way, 0.02);
+            blow.way = blow.fell_from;
+            // The press counts at once: nothing of the way up is left to be stopped first.
+            blow.speed = @min(blow.speed, 0.0);
+        } else if (!finger.is_down and (blow.stage == .falls or blow.stage == .stays)) {
+            blow.stage = .rises;
+            blow.waited_s = 0.0;
+        }
+
+        const longest_s: f32 = 1.0 / 240.0;
+        const count: u32 = ceili(u32, @max(seconds, 0.0) / longest_s);
+        const part_s: f32 = if (count > 0) seconds / _f32(count) else 0.0;
+        for (0..count) |_| {
+            switch (blow.stage) {
+                .rests => return null,
+                .rises => blow.rise(load, settings, part_s),
+                .falls => {
+                    const best_mps: f32 = load.bestSpeed(settings);
+                    const share: f32 = speedShare(blow.fell_from, settings);
+                    const wanted: f32 = share * best_mps / settings.best_way_m;
+                    // The pull that gives this speed over this way is the same all the way down.
+                    blow.speed -= 0.5 * wanted * wanted / blow.fell_from * part_s;
+                    blow.way += blow.speed * part_s;
+                    if (blow.way <= 0.0) {
+                        blow.way = 0.0;
+                        blow.stage = .stays;
+                        const speed_mps: f32 = share * best_mps;
+                        return .{
+                            .speed_mps = speed_mps,
+                            .speed_share = share,
+                            .energy_j = 0.5 * load.tool_kg * speed_mps * speed_mps,
+                        };
+                    }
+                },
+                .stays => {
+                    // What went through or was thrown back slows down in the hands.
+                    const slows: f32 = 0.5 * load.pull_n / (load.moved_kg * settings.best_way_m);
+                    const loses: f32 = slows * part_s;
+                    blow.speed = if (blow.speed > 0.0) @max(blow.speed - loses, 0.0) else @min(blow.speed + loses, 0.0);
+                    blow.way = @max(blow.way + blow.speed * part_s, -through_most);
+                },
+            }
+        }
+        return null;
+    }
+
+    /// No arm swings on for longer than this behind the spot, in best ways.
+    const through_most: f32 = 0.40;
+
+    fn rise(
+        blow: *Blow,
+        load: Load,
+        settings: *const Settings,
+        seconds: f32,
+    ) void {
+        const all: f32 = load.pull_n / (load.moved_kg * settings.best_way_m);
+        const lifting_n: f32 = settings.rise_share * load.pull_n - load.tool_kg * gravity_mps2;
+        // Whatever the arms can swing they can raise as well, at the least slowly.
+        const lifts: f32 = @max(lifting_n, 0.06 * load.pull_n) / (load.moved_kg * settings.best_way_m);
+        const room: f32 = @max(settings.widest - blow.way, 0.0);
+        const fastest: f32 = @min(settings.rise_mps / settings.best_way_m, sqrt(all * room));
+        if (blow.speed < 0.0) {
+            blow.speed += all * seconds;
+        } else if (blow.speed < fastest) {
+            blow.speed = @min(blow.speed + lifts * seconds, fastest);
+        } else {
+            blow.speed = @max(blow.speed - all * seconds, fastest);
+        }
+        blow.way = @min(blow.way + blow.speed * seconds, settings.widest);
+        if (room < 0.02) {
+            blow.waited_s += seconds;
+            if (blow.waited_s > settings.tires_s) {
+                blow.rest();
+            }
+        }
+    }
+
+    /// What the tool found where it arrived. Asked for right after `step` has told of the touch.
+    pub fn meet(
+        blow: *Blow,
+        met: Met,
+        touch: Touch,
+        settings: *const Settings,
+    ) void {
+        const came_with: f32 = touch.speed_mps / settings.best_way_m;
+        blow.speed = switch (met) {
+            .nothing => -came_with,
+            .takes_it_in => 0.0,
+            .throws_it_back => |share| share * came_with,
+        };
+    }
+};
+
+/// A place, and how what is there is turned.
+pub const Joint = struct {
+    place: Vec = vec_zero,
+    turn: Quat = quat_identity,
+
+    fn between(from: Joint, to: Joint, along: f32) Joint {
+        return .{ .place = lerp(from.place, to.place, along), .turn = slerp(from.turn, to.turn, along) };
+    }
+
+    /// Where a point of it is.
+    fn at(joint: Joint, point: Vec) Vec {
+        return joint.place + rotate(joint.turn, point);
+    }
+};
+
+/// A BODY AT ONE MOMENT. Of each pair the left one is first. An arm is its shoulder, its elbow and its wrist, a leg
+/// its hip, its knee and its heel. The y of a joint in an arm looks along the bone that begins there.
+pub const Figure = struct {
+    pelvis: Joint = .{},
+    spine: Joint = .{},
+    chest: Joint = .{},
+    neck: Joint = .{},
+    head: Joint = .{},
+    arms: [2][3]Joint = @splat(@splat(.{})),
+    legs: [2][3]Joint = @splat(@splat(.{})),
+
+    const strong: usize = 1;
+
+    fn shouldersMiddle(figure: *const Figure) Vec {
+        return splat(0.5) * (figure.arms[0][0].place + figure.arms[1][0].place);
+    }
+
+    fn turnAbout(joint: *Joint, center: Vec, turn: Quat, moved: Vec) void {
+        joint.place = center + moved + rotate(turn, joint.place - center);
+        joint.turn = qmul(turn, joint.turn);
+    }
+
+    /// Turns the torso by `turn`, the pelvis by a part of it and the chest by all of it, and lets the pelvis sink by
+    /// `sinks_m` meanwhile. The heels stay where they are, and the eyes look on as they did.
+    fn bendTorso(figure: *Figure, turn: Quat, sinks_m: f32) void {
+        const of_pelvis: Quat = slerp(quat_identity, turn, 0.35);
+        const of_spine: Quat = slerp(quat_identity, turn, 0.70);
+        const pelvis_was: Vec = figure.pelvis.place;
+        const spine_was: Vec = figure.spine.place;
+        const chest_was: Vec = figure.chest.place;
+        const neck_was: Vec = figure.neck.place;
+        const sunk: Vec = up * splat(-sinks_m);
+
+        figure.pelvis.place = pelvis_was + sunk;
+        figure.pelvis.turn = qmul(of_pelvis, figure.pelvis.turn);
+        figure.spine.place = figure.pelvis.place + rotate(of_pelvis, spine_was - pelvis_was);
+        figure.spine.turn = qmul(of_spine, figure.spine.turn);
+        figure.chest.place = figure.spine.place + rotate(of_spine, chest_was - spine_was);
+        figure.chest.turn = qmul(turn, figure.chest.turn);
+        const chest_moved: Vec = figure.chest.place - chest_was;
+        turnAbout(&figure.neck, chest_was, turn, chest_moved);
+        const head_from_neck: Vec = figure.head.place - neck_was;
+        figure.head.place = figure.neck.place + rotate(turn, head_from_neck);
+        figure.head.turn = qmul(slerp(quat_identity, turn, 0.35), figure.head.turn);
+        for (&figure.arms) |*arm| {
+            for (arm) |*joint| {
+                turnAbout(joint, chest_was, turn, chest_moved);
+            }
+        }
+        for (&figure.legs) |*leg| {
+            const knee_was: Vec = leg[1].place;
+            const heel: Joint = leg[2];
+            leg[0].place = figure.pelvis.place + rotate(of_pelvis, leg[0].place - pelvis_was);
+            bendLimb(leg, heel.place, knee_was + (knee_was - splat(0.5) * (leg[0].place + heel.place)));
+            leg[2] = heel;
+        }
+    }
+};
+
+/// BENDS AN ARM OR A LEG so that its last joint comes to `goal`, its middle one on the side of `toward`. Its two bones
+/// and the way to the goal are the sides of a triangle, and that has only one shape. Where the goal is too far the
+/// limb is straight and its end falls short of it.
+pub fn bendLimb(limb: *[3]Joint, goal: Vec, toward: Vec) void {
+    const upper: Vec = limb[1].place - limb[0].place;
+    const lower: Vec = limb[2].place - limb[1].place;
+    const upper_m: f32 = length3(upper);
+    const lower_m: f32 = length3(lower);
+    const to_goal: Vec = goal - limb[0].place;
+    const goal_m: f32 = @max(length3(to_goal), 1.0e-4);
+    const ahead: Vec = to_goal / splat(goal_m);
+    const reach_m: f32 = clamp(goal_m, @abs(upper_m - lower_m) + 1.0e-3, upper_m + lower_m - 1.0e-3);
+    const along_m: f32 = (upper_m * upper_m - lower_m * lower_m + reach_m * reach_m) / (2.0 * reach_m);
+    const aside_m: f32 = sqrt(@max(upper_m * upper_m - along_m * along_m, 0.0));
+    const to_side: Vec = toward - limb[0].place;
+    var aside: Vec = to_side - ahead * splat(dot3(to_side, ahead));
+    if (length3(aside) < 1.0e-4) {
+        aside = upper - ahead * splat(dot3(upper, ahead)) + up * splat(-1.0e-3);
+    }
+    limb[1].place = limb[0].place + ahead * splat(along_m) + normalize3(aside) * splat(aside_m);
+    limb[2].place = limb[0].place + ahead * splat(reach_m);
+    const upper_turns: Quat = quatFromTo(normalize3(upper), normalize3(limb[1].place - limb[0].place));
+    const lower_turns: Quat = quatFromTo(normalize3(lower), normalize3(limb[2].place - limb[1].place));
+    limb[0].turn = qmul(upper_turns, limb[0].turn);
+    limb[1].turn = qmul(lower_turns, limb[1].turn);
+    limb[2].turn = qmul(lower_turns, limb[2].turn);
+}
+
+/// Where a blow is to land.
+pub const Spot = struct {
+    place: Vec,
+    /// Out of the surface there, of length 1, or zero in the open air.
+    out: Vec = vec_zero,
+};
+
+/// THE ARC OF A BLOW: how the tool touches the spot, and what everything turns about on its way back from there.
+pub const Arc = struct {
+    /// The tool at the touch.
+    touches: Joint,
+    /// Against a turn about this axis the tool is raised, and with it it comes down, its edge ahead.
+    axis: Vec,
+    /// What the hands turn about, and where they are at the touch, seen from there.
+    shoulders: Vec,
+    hands: Vec,
+    /// How far the arms and the tool are turned back at the best moment.
+    arms_rad: f32,
+    tool_rad: f32,
+    /// 0 for a blow from the side, 1 for one from above.
+    from_above: f32,
+    /// How much nearer whoever swings has to go so that a little leaning brings the hands there, in metres.
+    too_far_m: f32,
+
+    /// Which way a blow goes is not asked of whoever aims: a wall is struck from the right side and from above at once,
+    /// the lower the more from above; the ground from above; and what hangs overhead from below.
+    fn biteOf(spot: Spot, ahead: Vec, right: Vec, shoulders: Vec) Vec {
+        if (spot.out[2] > 0.5) {
+            return normalize3(up * splat(-0.72) - ahead * splat(0.62) - right * splat(0.10));
+        }
+        if (spot.out[2] < -0.5) {
+            return normalize3(up * splat(0.80) + ahead * splat(0.25) - right * splat(0.35));
+        }
+        const into: Vec = normalize3(ahead * splat(0.6) - vec(spot.out[0], spot.out[1], 0.0));
+        const higher_m: f32 = spot.place[2] - shoulders[2];
+        const rises: f32 = clamp(0.7 * higher_m - 0.45, -0.85, 0.25);
+        return normalize3(into * splat(0.66) - right * splat(0.42) + up * splat(rises));
+    }
+
+    /// How far `now` has to turn against `axis` to look as much as it can as `wanted` does.
+    fn turnBack(axis: Vec, now: Vec, wanted: Vec) f32 {
+        const from: Vec = wanted - axis * splat(dot3(wanted, axis));
+        const to: Vec = now - axis * splat(dot3(now, axis));
+        const turn_rad: f32 = atan2Rad(dot3(cross(from, to), axis), dot3(from, to));
+        return if (turn_rad < -0.5 * pi) turn_rad + 2.0 * pi else turn_rad;
+    }
+
+    pub fn of(figure: *const Figure, facing: Vec, spot: Spot, tool: *const Tool) Arc {
+        const ahead: Vec = facing;
+        const right: Vec = cross(ahead, up);
+        const shoulders: Vec = if (tool.takesBoth())
+            figure.shouldersMiddle()
+        else
+            figure.arms[Figure.strong][0].place;
+        const bites: Vec = biteOf(spot, ahead, right, shoulders);
+        const from_above: f32 = if (spot.out[2] > 0.5) 1.0 else 0.0;
+
+        // The handle comes from where the hands like to be, and square to the way of the edge.
+        const hands_like: Vec = shoulders + ahead * splat(0.33) - up * splat(0.12);
+        const to_spot: Vec = spot.place - hands_like + ahead * splat(0.20) + right * splat(0.12);
+        const across: Vec = to_spot - bites * splat(dot3(to_spot, bites));
+        const along: Vec = if (length3(across) > 0.05) normalize3(across) else normalize3(cross(bites, right));
+        const axis: Vec = cross(along, bites);
+        const turn: Quat = fromTwoAxis(.{ along[0], along[1], along[2], bites[0], bites[1], bites[2] });
+        const touches: Joint = .{ .place = spot.place - rotate(turn, tool.edge), .turn = turn };
+        const hands: Vec = touches.at(vec(tool.middleGrip(), 0.0, 0.0)) - shoulders;
+
+        // Raised, the hands are over the right shoulder, or over the head, and the tool looks up and back.
+        const hands_from_side: Vec = normalize3(right * splat(0.75) + up * splat(0.65) - ahead * splat(0.05));
+        const hands_from_above: Vec = normalize3(up + right * splat(0.10) + ahead * splat(0.10));
+        const tool_from_side: Vec = normalize3(right * splat(0.30) - ahead * splat(0.60) + up * splat(0.70));
+        const tool_from_above: Vec = normalize3(up * splat(0.55) - ahead * splat(0.75) + right * splat(0.05));
+        const hands_raised: Vec = lerp(hands_from_side, hands_from_above, from_above);
+        const tool_raised: Vec = lerp(tool_from_side, tool_from_above, from_above);
+
+        // Nearer by the level is all that legs can do. For what lies low the knees and the back bring the shoulders
+        // down as well, and what hangs too high is no nearer from right under it.
+        const reach_m: f32 = Swing.armLength(&figure.arms[Figure.strong]) + leans_m;
+        const level_m: f32 = dot3(hands, ahead);
+        const sideways_m: f32 = dot3(hands, right);
+        const upright_m: f32 = if (hands[2] < 0.0) @min(hands[2] + bows_m, 0.0) else hands[2];
+        const left_over: f32 = reach_m * reach_m - sideways_m * sideways_m - upright_m * upright_m;
+        const level_reach_m: f32 = sqrt(@max(left_over, 0.0));
+        return .{
+            .touches = touches,
+            .axis = axis,
+            .shoulders = shoulders,
+            .hands = hands,
+            .arms_rad = clamp(turnBack(axis, hands, hands_raised), 0.7, 2.8),
+            .tool_rad = clamp(turnBack(axis, along, tool_raised), 1.3, 3.0),
+            .from_above = from_above,
+            .too_far_m = @max(level_m - level_reach_m, 0.0),
+        };
+    }
+
+    /// So much of the way to the spot the back gives without looking bent.
+    const leans_m: f32 = 0.16;
+    /// So much lower the hands get when knees and back are bent.
+    const bows_m: f32 = 0.62;
+
+    /// How much of its turn back each part has made: the arms, the tool and the torso. 0 is the touch, 1 the best
+    /// moment.
+    pub const Turned = struct {
+        arms: f32,
+        tool: f32,
+        torso: f32,
+
+        /// On the way up the hands go first, and the head of the tool hangs behind them.
+        fn rising(way: f32) Turned {
+            const low: f32 = clamp01(way);
+            const beyond: f32 = @max(way - 1.0, 0.0);
+            const arms: f32 = 1.0 - pow(1.0 - low, @as(f32, 1.6)) + 0.30 * beyond;
+            return .{ .arms = arms, .tool = pow(low, @as(f32, 1.25)) + 0.80 * beyond, .torso = arms };
+        }
+
+        /// On the way down the torso goes first, then the arms, and the tool comes last and the fastest.
+        fn falling(way: f32, fell_from: f32) Turned {
+            const top: Turned = rising(fell_from);
+            const left: f32 = clamp01(way / fell_from);
+            return .{
+                .arms = top.arms * pow(left, @as(f32, 1.5)),
+                .tool = top.tool * (1.0 - pow(1.0 - left, @as(f32, 1.6))),
+                .torso = top.torso * pow(left, @as(f32, 2.0)),
+            };
+        }
+
+        /// Behind the spot the tool swings out, and draws the arms along.
+        fn through(way: f32) Turned {
+            const gone: f32 = clamp01(-way / Blow.through_most);
+            return .{ .arms = -0.35 * gone * gone, .tool = -0.55 * gone * (2.0 - gone), .torso = -0.5 * gone };
+        }
+
+        fn of(blow: *const Blow) Turned {
+            if (blow.way < 0.0) {
+                return through(blow.way);
+            }
+            return switch (blow.stage) {
+                .falls => falling(blow.way, blow.fell_from),
+                .rests, .rises, .stays => rising(blow.way),
+            };
+        }
+    };
+
+    /// Where the tool is on the arc.
+    fn toolAt(arc: *const Arc, turned: Turned, tool: *const Tool) Joint {
+        const raised_m: f32 = if (tool.takesBoth()) 0.36 else 0.42;
+        const hands_m: f32 = length3(arc.hands);
+        const drawn_in: f32 = lerp(1.0, raised_m / @max(hands_m, 0.05), smoothStep01(clamp01(turned.arms)));
+        const arms_turn: Quat = quatFromAxisAngle(arc.axis, -turned.arms * arc.arms_rad);
+        const tool_turn: Quat = quatFromAxisAngle(arc.axis, -turned.tool * arc.tool_rad);
+        const hands: Vec = arc.shoulders + rotate(arms_turn, arc.hands) * splat(drawn_in);
+        const turn: Quat = qmul(tool_turn, arc.touches.turn);
+        return .{ .place = hands - rotate(turn, vec(tool.middleGrip(), 0.0, 0.0)), .turn = turn };
+    }
+};
+
+/// THE TOOL IN THE HANDS: a body that springs draw along with a goal. It starts and stops as something that has weight
+/// does, and trembles when it is thrown back.
+const Held = struct {
+    at: Joint = .{},
+    velocity: Vec = vec_zero,
+    spin: Vec = vec_zero,
+
+    /// Draws it from where the goal was to where it is, `seconds` later. `hold` is how stiffly, in 1/s, and `calm` how
+    /// soon it comes to rest: 1 without swinging over.
+    fn draw(
+        held: *Held,
+        goal_was: Joint,
+        goal: Joint,
+        hold: f32,
+        calm: f32,
+        seconds: f32,
+    ) void {
+        if (seconds <= 0.0) {
+            return;
+        }
+        const goal_velocity: Vec = (goal.place - goal_was.place) / splat(seconds);
+        const goal_spin: Vec = quat2Vel(qmul(goal.turn, conjugate(goal_was.turn))) / splat(seconds);
+        const longest_s: f32 = 1.0 / 480.0;
+        const count: u32 = ceili(u32, seconds / longest_s);
+        const part_s: f32 = seconds / _f32(count);
+        for (0..count) |index| {
+            const now: Joint = .between(goal_was, goal, _f32(index + 1) / _f32(count));
+            const slows: Vec = splat(2.0 * calm * hold);
+            const pull: Vec = splat(hold * hold);
+            const off: Vec = now.place - held.at.place;
+            held.velocity += (pull * off + slows * (goal_velocity - held.velocity)) * splat(part_s);
+            held.at.place += held.velocity * splat(part_s);
+            const turned_off: Vec = quat2Vel(qmul(now.turn, conjugate(held.at.turn)));
+            held.spin += (pull * turned_off + slows * (goal_spin - held.spin)) * splat(part_s);
+            const spin_rps: f32 = length3(held.spin);
+            if (spin_rps > 1.0e-6) {
+                const turns: Quat = quatFromAxisAngle(held.spin, spin_rps * part_s);
+                held.at.turn = zm.normalizeQuat(qmul(turns, held.at.turn));
+            }
+        }
+    }
+};
+
+/// What a step of a swing is told.
+pub const Wish = struct {
+    finger: Finger = .{},
+    tool: *const Tool,
+    /// The body as it stands or walks without a swing.
+    figure: *const Figure,
+    /// Where it faces: level, of length 1.
+    facing: Vec,
+    spot: Spot,
+    /// Where the tool is while it hangs in the hand.
+    carried: Joint,
+    /// How far the point has gone from which all places are seen, since the last step.
+    moved: Vec = vec_zero,
+};
+
+/// What a step of a swing brings.
+pub const News = struct {
+    /// The tool goes up, from the hand or anew after a blow.
+    is_raised: bool = false,
+    is_let_fall: bool = false,
+    /// It has met its spot. Whoever hears it says what was there (`Swing.meet`).
+    touched: ?Touch = null,
+};
+
+/// A TOOL IN SOMEBODY's HANDS, from step to step.
+pub const Swing = struct {
+    blow: Blow = .{},
+    settings: Settings = .{},
+    /// How far the tool has left the pose in which it is carried: 0 there, 1 on its arc.
+    taken_up: f32 = 0.0,
+    held: Held = .{},
+    goal: Joint = .{},
+    arc: Arc = undefined,
+    /// The spot, and the way out of it, as they are drawn after what is aimed at.
+    spot: Spot = .{ .place = vec_zero },
+    /// How far the torso has turned back, in `Arc.Turned.torso`.
+    torso: f32 = 0.0,
+    /// What a blow leaves in the body: a turn that dies away.
+    jolt: Vec = vec_zero,
+    jolt_speed: Vec = vec_zero,
+    /// How deep the edge is in what took it in.
+    sunk_m: f32 = 0.0,
+
+    /// Whether the arms have to do with it now. While they have not, the tool hangs in the hand and the figure is as
+    /// it was.
+    pub fn isAtWork(swing: *const Swing) bool {
+        return swing.blow.stage != .rests or swing.taken_up > 0.0;
+    }
+
+    /// Whether it is up, or on its way there or down.
+    pub fn isArmed(swing: *const Swing) bool {
+        return swing.blow.stage != .rests;
+    }
+
+    /// Lets the tool sink back into the hand.
+    pub fn rest(swing: *Swing) void {
+        swing.blow.rest();
+    }
+
+    pub fn step(swing: *Swing, wish: *const Wish, seconds: f32) News {
+        const settings: *const Settings = &swing.settings;
+        const load: Blow.Load = .of(wish.tool, settings);
+        const was_at_work: bool = swing.isAtWork();
+        const stage_was: Blow.Stage = swing.blow.stage;
+        const touched: ?Touch = swing.blow.step(wish.finger, load, settings, seconds);
+        const stage: Blow.Stage = swing.blow.stage;
+        if (!swing.isAtWork()) {
+            swing.sunk_m = 0.0;
+            return .{};
+        }
+
+        // The spot is drawn after the aim, so that nothing jumps from one side of an edge to the other.
+        const follows: f32 = if (was_at_work) 1.0 - exp(-seconds / 0.06) else 1.0;
+        swing.spot.place = lerp(swing.spot.place - wish.moved, wish.spot.place, follows);
+        const out: Vec = lerp(swing.spot.out, wish.spot.out, follows);
+        swing.spot.out = out;
+        swing.arc = .of(wish.figure, wish.facing, swing.spot, wish.tool);
+
+        const lifts_s: f32 = if (stage == .rests) 0.35 else 0.26;
+        const toward: f32 = if (stage == .rests) -1.0 else 1.0;
+        swing.taken_up = clamp01(swing.taken_up + toward * seconds / lifts_s);
+
+        const turned: Arc.Turned = .of(&swing.blow);
+        var goal: Joint = swing.arc.toolAt(turned, wish.tool);
+        if (stage == .stays) {
+            goal.place += rotate(swing.arc.touches.turn, vec(0.0, swing.sunk_m, 0.0));
+        }
+        goal = .between(wish.carried, goal, smoothStep01(swing.taken_up));
+        if (!was_at_work) {
+            swing.held = .{ .at = wish.carried };
+            swing.goal = wish.carried;
+        }
+        const goal_was: Joint = .{ .place = swing.goal.place - wish.moved, .turn = swing.goal.turn };
+        swing.held.at.place -= wish.moved;
+        const hold: f32 = if (stage == .falls or stage == .stays) settings.fall_hold else settings.rise_hold;
+        swing.held.draw(goal_was, goal, hold, if (stage == .stays) 0.45 else 0.9, seconds);
+        swing.goal = goal;
+
+        swing.torso += (turned.torso - swing.torso) * (1.0 - exp(-seconds / 0.05));
+        const jolt_hold: f32 = 16.0;
+        const parts: u32 = 4;
+        const part_s: f32 = seconds / _f32(parts);
+        for (0..parts) |_| {
+            const pull: Vec = splat(-jolt_hold * jolt_hold) * swing.jolt;
+            swing.jolt_speed += (pull - splat(0.7 * jolt_hold) * swing.jolt_speed) * splat(part_s);
+            swing.jolt += swing.jolt_speed * splat(part_s);
+        }
+        return .{
+            .is_raised = stage == .rises and stage_was != .rises,
+            .is_let_fall = (stage == .falls or touched != null) and stage_was == .rises,
+            .touched = touched,
+        };
+    }
+
+    /// What the tool found where it arrived, told right after the step that brought the touch.
+    pub fn meet(swing: *Swing, met: Met, touch: Touch) void {
+        swing.blow.meet(met, touch, &swing.settings);
+        const axis: Vec = swing.arc.axis;
+        const hardness: f32 = touch.speed_share;
+        switch (met) {
+            .nothing => {
+                swing.sunk_m = 0.0;
+            },
+            .takes_it_in => |deep_m| {
+                swing.sunk_m = deep_m;
+                swing.held.velocity *= splat(0.12);
+                swing.held.spin *= splat(-0.10);
+                swing.jolt_speed += axis * splat(-0.9 * hardness);
+            },
+            .throws_it_back => |share| {
+                swing.sunk_m = 0.0;
+                swing.held.velocity *= splat(-share);
+                swing.held.spin *= splat(-1.4 * share);
+                swing.jolt_speed += axis * splat(-2.4 * hardness);
+            },
+        }
+    }
+
+    /// Where the tool is now.
+    pub fn toolNow(swing: *const Swing) Joint {
+        return swing.held.at;
+    }
+
+    /// How large the circle of the way is beside that of the best moment.
+    pub fn circle(swing: *const Swing) f32 {
+        return @max(swing.blow.way, 0.0);
+    }
+
+    /// Bends `figure` to the tool: the torso with the blow, the knees and the back as far as the arms are too short,
+    /// and the arms so that the hands lie on the handle. Returns where the tool is then. That is where it wants to be,
+    /// unless no bending brings the hands so far: a hand never lets go of its handle, so the tool falls short.
+    pub fn bend(
+        swing: *const Swing,
+        figure: *Figure,
+        facing: Vec,
+        tool: *const Tool,
+    ) Joint {
+        const taken: f32 = smoothStep01(swing.taken_up);
+        const right: Vec = cross(facing, up);
+        const from_above: f32 = swing.arc.from_above;
+        const raised: f32 = @max(swing.torso, 0.0);
+        const gone: f32 = @max(-swing.torso, 0.0);
+        var at: Joint = swing.held.at;
+
+        const yaw_raised: f32 = -lerp(swing.settings.torso_rad, 0.15, from_above);
+        const yaw_touch: f32 = lerp(@as(f32, 0.22), 0.05, from_above);
+        const pitch_raised: f32 = -lerp(@as(f32, 0.08), 0.22, from_above);
+        const yaw: f32 = taken * (lerp(yaw_touch, yaw_raised, raised) + 0.5 * gone);
+        const pitch: f32 = taken * pitch_raised * raised;
+        var turn: Quat = qmul(quatFromAxisAngle(up, yaw), quatFromAxisAngle(right, -pitch));
+        const jolt_rad: f32 = length3(swing.jolt);
+        if (jolt_rad > 1.0e-5) {
+            turn = qmul(quatFromAxisAngle(swing.jolt, jolt_rad), turn);
+        }
+
+        const grip: Vec = vec(lerp(tool.carried_grip_m, tool.grip_m, taken), 0.0, 0.0);
+        const other_grip: ?Vec = if (tool.other_grip_m) |other_m| vec(other_m, 0.0, 0.0) else null;
+        const straight: Figure = figure.*;
+        const arm_m: f32 = 0.97 * armLength(&straight.arms[Figure.strong]);
+
+        // The knees give way for what lies low.
+        const low_m: f32 = straight.pelvis.place[2] - at.at(grip)[2];
+        const sinks_m: f32 = taken * clamp(0.70 * low_m, 0.0, 0.36) * (1.0 - clamp01(raised));
+        figure.bendTorso(turn, sinks_m);
+        // The back leans toward the hands as far as an arm is too short, a little more each time that it is looked at,
+        // and no farther than until it points at them.
+        const lever: Vec = figure.shouldersMiddle() - figure.pelvis.place;
+        const to_hands: Vec = at.at(grip) - figure.pelvis.place;
+        const leans_about: Vec = cross(lever, to_hands);
+        const most_rad: f32 = @min(atan2Rad(length3(leans_about), dot3(lever, to_hands)), 1.25);
+        var leans_rad: f32 = 0.0;
+        while (length3(leans_about) > 1.0e-3 and leans_rad < most_rad) {
+            const short_m: f32 = @max(
+                length3(at.at(grip) - figure.arms[Figure.strong][0].place) - arm_m,
+                if (other_grip) |other| taken * (length3(at.at(other) - figure.arms[0][0].place) - arm_m) else 0.0,
+            );
+            if (short_m < 0.004) {
+                break;
+            }
+            leans_rad = @min(leans_rad + 1.2 * short_m / @max(length3(lever), 0.1) + 0.01, most_rad);
+            figure.* = straight;
+            figure.bendTorso(qmul(quatFromAxisAngle(leans_about, leans_rad), turn), sinks_m);
+        }
+        // What is still missing the tool gives, for either hand.
+        for ([_]usize{ Figure.strong, 0 }) |side| {
+            const held_at: Vec = at.at(if (side == Figure.strong) grip else other_grip orelse continue);
+            const from_shoulder: Vec = held_at - figure.arms[side][0].place;
+            const away_m: f32 = length3(from_shoulder);
+            const weight: f32 = if (side == Figure.strong) 1.0 else taken;
+            if (away_m > arm_m) {
+                at.place -= from_shoulder * splat(weight * (away_m - arm_m) / away_m);
+            }
+        }
+
+        const chest_right: Vec = rotate(turn, right);
+        const chest_ahead: Vec = rotate(turn, facing);
+        const strong: *[3]Joint = &figure.arms[Figure.strong];
+        const strong_elbow: Vec = strong[0].place + chest_right * splat(0.5) - up * splat(0.45) -
+            chest_ahead * splat(0.10);
+        holdWith(strong, at, at.at(grip), strong_elbow, taken);
+        const other: *[3]Joint = &figure.arms[0];
+        const other_elbow: Vec = other[0].place - chest_right * splat(0.40) - up * splat(0.50);
+        if (other_grip) |place| {
+            holdWith(other, at, lerp(other[2].place, at.at(place), taken), other_elbow, taken);
+        } else {
+            // The free arm keeps the balance: ahead while the tool is back, and back as it comes.
+            const balance: Vec = other[0].place - chest_right * splat(0.20) - up * splat(0.16) +
+                chest_ahead * splat(0.10 + 0.26 * clamp01(raised));
+            bendLimb(other, lerp(other[2].place, balance, 0.7 * taken), other_elbow);
+        }
+        return at;
+    }
+
+    fn armLength(arm: *const [3]Joint) f32 {
+        return length3(arm[1].place - arm[0].place) + length3(arm[2].place - arm[1].place) + palm_m;
+    }
+
+    /// From the wrist to the middle of a closed hand.
+    const palm_m: f32 = 0.06;
+
+    /// Brings the hand of `arm` to `grip` on the handle of the tool at `at`. The fist goes on along the forearm.
+    fn holdWith(
+        arm: *[3]Joint,
+        at: Joint,
+        grip: Vec,
+        elbow_toward: Vec,
+        taken: f32,
+    ) void {
+        const was: [3]Joint = arm.*;
+        bendLimb(arm, grip, elbow_toward);
+        const along: Vec = normalize3(grip - arm[1].place);
+        const wrist: Vec = grip - along * splat(palm_m * taken);
+        arm.* = was;
+        bendLimb(arm, wrist, elbow_toward);
+        const handle: Vec = rotate(at.turn, vec(1.0, 0.0, 0.0));
+        const fist: Quat = fromTwoAxis(.{ along[0], along[1], along[2], handle[0], handle[1], handle[2] });
+        // Of the fist x is known, and y is to look along it.
+        const along_y: Quat = qmul(fist, quatFromAxisAngle(vec(0.0, 0.0, 1.0), -0.5 * pi));
+        arm[2].turn = slerp(arm[2].turn, along_y, taken);
+    }
+};
