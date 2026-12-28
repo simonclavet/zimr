@@ -1130,6 +1130,11 @@ const Leak = struct {
     }
 };
 
+/// What a counted word ends with: 1 block, 2 blocks.
+fn pluralEnding(count: usize) []const u8 {
+    return if (count == 1) "" else "s";
+}
+
 /// Lists the blocks that are still living, by the place they were made at, the most bytes first; how many there are.
 /// A program calls it once everything it holds is freed: what is left was forgotten.
 pub fn logLeaks() usize {
@@ -1173,13 +1178,15 @@ pub fn logLeaks() usize {
     var buffer: [512]u8 = undefined;
     var report: Report = .{ .terminal = std.debug.lockStderr(&buffer).terminal() };
     defer std.debug.unlockStderr();
-    report.print("\nMEMORY NEVER FREED: {d} blocks, {d} bytes, made at {d} places\n", .{
+    report.print("\nMEMORY NEVER FREED: {d} block{s}, {d} bytes, made at {d} place{s}\n", .{
         heap.counts.living,
+        pluralEnding(heap.counts.living),
         heap.counts.living_bytes,
         place_count,
+        pluralEnding(place_count),
     });
     for (leaks[0..@min(place_count, largest_listed)]) |leak| {
-        report.print("\n{d} blocks, {d} bytes, made here:\n", .{ leak.count, leak.bytes });
+        report.print("\n{d} block{s}, {d} bytes, made here:\n", .{ leak.count, pluralEnding(leak.count), leak.bytes });
         report.calls(leak.trace);
     }
     return heap.counts.living;

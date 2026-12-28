@@ -10,7 +10,7 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-28 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1082 .zig files, 1,068,636 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1082 .zig files, 1,068,643 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>184 modules, 958 edges, 0 cycles</strong> (294 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -434,7 +434,7 @@
 <p><strong>Dependents:</strong> <code>build.zig</code>, <code>build.zig (wired)</code></p>
 <h3><code>src/checked_heap.zig</code></h3>
 <p>THE CHECKED HEAP - the heap of a debug build (<code>host.heap</code>): a pointer kept too long stops the program at the line that uses it.</p>
-<p><em>L0 · 1,287 lines · 59 fns · 4 tests</em></p>
+<p><em>L0 · 1,294 lines · 60 fns · 4 tests</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/address_checks.zig</code>, <code>src/host.zig</code>, <code>src/test_runner.zig</code></p>
 <h3><code>src/cli.zig</code></h3>
@@ -1764,12 +1764,12 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/files.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>37,234 lines</em></p>
+<p><em>37,233 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/files.md</code></h3>
 <p>Note: zimr file atlas</p>
-<p><em>59,379 lines</em></p>
+<p><em>59,378 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/first_run_handover.md</code></h3>
@@ -1929,7 +1929,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/memory_safety_plan.md</code></h3>
 <p>Note: Memory safety plan - as easy as Rust to find a memory bug, in debug</p>
-<p><em>100 lines</em></p>
+<p><em>101 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/messageboard.md</code></h3>

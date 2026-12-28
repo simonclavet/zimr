@@ -2,7 +2,7 @@
 
 *Generated 2026-12-28 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1082 .zig files, 1,068,636 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1082 .zig files, 1,068,643 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -492,7 +492,7 @@ asset_pipeline - the build side of zimr's assets (src/notes/asset_pipeline_plan.
 
 THE CHECKED HEAP - the heap of a debug build (`host.heap`): a pointer kept too long stops the program at the line that uses it.
 
-*L0 · 1,287 lines · 59 fns · 4 tests*  
+*L0 · 1,294 lines · 60 fns · 4 tests*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`, `src/address_checks.zig`, `src/host.zig`, `src/test_runner.zig`
 
@@ -2620,7 +2620,7 @@ Note: No more file-as-struct: the plan
 
 (no description yet — add a //! header or a dict entry)
 
-*37,234 lines*  
+*37,233 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2628,7 +2628,7 @@ Note: No more file-as-struct: the plan
 
 Note: zimr file atlas
 
-*59,379 lines*  
+*59,378 lines*  
 **Deps:** —  
 **Dependents:** `build.zig (wired)`
 
@@ -2884,7 +2884,7 @@ Note: memory_ownership_plan.md - examples own what they cause, and the gate says
 
 Note: Memory safety plan - as easy as Rust to find a memory bug, in debug
 
-*100 lines*  
+*101 lines*  
 **Deps:** —  
 **Dependents:** —
 

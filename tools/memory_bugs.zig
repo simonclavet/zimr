@@ -369,7 +369,7 @@ const bugs = [_]Bug{
         .heap = "MEMORY FREED BY A POINTER INTO THE MIDDLE OF A BLOCK",
     },
     .{ .name = "free_a_part", .plant = freeAPart, .heap = "MEMORY FREED WITH ANOTHER LENGTH THAN IT WAS MADE WITH" },
-    .{ .name = "never_freed", .plant = neverFreed, .heap = "MEMORY NEVER FREED: 1 blocks, 32 bytes" },
+    .{ .name = "never_freed", .plant = neverFreed, .heap = "MEMORY NEVER FREED: 1 block, 32 bytes, made at 1 place" },
     // The rest.
     .{ .name = "undefined_pointer", .plant = undefinedPointer, .heap = "MEMORY USED BEFORE IT WAS GIVEN A VALUE" },
     .{ .name = "endless_recursion", .plant = endlessRecursion, .heap = "THE STACK IS USED UP" },
