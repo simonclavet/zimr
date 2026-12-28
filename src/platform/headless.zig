@@ -6,13 +6,15 @@
 //! repeats exactly: a clipboard, saved values, grants of pointer lock and fullscreen, and the events reporting them,
 //! which the run's frame driver delivers (`takeEvent`). Its gamepads are the script's, and its sound plays on the run's
 //! clock, kept for a capture (`playAudioUntil`, `writeAudioCapture`). What needs a network or a person's files
-//! refuses, saying so.
+//! refuses, saying so - but for sockets to the machine itself, for a run that asks for them (`openSocketsHere`).
 
 const std = @import("std");
 const builtin = @import("builtin");
 const native_os = @import("../native_os.zig");
+const native_websocket = @import("../net_core.zig").native_websocket;
 const copyForwards = std.mem.copyForwards;
 const eql = std.mem.eql;
+const startsWith = std.mem.startsWith;
 const bufPrint = std.fmt.bufPrint;
 const writeInt = std.mem.writeInt;
 const ArrayList = std.ArrayList;
@@ -659,35 +661,51 @@ pub fn setSaveArea(area: contract.ButtonArea) void {
 
 pub fn hideSave() void {}
 
+// lint:off module-var: whether this run may open sockets to its own machine (`openSocketsHere`)
+var has_sockets: bool = false;
+
+/// Lets this run open sockets to the machine it runs on, and to no other: for two runs of a game that play together
+/// through a server beside them (`ZIMR_SOCKETS=1`). What comes over a socket comes when it comes, so such a run does
+/// not repeat exactly.
+pub fn openSocketsHere() void {
+    has_sockets = true;
+}
+
 /// A headless build has no network, so that its runs repeat exactly: no socket opens, and every handle reads closed.
+/// A run that was let (`openSocketsHere`) reaches its own machine through the native client.
 pub fn openSocket(url: []const u8) u32 {
-    _ = url;
-    return 0;
+    const is_here: bool = startsWith(u8, url, "ws://127.0.0.1:") or startsWith(u8, url, "ws://localhost:");
+    return if (has_sockets and is_here) native_websocket.open(url) else 0;
 }
 
 pub fn socketState(handle: u32) contract.SocketState {
-    _ = handle;
-    return .closed;
+    if (!has_sockets) {
+        return .closed;
+    }
+    comptime contract.requireSameValues(native_websocket.State, contract.SocketState);
+    return @fromBackingInt(@intCast(@backingInt(native_websocket.state(handle))));
 }
 
 pub fn sendSocket(handle: u32, bytes: []const u8) void {
-    _ = handle;
-    _ = bytes;
+    if (has_sockets) {
+        native_websocket.send(handle, bytes);
+    }
 }
 
 pub fn sendSocketBinary(handle: u32, bytes: []const u8) void {
-    _ = handle;
-    _ = bytes;
+    if (has_sockets) {
+        native_websocket.sendBinary(handle, bytes);
+    }
 }
 
 pub fn pollSocket(handle: u32, out: []u8) ?[]const u8 {
-    _ = handle;
-    _ = out;
-    return null;
+    return if (has_sockets) native_websocket.poll(handle, out) else null;
 }
 
 pub fn closeSocket(handle: u32) void {
-    _ = handle;
+    if (has_sockets) {
+        native_websocket.close(handle);
+    }
 }
 
 pub fn socketOriginUrl(out: []u8) []const u8 {

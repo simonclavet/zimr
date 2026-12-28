@@ -11,6 +11,7 @@
 // `const dom = @import("web.zig").dom`.
 
 const std = @import("std");
+const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const Allocator = std.mem.Allocator;
@@ -2084,6 +2085,8 @@ pub const LateFile = struct {
     /// Its bytes in a program that has them inside. null on a page.
     embedded: ?[]const u8,
     state: State = .{ .not_here = 0.0 },
+    /// The log has said that the server does not have it: it says so once.
+    is_told_missing: bool = false,
 
     pub const State = union(enum) {
         /// So many seconds until the page asks for it: none at first, `asks_again_after_s` after a try that failed.
@@ -2092,8 +2095,6 @@ pub const LateFile = struct {
         asked: http_fetch.Handle,
         /// Its bytes, until `release`.
         here: []u8,
-        /// There is no such file beside the page.
-        missing,
     };
 
     /// One frame of an app that wants the file now: its bytes, or null while they are not here. The bytes are good
@@ -2133,18 +2134,18 @@ pub const LateFile = struct {
                     file.state = if (loaded) |bytes| .{ .here = bytes } else .{ .not_here = asks_again_after_s };
                     return loaded;
                 },
-                .err => {
+                // It asks again for a file that the server does not have, too: while a new version goes up, one of a
+                // host's computers may have the page before another has the file (seen at Cloudflare, Dec 28 2026).
+                .err, .not_found => |answer| {
                     network.release(request);
                     file.state = .{ .not_here = asks_again_after_s };
-                },
-                .not_found => {
-                    network.release(request);
-                    file.state = .missing;
-                    std.log.warn("{s} does not lie beside this page", .{file.name});
+                    if (answer == .not_found and !file.is_told_missing) {
+                        file.is_told_missing = true;
+                        std.log.warn("{s} does not lie beside this page", .{file.name});
+                    }
                 },
             },
             .here => |bytes| return bytes,
-            .missing => {},
         }
         return null;
     }
@@ -2153,7 +2154,7 @@ pub const LateFile = struct {
         switch (file.state) {
             .asked => |request| network.release(request),
             .here => |bytes| gpa.free(bytes),
-            .not_here, .missing => {},
+            .not_here => {},
         }
         file.state = .{ .not_here = 0.0 };
     }
@@ -2206,27 +2207,21 @@ pub const LateFile = struct {
         try expectEqual(0, network.open_count);
     }
 
-    test "a late file that the network lost is asked for again after a minute, one that is not there never" {
+    test "a late file that did not come is asked for again after a minute, also when the server does not have it" {
         const gpa: Allocator = testing_allocator;
-        var network: PlannedNetwork = .{ .answers = &.{ .err, .not_found } };
+        var network: PlannedNetwork = .{ .answers = &.{ .err, .not_found, .not_found, .ready } };
         var song: LateFile = .{ .name = "song.ogg", .embedded = null };
         const saved_log_level: std.log.Level = std.testing.log_level;
-        std.testing.log_level = .err; // that it is missing is said once, and expected here
+        std.testing.log_level = .err; // that it is missing is expected here
         defer std.testing.log_level = saved_log_level;
 
-        var seconds: f32 = 0.0;
-        while (seconds < 59.0) : (seconds += 0.5) {
-            try expectEqual(null, song.stepOver(&network, gpa, 0.5));
+        var waited_s: f32 = 0.0;
+        while (song.stepOver(&network, gpa, 0.5) == null) {
+            waited_s += 0.5;
         }
-        try expectEqual(1, network.asked_count);
-        while (seconds < 62.0) : (seconds += 0.5) {
-            try expectEqual(null, song.stepOver(&network, gpa, 0.5));
-        }
-        try expectEqual(2, network.asked_count);
-        while (seconds < 600.0) : (seconds += 0.5) {
-            try expectEqual(null, song.stepOver(&network, gpa, 0.5));
-        }
-        try expectEqual(2, network.asked_count);
+        try expectEqual(4, network.asked_count);
+        try expect(waited_s >= 3 * asks_again_after_s and waited_s < 3 * asks_again_after_s + 5.0);
+        song.releaseOver(&network, gpa);
         try expectEqual(0, network.open_count);
     }
 

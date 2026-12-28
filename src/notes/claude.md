@@ -1895,8 +1895,9 @@ game's page sent over the network. A row of the asset table that stands in `Proj
 a `z.LateFile` (src/web.zig) from the moment it is wanted: `step`, every frame, answers the bytes once they are here. A
 program for Windows, Linux or Android has the file inside, and the same lines find it there at once.
 
-- **It may never come,** so the app goes on without it. After a network that failed the page asks again every minute;
-  a file that the server does not have is one line in the log. A page opened from a disk may load nothing at all.
+- **It may never come,** so the app goes on without it, and the page asks again every minute. Also after "not found":
+  half a minute after a new version had gone up, one of the host's computers had the page and another not yet the file. A
+  page opened from a disk may load nothing at all.
 - **Whoever uploads the page uploads the files beside it:** both lie in `zig-out/standalone/`.
 
 ★★ **AND `usize` IS 32 BITS ON WASM, 64 NATIVELY.** That was the bug underneath: a contact id

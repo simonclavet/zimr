@@ -773,6 +773,46 @@ pub const Help = struct {
     /// every frame (`dance.Clip.helps`). At 1 he is pushed as his leader was, at 0 he has to do without. No spring and
     /// no limit: what is given is a second gravity, a small one, that lies along the floor.
     leaders_share: f32 = 0,
+    /// HE GETS NO FURTHER THAN SO FAR from a place that goes over the floor (`Leash`); null: he may. It comes with a
+    /// pull (`most_share`).
+    leash: ?Leash = null,
+
+    /// A LEASH BETWEEN TWO WHO GO OVER A FLOOR. A spring pulls the harder the further they are apart, and so it swings
+    /// them: this one does nothing to who is near, whatever way they go, and draws nobody back. All it looks at is how
+    /// fast they part, and the less of the leash is left the slower they may:
+    ///
+    ///     how fast they may part  =  what is left of the leash / `brake_seconds`
+    ///
+    /// Who parts faster is slowed to that, and no further. So what is left shrinks by the same share in each second,
+    /// and never to nothing: they come to its end as softly as a door on a closer, and do not swing back from it. Past
+    /// its end, where a wall or a leap has put them, the same rule brings them back to it at the same calm rate.
+    pub const Leash = struct {
+        /// How long it is, in metres, and how softly it brakes.
+        metres: f32,
+        brake_seconds: f32,
+        /// How much of what is too much HE gives up, the rest being the other's to give up; and the most that it pulls
+        /// him for it, as a share of his weight.
+        gives_up: f32 = 1,
+        most_share: f32,
+        /// WHAT IT IS TIED TO as his decision begins: a place in his world, and how fast that goes. Their heights are
+        /// not looked at.
+        place: Vec = vec_zero,
+        velocity: Vec = vec_zero,
+
+        /// BY HOW MUCH THEY PART TOO FAST: the part of `velocity`, the one's from the other, that the leash takes away
+        /// where the one is `way` from the other. None, where they may go as they go.
+        pub fn tooFast(leash: Leash, way: Vec, velocity: Vec) Vec {
+            const along_floor: Vec = vec(way[0], way[1], 0);
+            const metres_apart: f32 = length3(along_floor);
+            if (metres_apart < 1.0e-4) {
+                return vec_zero;
+            }
+            const outward: Vec = along_floor / splat(metres_apart);
+            const parting_speed: f32 = dot3(velocity, outward);
+            const allowed_speed: f32 = (leash.metres - metres_apart) / leash.brake_seconds;
+            return outward * splat(@max(parting_speed - allowed_speed, 0));
+        }
+    };
 
     pub fn isOn(help: Help) bool {
         return help.holds() or help.leaders_share > 0;
@@ -898,10 +938,33 @@ pub const Help = struct {
         for (&given, pulls, turns) |*rate, pull, turn| {
             rate.* = pull * pull_share + turn * turn_share;
         }
+        // THE LEASH takes away in one step what is too much of his centre's speed as the pull leaves it.
+        var leashed: f32 = 0;
+        if (help.leash) |leash| {
+            const mass: f32 = weight / length3(m.opt.gravity);
+            var centre_velocity: Vec = vec_zero;
+            inline for (0..3) |axis| {
+                var momentum: f32 = 0;
+                for (dense[axis * count ..][0..count], d.joint_velocities[0..count]) |inertia, own_speed| {
+                    momentum += inertia * own_speed;
+                }
+                centre_velocity[axis] = momentum / mass + pulls[axis] * pull_share * m.opt.timestep;
+            }
+            const centre: Vec = d.subtree_centres_of_mass[root];
+            const too_fast: Vec = leash.tooFast(centre - leash.place, centre_velocity - leash.velocity) *
+                splat(leash.gives_up);
+            const braking: f32 = length3(too_fast) / m.opt.timestep;
+            const most_braking: f32 = leash.most_share * length3(m.opt.gravity);
+            const braked_share: f32 = @min(1, most_braking / @max(braking, 1.0e-6));
+            inline for (0..3) |axis| {
+                given[axis] -= too_fast[axis] * braked_share / m.opt.timestep;
+            }
+            leashed = braking * braked_share / length3(m.opt.gravity);
+        }
         for (forces, 0..) |*joint_force, row| {
             joint_force.* += whole.on(dense, row, count, given);
         }
-        return pulled / weight;
+        return pulled / weight + leashed;
     }
 };
 
@@ -6110,7 +6173,12 @@ pub const Fleet = struct {
         } else {
             self.trackerTargets(reference_pose, applied_joints, drive);
         }
-        const help: Help = self.options.task.help;
+        var help: Help = self.options.task.help;
+        if (help.leash) |*leash| {
+            // What it is tied to has gone on since the decision began.
+            const seconds_on: f32 = _f32(decision_steps_taken) * self.m.opt.timestep;
+            leash.place += leash.velocity * splat(seconds_on);
+        }
         if (help.joints_share > 0) {
             rbt.interpolatePose(self.m, drive.targets, reference_pose, help.joints_share, drive.targets);
         }
@@ -14238,6 +14306,27 @@ test "robot_track: the root assist holds the character up, and nothing at zero" 
     // character held up well reaches the end sooner - what this guards is the DIRECTION: a wrench
     // with its sign wrong would end more episodes, not fewer. (Measured: 25 unassisted, 10 held.)
     try expect(ended[1] * 2 < ended[0]);
+}
+
+test "robot_track: a leash slows only those who part, comes to its end without passing it, and brings back" {
+    const leash: Help.Leash = .{ .metres = 0.5, .brake_seconds = 0.1, .most_share = 1 };
+    // Near, or on the way back, nobody feels it; nor who goes around the other at its end.
+    try expectEqual(0, length3(leash.tooFast(vec(0.1, 0, 0), vec(3, 0, 0))));
+    try expectEqual(0, length3(leash.tooFast(vec(0.5, 0, 0), vec(-3, 0, 0))));
+    try expectEqual(0, length3(leash.tooFast(vec(0.5, 0, 2), vec(0, 4, 1))));
+    // One who runs away at 6 m/s, in steps of a sixtieth, and one who begins past its end.
+    const timestep: f32 = 1.0 / 60.0;
+    for ([_]f32{ 0, 0.9 }) |begins_at| {
+        var way: f32 = begins_at;
+        for (0..60) |_| {
+            const speed: f32 = 6 - leash.tooFast(vec(way, 0, 0), vec(6, 0, 0))[0];
+            const before: f32 = way;
+            way += speed * timestep;
+            const comes_nearer_to_its_end: bool = @abs(way - leash.metres) <= @abs(before - leash.metres) + 1.0e-6;
+            try expect(comes_nearer_to_its_end);
+        }
+        try expectApproxEqAbs(leash.metres, way, 0.001);
+    }
 }
 
 test "robot_track: the helping force turns him by a couple, and pulls him by his centre of mass" {
