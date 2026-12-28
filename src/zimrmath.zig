@@ -11444,8 +11444,8 @@ test "zm.reject3" {
 
 /// How far along a line the point lies that is nearest to a ray, from `line_at` and in lengths of `line_way` (lanes
 /// 0,1,2). Both ways have length 1. It is what a handle needs that somebody drags along a line with a mouse or with
-/// their gaze: `line_at` is the place that they took hold of, the ray is where they point now, and the result is how far
-/// the handle has gone.
+/// their gaze: `line_at` is the place that they took hold of, the ray is where they point now, and the result is how
+/// far the handle has gone.
 ///
 /// The shortest way between two lines stands at a right angle on both. With `a` along the line and `b` along the ray,
 /// and `w` from the ray's beginning to the line's, that says
