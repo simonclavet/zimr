@@ -10957,6 +10957,7 @@ const C2jsArgs = struct {
     @"--title": ?[]const u8 = null,
     @"--fullscreen-landscape": bool = false,
     @"--no-fullscreen-button": bool = false,
+    @"--log-on-request": bool = false,
     @"--wasm-url": ?[]const u8 = null,
     @"--wasm-embed": ?[]const u8 = null,
     @"--kernel-wasm-embed": ?[]const u8 = null,
@@ -10978,6 +10979,7 @@ const c2js_cli: cli.Config(C2jsArgs) = .{
         .@"--title" = .{ .description = "the page's <title> (with --html)" },
         .@"--fullscreen-landscape" = .{ .description = "a full-canvas page with the fullscreen-toggle button" },
         .@"--no-fullscreen-button" = .{ .description = "with --fullscreen-landscape: the full-canvas page, no button" },
+        .@"--log-on-request" = .{ .description = "with --html: the page shows its log at an error or for ?log" },
         .@"--wasm-url" = .{ .description = "set window.WASM_URL, so the page fetches a sibling .wasm" },
         .@"--wasm-embed" = .{ .description = "base64-inline this .wasm into the page (self-contained)" },
         .@"--kernel-wasm-embed" = .{ .description = "base64-inline the compute kernels' .wasm too" },
@@ -11131,6 +11133,7 @@ pub fn main(init: std.process.Init) !void {
     const html_out: bool = args.@"--html";
     const fullscreen_landscape: bool = args.@"--fullscreen-landscape";
     const fullscreen_button: bool = !args.@"--no-fullscreen-button";
+    const log_on_request: bool = args.@"--log-on-request";
     const title_opt: ?[]const u8 = args.@"--title";
     const wasm_url_opt: ?[]const u8 = args.@"--wasm-url";
     const wasm_embed_opt: ?[]const u8 = args.@"--wasm-embed";
@@ -11453,16 +11456,17 @@ pub fn main(init: std.process.Init) !void {
         ++ keep_tab_js
         else
             "";
-        // On-page log overlay: mirrors console.{log,warn,error} to a bounded
-        // bottom panel so logs are visible without devtools (e.g. on a phone).
-        // PLAIN JS + a fixed-size line array (MAX lines, no wasm handles), so it
-        // cannot grow unbounded the way the earlier wasm-side log panel did (that
-        // leaked JS handles per call and bricked the device). Not an allocPrint
-        // format string, so its braces need no escaping.
-        const log_overlay_js: []const u8 =
-            \\<script>
-            \\(function () {
-            \\  var MAX = 200, lines = [], panel = null;
+        // The page's log: the last lines of console.{log,warn,error} at the page's lower edge, so that they can be read
+        // without devtools, on a phone say. PLAIN JS and at most MAX lines, no wasm handles, so it cannot grow the way
+        // the earlier wasm-side log did (that leaked JS handles per call and bricked the device).
+        //
+        // It comes up with the first line. That is for whoever makes the app: over a game it covers the picture and
+        // the buttons. With `--log-on-request` (from `App.log_on_page`) the lines are only kept. An error shows them
+        // for ten seconds, and a page opened with `?log` behind its address shows all of them as they come.
+        const log_js: []const u8 = try allocPrint(gpa, "<script>\n({s})({});\n</script>", .{
+            \\function (onRequest) {
+            \\  var MAX = 200, SHOWN_MS = 10000, lines = [], panel = null, hiding = 0;
+            \\  var showsAll = !onRequest || /[?&]log(&|=|$)/.test(location.search);
             \\  function ensure() {
             \\    if (panel) return panel;
             \\    panel = document.createElement("pre");
@@ -11473,28 +11477,36 @@ pub fn main(init: std.process.Init) !void {
             \\    (document.body || document.documentElement).appendChild(panel);
             \\    return panel;
             \\  }
-            \\  function add(prefix, args) {
+            \\  function hide() { panel.style.display = "none"; }
+            \\  function add(level, args) {
             \\    var parts = [];
             \\    for (var i = 0; i < args.length; i++) {
             \\      var a = args[i];
             \\      parts.push(typeof a === "string" ? a : String(a));
             \\    }
-            \\    lines.push(prefix + parts.join(" "));
+            \\    lines.push((level === "log" ? "" : "[" + level + "] ") + parts.join(" "));
             \\    if (lines.length > MAX) lines.splice(0, lines.length - MAX);
+            \\    if (!showsAll && level !== "error") return;
             \\    var p = ensure();
             \\    p.textContent = lines.join("\n");
+            \\    p.style.display = "block";
             \\    p.scrollTop = p.scrollHeight;
+            \\    if (!showsAll) {
+            \\      clearTimeout(hiding);
+            \\      hiding = setTimeout(hide, SHOWN_MS);
+            \\    }
             \\  }
             \\  ["log", "warn", "error"].forEach(function (m) {
             \\    var orig = console[m].bind(console);
             \\    console[m] = function () {
-            \\      try { add(m === "log" ? "" : "[" + m + "] ", arguments); } catch (e) {}
+            \\      try { add(m, arguments); } catch (e) {}
             \\      return orig.apply(console, arguments);
             \\    };
             \\  });
-            \\})();
-            \\</script>
-        ;
+            \\}
+            ,
+            log_on_request,
+        });
         // The JS section: either INLINE the transpiled runtime, or (for the
         // gallery's served pages, --external-js) reference a shared zimr.js via
         // <script src> so the ~500KB runtime is fetched + cached ONCE instead of
@@ -11614,7 +11626,7 @@ pub fn main(init: std.process.Init) !void {
             \\}})();
             \\</script>
             \\
-        , .{ title_text, fs_js, log_overlay_js, js_section });
+        , .{ title_text, fs_js, log_js, js_section });
         try writeAllStdout(init.io, html);
     } else {
         try writeAllStdout(init.io, js_out);
