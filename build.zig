@@ -426,7 +426,7 @@ const Tools = struct {
     mesh_bake: *Compile,
     flat_mesh_bake: *Compile,
     flat_meshes_mod: *Module,
-    height_map_mod: *Module,
+    land_map_mod: *Module,
     bvh_trim: *Compile,
     dag: *Compile,
     editor_configs: *Compile,
@@ -1201,9 +1201,10 @@ fn buildTools(
     flat_mesh_bake_exe.root_module.addImport("flat_meshes", flat_meshes_mod);
     flat_mesh_bake_exe.root_module.addImport("zm", zimrmath_mod);
 
-    // The packed heights of a land: their packer (`height-map-pack`) and the programs that read them share this module.
-    const height_map_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/height_map.zig") });
-    height_map_mod.addImport("zm", zimrmath_mod);
+    // The packed heights and water of a land: their packer (`land-map-pack`) and the programs that read them share this
+    // module.
+    const land_map_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/land_map.zig") });
+    land_map_mod.addImport("zm", zimrmath_mod);
 
     // bvh_trim: cut a frame range out of a mocap capture, using zimr's OWN bvh codec, so the
     // clip `mocap_viewer` embeds is a reproducible product of the round trip the tests assert
@@ -1478,7 +1479,7 @@ fn buildTools(
         .mesh_bake = mesh_bake_exe,
         .flat_mesh_bake = flat_mesh_bake_exe,
         .flat_meshes_mod = flat_meshes_mod,
-        .height_map_mod = height_map_mod,
+        .land_map_mod = land_map_mod,
         .bvh_trim = bvh_trim_exe,
         .dag = dag_check_exe,
         .editor_configs = editor_configs_exe,
@@ -4430,8 +4431,8 @@ pub const AppContext = struct {
     /// The packer of flat meshes, and the module that reads its packs; consumed by the `bakeFlatMeshes` helper.
     flat_mesh_bake_exe: *Compile,
     flat_meshes_mod: *Module,
-    /// What reads the packed heights of a land; consumed by the `addHeightMap` helper.
-    height_map_mod: *Module,
+    /// What reads the packed heights of a land; consumed by the `addLandMap` helper.
+    land_map_mod: *Module,
     /// zimr's asset table and its bakes (src/asset_pipeline.zig), where an app's `.assets` come from; null in a
     /// context no app embeds assets through.
     asset_pipeline: ?*AssetPipeline = null,
@@ -4828,16 +4829,16 @@ pub fn bakeFlatMeshes(
     mod.addImport("flat_meshes", ctx.flat_meshes_mod);
 }
 
-/// Give `mod` the packed heights of a land (tools/height_map_pack.zig makes the file): it embeds them as
-/// `@embedFile("<import_name>")` and reads them with `@import("height_map")` (src/height_map.zig).
-pub fn addHeightMap(
+/// Give `mod` the packed heights or the packed water of a land (tools/land_map_pack.zig makes both files): it embeds
+/// them as `@embedFile("<import_name>")` and reads them with `@import("land_map")` (src/land_map.zig).
+pub fn addLandMap(
     ctx: AppContext,
     mod: *Module,
-    packed_heights: LazyPath,
+    packed_land: LazyPath,
     import_name: []const u8,
 ) void {
-    mod.addAnonymousImport(import_name, .{ .root_source_file = packed_heights });
-    mod.addImport("height_map", ctx.height_map_mod);
+    mod.addAnonymousImport(import_name, .{ .root_source_file = packed_land });
+    mod.addImport("land_map", ctx.land_map_mod);
 }
 
 /// Every kernel of `src/gpu/zn_mlp.zig` - read from `src/gpu/zn_mlp_kernels.zig`, the one list of them: the pages
@@ -5854,14 +5855,14 @@ pub const Project = struct {
         build_zig.bakeFlatMeshes(p.ctx, mod, models, import_name);
     }
 
-    /// Give `mod` the packed heights of a land (see zimr's `addHeightMap`).
-    pub fn addHeightMap(
+    /// Give `mod` the packed heights or the packed water of a land (see zimr's `addLandMap`).
+    pub fn addLandMap(
         p: *Project,
         mod: *Module,
-        packed_heights: LazyPath,
+        packed_land: LazyPath,
         import_name: []const u8,
     ) void {
-        build_zig.addHeightMap(p.ctx, mod, packed_heights, import_name);
+        build_zig.addLandMap(p.ctx, mod, packed_land, import_name);
     }
 
     /// A file inside zimr, for reusing its bundled assets.
@@ -8421,7 +8422,7 @@ pub fn build(b: *std.Build) void {
         .mesh_bake_exe = mesh_bake_exe,
         .flat_mesh_bake_exe = tools.flat_mesh_bake,
         .flat_meshes_mod = tools.flat_meshes_mod,
-        .height_map_mod = tools.height_map_mod,
+        .land_map_mod = tools.land_map_mod,
         .asset_pipeline = zimr_assets,
         .common_mod = shared_common_mod,
         .music_theory_mod = shared_music_theory_mod,
@@ -12978,8 +12979,9 @@ pub fn build(b: *std.Build) void {
             // `shallow_water.zig` - rivers, rapids and falls on a grid: water at rest, a dam that breaks, the eddy of a
             // rock and a weir. Its closure is `zm`.
             "src/shallow_water.zig",
-            // `height_map.zig` - the packed heights of a land: what is packed is read again. Its closure is `zm`.
-            "src/height_map.zig",
+            // `land_map.zig` - the packed heights and water of a land: what is packed is read again. Its closure is
+            // `zm`.
+            "src/land_map.zig",
             "src/robot.zig",
             "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.
@@ -13626,26 +13628,27 @@ pub fn build(b: *std.Build) void {
     );
     flow_pack_step.dependOn(&flow_pack_install.step);
 
-    // ---- `zig build height-map-pack` -- packs the heights of a land (tools/height_map_pack.zig). Installed, as
-    // flow_pack is:
+    // ---- `zig build land-map-pack` -- packs the heights and the water of a land (tools/land_map_pack.zig).
+    // Installed, as flow_pack is:
     //
-    //     zig-out/bin/height_map_pack <out.pack> <heights.raw> <detail.raw> ...
-    const height_map_pack_exe: *Compile = b.addExecutable(.{
-        .name = "height_map_pack",
+    //     zig-out/bin/land_map_pack heights <out.pack> <heights.raw> <detail.raw> ...
+    //     zig-out/bin/land_map_pack waters <out.pack> <lines.raw>
+    const land_map_pack_exe: *Compile = b.addExecutable(.{
+        .name = "land_map_pack",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/height_map_pack.zig"),
+            .root_source_file = b.path("tools/land_map_pack.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
         }),
     });
-    height_map_pack_exe.root_module.addImport("height_map", tools.height_map_mod);
-    height_map_pack_exe.root_module.addImport("zm", zimrmath_mod);
-    const height_map_pack_install: *Step.InstallArtifact = b.addInstallArtifact(height_map_pack_exe, .{});
-    const height_map_pack_step: *Step = steps.build(
-        "height-map-pack",
-        "Build the packer of a land's heights into zig-out/bin (then run it for its arguments)",
+    land_map_pack_exe.root_module.addImport("land_map", tools.land_map_mod);
+    land_map_pack_exe.root_module.addImport("zm", zimrmath_mod);
+    const land_map_pack_install: *Step.InstallArtifact = b.addInstallArtifact(land_map_pack_exe, .{});
+    const land_map_pack_step: *Step = steps.build(
+        "land-map-pack",
+        "Build the packer of a land's heights and water into zig-out/bin (then run it for its arguments)",
     );
-    height_map_pack_step.dependOn(&height_map_pack_install.step);
+    land_map_pack_step.dependOn(&land_map_pack_install.step);
 
     // ---- `zig build flow-judge` -- a flow run's rollouts judged against its takes: the tests T3-T5 of
     // flowmatching_kinematic_character_plan.md, section 0.1 (tools/flow_judge.zig). Installed, as flow_pack is:
