@@ -1293,6 +1293,7 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
 
             <ul class="tut-index">
                 <li><code>z.profiler</code> &mdash; two lines at the top of a function time it. Its window, <code>z.ProfilerView</code>, draws one frame as a flame graph, with the main thread, the graphics card and the workers under one ruler. It begins with the longest frame of the last two seconds: the hitch, not the average (<a href="index.html#profiler_flamegraph">demo</a>)</li>
+                <li><code>z.timings</code> &mdash; the profiler's record as one text file, for whoever makes a program faster on another computer: the machine, what each step took, usually and at worst, and the slowest frames in full</li>
                 <li><code>z.codecs</code> &mdash; files, by zimr's own code. PNG, JPEG, WAV and BVH, read and written; GIF, Ogg Vorbis, TrueType, glTF, OBJ, STL, FBX and XML, read; and the robots' URDF and MJCF (<a href="index.html#mocap_viewer">demo</a>: drop a BVH or an FBX on it)</li>
                 <li><code>z.net</code> &mdash; a few friends in one room, browser to browser over WebRTC. A small server, Zig too, introduces them, and carries the game only for those who cannot reach each other (<a href="index.html#net_cursors">demo</a>, with that server running)</li>
                 <li><code>z.serialize</code> &mdash; a plain struct to bytes and back, an old save still read after a field is added (<a href="index.html#state_persistence">demo</a>)</li>
@@ -1457,7 +1458,7 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
                 <code>web</code>, <code>windows</code>, <code>linux</code> or <code>android</code>, this one's by
                 default. <code>-Dmode</code> picks the build: <code>debug</code> by default, <code>release</code> for
                 anything someone will open (optimized, zimr's asserts kept), <code>ship</code> without the asserts and
-                the profiler.
+                the profiler. With <code>-Dprofile</code> beside it, ship keeps the profiler, to be measured.
             </p>
             <ul class="tut-index">
                 <li><code>zig build</code> &mdash; the browser's runtime, the gallery and the doc pages, into <code>zig-out/web/</code>; no app</li>

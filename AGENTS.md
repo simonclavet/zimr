@@ -50,6 +50,12 @@ steps succeeded.
 - **Tests:** `zbuild test-<stem> [-Dtest-filter=<name>]` runs one root's tests (`test-zimrnum`, `test-robot`, ...;
   `test-engine` for ui.zig, sprite.zig and the rest of the engine) - the fast loop. The whole suite (`zig build test`,
   the gate) is long: run it only when asked.
+- **Where a frame's time goes, in the program that players get:** `-Dmode=ship -Dprofile` is ship's code with the
+  profiler's timers left in, and `z.timings` (`src/timings_file.zig`) writes what it recorded into one text file: each
+  step on the main thread, the workers and the graphics card, usual and worst, and the slowest frames in full. An app
+  starts and saves it itself. Play the same script before and after a change, without a window (`<app>-headless
+  -Dscript=...`), on the computer that matters: a cloud session's box has no graphics card, so there only the main
+  thread and the workers tell something.
 - **Memory bugs: a debug build finds its own.** Memory used after it was freed, past its end or past the frame of its
   arena stops the program, or the test, at that line, and the report says where the memory was made and freed. Before
   anything runs, the linter refuses a pointer into a list or a map that is used after a call which may change it

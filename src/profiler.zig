@@ -2,10 +2,10 @@
 //! profiler.zig - zimr's integrated, in-process profiler (Tracy-inspired): where a frame's time goes, on the app's own
 //! thread, on the graphics card and on the workers.
 //!
-//! Comptime-gated by `build_options.profile_enabled` (derived from `-Dmode`: on for `debug`/`release`, stripped in
+//! Comptime-gated by `build_options.profile_enabled` (`-Dprofile`: by itself on for `debug`/`release`, stripped in
 //! `ship`). When disabled every entry point is an empty inline no-op and NO storage is reserved, so a `ship` build pays
 //! nothing (the functions that touch `store` live only inside `if (enabled)` comptime-dead branches and are never
-//! analyzed).
+//! analyzed). `-Dmode=ship -Dprofile` is that same program with the timers in, to be measured.
 //!
 //! A GPU build compiles the profiler to nothing as well: a kernel (robot.zig compiled for robotgpu) has no clock, no
 //! zone store and no `build_options` module, so the profiler is disabled there whatever the mode, and a zone's
@@ -28,6 +28,9 @@
 //! `freeze` holds the picture that is there, to look at it, and `unfreeze` lets it go: the frames of the time between
 //! the two are not recorded.
 //!
+//! THE TAPE (`startTape`) keeps every frame of a whole recording, and `writeTimings` says in words what each step took:
+//! usually, at worst, and in the slowest frames. `timings_file.zig` makes a file of it.
+//!
 //! WHICH FRAME TO LOOK AT. Rings hold the last 256 frames. `worstFrame` is the one of the last two seconds that cost
 //! the most (`Frame.cost`): the hitch, not the average - by its work, not by its length from mark to mark, for the
 //! longest frame is often one that only waited. `typicalFrame` is the one in the middle.
@@ -38,10 +41,15 @@
 //! This file only collects: the views are profiler_ui.zig's, and the engine marks the frames (wgpu_app.zig).
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const ArrayList = std.ArrayList;
 const Io = std.Io;
 const eql = std.mem.eql;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const sortSlice = std.mem.sort;
+const sortUnstable = std.sort.pdq;
+const indexOf = std.mem.indexOf;
 const zm = @import("zm");
 const _f64 = zm._f64;
 const inf = zm.inf;
@@ -52,6 +60,7 @@ const build_options = if (zm.is_gpu) struct {} else @import("build_options");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const testing_allocator = std.testing.allocator;
 const SourceLocation = std.builtin.SourceLocation;
 
 /// Compile-time master switch.  Defensive `@hasDecl` so any module whose
@@ -256,7 +265,8 @@ const Store = struct {
     src_count: u32 = 1,
     src_slots: [hcap]u16 = @splat(0), // by hash: the call site that is there, 0 for none
 
-    recording: bool = true, // `setRecording`
+    is_wanted: bool = true, // `setRecording`
+    recording: bool = true, // and that, or a tape runs
     frozen: bool = false, // `freeze`
     live: bool = false, // a frame is in progress and being recorded: the one thing a zone has to ask
 
@@ -532,6 +542,161 @@ pub const Parts = struct {
     }
 };
 
+// ---- the tape: every frame of a whole recording ----
+//
+// The rings hold the last 256 frames, enough to look at one. Whoever makes something faster has to know what a step
+// takes over a whole walk, the usual time as well as the rare long one. So the TAPE keeps every frame in a short form,
+// from `startTape` on and for as long as there is room; then the oldest go. `writeTimings` says what is on it.
+
+/// How old a frame is, in frames, when it goes on the tape: by then the card has handed back the times of its passes.
+/// So the newest frames are never on it.
+pub const tape_lag: u64 = 16;
+
+/// What the tape has room for. By itself four million zones, passes and jobs in 48 MB: with 400 of them in a frame,
+/// three minutes of a game that draws 60 frames a second.
+pub const TapeRoom = struct {
+    frames: usize = 1 << 16,
+    events: usize = 1 << 22,
+};
+
+/// A zone, a pass, a part of a pass or a job, as the tape keeps it: 12 bytes.
+const TapedEvent = struct {
+    t0: f32, // from the beginning of its frame, in milliseconds
+    ms: f32,
+    src: u16,
+    depth: u8,
+    kind: Kind,
+
+    const Kind = enum(u8) { zone, wait, pass, job };
+};
+
+const TapedFrame = struct {
+    frame: Frame = .{},
+    first: u64 = 0, // its first event, as `Tape.event_seq` counts them
+    count: u32 = 0,
+};
+
+/// A few words of the program's on the tape (`note`).
+const TapedNote = struct {
+    frame_index: u64 = 0, // it was said in this frame
+    len: u8 = 0,
+    text: [most_text]u8 = undefined,
+
+    const most_text: usize = 55;
+
+    fn words(self: *const TapedNote) []const u8 {
+        return self.text[0..self.len];
+    }
+};
+
+/// A frame's events, in the order they were put on the tape: its zones as they began, then its passes as the card ran
+/// them, each before its parts, and jobs in between.
+const TapedEvents = struct {
+    events: []const TapedEvent,
+    seq: u64,
+    end_seq: u64,
+
+    fn next(self: *TapedEvents) ?TapedEvent {
+        if (self.seq == self.end_seq) {
+            return null;
+        }
+        const event: TapedEvent = self.events[@intCast(self.seq % self.events.len)];
+        self.seq += 1;
+        return event;
+    }
+};
+
+const Tape = struct {
+    gpa: Allocator,
+    frames: []TapedFrame, // a ring, as `events` and `notes` are
+    events: []TapedEvent,
+    notes: [note_cap]TapedNote = undefined,
+    frame_seq: u64 = 0, // how many have come, ever
+    event_seq: u64 = 0,
+    note_seq: u64 = 0,
+    frame_count: usize = 0, // how many are still there
+    first_index: u64, // the number of the first frame that began after the tape did
+
+    const note_cap: usize = 256;
+
+    fn free(self: Tape) void {
+        self.gpa.free(self.frames);
+        self.gpa.free(self.events);
+    }
+
+    /// The frame that came so many frames before the newest one on the tape.
+    fn frameBack(self: *const Tape, back: usize) *const TapedFrame {
+        return &self.frames[@intCast((self.frame_seq - 1 - back) % self.frames.len)];
+    }
+
+    fn eventsOf(self: *const Tape, taped: *const TapedFrame) TapedEvents {
+        return .{ .events = self.events, .seq = taped.first, .end_seq = taped.first + taped.count };
+    }
+
+    fn put(self: *Tape, event: TapedEvent) void {
+        self.events[@intCast(self.event_seq % self.events.len)] = event;
+        self.event_seq += 1;
+    }
+
+    /// Takes a frame out of the rings: its zones, its passes, which came after it, and the jobs whose end was heard of
+    /// in it.
+    fn take(self: *Tape, frame: Frame) void {
+        const first: u64 = self.event_seq;
+        const has_its_zones: bool = store.zone_seq - frame.zone_first <= zone_cap;
+        if (has_its_zones) {
+            for (frame.zone_first..frame.zone_first + frame.zone_count) |seq| {
+                const event: *const ZoneEvent = &store.zones[@intCast(seq % zone_cap)];
+                self.put(.{
+                    .t0 = @floatCast(event.t0 - frame.t0),
+                    .ms = @floatCast(event.t1 - event.t0),
+                    .src = @intCast(event.src),
+                    .depth = @intCast(@min(event.depth, open_cap)),
+                    .kind = if (event.waits) .wait else .zone,
+                });
+            }
+        }
+        for (@max(frame.span_first, store.span_seq -| span_cap)..store.span_seq) |seq| {
+            const span: *const Span = &store.spans[@intCast(seq % span_cap)];
+            if (span.frame != frame.index) {
+                continue;
+            }
+            self.put(.{
+                .t0 = @floatCast(span.t0 - frame.t0),
+                .ms = @floatCast(span.t1 - span.t0),
+                .src = @intCast(span.src),
+                .depth = @intCast(@min(span.depth, open_cap)),
+                .kind = if (span.lane == gpu_lane) .pass else .job,
+            });
+        }
+        self.frames[@intCast(self.frame_seq % self.frames.len)] =
+            .{ .frame = frame, .first = first, .count = @intCast(self.event_seq - first) };
+        self.frame_seq += 1;
+        self.frame_count = @min(self.frame_count + 1, self.frames.len);
+        // The oldest frames go once newer events have taken the places of theirs.
+        while (self.frame_count > 0) : (self.frame_count -= 1) {
+            const oldest: *const TapedFrame = self.frameBack(self.frame_count - 1);
+            if (self.event_seq - oldest.first <= self.events.len) {
+                break;
+            }
+        }
+    }
+};
+
+var tape: ?Tape = null; // lint:off module-var: the one tape of the one in-process collector
+
+/// Puts the frame that is old enough now on the tape, once a frame.
+fn feedTape() void {
+    const running: *Tape = if (tape) |*it| it else return;
+    const has_one: bool = store.frame_count > tape_lag;
+    if (!has_one) {
+        return;
+    }
+    const frame: Frame = store.frames[@intCast((store.frame_seq - 1 - tape_lag) % frame_cap)];
+    if (frame.index >= running.first_index) {
+        running.take(frame);
+    }
+}
+
 // ---- auto-freeze-on-spike ----
 var auto_armed: bool = false; // lint:off module-var: auto-freeze armed by the app
 
@@ -581,6 +746,7 @@ fn closeFrame(now: f64) void {
     } else {
         dur_ema = dur_ema * 0.9 + frame.dur * 0.1;
     }
+    feedTape();
 }
 
 fn markFrame() void {
@@ -621,17 +787,73 @@ pub fn reset() void {
     }
 }
 
+fn updateRecording() void {
+    const on: bool = store.is_wanted or tape != null;
+    if (on and !store.recording) {
+        reset();
+    }
+    store.recording = on;
+    store.live = store.live and on;
+}
+
 /// Turns the profiler on, from nothing, or off: then a zone costs one test, and no clock is read. On is the default; a
-/// program that shows its profile only now and then turns it off when it starts.
+/// program that shows its profile only now and then turns it off when it starts. While a tape runs it stays on, and is
+/// turned off when the tape ends.
 pub fn setRecording(on: bool) void {
     if (enabled) {
-        if (on and !store.recording) {
-            reset();
-        }
-        store.recording = on;
-        store.live = store.live and on;
+        store.is_wanted = on;
+        updateRecording();
     }
 }
+
+/// STARTS THE TAPE with the next frame: the profiler is on from here until `stopTape`, and each frame is kept. A tape
+/// that runs already starts over.
+pub fn startTape(gpa: Allocator, room: TapeRoom) Allocator.Error!void {
+    if (enabled) {
+        const frames: []TapedFrame = try gpa.alloc(TapedFrame, room.frames);
+        errdefer gpa.free(frames);
+        const events: []TapedEvent = try gpa.alloc(TapedEvent, room.events);
+        // The profiler stays on in between: a frame that is let go gives its number to the next one, and with it the
+        // passes that it had begun.
+        if (tape) |before| {
+            before.free();
+        }
+        tape = .{ .gpa = gpa, .frames = frames, .events = events, .first_index = 0 };
+        updateRecording();
+        tape.?.first_index = store.frame_seq + @intFromBool(store.live);
+    }
+}
+
+pub fn stopTape() void {
+    if (enabled) {
+        if (tape) |ended| {
+            ended.free();
+            tape = null;
+            updateRecording();
+        }
+    }
+}
+
+/// How many frames are on the tape, or null while none runs.
+pub fn tapedFrameCount() ?usize {
+    if (enabled) {
+        return if (tape) |*running| running.frame_count else null;
+    }
+    return null;
+}
+
+/// A few words for whoever reads the tape's timings: what the program begins to do now. Nothing without a tape.
+pub fn note(words: []const u8) void {
+    if (enabled) {
+        const running: *Tape = if (tape) |*it| it else return;
+        const noted: *TapedNote = &running.notes[@intCast(running.note_seq % Tape.note_cap)];
+        noted.frame_index = store.frame_seq;
+        noted.len = @intCast(@min(words.len, TapedNote.most_text));
+        @memcpy(noted.text[0..noted.len], words[0..noted.len]);
+        running.note_seq += 1;
+    }
+}
+
 /// Whether the profiler is on (`setRecording`), held or not.
 pub fn isRecording() bool {
     if (enabled) {
@@ -1214,6 +1436,586 @@ pub fn frameSeriesFor(src: u32, out: []f64) usize {
     return n;
 }
 
+// ---- what is on the tape, in words ----
+
+/// What a number of times come to, in milliseconds.
+const Spread = struct {
+    average: f64 = 0,
+    median: f64 = 0,
+    slowest: f64 = 0, // the slowest 1% took this long or longer
+    longest: f64 = 0,
+
+    const headings: []const u8 = "  average   median  slowest 1%  longest";
+
+    /// `room` holds as many as there are times.
+    fn of(times: []const f32, room: []f32) Spread {
+        if (times.len == 0) {
+            return .{};
+        }
+        const sorted: []f32 = room[0..times.len];
+        @memcpy(sorted, times);
+        sortUnstable(f32, sorted, {}, isShorter);
+        var sum: f64 = 0;
+        for (sorted) |ms| {
+            sum += ms;
+        }
+        const count: usize = sorted.len;
+        return .{
+            .average = sum / _f64(count),
+            .median = (_f64(sorted[(count - 1) / 2]) + _f64(sorted[count / 2])) / 2,
+            .slowest = sorted[count - @max(1, count / 100)],
+            .longest = sorted[count - 1],
+        };
+    }
+
+    fn isShorter(_: void, a: f32, b: f32) bool {
+        return a < b;
+    }
+
+    fn write(self: Spread, out: *Io.Writer) Io.Writer.Error!void {
+        try out.print("{d:>9.3}{d:>9.3}{d:>12.3}{d:>9.3}", .{ self.average, self.median, self.slowest, self.longest });
+    }
+};
+
+/// A step of the program, as the tape has it: a name inside the steps around it. So a function that is called from two
+/// places is two steps.
+const Step = struct {
+    src: u16,
+    kind: TapedEvent.Kind,
+    first_inside: ?u16 = null, // the steps inside it are a chain: this one, and each one's `next_beside`
+    next_beside: ?u16 = null,
+    ms: []f32, // in each frame, 0 where it did not run: with the steps inside it, without what was waited in there
+    calls: []u16,
+    each_job: ArrayList(f32) = .empty, // a job: how long each one took
+    spread: Spread = .{},
+
+    /// What it took in frame `at`, or in an average one.
+    fn msIn(self: *const Step, at: ?usize) f64 {
+        return if (at) |frame| self.ms[frame] else self.spread.average;
+    }
+
+    fn callsIn(self: *const Step, at: ?usize) f64 {
+        if (at) |frame| {
+            return _f64(self.calls[frame]);
+        }
+        var sum: f64 = 0;
+        for (self.calls) |count| {
+            sum += _f64(count);
+        }
+        return sum / _f64(self.calls.len);
+    }
+};
+
+pub const TimingsError = Allocator.Error || Io.Writer.Error;
+
+/// The tape, sorted by steps. Three of them are no names but stand for all of their kind: the app's thread, the
+/// graphics card and the workers.
+const Timings = struct {
+    arena: Allocator,
+    frames: []TapedFrame, // oldest first
+    lengths: []f32, // of each frame, from its start to the next one's
+    steps: ArrayList(Step) = .empty,
+    sorting_room: []f32,
+
+    const main_thread: u16 = 0;
+    const card: u16 = 1;
+    const workers: u16 = 2;
+    /// A step that takes less than this in every frame is left out of the tables.
+    const least_ms: f64 = 0.01;
+    /// So many frames are told in full.
+    const told_frames: usize = 10;
+
+    /// A line of a table: a step, and how many steps are around it.
+    const Row = struct { step: u16, depth: u16 };
+
+    fn read(arena: Allocator, running: *const Tape, last_s: f64) Allocator.Error!Timings {
+        var count: usize = 0;
+        while (count < running.frame_count) : (count += 1) {
+            const is_too_old: bool = running.frameBack(0).frame.t1 - running.frameBack(count).frame.t0 > last_s * 1000;
+            if (is_too_old and count > 0) {
+                break;
+            }
+        }
+        var self: Timings = .{
+            .arena = arena,
+            .frames = try arena.alloc(TapedFrame, count),
+            .lengths = try arena.alloc(f32, count),
+            .sorting_room = try arena.alloc(f32, count),
+        };
+        for (self.frames, self.lengths, 1..) |*taped, *length, place| {
+            taped.* = running.frameBack(count - place).*;
+            length.* = @floatCast(taped.frame.dur);
+        }
+        for ([_]TapedEvent.Kind{ .zone, .pass, .job }) |kind| {
+            _ = try self.addStep(0, kind);
+        }
+        for (0..count) |at| {
+            try self.readFrame(running, at);
+        }
+        for (self.steps.items) |*step| {
+            step.spread = .of(step.ms, self.sorting_room);
+        }
+        return self;
+    }
+
+    fn addStep(self: *Timings, src: u16, kind: TapedEvent.Kind) Allocator.Error!u16 {
+        const ms: []f32 = try self.arena.alloc(f32, self.frames.len);
+        @memset(ms, 0);
+        const calls: []u16 = try self.arena.alloc(u16, self.frames.len);
+        @memset(calls, 0);
+        try self.steps.append(self.arena, .{ .src = src, .kind = kind, .ms = ms, .calls = calls });
+        return @intCast(self.steps.items.len - 1);
+    }
+
+    /// The step of an event's name inside another step.
+    fn stepInside(self: *Timings, around: u16, event: TapedEvent) Allocator.Error!u16 {
+        var beside: ?u16 = self.steps.items[around].first_inside;
+        while (beside) |index| {
+            const known: *const Step = &self.steps.items[index];
+            if (known.src == event.src and known.kind == event.kind) {
+                return index;
+            }
+            beside = known.next_beside;
+        }
+        const index: u16 = try self.addStep(event.src, event.kind);
+        self.steps.items[index].next_beside = self.steps.items[around].first_inside;
+        self.steps.items[around].first_inside = index;
+        return index;
+    }
+
+    fn readFrame(self: *Timings, running: *const Tape, at: usize) Allocator.Error!void {
+        const taped: *const TapedFrame = &self.frames[at];
+        self.steps.items[main_thread].ms[at] = @floatCast(taped.frame.work_ms);
+        self.steps.items[card].ms[at] = @floatCast(taped.frame.gpu_ms);
+        var open: [open_cap]u16 = undefined; // the zones around the one that is read, by depth
+        var pass: u16 = card;
+        var waited_until: f32 = -inf(f32);
+        var events: TapedEvents = running.eventsOf(taped);
+        while (events.next()) |event| {
+            if (event.depth >= open_cap) {
+                continue; // too deep to follow: it stays the own time of the last zone that is followed
+            }
+            const around: u16 = switch (event.kind) {
+                .zone, .wait => if (event.depth > 0) open[event.depth - 1] else main_thread,
+                .pass => if (event.depth > 0) pass else card,
+                .job => workers,
+            };
+            const index: u16 = try self.stepInside(around, event);
+            const step: *Step = &self.steps.items[index];
+            step.ms[at] += event.ms;
+            step.calls[at] +|= 1;
+            switch (event.kind) {
+                .zone => open[event.depth] = index,
+                .wait => {
+                    open[event.depth] = index;
+                    // A wait inside a wait is the same wait, and comes off once.
+                    if (event.t0 >= waited_until) {
+                        waited_until = event.t0 + event.ms;
+                        for (open[0..event.depth]) |around_it| {
+                            self.steps.items[around_it].ms[at] -= event.ms;
+                        }
+                    }
+                },
+                .pass => pass = if (event.depth == 0) index else pass,
+                .job => {
+                    try step.each_job.append(self.arena, event.ms);
+                    self.steps.items[workers].ms[at] += event.ms;
+                    self.steps.items[workers].calls[at] +|= 1;
+                },
+            }
+        }
+    }
+
+    /// What of a step's time none of the steps inside it explains, in frame `at` or in an average one.
+    fn ownMs(self: *const Timings, index: u16, at: ?usize) f64 {
+        const step: *const Step = &self.steps.items[index];
+        var own_ms: f64 = step.msIn(at);
+        var inside: ?u16 = step.first_inside;
+        while (inside) |inside_index| {
+            const part: *const Step = &self.steps.items[inside_index];
+            const is_in_its_time: bool = part.kind != .wait or step.kind == .wait;
+            own_ms -= if (is_in_its_time) part.msIn(at) else 0;
+            inside = part.next_beside;
+        }
+        return own_ms;
+    }
+
+    fn costsMore(self: *const Timings, a: u16, b: u16) bool {
+        const step: *const Step = &self.steps.items[a];
+        const other: *const Step = &self.steps.items[b];
+        if (step.kind != other.kind) {
+            return other.kind == .wait;
+        }
+        return step.spread.average > other.spread.average;
+    }
+
+    /// Adds a row for each step inside another one, the costliest first and what only waits last, and after each the
+    /// rows of those inside it.
+    fn addRows(
+        self: *const Timings,
+        rows: *ArrayList(Row),
+        around: u16,
+        depth: u16,
+    ) Allocator.Error!void {
+        var beside: ArrayList(u16) = .empty;
+        var next: ?u16 = self.steps.items[around].first_inside;
+        while (next) |index| {
+            try beside.append(self.arena, index);
+            next = self.steps.items[index].next_beside;
+        }
+        sortUnstable(u16, beside.items, self, costsMore);
+        for (beside.items) |index| {
+            try rows.append(self.arena, .{ .step = index, .depth = depth });
+            try self.addRows(rows, index, depth + 1);
+        }
+    }
+
+    fn rowsOf(self: *const Timings, around: u16) Allocator.Error![]const Row {
+        var rows: ArrayList(Row) = .empty;
+        try self.addRows(&rows, around, 0);
+        return rows.items;
+    }
+
+    fn writeName(self: *const Timings, out: *Io.Writer, row: Row) Io.Writer.Error!void {
+        const step: *const Step = &self.steps.items[row.step];
+        try out.splatByteAll(' ', 2 + 2 * @as(usize, row.depth));
+        try out.writeAll(srcOf(step.src).name);
+        if (step.kind == .wait) {
+            try out.writeAll(" (waits)");
+        }
+    }
+
+    fn secondsIn(self: *const Timings, at_ms: f64) f64 {
+        return (at_ms - self.frames[0].frame.t0) / 1000;
+    }
+
+    /// The frames as a whole: how long from the start of one to the next, and what each of the three worked in it.
+    fn writeFrames(self: *const Timings, out: *Io.Writer) TimingsError!void {
+        const waits: []f32 = try self.arena.alloc(f32, self.frames.len);
+        var dropped: u64 = 0;
+        for (self.frames, waits) |taped, *wait| {
+            wait.* = @floatCast(taped.frame.wait_ms);
+            dropped += taped.frame.dropped;
+        }
+        try out.print("\nTHE FRAMES\n{s}\n", .{Spread.headings});
+        const lines = [_]struct { []const f32, []const u8 }{
+            .{ self.lengths, "from the start of one to the next" },
+            .{ self.steps.items[main_thread].ms, "main thread, without its waits" },
+            .{ waits, "main thread waited, for the card or the screen" },
+            .{ self.steps.items[card].ms, "graphics card" },
+            .{ self.steps.items[workers].ms, "workers, all their jobs added up" },
+        };
+        for (lines) |line| {
+            const spread: Spread = .of(line[0], self.sorting_room);
+            try spread.write(out);
+            try out.print("  {s}\n", .{line[1]});
+        }
+        for ([_]f64{ 60, 120, 240 }) |frames_a_second| {
+            var late_count: usize = 0;
+            for (self.frames) |taped| {
+                late_count += @intFromBool(taped.frame.cost() > 1000 / frames_a_second);
+            }
+            try out.print("{d} of {d} frames cost more than {d:.1} ms, the time for {d} a second\n", .{
+                late_count,
+                self.frames.len,
+                1000 / frames_a_second,
+                frames_a_second,
+            });
+        }
+        if (dropped > 0) {
+            try out.print("{d} steps found no room in their frames and are missing below\n", .{dropped});
+        }
+    }
+
+    fn writeSteps(
+        self: *const Timings,
+        out: *Io.Writer,
+        title: []const u8,
+        rows: []const Row,
+    ) Io.Writer.Error!void {
+        try out.print("\n{s}\n{s}      own    calls  step\n", .{ title, Spread.headings });
+        var small_count: usize = 0;
+        for (rows) |row| {
+            const step: *const Step = &self.steps.items[row.step];
+            if (step.spread.longest < least_ms) {
+                small_count += 1;
+                continue;
+            }
+            try step.spread.write(out);
+            try out.print("{d:>9.3}{d:>9.2}", .{ self.ownMs(row.step, null), step.callsIn(null) });
+            try self.writeName(out, row);
+            const place: SourceLoc = srcOf(step.src);
+            if (place.line > 0) {
+                try out.print("  {s}:{d}", .{ place.file, place.line });
+            }
+            try out.writeByte('\n');
+        }
+        if (small_count > 0) {
+            try out.print("and {d} that never took {d} ms in a frame\n", .{ small_count, least_ms });
+        }
+    }
+
+    fn writeJobs(
+        self: *const Timings,
+        out: *Io.Writer,
+        rows: []const Row,
+    ) TimingsError!void {
+        try out.print("\nWORKERS, by the time of one job\n{s}     jobs  a frame  job\n", .{Spread.headings});
+        for (rows) |row| {
+            const step: *const Step = &self.steps.items[row.step];
+            const each: []const f32 = step.each_job.items;
+            const spread: Spread = .of(each, try self.arena.alloc(f32, each.len));
+            try spread.write(out);
+            try out.print("{d:>9}{d:>9.3}", .{ each.len, step.spread.average });
+            try self.writeName(out, row);
+            try out.writeByte('\n');
+        }
+    }
+
+    /// A line about the frames from `first` up to `end`.
+    fn writeStretch(
+        self: *const Timings,
+        out: *Io.Writer,
+        first: usize,
+        end: usize,
+        words: []const u8,
+    ) Io.Writer.Error!void {
+        try out.print("{d:>9.2}{d:>9}", .{ self.secondsIn(self.frames[first].frame.t0), end - first });
+        for ([_][]const f32{ self.lengths, self.steps.items[main_thread].ms, self.steps.items[card].ms }) |times| {
+            const spread: Spread = .of(times[first..end], self.sorting_room);
+            try out.print("{d:>9.2}{d:>9.2}", .{ spread.average, spread.longest });
+        }
+        var jobs: usize = 0;
+        for (self.steps.items[workers].calls[first..end]) |calls| {
+            jobs += calls;
+        }
+        try out.print("{d:>8}{s}{s}\n", .{ jobs, if (words.len > 0) "  " else "", words });
+    }
+
+    /// The recording from its beginning to its end. A line with words is all that came from when they were noted until
+    /// the next ones, and those below it are its parts: at most 40 in the whole recording, of the same length.
+    fn writeCourse(
+        self: *const Timings,
+        out: *Io.Writer,
+        running: *const Tape,
+    ) Io.Writer.Error!void {
+        const whole_s: f64 = self.secondsIn(self.frames[self.frames.len - 1].frame.t1);
+        const stretch_s: f64 = for ([_]f64{ 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30 }) |seconds| {
+            if (whole_s <= 40 * seconds) {
+                break seconds;
+            }
+        } else 60;
+        try out.print("\nON THE WAY, the average and the longest frame: of all that was noted, and every {d} s\n" ++
+            "   from s   frames    frame  longest     main  longest     card  longest    jobs\n", .{stretch_s});
+        var said_room: [2 * TapedNote.most_text]u8 = undefined;
+        var said: Io.Writer = .fixed(&said_room);
+        var note_seq: u64 = running.note_seq -| Tape.note_cap;
+        var first: usize = 0;
+        while (first < self.frames.len) {
+            // What was noted last still goes on, also where it was before the first frame that is told.
+            var said_in: ?u64 = null;
+            const end: usize = while (note_seq < running.note_seq) : (note_seq += 1) {
+                const noted: *const TapedNote = &running.notes[@intCast(note_seq % Tape.note_cap)];
+                const frames_until: u64 = noted.frame_index -| self.frames[0].frame.index;
+                if (frames_until > first) {
+                    break @intCast(@min(frames_until, self.frames.len));
+                }
+                const is_beside: bool = said_in != null and said_in.? == noted.frame_index;
+                if (!is_beside) {
+                    said.end = 0;
+                }
+                said_in = noted.frame_index;
+                said.print("{s}{s}", .{ if (is_beside) "; " else "", noted.words() }) catch {
+                    continue; // so much at once: its beginning says enough
+                };
+            } else self.frames.len;
+
+            if (said.end > 0) {
+                try self.writeStretch(out, first, end, said.buffered());
+            }
+            const from_s: f64 = self.secondsIn(self.frames[first].frame.t0);
+            const is_one_stretch: bool = self.secondsIn(self.frames[end - 1].frame.t0) < from_s + stretch_s;
+            var until_s: f64 = from_s;
+            var part_first: usize = if (said.end > 0 and is_one_stretch) end else first;
+            while (part_first < end) {
+                until_s += stretch_s;
+                var part_end: usize = part_first;
+                while (part_end < end and self.secondsIn(self.frames[part_end].frame.t0) < until_s) {
+                    part_end += 1;
+                }
+                if (part_end > part_first) {
+                    try self.writeStretch(out, part_first, part_end, "");
+                }
+                part_first = part_end;
+            }
+            first = end;
+        }
+    }
+
+    fn isLonger(times: []const f32, a: usize, b: usize) bool {
+        return times[a] > times[b];
+    }
+
+    fn writeCells(
+        out: *Io.Writer,
+        average: f64,
+        values: []const f64,
+    ) Io.Writer.Error!void {
+        try out.print("{d:>9.2}", .{average});
+        for (values) |value| {
+            try out.print("{d:>8.2}", .{value});
+        }
+    }
+
+    /// The slowest frames of the main thread, or of the card, side by side with a line for each step, and before that
+    /// what in each of them took longest over its average.
+    fn writeSlowest(
+        self: *const Timings,
+        out: *Io.Writer,
+        whose: u16,
+        rows: []const Row,
+    ) TimingsError!void {
+        const whole: *const Step = &self.steps.items[whose];
+        const by_length: []usize = try self.arena.alloc(usize, self.frames.len);
+        for (by_length, 0..) |*place, at| {
+            place.* = at;
+        }
+        sortUnstable(usize, by_length, whole.ms, isLonger);
+        const told: []const usize = by_length[0..@min(told_frames, by_length.len)];
+        try out.print("\nTHE {d} SLOWEST FRAMES OF THE {s}\nWhat took longest over its average, by its own time:\n", .{
+            told.len,
+            if (whose == main_thread) "MAIN THREAD" else "GRAPHICS CARD",
+        });
+        for (told, 1..) |at, rank| {
+            try out.print("{d:>3} ", .{rank});
+            const over: []Over = try self.arena.alloc(Over, rows.len);
+            for (over, rows) |*one, row| {
+                const is_work: bool = self.steps.items[row.step].kind != .wait;
+                const more_ms: f64 = self.ownMs(row.step, at) - self.ownMs(row.step, null);
+                one.* = .{ .step = row.step, .ms = if (is_work) more_ms else 0 };
+            }
+            sortUnstable(Over, over, {}, Over.isMore);
+            for (over[0..@min(5, over.len)], 0..) |one, place| {
+                if (one.ms < least_ms) {
+                    break;
+                }
+                const step: *const Step = &self.steps.items[one.step];
+                try out.print("{s} {s} +{d:.2}", .{ if (place > 0) ";" else "", srcOf(step.src).name, one.ms });
+                const usual_calls: f64 = step.callsIn(null);
+                if (_f64(step.calls[at]) > 1.5 * usual_calls + 0.5) {
+                    try out.print(" in {d} calls, not {d:.1}", .{ step.calls[at], usual_calls });
+                }
+            }
+            try out.writeByte('\n');
+        }
+
+        try out.writeAll("  average");
+        for (told, 1..) |_, rank| {
+            try out.print("{d:>8}", .{rank});
+        }
+        try out.writeAll("\n         ");
+        var room: [told_frames]f64 = undefined;
+        const cells: []f64 = room[0..told.len];
+        for (told) |at| {
+            try out.print("{d:>8.2}", .{self.secondsIn(self.frames[at].frame.t0)});
+        }
+        try out.writeAll("  from the beginning, in seconds\n");
+        var length_sum: f64 = 0;
+        for (self.frames) |taped| {
+            length_sum += taped.frame.dur;
+        }
+        for (cells, told) |*cell, at| {
+            cell.* = self.frames[at].frame.dur;
+        }
+        try writeCells(out, length_sum / _f64(self.frames.len), cells);
+        try out.writeAll("  from its start to the next one's\n");
+        for ([_]struct { u16, []const u8 }{
+            .{ main_thread, "main thread" },
+            .{ card, "graphics card" },
+            .{ workers, "workers" },
+        }) |line| {
+            const step: *const Step = &self.steps.items[line[0]];
+            for (cells, told) |*cell, at| {
+                cell.* = step.msIn(at);
+            }
+            try writeCells(out, step.msIn(null), cells);
+            try out.print("  {s}\n", .{line[1]});
+        }
+        const least_told_ms: f64 = 0.01 * whole.spread.longest;
+        for (rows) |row| {
+            const step: *const Step = &self.steps.items[row.step];
+            var longest_ms: f64 = 0;
+            for (cells, told) |*cell, at| {
+                cell.* = step.msIn(at);
+                longest_ms = @max(longest_ms, cell.*);
+            }
+            if (longest_ms >= least_told_ms) {
+                try writeCells(out, step.msIn(null), cells);
+                try self.writeName(out, .{ .step = row.step, .depth = row.depth + 1 });
+                try out.writeByte('\n');
+            }
+        }
+        try out.print("Not told: what took less than {d:.2} ms in each of them.\n", .{least_told_ms});
+    }
+
+    /// By how much a step's own time in a frame is more than in an average one.
+    const Over = struct {
+        step: u16,
+        ms: f64,
+
+        fn isMore(_: void, a: Over, b: Over) bool {
+            return a.ms > b.ms;
+        }
+    };
+};
+
+/// WHAT IS ON THE TAPE, of its last `last_s` seconds (`inf` for all of it), as a text for whoever makes the program
+/// faster: the frames, every step of the main thread, the card and the workers, the course of the recording, and the
+/// ten slowest frames of the thread and of the card side by side, for an average hides them. Takes some tenths of a
+/// second. `gpa` holds the sums meanwhile. Writes nothing while there is no frame on the tape.
+pub fn writeTimings(out: *Io.Writer, gpa: Allocator, last_s: f64) TimingsError!void {
+    if (enabled) {
+        const running: *const Tape = if (tape) |*it| it else return;
+        if (running.frame_count == 0) {
+            return;
+        }
+        var arena_state: ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const timings: Timings = try .read(arena_state.allocator(), running, last_s);
+        const frame_count: usize = timings.frames.len;
+        const whole_s: f64 = timings.secondsIn(timings.frames[frame_count - 1].frame.t1);
+        var event_count: u64 = 0;
+        for (timings.frames) |taped| {
+            event_count += taped.count;
+        }
+        try out.print(
+            \\{d} frames in {d:.1} s, with {d:.0} steps in each. Every time is in milliseconds.
+            \\"slowest 1%": one frame in a hundred takes this long or longer. A frame without the step counts as 0.
+            \\A step's time holds the steps inside it, but not what is waited in there. "own" is what none of them has:
+            \\where that is much, name the parts of the step in the code (`Parts` in zimr's src/profiler.zig).
+            \\
+        , .{ frame_count, whole_s, _f64(event_count) / _f64(frame_count) });
+        try timings.writeFrames(out);
+        const main_rows: []const Timings.Row = try timings.rowsOf(Timings.main_thread);
+        try timings.writeSteps(out, "MAIN THREAD, each step in a frame", main_rows);
+        const card_rows: []const Timings.Row = try timings.rowsOf(Timings.card);
+        if (card_rows.len > 0) {
+            try timings.writeSteps(out, "GRAPHICS CARD, each pass in a frame and the parts of it", card_rows);
+        } else {
+            try out.writeAll("\nGRAPHICS CARD: it does not say\n");
+        }
+        const job_rows: []const Timings.Row = try timings.rowsOf(Timings.workers);
+        if (job_rows.len > 0) {
+            try timings.writeJobs(out, job_rows);
+        }
+        try timings.writeCourse(out, running);
+        try timings.writeSlowest(out, Timings.main_thread, main_rows);
+        if (card_rows.len > 0) {
+            try timings.writeSlowest(out, Timings.card, card_rows);
+        }
+    }
+}
+
 // ---- tests (deterministic fake clock) ----
 var test_now: f64 = 0; // lint:off module-var: test-only fake clock
 fn testClock() f64 {
@@ -1791,6 +2593,181 @@ test "a job is seen from every frame it ran through, and one from after the hold
         }
         try expectEqual(expected_count, count);
     }
+}
+
+/// A frame for the tape: 5 ms of work and 3 more on every 50th, the card 3 ms on the land and 1 of them on its leaves,
+/// and a job of 5 ms with every fourth frame. The first one's is not told: nothing was there yet to hold it against.
+fn testTapedFrame(number: usize) void {
+    const is_slow: bool = number % 50 == 49;
+    const update: Zone = zoneNamed(@src(), "update");
+    const physics: Zone = zoneNamed(@src(), "physics");
+    test_now += if (is_slow) 12 else 2;
+    physics.end();
+    const draw: Zone = zoneNamed(@src(), "draw");
+    const land_tag: u32 = openTag();
+    const leaves_tag: u32 = tagNamed("leaves");
+    for (0..if (is_slow) 6 else 2) |_| {
+        const write: Zone = zoneNamed(@src(), "write a buffer");
+        test_now += 0.5;
+        write.end();
+    }
+    test_now += 1;
+    draw.end();
+    const image: Zone = zoneWait(@src(), "take the screen's image");
+    test_now += 5;
+    const card: Zone = zoneWait(@src(), "wait for the card");
+    test_now += 3;
+    card.end();
+    image.end();
+    test_now += 1;
+    update.end();
+    test_now += 0.5;
+    const handed: f64 = test_now;
+    if (number % 4 == 0) {
+        recordWorkerSpan(1, nameId("build a column"), test_now - 6, test_now - 1);
+    }
+    frameMark();
+    recordGpuSpans(&.{
+        .{ .tag = _f64(land_tag), .submitted_ms = handed, .begin_ms = handed, .end_ms = handed + 3 },
+        .{ .tag = _f64(leaves_tag), .depth = 1, .submitted_ms = handed, .begin_ms = handed, .end_ms = handed + 1 },
+    });
+}
+
+fn expectSaid(text: []const u8, said: []const u8) !void {
+    if (indexOf(u8, text, said) == null) {
+        std.log.err("it does not say:\n{s}\nbut:\n{s}", .{ said, text });
+        return error.NotSaid;
+    }
+}
+
+test "the tape tells what each step took, usually and at worst, and how often it ran" {
+    if (!enabled) {
+        return;
+    }
+    testStart(0);
+    try startTape(testing_allocator, .{ .frames = 512, .events = 1 << 14 });
+    defer stopTape();
+    frameMark();
+    for (0..200 + tape_lag) |number| {
+        if (number == 100) {
+            note("halfway");
+        }
+        testTapedFrame(number);
+    }
+    try expectEqual(200, tapedFrameCount().?);
+    var said: Io.Writer.Allocating = .init(testing_allocator);
+    defer said.deinit();
+    try writeTimings(&said.writer, testing_allocator, inf(f64));
+    const text: []const u8 = said.written();
+
+    // By hand. Physics: 196 times 2 ms and 4 times 12, on the average 2.2. The slowest 1% are two frames, both of 12.
+    // The buffers: 196 times 1 ms and 4 times 3, 1.04 in 2.08 calls. The draw adds 1 ms of its own, the update 1.
+    // Outside of all: 8 ms of waiting and 0.5 of nothing. So 5 ms of work, and 17 in the slow frames.
+    try expectSaid(text, "200 frames in 2.7 s, with 9 steps in each.");
+    try expectSaid(text, "   13.740   13.500      25.500   25.500  from the start of one to the next\n");
+    try expectSaid(text, "    5.240    5.000      17.000   17.000  main thread, without its waits\n");
+    try expectSaid(text, "    8.000    8.000       8.000    8.000  main thread waited, for the card or the screen\n");
+    try expectSaid(text, "    3.000    3.000       3.000    3.000  graphics card\n");
+    try expectSaid(text, "    1.225    0.000       5.000    5.000  workers, all their jobs added up\n");
+    try expectSaid(text, "4 of 200 frames cost more than 16.7 ms, the time for 60 a second\n");
+    try expectSaid(text, "    5.240    5.000      17.000   17.000    1.000     1.00  update  profiler.zig:");
+    try expectSaid(text, "    2.200    2.000      12.000   12.000    2.200     1.00    physics  profiler.zig:");
+    try expectSaid(text, "    2.040    2.000       4.000    4.000    1.000     1.00    draw  profiler.zig:");
+    try expectSaid(text, "    1.040    1.000       3.000    3.000    1.040     2.08      write a buffer  profiler");
+    try expectSaid(text, "    8.000    8.000       8.000    8.000    5.000     1.00    take the screen's image (wai");
+    try expectSaid(text, "    3.000    3.000       3.000    3.000    3.000     1.00      wait for the card (waits)");
+    try expectSaid(text, "    3.000    3.000       3.000    3.000    2.000     1.00  draw  profiler.zig:");
+    try expectSaid(text, "    1.000    1.000       1.000    1.000    1.000     1.00    leaves\n");
+    try expectSaid(text, "    5.000    5.000       5.000    5.000       49    1.225  build a column\n");
+    // The first stretch of 0.1 s: seven whole frames of 13.5 ms begin in it and an eighth, the longest of them 5 ms.
+    try expectSaid(text, "     0.00        8    13.50    13.50     5.00     5.00     3.00     3.00       1\n");
+    // 98 frames of 13.5 ms and 2 of 25.5 came before the note. As many come after it, and with each fourth a job.
+    try expectSaid(text, "     1.37      100    13.74    25.50     5.24    17.00     3.00     3.00      25  halfway\n");
+    try expectSaid(text, "     1.37        8    13.50    13.50     5.00     5.00     3.00     3.00       2\n");
+    // The slow frames are the 50th and every 50th after it: 49 frames of 13.5 ms go before the first of them.
+    try expectSaid(text, "THE 10 SLOWEST FRAMES OF THE MAIN THREAD\n");
+    try expectSaid(text, "  1  physics +9.80; write a buffer +1.96 in 6 calls, not 2.1\n");
+    try expectSaid(text, " 0.66 ");
+    try expectSaid(text, "    13.74   25.50   25.50   25.50   25.50   13.50   13.50");
+    try expectSaid(text, "     2.20   12.00   12.00   12.00   12.00    2.00    2.00");
+    try expectSaid(text, "     1.04    3.00    3.00    3.00    3.00    1.00    1.00");
+    try expectSaid(text, "THE 10 SLOWEST FRAMES OF THE GRAPHICS CARD\n");
+}
+
+test "a tape that starts over in the middle of a frame has nothing of that frame" {
+    if (!enabled) {
+        return;
+    }
+    testStart(0);
+    setRecording(false);
+    try startTape(testing_allocator, .{ .frames = 64, .events = 1 << 10 });
+    defer stopTape();
+    frameMark();
+    for (0..3) |number| {
+        testTapedFrame(number);
+    }
+    const land: Zone = zoneNamed(@src(), "land of the frame before");
+    const land_tag: u32 = openTag();
+    test_now += 1;
+    try startTape(testing_allocator, .{ .frames = 64, .events = 1 << 10 });
+    land.end();
+    frameMark();
+    testTapedFrame(0);
+    const handed: f64 = test_now;
+    recordGpuSpans(&.{.{ .tag = _f64(land_tag), .submitted_ms = handed, .begin_ms = handed, .end_ms = handed + 3 }});
+    for (1..5 + tape_lag) |number| {
+        testTapedFrame(number);
+    }
+    try expectEqual(5, tapedFrameCount().?);
+    var said: Io.Writer.Allocating = .init(testing_allocator);
+    defer said.deinit();
+    try writeTimings(&said.writer, testing_allocator, inf(f64));
+    try expectSaid(said.written(), "    3.000    3.000       3.000    3.000  graphics card\n");
+    try expect(indexOf(u8, said.written(), "land of the frame before") == null);
+}
+
+test "a tape that is full lets the oldest frames go, and its last seconds can be asked for" {
+    if (!enabled) {
+        return;
+    }
+    testStart(0);
+    try startTape(testing_allocator, .{ .frames = 512, .events = 64 });
+    defer stopTape();
+    frameMark();
+    testFrames(1, 30, 0); // the longest one, long gone at the end
+    testFrames(200, 5, 11);
+    try expectEqual(64, tapedFrameCount().?);
+    var said: Io.Writer.Allocating = .init(testing_allocator);
+    defer said.deinit();
+    try writeTimings(&said.writer, testing_allocator, inf(f64));
+    try expectSaid(said.written(), "64 frames in 1.0 s");
+    try expectSaid(said.written(), "    5.000    5.000       5.000    5.000    5.000     1.00  work  profiler.zig:");
+    said.clearRetainingCapacity();
+    try writeTimings(&said.writer, testing_allocator, 0.5);
+    try expectSaid(said.written(), "31 frames in 0.5 s"); // of 16 ms
+}
+
+test "a tape keeps the profiler on, and gives back what was wanted when it ends" {
+    if (!enabled) {
+        return;
+    }
+    testStart(0);
+    setRecording(false);
+    testFrames(3, 5, 11);
+    try expect(tapedFrameCount() == null);
+    try startTape(testing_allocator, .{ .frames = 32, .events = 64 });
+    try expect(isRecording());
+    setRecording(false); // the profiler's window is closed
+    frameMark();
+    testFrames(20, 5, 11);
+    try expect(isRecording());
+    try expectEqual(20 - tape_lag, tapedFrameCount().?);
+    stopTape();
+    try expect(!isRecording());
+    setRecording(true);
+    try startTape(testing_allocator, .{ .frames = 32, .events = 64 });
+    stopTape();
+    try expect(isRecording());
 }
 
 test "disabled build is inert" {

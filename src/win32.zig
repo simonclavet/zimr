@@ -846,6 +846,34 @@ pub const SYSTEMTIME = extern struct {
 };
 /// The local date and time: the computer's clock in its own time zone, summer time included.
 pub extern "kernel32" fn GetLocalTime(lpSystemTime: *SYSTEMTIME) callconv(.winapi) void;
+/// Where the computer's power comes from, and how full its battery is.
+pub const SYSTEM_POWER_STATUS = extern struct {
+    /// 0 on the battery, 1 plugged in, 255 when Windows does not know.
+    ACLineStatus: u8,
+    BatteryFlag: u8,
+    BatteryLifePercent: u8,
+    SystemStatusFlag: u8,
+    BatteryLifeTime: DWORD,
+    BatteryFullLifeTime: DWORD,
+};
+/// Nonzero when `lpSystemPowerStatus` was filled in.
+pub extern "kernel32" fn GetSystemPowerStatus(lpSystemPowerStatus: *SYSTEM_POWER_STATUS) callconv(.winapi) BOOL;
+/// How long the processor's threads, added up, have been idle, in the system's own code (the idle time included) and in
+/// programs, since the computer started. Nonzero when they were filled in.
+pub extern "kernel32" fn GetSystemTimes(
+    lpIdleTime: *FILETIME,
+    lpKernelTime: *FILETIME,
+    lpUserTime: *FILETIME,
+) callconv(.winapi) BOOL;
+/// The same of one process: when it was made and when it ended, and how long its threads have run in the system's code
+/// and in its own.
+pub extern "kernel32" fn GetProcessTimes(
+    hProcess: HANDLE,
+    lpCreationTime: *FILETIME,
+    lpExitTime: *FILETIME,
+    lpKernelTime: *FILETIME,
+    lpUserTime: *FILETIME,
+) callconv(.winapi) BOOL;
 /// An input method's context for a window: the state of its compositions. The window has none while its input
 /// method is off (`ImmAssociateContextEx` with no context): Windows then sends its keys straight on as `WM_CHAR`.
 pub const HIMC = *opaque {};

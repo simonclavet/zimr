@@ -4,6 +4,8 @@
 //!                         `vkGetInstanceProcAddr`, through which every other command is fetched
 //!     environment         the variables that steer the host (`ZIMR_GPU`, `ZIMR_VK_VALIDATE`)
 //!     a monotonic clock   milliseconds that never run backwards, as the browser's `performance.now()` gives them
+//!     the machine         the processor's name, who keeps it busy, whether a laptop is plugged in: what a measurement
+//!                         has to say beside its numbers (`processorName`, `processorUse`, `isOnBattery`)
 //!     saved values        a program's small persistent state, one file each under the user's application data
 //!     files by path       read, write whole, test, delete, make folders, list them; the program's own folder
 //!     child programs      start another program, know when and how it ended, stop it
@@ -26,9 +28,16 @@ const win32 = @import("win32.zig");
 
 const span = std.mem.span;
 const Io = std.Io;
+const asBytes = std.mem.asBytes;
 const bufPrint = std.fmt.bufPrint;
+const doNotOptimizeAway = std.mem.doNotOptimizeAway;
 const endsWith = std.mem.endsWith;
 const indexOfScalar = std.mem.indexOfScalar;
+const isPrint = std.ascii.isPrint;
+const parseFloat = std.fmt.parseFloat;
+const sliceTo = std.mem.sliceTo;
+const tokenizeScalar = std.mem.tokenizeScalar;
+const trim = std.mem.trim;
 
 const host = @import("host.zig");
 const Allocator = std.mem.Allocator;
@@ -240,6 +249,137 @@ pub fn optOutOfPowerThrottling() bool {
         return win32.SetProcessInformation(process, throttling, &state, state_size) != 0;
     }
     return false;
+}
+
+// ---- The machine that something is measured on ----
+
+/// The processor's answer to the question `leaf` (the `cpuid` instruction): its registers a, b, c and d.
+fn askProcessor(leaf: u32) [4]u32 {
+    var a: u32 = undefined;
+    var b: u32 = undefined;
+    var c: u32 = undefined;
+    var d: u32 = undefined;
+    asm volatile ("cpuid"
+        : [_] "={eax}" (a),
+          [_] "={ebx}" (b),
+          [_] "={ecx}" (c),
+          [_] "={edx}" (d),
+        : [_] "{eax}" (leaf),
+          [_] "{ecx}" (0),
+    );
+    return .{ a, b, c, d };
+}
+
+/// THE PROCESSOR'S NAME, as it tells it itself: "AMD Ryzen 9 7945HX with Radeon Graphics". Null for one that is not of
+/// Intel's kind and has no way to be asked.
+pub fn processorName(buffer: *[48]u8) ?[]const u8 {
+    // lint:off arch-check: the instruction that asks is this processor's own
+    if (comptime !builtin.cpu.arch.isX86()) {
+        return null;
+    }
+    const last_leaf: u32 = askProcessor(0x8000_0000)[0];
+    if (last_leaf < 0x8000_0004) {
+        return null;
+    }
+    // Sixteen bytes in each of three answers, ended by a zero.
+    for (0..3) |part| {
+        const said: [4]u32 = askProcessor(0x8000_0002 + @as(u32, @intCast(part)));
+        @memcpy(buffer[part * 16 ..][0..16], asBytes(&said));
+    }
+    return trim(u8, sliceTo(buffer, 0), " ");
+}
+
+/// Whether the computer runs on its battery, where a laptop's processor and graphics card are slower. Null where nobody
+/// says: asked on Windows alone.
+pub fn isOnBattery() ?bool {
+    if (comptime is_windows) {
+        var status: win32.SYSTEM_POWER_STATUS = undefined;
+        if (win32.GetSystemPowerStatus(&status) == 0) {
+            return null;
+        }
+        return switch (status.ACLineStatus) {
+            0 => true,
+            1 => false,
+            else => null,
+        };
+    }
+    return null;
+}
+
+/// HOW LONG THE PROCESSOR HAS WORKED, in seconds of all its threads added up: this program's alone, everybody's, and
+/// the time there was. Two of these, a while apart, say who was at work in between: a measurement beside another busy
+/// program is worth little.
+pub const ProcessorUse = struct {
+    own_s: f64,
+    busy_s: f64,
+    whole_s: f64,
+
+    /// The shares of the processor, from 0 to 1.
+    pub const Shares = struct { own: f64, others: f64 };
+
+    pub fn since(now: ProcessorUse, before: ProcessorUse) Shares {
+        const whole_s: f64 = @max(now.whole_s - before.whole_s, 1.0e-9);
+        const own_s: f64 = now.own_s - before.own_s;
+        // The two are read one after the other, on Linux in steps of a hundredth of a second.
+        const others_s: f64 = @max(0, now.busy_s - before.busy_s - own_s);
+        return .{ .own = @min(1, own_s / whole_s), .others = @min(1, others_s / whole_s) };
+    }
+};
+
+fn secondsOf(ticks: win32.FILETIME) f64 {
+    const high_half: f64 = @floatFromInt(ticks.dwHighDateTime);
+    const low_half: f64 = @floatFromInt(ticks.dwLowDateTime);
+    return (high_half * 4294967296.0 + low_half) * 1.0e-7;
+}
+
+/// Null where the system does not say: asked on Windows and Linux.
+pub fn processorUse(io: Io) ?ProcessorUse {
+    if (comptime is_windows) {
+        var idle: win32.FILETIME = undefined;
+        var system: win32.FILETIME = undefined;
+        var programs: win32.FILETIME = undefined;
+        if (win32.GetSystemTimes(&idle, &system, &programs) == 0) {
+            return null;
+        }
+        var made: win32.FILETIME = undefined;
+        var ended: win32.FILETIME = undefined;
+        var own_system: win32.FILETIME = undefined;
+        var own_code: win32.FILETIME = undefined;
+        const this: win32.HANDLE = win32.GetCurrentProcess();
+        if (win32.GetProcessTimes(this, &made, &ended, &own_system, &own_code) == 0) {
+            return null;
+        }
+        const whole_s: f64 = secondsOf(system) + secondsOf(programs);
+        return .{
+            .own_s = secondsOf(own_system) + secondsOf(own_code),
+            .busy_s = whole_s - secondsOf(idle),
+            .whole_s = whole_s,
+        };
+    }
+    if (comptime builtin.os.tag == .linux) {
+        // "cpu  user nice system idle iowait irq softirq steal ...", in hundredths of a second.
+        var room: [256]u8 = undefined;
+        const text: []const u8 = Io.Dir.cwd().readFile(io, "/proc/stat", &room) catch return null;
+        var words = tokenizeScalar(u8, text, ' ');
+        _ = words.next();
+        var times_s: [8]f64 = undefined;
+        for (&times_s) |*seconds| {
+            const word: []const u8 = words.next() orelse return null;
+            seconds.* = (parseFloat(f64, word) catch return null) / 100;
+        }
+        var whole_s: f64 = 0;
+        for (times_s) |seconds| {
+            whole_s += seconds;
+        }
+        var own: std.os.linux.timespec = undefined;
+        _ = std.os.linux.clock_gettime(std.os.linux.CLOCK.PROCESS_CPUTIME_ID, &own);
+        return .{
+            .own_s = millisecondsOf(@intCast(own.sec), @intCast(own.nsec)) / 1000,
+            .busy_s = whole_s - times_s[3] - times_s[4],
+            .whole_s = whole_s,
+        };
+    }
+    return null;
 }
 
 /// A console's input mode as it was before `turnOffConsoleQuickEdit` changed it, for `restoreConsoleMode`.
@@ -915,6 +1055,39 @@ test "native_os: a long run's settings - on Windows each asked of the system; el
     letComputerSleep();
     try expect(!optOutOfPowerThrottling());
     try expect(turnOffConsoleQuickEdit() == null);
+}
+
+test "native_os: the processor has a name, and this program's work is told apart from the others'" {
+    // lint:off arch-check: only this processor can be asked
+    if (comptime builtin.cpu.arch.isX86()) {
+        var room: [48]u8 = undefined;
+        const name: []const u8 = processorName(&room) orelse return error.NoName;
+        try testing.expect(name.len > 3);
+        for (name) |letter| {
+            try testing.expect(isPrint(letter));
+        }
+    }
+    const io: Io = testing.io;
+    const before: ProcessorUse = processorUse(io) orelse return error.SkipZigTest;
+    const began_ms: f64 = monotonicMilliseconds();
+    var sum: f64 = 0;
+    while (monotonicMilliseconds() - began_ms < 100) {
+        sum += @sqrt(sum + 1);
+    }
+    doNotOptimizeAway(sum);
+    const now: ProcessorUse = processorUse(io).?;
+    // One thread was busy the whole time, unless others took the processor from it. Windows counts in steps of 16 ms.
+    try testing.expect(now.own_s - before.own_s > 0.02);
+    try testing.expect(now.own_s - before.own_s < 0.2);
+    try testing.expect(now.whole_s >= now.busy_s and now.busy_s >= now.own_s);
+
+    // By hand: 40 s of four threads in 10 s, this program 6 of them, the others 10.
+    const shares: ProcessorUse.Shares = ProcessorUse.since(
+        .{ .own_s = 7, .busy_s = 116, .whole_s = 1040 },
+        .{ .own_s = 1, .busy_s = 100, .whole_s = 1000 },
+    );
+    try testing.expectApproxEqAbs(0.15, shares.own, 1e-9);
+    try testing.expectApproxEqAbs(0.25, shares.others, 1e-9);
 }
 
 test "native_os: the Vulkan loader opens with its entry point, or is reported missing" {

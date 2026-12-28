@@ -1327,7 +1327,7 @@ specific example, shader, or module:
   zimr asserts (`assertf`/`alwaysAssert`) and their on-page log. Omitting `-Dmode`
   defaults to **debug** (large + slow); reserve debug for crash-stacktrace work.
   The mode enum is `debug | release | ship` (build.zig). `ship` strips zimr's
-  asserts and the profiler; older notes calling it `release-with-zimr-asserts` or
+  asserts and the profiler (`-Dprofile` leaves the profiler in, to measure ship); older notes calling it `release-with-zimr-asserts` or
   `release-no-zimr-asserts` are stale — those names no longer exist.
 - **"Iterate in debug because it builds faster" is FALSE — measured (1282, July).**
   Launcher rebuild after a one-example edit: debug **48s** / release **51s** (+6%),

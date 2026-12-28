@@ -5013,6 +5013,18 @@ fn webOptimizeOption(
     ) orelse if (mode == .debug) .Debug else by_default;
 }
 
+/// `-Dprofile`: whether the profiler's timers (src/profiler.zig) are in the program. By itself they are in all but
+/// `ship`. `-Dmode=ship -Dprofile` is the players' program with the timers left in, to be measured: `release` has
+/// Zig's checks in it, which take time of their own, and not everywhere the same. Declared by zimr's own build and by a
+/// project's, which forwards it.
+fn profileOption(b: *std.Build, mode: Mode) bool {
+    return b.option(
+        bool,
+        "profile",
+        "The profiler's timers in the program (default: in debug and release, not in ship)",
+    ) orelse (mode != .ship);
+}
+
 /// What zimr's `build()` leaves for projects: the example build context, plus the
 /// dev server. `package` is zimr's package instance, the key `Project.init` looks it up by.
 const PublishedEngine = struct {
@@ -5203,6 +5215,8 @@ pub const Project = struct {
     /// `-Dpage-version`: what a page calls its version when it stops, so that a report of it names its source.
     page_version: ?[]const u8,
     mode: Mode,
+    /// `-Dprofile`: the profiler's timers are in the program.
+    has_profiler: bool,
     /// `-Dsanitize` and `-Dheap`, for the native apps, the tests and the programs without a window.
     sanitize: Sanitize,
     heap: Heap,
@@ -5338,10 +5352,12 @@ pub const Project = struct {
         const mode: Mode = b.option(Mode, "mode", "debug | release | ship (default: debug)") orelse .debug;
         const sanitize: Sanitize = sanitizeOption(b);
         const heap: Heap = heapOption(b, mode, sanitize);
+        const has_profiler: bool = profileOption(b, mode);
         const web_optimize: std.builtin.OptimizeMode =
             webOptimizeOption(b, mode, if (mode == .ship) config.web_ship else config.web_release);
         const dep: *std.Build.Dependency = b.dependency(config.dependency_name, .{
             .mode = mode,
+            .profile = has_profiler,
             .heap = heap,
             .sanitize = sanitize,
             .@"web-optimize" = web_optimize,
@@ -5389,6 +5405,7 @@ pub const Project = struct {
             .platform = platform,
             .page_version = b.option([]const u8, "page-version", "What a page that stops calls its version"),
             .mode = mode,
+            .has_profiler = has_profiler,
             .sanitize = sanitize,
             .heap = heap,
             .target = ctx.target,
@@ -5877,6 +5894,25 @@ pub const Project = struct {
         import_name: []const u8,
     ) void {
         build_zig.addLandMap(p.ctx, mod, packed_land, import_name);
+    }
+
+    /// Tells `mod` which source the program is made from, for what it writes about itself: `@embedFile("commit")` is
+    /// the project's commit and `@embedFile("zimr_commit")` zimr's, such as `f2362104a`, or `f2362104a-dirty` where a
+    /// file has changed since. Git is asked in each build, and the program compiled again when the answer is another:
+    /// give this only to a program that needs it.
+    pub fn addCommits(p: *Project, mod: *Module) void {
+        const folders = [_]struct { []const u8, LazyPath }{
+            .{ "commit", p.b.path(".") },
+            .{ "zimr_commit", p.dep.path(".") },
+        };
+        for (folders) |folder| {
+            const asks_git: *Run = p.b.addSystemCommand(&.{ "git", "-C" });
+            asks_git.addDirectoryArg(folder[1]);
+            asks_git.addArgs(&.{ "describe", "--always", "--dirty", "--abbrev=9", "--exclude=*" });
+            asks_git.has_side_effects = true;
+            const said: LazyPath = asks_git.captureStdOut(.{ .trim_whitespace = .all });
+            mod.addAnonymousImport(folder[0], .{ .root_source_file = said });
+        }
     }
 
     /// A file inside zimr, for reusing its bundled assets.
@@ -6836,7 +6872,7 @@ pub fn build(b: *std.Build) void {
     //            wasm (web)     native (windows, headless)   zimr asserts + profiler
     //   debug    Debug          Debug                        on
     //   release  ReleaseSmall   ReleaseSafe                  on
-    //   ship     ReleaseSmall   ReleaseFast                  off
+    //   ship     ReleaseSmall   ReleaseFast                  off, or with -Dprofile the profiler alone
     // For the web that is only the default (`webOptimizeOption`): a game whose pages are played for hours may want
     // the checks in the one and the speed in the other.
     // `release` keeps zimr's asserts on purpose: in ReleaseSmall, Zig's
@@ -7041,14 +7077,8 @@ pub fn build(b: *std.Build) void {
         .ship => false,
     };
 
-    // `profile_enabled`: the integrated profiler (src/profiler.zig) is
-    // compiled in and always-recording for every non-shipping mode, and
-    // stripped to nothing in `ship`.  Same derive-from-mode pattern as
-    // assert_log - profiler gating is `mode != .ship`.
-    const profile_enabled: bool = switch (mode) {
-        .debug, .release => true,
-        .ship => false,
-    };
+    // `profile_enabled`: the profiler (src/profiler.zig) is in the program, or stripped to nothing (`profileOption`).
+    const profile_enabled: bool = profileOption(b, mode);
 
     // `vulkan_validation`: whether a native app runs under Vulkan's validation layer when `ZIMR_VK_VALIDATE` says
     // nothing. The layer checks every Vulkan call, which costs time in every frame: `ship` runs without it.

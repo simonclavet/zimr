@@ -631,14 +631,18 @@ pub const panic = std.debug.FullPanic(if (host.is_browser) stopThePage else std.
 
 pub const utils = @import("utils.zig");
 
-/// The integrated, in-process profiler (Tracy-inspired). Comptime-gated by
-/// `-Dmode` - live for debug/release, stripped in ship. See src/profiler.zig.
+/// The integrated, in-process profiler (Tracy-inspired). Comptime-gated: live in debug and release, stripped in ship
+/// unless it is built with `-Dprofile`. See src/profiler.zig.
 pub const profiler = @import("profiler");
 
 /// The profiler's window: the flamegraph of a frame - main thread, graphics card, workers - and a table of what every
 /// named place costs. A program keeps a `ProfilerView` in its state and draws it among its other windows.
 pub const profiler_ui = @import("profiler_ui.zig");
 pub const ProfilerView = profiler_ui.ProfilerView;
+
+/// The times of a whole recording as a text file, with the machine in front: for whoever makes a program faster that
+/// runs elsewhere.
+pub const timings = @import("timings_file.zig");
 
 // Internals for advanced users (typically not needed).
 // `spv2wgsl.zig` is BUILD-TIME ONLY (Phase D1 of the wgpu plan);
