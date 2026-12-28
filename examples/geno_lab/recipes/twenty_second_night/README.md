@@ -27,47 +27,81 @@ stays open, and closing it ends the night. It ends by itself at eight in the mor
 
 | Run | What he learns | How long |
 |---|---|---|
-| **`night22_first/01_balance`** | behind the new target, from last night's walker: a tenth of his weight for each m/s that is missing | until a quarter to five |
-| `night22_second/02_half_the_push` | the same with half the push | until eight o'clock |
+| **`night22_first/01_balance`** | behind the new target, from last night's walker, his limbs' reach wide, a small price | until a quarter to five |
+| `night22_second/02_thrifty` | the same from the first run's last network, and torque and trembling cost two and a half times as much, his joints' power a little | until eight o'clock |
 
-What differs from last night's last run (`../twenty_first_night/06_big_steps.zon`): `task.stream.balance` and
-`task.stream.pushes_share`, the start, and how long the rate stays full. The takes are Simon's own, the floor is flat,
-nobody shoves him, a fall ends the episode.
+## Measured before it: four trials
 
-## Measured before it, on Dec 27
+At 23:35 a small training in the cloud, a quarter of the night's size, had lost his long steps in 80 rounds. So the
+recipe was chosen at the night's own size, on the laptop, on Simon's takes: 120 rounds each from last night's walker,
+two and a half minutes, then judged - told where six points of him go, 32 characters, on the processor. The runs are
+`try_1_plain.zon` to `try_4_hips.zon`, played by `run_tries22.bat`; each adds one thing to the one before it.
 
-Last night's walker, who never saw the new target, on the game's seven takes; told where six points of him go, 32
-characters, on the processor. In brackets the same network behind the old target.
+| The stick | | the walker | 1 plain | 2 wide | 3 smooth | 4 hips |
+|---|---|---|---|---|---|---|
+| gentle | a step | 1.64 m | 1.61 m | 1.64 m | 1.82 m | 1.86 m |
+| | a fall every | 1,919 s | 1,919 s | 1,919 s | 920 s | 1,919 s |
+| | of the way asked, first second | 85 % | 87 % | 86 % | 87 % | 88 % |
+| | of the speed asked, after it | 104 % | 106 % | 105 % | 107 % | 109 % |
+| | trembling | 28 rad/s² | 30 rad/s² | 28 rad/s² | 20 rad/s² | 22 rad/s² |
+| | work a kilogram and metre | 7.9 J | 8.9 J | 8.6 J | 7.0 J | 7.7 J |
+| wild | a step | 1.70 m | 1.63 m | 1.67 m | 1.81 m | 1.94 m |
+| | a fall every | 203 s | 214 s | 237 s | 447 s | 246 s |
+| | of the way asked, first second | 49 % | 49 % | 47 % | 46 % | 49 % |
+| | of the speed asked, after it | 93 % | 97 % | 95 % | 94 % | 96 % |
+| | trembling | 35 rad/s² | 38 rad/s² | 36 rad/s² | 25 rad/s² | 27 rad/s² |
+| | work a kilogram and metre | 11.8 J | 12.9 J | 12.1 J | 9.5 J | 10.0 J |
+| a run turned back | a step | 1.71 m | 1.68 m | 1.67 m | 1.83 m | 1.91 m |
+| | a fall every | 191 s | 263 s | 387 s | 191 s | 150 s |
+| | of the way asked, first second | 8 % | 2 % | 3 % | -1 % | 5 % |
+| | of the speed asked, after it | 92 % | 97 % | 94 % | 94 % | 96 % |
+| | trembling | 37 rad/s² | 40 rad/s² | 37 rad/s² | 26 rad/s² | 28 rad/s² |
+| | work a kilogram and metre | 12.6 J | 13.8 J | 12.5 J | 10.1 J | 10.6 J |
+| a walk, the facing held | a step | 1.18 m | 1.15 m | 1.15 m | 1.24 m | 1.25 m |
+| | a fall every | 799 s | 782 s | 379 s | 799 s | 257 s |
+| | of the way asked, first second | 33 % | 27 % | 22 % | 21 % | 25 % |
+| | of the speed asked, after it | 93 % | 96 % | 95 % | 93 % | 100 % |
+| | trembling | 28 rad/s² | 29 rad/s² | 28 rad/s² | 20 rad/s² | 23 rad/s² |
+| | work a kilogram and metre | 10.9 J | 11.9 J | 11.7 J | 9.9 J | 10.6 J |
 
-| The stick | A fall every | 1st second | After it | A step | Pushed from outside, of his weight |
-|---|---|---|---|---|---|
-| a walk, the facing held | 787 s (799) | 33 % (17) | 90 % (78) | 1.07 m (0.81) | 4 % |
-| a run turned back | 192 s (254) | 9 % (-5) | 88 % (71) | 1.76 m (1.49) | 8 % |
-| wild | 166 s (359) | 48 % (32) | 88 % (71) | 1.69 m (1.40) | 8 % |
-| gentle | 1,919 s (947) | 82 % (69) | 100 % (86) | 1.54 m (1.36) | 3 % |
+WHAT THEY SAY. The plain lesson keeps him as he is, so it was the quarter's size that had cost him his steps, not the
+lesson. A wide reach costs nothing: his legs begin to choose softer springs (17.9 Hz for 19.2 behind the gentle stick).
 
-So he is quicker and takes longer steps before he has learned anything; what is left to learn is to fall less. A force
-that holds him upright instead makes him fall every 32 minutes behind the wild stick, and shuffle along at 38 % of the
-speed.
+THE PRICE IS WHAT HELPS: longer steps, half the falls behind the wild stick, a quarter less trembling, a tenth to a
+fifth less work, at the same speed. What it does not mend is the first second of a turn: all of them lose a little of
+it. Few falls among 32 characters in 25 s: the falls behind the last two sticks say little.
 
-## Before it starts, on the laptop
+HIS HIPS' SPEED, counted besides (`AuxWeights.root_velocity`), makes him quicker - 25 % of a strafe's first second for
+the third trial's 21, 5 % of a run turned back for -1 - and his steps longer still, 1.94 m behind the wild stick. But he
+falls more often: every 246 s there for 447, every 257 s in the walk for 799. The rule, sent to the laptop before it had
+run: into the night with 26 % and a fall no more often than every 300 s. So it stays out, and is the first thing to try
+once he stays up.
 
-1. `zbuild --complete geno-trainer -Dtrainer-fast=true -p <folder> -j7`, copied to
-   `zig-out/windows/ninth/geno_trainer_n22.exe`; the two recipes to `night22_first/01_balance/run.zon` and
-   `night22_second/02_half_the_push/run.zon`; the two batch files beside the trainer.
-2. THE TARGET ON SIMON'S TAKES, which nobody has read yet: the walker judged behind it, a few minutes, no card -
-   `geno_trainer_n22 --run=night22_first/01_balance --judge-course
-   --policy=night21_steps/06_big_steps/chunk_policy.znet --course-sticks=strafing,turning,wild,gentle`.
-   These lines are the night's own mark to beat. IF THE TARGET ITSELF is pushed from outside in more than 20 % of the
-   moments behind the walk or the wild stick ("with the heels and the help counted"), the night does not start.
-3. A rehearsal of both runs with a few rounds each, and their `console.txt` read. A round takes about 1.8 s.
+Trembling is his joints' accelerations, and work what his limbs get, given and braked, without the flywheels on his
+joints (`robot_course.Effort`). A person burns about 3.3 J for a kilogram and a metre, in food.
+
+THE TARGET ON SIMON'S TAKES is pushed from more than ten centimetres outside its feet, the heels and the help counted,
+in 8 % of its moments behind the walk and 15 % behind the wild stick; the limit was 20.
+
+## Its files, on the laptop
+
+In `zig-out/windows/ninth`: the trainer as `geno_trainer_n22.exe` (`zbuild --complete geno-trainer
+-Dtrainer-fast=true`), built from 1951759f; `01_balance.zon` as `night22_first/01_balance/run.zon` and `02_thrifty.zon`
+as `night22_second/02_thrifty/run.zon`, each folder with that one run; the batch files beside the trainer. A round takes
+1.3 s. The `_hips` files are the same two with the fourth trial's term.
 
 ## The rule, written before it has run
 
-The last network of each run, judged as in 2, 64 characters:
+The last network of each run, judged as the trials were, 64 characters, beside the walker:
 
-1. HE STAYS UP if he falls every five minutes or less often behind each of the four sticks.
-2. HE IS STILL QUICK if his first seconds and his steps are the walker's of 2 or better, behind each stick.
-3. Both: he goes into the lab and is the one for the game's first try. Quick but falling: another night of the same.
-   Not quick: the target's own first second is read, for he cannot be quicker than what he is shown.
-4. WHAT THE PUSH IS WORTH: how much of the first second is lost with half of it. Less than 5 points: half it is.
+1. HE STAYS UP if he falls every five minutes or less often behind each of the four sticks (the walker: 203 s behind the
+   wild one, 191 where a run is turned back).
+2. HE IS STILL QUICK if his steps are the walker's or longer (1.64, 1.70, 1.71 and 1.18 m), and his first seconds no
+   more than 5 points under the walker's (85, 49, 8 and 33 %).
+3. HE TREMBLES LESS if his joints speed up by 17 rad/s^2 or less behind the gentle stick and by 22 behind the wild one
+   (the walker 28 and 35, the third trial 20 and 25).
+4. HE IS THRIFTY if his limbs work 6.5 J a kilogram and metre behind the gentle stick and 9 behind the wild one (the
+   walker 7.9 and 11.8, the third trial 7.0 and 9.5).
+5. All four: he goes into the lab and is the one for the game's first try. Of the two runs, the second if it meets 1 and
+   2, for it is the thriftier; else the first. Falling still: the push grows, or he is shoved in training. Not quick:
+   his hips' speed is counted, or the price goes down.
