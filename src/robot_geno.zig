@@ -11648,6 +11648,10 @@ const DecidedOn = struct {
     effort: rbt.BodyEffort = .{},
     /// By how many octaves a stiffness of 1 raises the frequency of a limb's springs.
     stiffness_octaves: f32 = (robot_track.Gains{}).stiffness_octaves,
+    /// How far the slope and the differences may lie apart, as a share of an input's largest. The solve's f32 rounding
+    /// is the floor: the filter's state before, its derivatives the smallest at 0.2, agrees within 0.26 % of its largest
+    /// where every other input agrees within 0.15 % (measured at this seed).
+    within: f32 = 5.0e-3,
 };
 
 /// N1D's DECISION WALKED BACKWARDS AND HELD AGAINST DIFFERENCES.
@@ -11955,12 +11959,9 @@ fn expectDecisionBackward(on: DecidedOn) !void {
             differences[1],
             differences[2],
         });
-        // The solve's f32 rounding is the floor: the filter's state before, its derivatives the smallest at 0.2, agrees
-        // within 0.26% of its largest where every other input agrees within 0.15% (measured at this seed).
-        const bar: f32 = 5.0e-3;
         all_agree = all_agree and largest > 1.0e-3;
         for (exacts, differences) |exact, difference| {
-            all_agree = all_agree and @abs(difference - exact) <= bar * largest;
+            all_agree = all_agree and @abs(difference - exact) <= on.within * largest;
         }
     }
     try expect(all_agree);
@@ -11984,13 +11985,19 @@ test "robot_geno: what his body spends backwards - work, torque and trembling, o
     // N1d once more, worth nothing but what it costs his body (`rbt.BodyEffort`), counted at each physics step - the
     // part of a chunk's l that asks him to go softly (`robot_dynaflow.AuxWeights.torque`, `power` and `acceleration`):
     // each of the three alone. His limbs' stiffnesses reach three octaves (`rbt.ServoLaw`).
-    const prices = [_]rbt.BodyEffort{
-        .{ .work = 0.1 },
-        .{ .torque_squares = 1.0e-5 },
-        .{ .acceleration_squares = 1.0e-5 },
+    //
+    // THE WORK HAS CORNERS, one where an axis passes from giving work to braking, and a difference that steps over one
+    // reads a slope between the two sides'. With the work signed, so without them, every input agrees within 0.5 %
+    // (tried Dec 27, 2026); with them the worst direction here is 1.8 % off. The torques' squares are a sum of a
+    // hundred times what a step changes, so their differences keep fewer digits: 0.7 %.
+    const Priced = struct { price: rbt.BodyEffort, within: f32 };
+    const each_alone = [_]Priced{
+        .{ .price = .{ .work = 0.1 }, .within = 3.0e-2 },
+        .{ .price = .{ .torque_squares = 1.0e-5 }, .within = 1.0e-2 },
+        .{ .price = .{ .acceleration_squares = 1.0e-5 }, .within = 1.0e-2 },
     };
-    for (prices) |price| {
-        try expectDecisionBackward(.{ .effort = price, .stiffness_octaves = 3 });
+    for (each_alone) |one| {
+        try expectDecisionBackward(.{ .effort = one.price, .stiffness_octaves = 3, .within = one.within });
     }
 }
 
