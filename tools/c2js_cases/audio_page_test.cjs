@@ -12,7 +12,8 @@
 //   - the worklet's scope has `currentFrame` and `sampleRate`, and no `atob`, `TextDecoder` or `TextEncoder`.
 // The test module (src/audio_worklet_test_module.zig) stands for the app: its mixer makes the commands, its memory is
 // what page audio copies them from, and it is the module the worklet runs. The test plays a held note for 400 blocks
-// and requires sound to the end; then a ramp, whose end comes back as a notice; then the pulled path; then the panel.
+// and requires sound to the end; hides the page, which must silence it, and shows it again; then a ramp, whose end
+// comes back as a notice; then the pulled path; then the panel.
 const fs = require('fs');
 const assert = require('assert');
 
@@ -42,10 +43,14 @@ globalThis.URL = {
   createObjectURL(blob) { const url = 'blob:test/' + (blobCount++); blobs.set(url, blob.text); return url; },
   revokeObjectURL(url) { blobs.delete(url); },
 };
-// A document: the gesture listener's events, and the diagnostics panel's element.
+// A document: what page audio listens for - the person's gestures, the page hidden or shown - which the test fires as
+// a browser would, and the diagnostics panel's element.
 globalThis.document = {
+  hidden: false,
   listenedEvents: [],
   addEventListener(type, handler, isCapture) { this.listenedEvents.push({ type, handler, isCapture }); },
+  fire(type) { for (const listened of this.listenedEvents) if (listened.type === type) listened.handler({ type }); },
+  setHidden(isHidden) { this.hidden = isHidden; this.fire('visibilitychange'); },
   createElement(tagName) { return { tagName, style: {}, textContent: '' }; },
   body: { children: [], appendChild(child) { this.children.push(child); } },
 };
@@ -344,11 +349,13 @@ function loudestOf(blocks) {
   for (let clobber = 0; clobber < 50; clobber += 1) pageAudio.handleOf({ clobber });
   const context = globalThis.lastContext;
   assert.strictEqual(pageAudio.outputStatus(), outputStatus.workletWaitingForGesture, 'the processor ready, the context waiting for a gesture');
-  assert.deepStrictEqual(document.listenedEvents.map((listened) => listened.type),
+  const gestures = document.listenedEvents.filter((listened) => listened.type !== 'visibilitychange');
+  assert.deepStrictEqual(gestures.map((listened) => listened.type),
     ['keydown', 'pointerdown', 'pointerup', 'touchend', 'click'], 'the gestures listened for');
-  assert.ok(document.listenedEvents.every((listened) => listened.isCapture), 'in the capture phase');
+  assert.ok(gestures.every((listened) => listened.isCapture), 'in the capture phase');
+  assert.strictEqual(document.listenedEvents.length, gestures.length + 1, 'and the page hidden or shown, once');
   // A tap: the gesture resumes the context.
-  document.listenedEvents[0].handler({});
+  document.fire('pointerup');
   await Promise.resolve();
   assert.strictEqual(context.state, 'running', 'resumed by the gesture');
   assert.strictEqual(pageAudio.outputStatus(), outputStatus.workletRunning, 'running');
@@ -398,6 +405,16 @@ function loudestOf(blocks) {
   assert.strictEqual(differingCopied, 0, 'the newest 1 024 frames, each the mean of the last blocks\' channels');
   assert.ok(copiedFrames.some((sample) => sample !== 0), 'the held note in them');
   console.log('page audio, analysis: asked, answered through the port, the newest 1 024 frames copied into the app');
+
+  // ---- The page hidden: nobody sees it, so nobody hears it; shown again, the held note goes on ----
+  document.setHidden(true);
+  assert.strictEqual(context.state, 'suspended', 'a hidden page suspends its context');
+  assert.strictEqual(context.render(10).length, 0, 'and plays no block');
+  document.setHidden(false);
+  assert.strictEqual(context.state, 'running', 'shown again, it plays');
+  const shownLoudest = loudestOf(context.render(10));
+  assert.ok(shownLoudest > 0.3, 'the note held all along, from where it was: ' + shownLoudest);
+  console.log('page audio, hidden: suspended, no block played; shown again, the held note at ' + shownLoudest.toFixed(3));
 
   // ---- The panel: its lines written by page audio ----
   const panelFrame = pageAudio.markHandles();
@@ -490,6 +507,9 @@ function loudestOf(blocks) {
   pageAudio.stop();
   assert.strictEqual(context.state, 'suspended', 'the renderer\'s context suspended, not closed');
   assert.strictEqual(pageAudio.outputStatus(), outputStatus.scriptProcessor, 'no output');
+  document.setHidden(true);
+  document.setHidden(false);
+  assert.strictEqual(context.state, 'suspended', 'a page shown again starts nothing that was stopped');
 
   // ---- The fallback where no worklet loads: the output pulled on the main thread ----
   // Stand-in app exports: each pull renders a block of known samples - the left channel all 0.25, the right all
