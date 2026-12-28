@@ -4955,10 +4955,10 @@ fn heapOption(b: *std.Build, mode: Mode, sanitize: Sanitize) Heap {
     ) orelse by_default;
 }
 
-/// `-Dweb-optimize`: what the pages of `release` and `ship` are compiled for. A page travels before it runs, so by itself
-/// each is made small, and then Zig leaves its own checks out even of `release`. `ReleaseSafe` has them all: a wrong
-/// index, an overflow or a bad cast stops the page. `ReleaseFast` has none and is made for speed. Declared by zimr's own
-/// build and by a project's, which forwards it, with the project's choice as `by_default`.
+/// `-Dweb-optimize`: what the pages of `release` and `ship` are compiled for. A page travels before it runs, so by
+/// itself each is made small, and then Zig leaves its own checks out even of `release`. `ReleaseSafe` has them all: a
+/// wrong index, an overflow or a bad cast stops the page. `ReleaseFast` has none and is made for speed. Declared by
+/// zimr's own build and by a project's, which forwards it, with the project's choice as `by_default`.
 fn webOptimizeOption(
     b: *std.Build,
     mode: Mode,

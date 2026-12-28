@@ -826,9 +826,9 @@ fn wasmExports(bytes: []const u8, want: []const u8) bool {
     return false;
 }
 
-/// `wasm` without what is known about its source: the `.debug_*` sections, which are several times the program itself. A
-/// page is sent without them. The section `name` stays: it is about one byte in fifty of the code, and by it a browser
-/// writes the functions' names into the stack of an error.
+/// `wasm` without what is known about its source: the `.debug_*` sections, which are several times the program itself.
+/// A page is sent without them. The section `name` stays: it is about one byte in fifty of the code, and with it a
+/// browser writes the functions' names into the stack of an error.
 fn withoutDebugSections(gpa: Allocator, wasm: []const u8) ![]const u8 {
     if (wasm.len < 8 or !eql(u8, wasm[0..4], "\x00asm")) {
         return wasm; // not a wasm we understand; leave it alone
@@ -11675,6 +11675,19 @@ pub fn main(init: std.process.Init) !void {
             try writeAllStdout(init.io, start_on_load_js);
         }
     }
+}
+
+test "a page's wasm goes without its debug sections and keeps every other" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const header: []const u8 = "\x00asm\x01\x00\x00\x00";
+    // Sections are an id, a length and that many bytes; a custom one (id 0) begins with the length of its name.
+    const types: []const u8 = "\x01\x04\x01\x60\x00\x00";
+    const debug_line: []const u8 = "\x00\x0e\x0b.debug_line\xaa\xbb";
+    const names: []const u8 = "\x00\x07\x04name\x01\x00";
+    const with_debug: []const u8 = header ++ debug_line ++ types ++ debug_line ++ names;
+    const kept: []const u8 = try withoutDebugSections(arena_state.allocator(), with_debug);
+    try expectEqualSlices(u8, header ++ types ++ names, kept);
 }
 
 test "a C literal's characters decode as C reads them" {
