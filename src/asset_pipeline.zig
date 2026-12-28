@@ -190,7 +190,18 @@ fn takeOptions(owner: *Build, row: TakeRow) []const u8 {
     return owner.fmt("first={d} count={d}", .{ row.first, row.count });
 }
 
-/// The `Asset` a program's module declares (`AssetPipeline.module`): a row's file, embedded.
+/// The rows of one program (`AssetPipeline.programModule`).
+pub const ProgramRows = struct {
+    /// What the program has inside it.
+    embedded: []const []const u8,
+    /// What a page of it loads after it has started, from beside it. A program for Windows or Linux has these inside
+    /// too.
+    beside_page: []const []const u8 = &.{},
+    /// Whether nothing can lie beside the page, so that it has them inside: an Android app is one page and no more.
+    is_page_alone: bool = false,
+};
+
+/// The types a program's module declares (`AssetPipeline.programModule`): a row's file, embedded or beside the page.
 const embedded_asset_source: []const u8 =
     \\
     \\/// A row's file, embedded in the program - read as a test reads its own: `assets.<row>.bytes()`.
@@ -200,6 +211,14 @@ const embedded_asset_source: []const u8 =
     \\    pub fn bytes(asset: Asset) []const u8 {
     \\        return asset.embedded;
     \\    }
+    \\};
+    \\
+    \\/// A row's file that a page loads after it has started: what a `z.LateFile` is made of.
+    \\pub const LateAsset = struct {
+    \\    /// The file's name beside the page.
+    \\    name: []const u8,
+    \\    /// Its bytes in a program that has them inside. null on a page.
+    \\    embedded: ?[]const u8,
     \\};
     \\
     \\/// A folder row's files, embedded in the program in the order of their names: `assets.<row>.files()`.
@@ -588,14 +607,24 @@ pub const AssetPipeline = struct {
         return baked;
     }
 
-    /// The `assets` module of the program `program_name`, holding the rows `names`: their files copied into one
-    /// folder, beside a generated `assets.zig` that declares each by its row's name - a proxy mesh as its `.zig`
-    /// module, a folder as a `Folder` embedding all its files, every other row as an `Asset` embedding its file. Lazy,
-    /// as every Zig declaration is: a row the program lists but never reads is made, and not embedded.
+    /// The `assets` module of the program `program_name`, which has all its rows inside it: `programModule`.
     pub fn module(
         pipeline: *AssetPipeline,
         program_name: []const u8,
         names: []const []const u8,
+    ) *Module {
+        return pipeline.programModule(program_name, .{ .embedded = names });
+    }
+
+    /// The `assets` module of the program `program_name`, holding its rows: their files copied into one folder, beside
+    /// a generated `assets.zig` that declares each by its row's name - a proxy mesh as its `.zig` module, a folder as a
+    /// `Folder` embedding all its files, a row that lies beside the page as a `LateAsset`, every other row as an
+    /// `Asset` embedding its file. Lazy, as every Zig declaration is: a row the program lists but never reads is made,
+    /// and not embedded.
+    pub fn programModule(
+        pipeline: *AssetPipeline,
+        program_name: []const u8,
+        rows: ProgramRows,
     ) *Module {
         if (pipeline.modules.get(program_name)) |known| {
             return known;
@@ -609,7 +638,7 @@ pub const AssetPipeline = struct {
                 "edit.\n\n",
             .{ program_name, pipeline.table_path },
         ) catch @panic("OOM");
-        for (names) |name| {
+        for (rows.embedded) |name| {
             const place: RowPlace = pipeline.rowNamed(name, program_name);
             if (place.kind == .folder) {
                 embedFolder(b, folder, out, name, pipeline.folder_files[place.index]);
@@ -624,11 +653,51 @@ pub const AssetPipeline = struct {
                 out.print(declaration, .{ name, file_name }) catch @panic("OOM");
             }
         }
+        if (rows.beside_page.len > 0) {
+            const has_them_inside: []const u8 =
+                if (rows.is_page_alone) "true" else "!@import(\"builtin\").target.cpu.arch.isWasm()";
+            out.print("const has_late_inside: bool = {s};\n", .{has_them_inside}) catch @panic("OOM");
+        }
+        for (rows.beside_page) |name| {
+            const late: BesidePage = pipeline.besidePage(name, program_name);
+            _ = folder.addCopyFile(late.file, late.name);
+            out.print(
+                "pub const {s}: LateAsset = .{{\n" ++
+                    "    .name = \"{s}\",\n" ++
+                    "    .embedded = if (has_late_inside) @embedFile(\"{s}\") else null,\n" ++
+                    "}};\n",
+                .{ name, late.name, late.name },
+            ) catch @panic("OOM");
+        }
         out.writeAll(embedded_asset_source) catch @panic("OOM");
         const root: LazyPath = folder.add("assets.zig", source.written());
         const assets_module: *Module = b.createModule(.{ .root_source_file = root });
         pipeline.modules.put(b.allocator, program_name, assets_module) catch @panic("OOM");
         return assets_module;
+    }
+
+    /// A row's file as it lies beside a page.
+    pub const BesidePage = struct {
+        file: LazyPath,
+        /// The name it has there, and the page asks for it by.
+        name: []const u8,
+    };
+
+    /// The row named `name` of the program `program_name` as a file beside its page. It has to be one file.
+    pub fn besidePage(
+        pipeline: *AssetPipeline,
+        name: []const u8,
+        program_name: []const u8,
+    ) BesidePage {
+        const place: RowPlace = pipeline.rowNamed(name, program_name);
+        if (place.kind == .proxy_mesh or place.kind == .folder) {
+            std.debug.panic("{s}: '{s}' cannot lie beside the page: a {t} is not one file that a page reads", .{
+                program_name,
+                name,
+                place.kind,
+            });
+        }
+        return .{ .file = pipeline.bakedFile(name), .name = pipeline.fileNameOf(name, place) };
     }
 
     /// A folder row's files copied into `copies`, in a folder of the row's name, and the row's declaration.

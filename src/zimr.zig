@@ -1063,6 +1063,7 @@ pub const pageAddress = wgpu_app.pageAddress;
 pub const setClipboardText = wgpu_app.setClipboardText;
 pub const userfile = wgpu_app.userfile;
 pub const http_fetch = web.http_fetch;
+pub const LateFile = web.LateFile;
 pub const requestPaste = wgpu_app.requestPaste;
 pub const getPastedText = input_ns.getPastedText;
 pub const wantTextInput = input_ns.wantTextInput;

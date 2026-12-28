@@ -1882,7 +1882,22 @@ stops in a worker ends the same way (`Registry.workerPanic`, and `onError` in `s
 - **Only a debug build and `ReleaseSafe` check at all.** In a page made small a wrong index reads whatever lies there.
 - **The compiler leaves out what it thinks nobody reads before a trap.** The words that a kernel had written into its
   own memory were gone until `workerPanic` told it otherwise: an empty `asm volatile` that clobbers the memory.
+- **A file is called the same on every computer:** zimr's `zimr/src/ui.zig`, a project's own from its folder on, Zig's
+  `std/debug.zig` (`sourceName` in tools/c2js.zig). The names stand in the page. While they began with what the folder of
+  a clone was called, two people who built the same commit had two pages, and uploaded the one over the other.
 - `zig build page-stop-test` stops a small program in Node and looks the lines up in its source.
+
+★★ **WHAT THE FIRST PICTURE DOES NOT NEED, A PAGE LOADS LATER** (Dec 28 2026).
+
+Whoever opens a page waits for everything inside it, and again after each new version. One song was half of what a
+game's page sent over the network. A row of the asset table that stands in `Project.App.assets_beside_page`, and not in
+`.assets`, lies beside the page as a file of its own, and a browser keeps it over new versions. The app asks for it with
+a `z.LateFile` (src/web.zig) from the moment it is wanted: `step`, every frame, answers the bytes once they are here. A
+program for Windows, Linux or Android has the file inside, and the same lines find it there at once.
+
+- **It may never come,** so the app goes on without it. After a network that failed the page asks again every minute;
+  a file that the server does not have is one line in the log. A page opened from a disk may load nothing at all.
+- **Whoever uploads the page uploads the files beside it:** both lie in `zig-out/standalone/`.
 
 ★★ **AND `usize` IS 32 BITS ON WASM, 64 NATIVELY.** That was the bug underneath: a contact id
 passed through a `usize` parameter, masked to 48 bits, silently fine on one target and trapping
