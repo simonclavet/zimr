@@ -2636,6 +2636,8 @@ const JobKernelModules = struct {
     zm: *Module,
     zimrnum: *Module,
     kit_kernel: *Module,
+    /// For a job that reads a `land_map.Cutout`. The packed land itself stays with the program (`addLandMap`).
+    land_map: *Module,
 
     fn create(
         b: *std.Build,
@@ -2698,6 +2700,13 @@ const JobKernelModules = struct {
         kit_kernel_mod.addImport("zm", zm_mod);
         kit_kernel_mod.addImport("robot", engine_robot.robot);
 
+        const land_map_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/land_map.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        land_map_mod.addImport("zm", zm_mod);
+
         const modules: JobKernelModules = .{
             .target = target,
             .optimize = optimize,
@@ -2706,6 +2715,7 @@ const JobKernelModules = struct {
             .zm = zm_mod,
             .zimrnum = zimrnum_mod,
             .kit_kernel = kit_kernel_mod,
+            .land_map = land_map_mod,
         };
         return modules;
     }
@@ -2724,6 +2734,7 @@ const JobKernelModules = struct {
         kernels_module.addImport("zm", modules.zm);
         kernels_module.addImport("zn", modules.zimrnum);
         kernels_module.addImport("zn_mlp", modules.kit_kernel);
+        kernels_module.addImport("land_map", modules.land_map);
         return kernels_module;
     }
 };
@@ -4830,7 +4841,8 @@ pub fn bakeFlatMeshes(
 }
 
 /// Give `mod` the packed heights or the packed water of a land (tools/land_map_pack.zig makes both files): it embeds
-/// them as `@embedFile("<import_name>")` and reads them with `@import("land_map")` (src/land_map.zig).
+/// them as `@embedFile("<import_name>")` and reads them with `@import("land_map")` (src/land_map.zig). An app's
+/// `kernels.zig` and its tests have that module already, one of their own graph, and keep it.
 pub fn addLandMap(
     ctx: AppContext,
     mod: *Module,
@@ -4838,7 +4850,9 @@ pub fn addLandMap(
     import_name: []const u8,
 ) void {
     mod.addAnonymousImport(import_name, .{ .root_source_file = packed_land });
-    mod.addImport("land_map", ctx.land_map_mod);
+    if (!mod.import_table.contains("land_map")) {
+        mod.addImport("land_map", ctx.land_map_mod);
+    }
 }
 
 /// Every kernel of `src/gpu/zn_mlp.zig` - read from `src/gpu/zn_mlp_kernels.zig`, the one list of them: the pages

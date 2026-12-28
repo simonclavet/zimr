@@ -104,6 +104,7 @@ const bytesToValue = std.mem.bytesToValue;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const floori = zm.floori;
 const cast = zm.cast;
+const assert = zm.assert;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const eql = std.mem.eql;
@@ -1125,6 +1126,8 @@ pub const Cutout = struct {
         map_y_m: f32,
         reach_m: f32,
         corner: [2]f32,
+        low: [2]f32,
+        high: [2]f32,
     };
 
     /// Cuts out the box from `low` to `high`, with the water up to `reach_m` around it. The caller owns the bytes.
@@ -1157,6 +1160,8 @@ pub const Cutout = struct {
             .map_y_m = heights.first_y_m,
             .reach_m = reach_m,
             .corner = nearby.corner,
+            .low = low,
+            .high = high,
         };
         const height_count: usize = @as(usize, head.count_x) * head.count_y;
         const byte_count: usize =
@@ -1204,8 +1209,17 @@ pub const Cutout = struct {
         return if (height == no_ground) null else height;
     }
 
+    /// Whether a place lies in the box. Of any other, nothing is known: to ask for it is a mistake, and stops a program
+    /// with checks.
+    pub fn holds(self: *const Cutout, place: [2]f32) bool {
+        const low: [2]f32 = self.head.low;
+        const high: [2]f32 = self.head.high;
+        return place[0] >= low[0] and place[1] >= low[1] and place[0] <= high[0] and place[1] <= high[1];
+    }
+
     /// As `Reader.heightAt`, for a place in the box.
     pub fn heightAt(self: *const Cutout, x_m: f32, y_m: f32) ?f32 {
+        assert(self.holds(.{ x_m, y_m }), @src());
         const along_x: f32 = (x_m - self.head.map_x_m) / self.head.cell_m;
         const along_y: f32 = (y_m - self.head.map_y_m) / self.head.cell_m;
         const x: i32 = @floor(along_x);
@@ -1224,6 +1238,7 @@ pub const Cutout = struct {
 
     /// What water there is at a place of the box.
     pub fn waterAt(self: *const Cutout, place: [2]f32) WaterHere {
+        assert(self.holds(place), @src());
         const view: WaterView = .{
             .pieces = self.waters,
             .corner = self.head.corner,
@@ -1609,6 +1624,6 @@ test "a piece that is cut out of the land gives the same answers as the whole" {
         try expectEqual(reader.heightAt(place[0], place[1]), piece.heightAt(place[0], place[1]));
         try expectEqual(try testWaterAt(&waters, &nearby, place), piece.waterAt(place));
     }
-    try expectEqual(null, piece.heightAt(0.0, 0.0));
+    try expect(!piece.holds(.{ 0.0, 0.0 }));
     try expectError(error.NoCutout, Cutout.init(bytes[1..]));
 }
