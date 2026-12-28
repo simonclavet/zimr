@@ -5731,12 +5731,15 @@ pub const Project = struct {
     }
 
     /// The tests of an app's `kernels.zig` (`App.job_kernels`), run by `zig build test` on this machine with the
-    /// modules a worker's program has: a job is checked as a worker runs it.
-    pub fn addJobKernelTest(p: *Project, root: LazyPath) void {
+    /// modules a worker's program has: a job is checked as a worker runs it. Answers the module of those tests, for a
+    /// game whose files read more than zimr's modules, such as options of its own build.
+    pub fn addJobKernelTest(p: *Project, root: LazyPath) *Module {
         const zimr_b: *std.Build = p.ctx.b;
         const modules: JobKernelModules =
             .create(zimr_b, p.b.graph.host, .Debug, p.ctx.build_opts_kernel, p.ctx.build_opts_zm);
-        p.addModuleTest(modules.kernelsModule(p.b, root));
+        const kernels: *Module = modules.kernelsModule(p.b, root);
+        p.addModuleTest(kernels);
+        return kernels;
     }
 
     /// A module for this machine's processor alone: tests, or a program without a window (`addHostProgram`). It imports

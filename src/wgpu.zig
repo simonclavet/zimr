@@ -40,6 +40,7 @@ const Allocator = std.mem.Allocator;
 const refAllDecls = std.testing.refAllDecls;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const expect = std.testing.expect;
+const SourceLocation = std.builtin.SourceLocation;
 const zm = @import("zm");
 const assertf = zm.assertf;
 const assert = zm.assert;
@@ -765,6 +766,13 @@ fn namePass() void {
     }
 }
 
+/// A zone for one of the calls that a page's browser hands on to its own process for the card. Each takes a moment of
+/// the app's thread whatever it carries, so their number counts as much as their size, most of all on a phone. Natively
+/// there is none: zones opened in a pass name its parts there (`nameParts`), and such a call only copies.
+inline fn pageCall(src: SourceLocation, name: []const u8) profiler.Zone {
+    return if (comptime host.is_browser) profiler.zoneNamed(src, name) else .{};
+}
+
 /// While a render pass is open, the zones opened in it name the parts of it (`wgpu_vulkan.nameWork`). Natively only: a
 /// page can have the card's clock written at a pass's ends and nowhere else.
 fn nameParts(is_pass_open: bool) void {
@@ -913,6 +921,8 @@ pub fn queueWriteBuffer(
     if (comptime !host.has_gpu) {
         return;
     }
+    const writing: profiler.Zone = pageCall(@src(), "write a buffer");
+    defer writing.end();
     gpu_host.queueWriteBuffer(
         @backingInt(queue),
         @backingInt(buffer),
@@ -1091,6 +1101,8 @@ pub fn queueSubmit(queue: QueueHandle, cmd_buffer: CommandBufferHandle) void {
     if (comptime !host.has_gpu) {
         return;
     }
+    const sending: profiler.Zone = pageCall(@src(), "send work to the card");
+    defer sending.end();
     gpu_host.queueSubmit(@backingInt(queue), @backingInt(cmd_buffer));
 }
 
