@@ -13153,9 +13153,16 @@ pub fn build(b: *std.Build) void {
         };
         // In the times' table too - unless `-Dfast-root` asked for one fast root's alone.
         const times_take_the_engine: bool = fast_root_only == null;
+        // Alone too, as each fast root is: the loop for work on ui.zig, sprite.zig and whatever else the engine's
+        // binary reaches, which had none but the whole suite.
+        const engine_alone_step: *Step = steps.part(
+            "test-engine",
+            "Tests for src/tests.zig ALONE: ui, sprite, draw3d and the rest of the engine - the fast iteration loop",
+        );
         for (0..engine_shards) |shard| {
             const engine_run: FastRun = addFastTestRun(b, engine_test, engine_stem, shard, engine_run_wiring);
             test_step.dependOn(&engine_run.run.step);
+            engine_alone_step.dependOn(&engine_run.run.step);
             if (times_take_the_engine) {
                 times_run.addArg(engine_stem);
                 times_run.addFileArg(engine_run.times);

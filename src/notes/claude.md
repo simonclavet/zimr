@@ -412,6 +412,8 @@ Prior arc (`src/notes/mocap_plan.md`, §11-12): BVH/FBX loading, skinning, and t
     zig build test-<stem> -Dtest-filter="<s>"        one root, one test - the fastest loop (`test-sound`,
                                                      `test-zimrnum`, `test-robot`...; `zn-` until Oct 11, when the
                                                      zimrnum prefix was found on every root)
+    zig build test-engine -Dtest-filter="<s>"        src/tests.zig alone: ui, sprite, draw3d and the rest of the
+                                                     engine; 80 s to build, then 3 s for another filter
     zig build test -Dslow-tests                      also the long simulations and learning curves
     zig build test-goban --watch -fincremental       goban's tests on every save: 4 s to the first result, then a
                                                      23-31 ms recompile and ~0.4 s of tests per save (Debug, so the

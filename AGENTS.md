@@ -47,8 +47,9 @@ steps succeeded.
 - **An app:** `zbuild <app> -Dplatform=web|windows|linux|android -Dmode=release`; `zbuild run-<app> ...` builds and
   runs it; `zbuild <app>-headless` runs it with no window. App steps are the example's folder name with dashes
   (`examples/zimrnum_flow` -> `zimrnum-flow`). Always `-Dmode=release` for a page someone will open.
-- **Tests:** `zbuild test-<stem> [-Dtest-filter=<name>]` runs one root's tests (`test-zimrnum`, `test-robot`, ...) -
-  the fast loop. The whole suite (`zig build test`, the gate) is long: run it only when asked.
+- **Tests:** `zbuild test-<stem> [-Dtest-filter=<name>]` runs one root's tests (`test-zimrnum`, `test-robot`, ...;
+  `test-engine` for ui.zig, sprite.zig and the rest of the engine) - the fast loop. The whole suite (`zig build test`,
+  the gate) is long: run it only when asked.
 - **Memory bugs: a debug build finds its own.** Memory used after it was freed, past its end or past the frame of its
   arena stops the program, or the test, at that line, and the report says where the memory was made and freed. Before
   anything runs, the linter refuses a pointer into a list or a map that is used after a call which may change it
