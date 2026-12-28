@@ -15020,6 +15020,10 @@ pub const ChunkShow = struct {
         /// (`dance.Clip.helps`), for a follower who is to be pushed so too (`robot_track.Help.leaders_share`). Null:
         /// nothing did.
         pushed: ?*const fn (context: *anyopaque) Vec = null,
+        /// ITS WAY AHEAD LAID ANEW BEFORE EACH DECISION: it goes back to where it was at its follower's own moment, and
+        /// every frame after that one is asked of it again (`step`). Null: a frame once made stays, and what the leader
+        /// is asked reaches its follower as late as his policy looks ahead, 0.13 s.
+        look_again: ?*const fn (context: *anyopaque) void = null,
     };
 
     /// HOW A CHARACTER FOLLOWS (`Episodes.follows`): its reference is THE SLOT, a short clip of its leader's newest
@@ -15473,7 +15477,11 @@ pub const ChunkShow = struct {
             show.beginLeaderAgain(following);
             return;
         }
-        writeLeaderFrames(following, kept_frames);
+        const first_made: usize = if (following.leader.look_again) |lookAgain| made_again: {
+            lookAgain(following.leader.context);
+            break :made_again Following.now_frame + 1;
+        } else kept_frames;
+        writeLeaderFrames(following, first_made);
         show.standInSlot();
     }
 

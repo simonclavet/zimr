@@ -941,6 +941,14 @@ pub const MatchedCharacter = struct {
         character.* = undefined;
     }
 
+    /// This character made as `other` is (`Controller.copyFrom`).
+    pub fn copyFrom(character: *MatchedCharacter, other: *const MatchedCharacter) void {
+        const own_controller: Controller = character.controller;
+        character.* = other.*;
+        character.controller = own_controller;
+        character.controller.copyFrom(&other.controller);
+    }
+
     /// The way he faces along the ground (unit): his hips', their tilt undone, so that it holds as he lies.
     pub fn forward(character: *const MatchedCharacter, motions: *const Motions) Vec {
         const roles: TakeRoles = motions.database.takes.items[0].roles;

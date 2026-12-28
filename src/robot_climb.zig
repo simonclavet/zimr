@@ -35,6 +35,7 @@ const lerp = zm.lerp;
 const smoothStep01 = zm.smoothStep01;
 const assertf = zm.assertf;
 const _f32 = zm._f32;
+const ln2 = zm.ln2;
 const Ground = robot_ground.Ground;
 const LegJoints = motion_matching.LegJoints;
 const expect = std.testing.expect;
@@ -197,9 +198,11 @@ const Pose = struct {
 };
 
 /// How long ahead a foot's way is looked at, in seconds, and how far at most, in metres: a foot in the middle of a
-/// swing goes faster than its step is long.
+/// swing goes faster than its step is long. Whoever keeps up (`Climber.keeps_up`) looks as far as his hips go in
+/// `looks_ahead_hips_seconds`: at a run his steps are longer, and his foot would meet a cube before it is up.
 const looks_ahead_seconds: f32 = 0.2;
 const looks_ahead_metres: f32 = 0.5;
+const looks_ahead_hips_seconds: f32 = 0.36;
 /// How far apart the places on its way are, in metres; and how far behind the ankle the heel reaches.
 const way_apart: f32 = 0.08;
 const heel_behind: f32 = 0.05;
@@ -207,6 +210,10 @@ const heel_behind: f32 = 0.05;
 /// About how long a foot takes to come up to a step, and the hips after it, in seconds (`zm.DoubleSpring`).
 const foot_blend_seconds: f32 = 0.12;
 const hips_blend_seconds: f32 = 0.4;
+/// HOW LATE THE HIPS' SPRING IS on a slope, in seconds: each of its two springs is 2 / y behind a goal that moves on
+/// evenly, y being 8 ln 2 over the blend. Up steep stairs at 3 m/s he goes with his hips at his knees for it. Whoever
+/// keeps up has his hips' goal raised by as much as the land rises in that time.
+const hips_lag_seconds: f32 = 4 * hips_blend_seconds / (8 * ln2);
 
 /// His hips this low over the motion's floor, in metres, he goes up and down as one; this high, he walks.
 const lies_under: f32 = 0.45;
@@ -252,10 +259,23 @@ const Tread = struct {
 pub const Climber = struct {
     hips: Spring = .atRest(0),
     feet: [2]Spring = @splat(.atRest(0)),
-    /// Where the balls of his feet were a frame before, in the motion as it was made: what they go by.
+    /// Where the balls of his feet and his hips were a frame before, in the motion as it was made: what they go by.
     balls_before: ?[2]Vec = null,
+    hips_before: ?Vec = null,
+    /// WHETHER HE KEEPS UP WITH A STEEP WAY: he looks the further ahead the faster he goes, and his hips are up in time
+    /// (`looks_ahead_hips_seconds`, `hips_lag_seconds`). Off, he goes as the networks until Dec 28 learned it of him.
+    keeps_up: bool = false,
 
     const Spring: type = zm.DoubleSpring(f32);
+
+    /// All of him at one height, as on a flat floor.
+    fn restAt(climber: *Climber, height: f32) void {
+        climber.* = .{
+            .hips = .atRest(height),
+            .feet = @splat(.atRest(height)),
+            .keeps_up = climber.keeps_up,
+        };
+    }
 
     pub fn heights(climber: *const Climber) Heights {
         return .{ .hips = climber.hips.value, .feet = .{ climber.feet[0].value, climber.feet[1].value } };
@@ -274,7 +294,7 @@ pub const Climber = struct {
         const is_flat: bool = if (ground) |given| given.place.steepness == 0 else true;
         if (is_flat) {
             const floor_height: f32 = if (ground) |given| given.place.base else 0;
-            climber.* = .{ .hips = .atRest(floor_height), .feet = @splat(.atRest(floor_height)) };
+            climber.restAt(floor_height);
             @memcpy(out_laid, made);
             out_laid[2] += floor_height;
             return;
@@ -312,7 +332,7 @@ pub const Climber = struct {
         const is_flat: bool = if (ground) |given| given.place.steepness == 0 else true;
         if (is_flat) {
             const floor_height: f32 = if (ground) |given| given.place.base else 0;
-            climber.* = .{ .hips = .atRest(floor_height), .feet = @splat(.atRest(floor_height)) };
+            climber.restAt(floor_height);
             pose_view.places[0] += upwards(floor_height);
             pose_view.refresh(skeleton);
             return;
@@ -357,18 +377,26 @@ pub const Climber = struct {
         const balls: [2]Vec = pose.balls(skeleton);
         const before: [2]Vec = climber.balls_before orelse balls;
         climber.balls_before = balls;
+        const hips: Vec = pose.hips();
+        const hips_gone: Vec = hips - (climber.hips_before orelse hips);
+        climber.hips_before = hips;
+        const velocity: Vec = vec(hips_gone[0], hips_gone[1], 0) / splat(seconds);
+        const hips_metres: f32 = if (climber.keeps_up) looks_ahead_hips_seconds * length3(velocity) else 0;
+        const most_metres: f32 = @max(looks_ahead_metres, hips_metres);
         var treads: [2]Tread = undefined;
         for (&treads, ankles, balls, before) |*tread, ankle, ball, ball_before| {
             const gone: Vec = vec(ball[0] - ball_before[0], ball[1] - ball_before[1], 0);
             const ahead: Vec = gone * splat(looks_ahead_seconds / seconds);
             const far: f32 = length3(ahead);
-            const held: Vec = if (far > looks_ahead_metres) ahead * splat(looks_ahead_metres / far) else ahead;
+            const held: Vec = if (far > most_metres) ahead * splat(most_metres / far) else ahead;
             tread.* = .of(ground, ankle, ball, held);
         }
-        const hips: Vec = pose.hips();
         const as_one: f32 = lyingShare(hips[2]);
         const lower_stand: f32 = @min(treads[0].lands_on, treads[1].lands_on);
-        climber.hips.step(lerp(lower_stand, ground.levelAt(hips), as_one), hips_blend_seconds, seconds);
+        const level: f32 = ground.levelAt(hips);
+        const in_its_lag: Vec = hips + velocity * splat(hips_lag_seconds);
+        const rises_by: f32 = if (climber.keeps_up) ground.levelAt(in_its_lag) - level else 0;
+        climber.hips.step(lerp(lower_stand, level, as_one) + rises_by, hips_blend_seconds, seconds);
         for (&climber.feet, treads) |*foot, tread| {
             foot.step(lerp(tread.over, climber.hips.value, as_one), foot_blend_seconds, seconds);
         }
@@ -390,7 +418,7 @@ pub const Climber = struct {
         const is_flat: bool = ground.place.steepness == 0;
         if (is_flat) {
             const floor_height: f32 = ground.place.base;
-            climber.* = .{ .hips = .atRest(floor_height), .feet = @splat(.atRest(floor_height)) };
+            climber.restAt(floor_height);
             @memcpy(out_positions, body.positions);
             @memcpy(out_velocities, body.velocities);
             out_positions[2] -= floor_height;
@@ -406,7 +434,7 @@ pub const Climber = struct {
         pose.write(figure, out_positions);
         // What is left of the way down where a leg was too short is not his height yet: he comes to it.
         const balls: [2]Vec = pose_view.balls(skeleton);
-        climber.* = .{ .hips = .atRest(down.hips), .balls_before = balls };
+        climber.* = .{ .hips = .atRest(down.hips), .balls_before = balls, .keeps_up = climber.keeps_up };
         for (&climber.feet, balls_on_land, balls) |*foot, on_land, on_the_floor| {
             foot.* = .atRest(on_land[2] - on_the_floor[2]);
         }

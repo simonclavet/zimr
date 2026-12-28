@@ -512,6 +512,8 @@ pub const robot_geno_shapes = @import("robot_geno_shapes.zig");
 /// A robot built from the character its captures were recorded on (Phase R of archive/rl_track_plan_v4.md).
 pub const robot_geno = @import("robot_geno.zig");
 pub const robot_lab = @import("robot_lab.zig");
+/// GENO IN A GAME: behind the capsule that it moves its player by, on its land, in physics.
+pub const robot_walker = @import("robot_walker.zig");
 // The three robots below are rows of the asset table (assets/assets.zon), which build.zig gives the engine and its
 // tests by the rows' names (`shared_file_rows`).
 /// Geno's robot model as `robot_geno.writeSymmetricModel` makes it - measured, then each body made its partner's mirror

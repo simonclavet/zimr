@@ -5539,6 +5539,27 @@ pub const Controller = struct {
         controller.* = undefined;
     }
 
+    /// THIS CONTROLLER MADE AS `other` IS, one of the same database: asked the same from here on, the two play the
+    /// same, to the bit. Each keeps its own arrays. So what a character is about to do can be looked at and taken back.
+    pub fn copyFrom(controller: *Controller, other: *const Controller) void {
+        const own: Controller = controller.*;
+        controller.* = other.*;
+        @memcpy(own.local_positions, other.local_positions);
+        @memcpy(own.local_rotations, other.local_rotations);
+        @memcpy(own.global_positions, other.global_positions);
+        @memcpy(own.global_rotations, other.global_rotations);
+        @memcpy(own.dragged_rotations, other.dragged_rotations);
+        @memcpy(own.target_rotations, other.target_rotations);
+        @memcpy(own.closing.joints, other.closing.joints);
+        controller.local_positions = own.local_positions;
+        controller.local_rotations = own.local_rotations;
+        controller.global_positions = own.global_positions;
+        controller.global_rotations = own.global_rotations;
+        controller.dragged_rotations = own.dragged_rotations;
+        controller.target_rotations = own.target_rotations;
+        controller.closing.joints = own.closing.joints;
+    }
+
     /// How many cursors play.
     pub fn activeCursorCount(controller: *const Controller) usize {
         var count: usize = 0;

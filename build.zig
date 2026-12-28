@@ -12859,6 +12859,8 @@ pub fn build(b: *std.Build) void {
             "src/robot_course.zig",
             // The motion a stick asks for, imagined: what the flow over chunks learns, and who plays what it draws.
             "src/robot_imaginer.zig",
+            // Geno in a game, behind the capsule that it moves its player by.
+            "src/robot_walker.zig",
             "src/robot_world.zig",
             "src/robot_supertrack.zig",
             "src/robot_latent.zig",

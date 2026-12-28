@@ -518,6 +518,14 @@ pub const Mover = struct {
         mover.* = undefined;
     }
 
+    /// This mover made as `other` is (`motion_matching.Controller.copyFrom`): stepped alike, the two go on alike.
+    pub fn copyFrom(mover: *Mover, other: *const Mover) void {
+        const own_matched: MatchedCharacter = mover.matched;
+        mover.* = other.*;
+        mover.matched = own_matched;
+        mover.matched.copyFrom(&other.matched);
+    }
+
     /// ONE FRAME, asked `input`, into `out_coordinates`. Allocates nothing.
     pub fn step(
         mover: *Mover,
@@ -3086,6 +3094,37 @@ test "robot_stream: pulled to a body, he goes on from where it is as he would ha
         try expect(worst_joint < 0.01);
     }
     report.print("\n", .{});
+}
+
+test "robot_stream: a mover made as another is goes on as it does, to the bit, and each by itself" {
+    // What a game's walker does before each decision (`robot_walker.Walker.lookAgain`): his leader goes a few frames
+    // ahead, is taken back to where he was, and goes them again.
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    var room: Room = try .init(gpa, stage);
+    defer room.deinit(gpa);
+    var goes: Mover = try .init(gpa, stage, .{});
+    defer goes.deinit(gpa);
+    var kept: Mover = try .init(gpa, stage, .{});
+    defer kept.deinit(gpa);
+    const width: usize = stage.coordinateCount();
+    const frames: usize = 40;
+    const poses: []f32 = try gpa.alloc(f32, 2 * frames * width);
+    defer gpa.free(poses);
+    const walk: CharacterInput = .{ .velocity = vec(0, 0, 1.4) };
+    const turned_about: CharacterInput = .{ .velocity = vec(-2.4, 0, 0) };
+    for (0..70) |_| {
+        goes.step(stage, &room, walk, .{}, poses[0..width]);
+    }
+    kept.copyFrom(&goes);
+    for ([_]*Mover{ &goes, &kept }, 0..) |mover, which| {
+        for (0..frames) |frame| {
+            mover.step(stage, &room, turned_about, .{}, poses[(which * frames + frame) * width ..][0..width]);
+        }
+    }
+    try expectEqualSlices(f32, poses[0 .. frames * width], poses[frames * width ..]);
 }
 
 test "robot_stream: the same stream on one thread and on four, to the bit" {
