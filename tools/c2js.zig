@@ -1580,6 +1580,9 @@ const Field = struct {
     struct_tag: ?[]const u8 = null,
     size: u32 = 0,
     ptr_elem: ?Elem = null,
+    /// Declared `T name[N]`: a row of elements in place, and a brace of them in an initializer. Kept from the
+    /// declaration, because the size does not say it: an array of ONE element is as big as the element.
+    is_array: bool = false,
 };
 const StructLayout = struct { size: u32, fields: []const Field, align_: u32 = 4 };
 
@@ -4754,9 +4757,9 @@ const Transpiler = struct {
                     // Array of structs (`sos_Pt array[N]` -> field struct_tag is
                     // the element struct, size = N*elem). The initializer is a
                     // nested brace of struct literals `{{...},{...}}`; write each
-                    // element at its stride. (A single nested struct has
-                    // size == nl.size and takes the simple path below.)
-                    if (f.size > nl.size and eql(u8, self.toks[k].text, "{")) {
+                    // element at its stride. (A single nested struct takes the
+                    // simple path below.)
+                    if (f.is_array and eql(u8, self.toks[k].text, "{")) {
                         k += 1; // past the array's '{'
                         var j: u32 = 0;
                         while (k < self.toks.len and !eql(u8, self.toks[k].text, "}")) {
@@ -4792,8 +4795,7 @@ const Transpiler = struct {
                 }
             } else {
                 const esize: u32 = @intCast(elemSize(fieldElem(f)));
-                const is_array: bool = f.size > esize;
-                if (is_array and esize == 1 and self.toks[k].kind == .str) {
+                if (f.is_array and esize == 1 and self.toks[k].kind == .str) {
                     // An array of bytes written as a string literal, `{"\001\002"}`: its bytes, each in turn.
                     const string_bytes: []u8 = try decodeCString(self.gpa, literalBody(self.toks[k].text));
                     const byte_count: usize = @min(string_bytes.len, f.size);
@@ -4802,7 +4804,7 @@ const Transpiler = struct {
                         self.writeBytesAt(byte_address, string_byte, 1);
                     }
                     k += 1;
-                } else if (is_array and eql(u8, self.toks[k].text, "{")) {
+                } else if (f.is_array and eql(u8, self.toks[k].text, "{")) {
                     k += 1; // past inner '{'
                     var j: u32 = 0;
                     while (k < self.toks.len and !eql(u8, self.toks[k].text, "}")) {
@@ -5067,12 +5069,12 @@ const Transpiler = struct {
             // Pointer field (`slice.ptr`): `base` is the address WHERE the
             // pointer is stored, so the element address is the LOADED pointer
             // value plus the index scaled by the pointee size - not base + i*sz.
-            // BUT an inline ARRAY of pointers (`T *field[N]`, f.size > 4) is laid
-            // out in place: element i lives at base + i*4 and the stored pointer
-            // is read by the caller's later deref. Only a genuine single pointer
-            // field (a decayed slice `.ptr`, f.size == 4) takes the load path.
+            // BUT an inline ARRAY of pointers (`T *field[N]`) is laid out in
+            // place: element i lives at base + i*4 and the stored pointer is read
+            // by the caller's later deref. Only a genuine single pointer field (a
+            // decayed slice `.ptr`) takes the load path.
             if (f.ptr_elem) |pe| {
-                if (f.size <= 4) {
+                if (!f.is_array) {
                     // pointee may itself be a struct (`[]const Pt` -> `ptr` is
                     // `struct Pt *`): stride by the struct size, result is the
                     // element's address.
@@ -5194,14 +5196,11 @@ const Transpiler = struct {
             }
             if (maybe_f) |f| {
                 const esize: u32 = @intCast(elemSize(fieldElem(f)));
-                const is_array: bool = f.struct_tag == null and f.size > esize;
+                const is_array: bool = f.struct_tag == null and f.is_array;
                 // an array whose ELEMENTS are structs records struct_tag = the
-                // element struct and size = N * elemSize (so size exceeds one
-                // element). Distinguish it from a single nested struct field.
-                const is_struct_array: bool = f.struct_tag != null and blk: {
-                    const sl: StructLayout = self.structs.get(f.struct_tag.?) orelse break :blk false;
-                    break :blk sl.size > 0 and f.size > sl.size;
-                };
+                // element struct. Distinguish it from a single nested struct field.
+                const is_struct_array: bool = f.is_array and f.struct_tag != null and
+                    self.structs.contains(f.struct_tag.?);
                 if (is_array and self.current().kind == .str) {
                     // array-typed field initialized from a C string literal
                     // (`(struct { u8 array[N]; }){"\005\006..."}`) - the form Zig's
@@ -5607,12 +5606,9 @@ const Transpiler = struct {
             // `struct { f32 array[N]; }`). The element keeps fty's bits/float so
             // element addresses can be computed at `&v.field[i]`; the field's
             // total size is element_size * N.
-            var arr_count: u32 = 1;
-            if (nk + 2 < seg.len and eql(u8, seg[nk + 1].text, "[") and
-                seg[nk + 2].kind == .number)
-            {
-                arr_count = parseInt(u32, seg[nk + 2].text, 10) catch 1;
-            }
+            const is_array: bool = nk + 2 < seg.len and eql(u8, seg[nk + 1].text, "[") and
+                seg[nk + 2].kind == .number;
+            const arr_count: u32 = if (is_array) parseInt(u32, seg[nk + 2].text, 10) catch 1 else 1;
             try fields.append(self.gpa, .{
                 .name = seg[nk].text,
                 .offset = foff,
@@ -5622,6 +5618,7 @@ const Transpiler = struct {
                 .struct_tag = nested_tag,
                 .size = fsize * arr_count,
                 .ptr_elem = if (fty.kind == .ptr) fty.elem else null,
+                .is_array = is_array,
             });
             if (is_top_union) {
                 max_sz = @max(max_sz, fsize * arr_count);
