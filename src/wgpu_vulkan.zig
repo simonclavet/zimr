@@ -3019,7 +3019,10 @@ fn presentImage(self: *Host) BringUpError!void {
         .p_swapchains = &swapchains,
         .p_image_indices = &image_indices,
     };
+    // The driver may hold the thread in here until the screen takes the picture, or until the card has drawn it.
+    const handing: profiler.Zone = profiler.zoneWait(@src(), "hand the picture to the screen");
     const presented: vk.Result = self.swapchain_dispatch.queuePresentKHR(self.queue, &present_info);
+    handing.end();
     const needs_rebuild: bool = presented == .error_out_of_date_khr or presented == .suboptimal_khr;
     if (needs_rebuild) {
         self.swapchain_dirty = true;
