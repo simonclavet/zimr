@@ -91,44 +91,54 @@ fn jsStrInto(h: Handle, buf: []u8) []const u8 {
 }
 
 // ---- the wgpu verb name table (mirrors src/wgpu.zig externs) -------------
+// All of them: a verb that a page calls and that has no name here fails the page (`makeShim` in runner.mjs).
 // handle-returning verbs:
 const wgpu_handle = [_][]const u8{
     "js_init_device",                      "js_device_get_queue",
     "js_get_surface",                      "js_surface_get_format",
     "js_surface_get_current_texture",      "js_device_create_buffer",
-    "js_device_create_texture",            "js_texture_create_view",
-    "js_device_create_sampler",            "js_device_create_bind_group_layout",
+    "js_device_create_texture",            "js_device_create_texture_cube",
+    "js_texture_create_view",              "js_texture_create_view_mip",
+    "js_texture_create_view_array",        "js_texture_create_view_layer",
+    "js_texture_create_view_cube",         "js_device_create_sampler",
+    "js_device_create_sampler_aniso",      "js_device_create_bind_group_layout",
     "js_device_create_bind_group",         "js_device_create_pipeline_layout",
     "js_device_create_shader_module_wgsl", "js_device_create_render_pipeline",
     "js_device_create_compute_pipeline",   "js_device_create_compute_pipeline_async",
     "js_device_create_command_encoder",    "js_command_encoder_finish",
     "js_buffer_read_start",                "js_buffer_read_poll",
     "js_encoder_begin_render_pass",        "js_encoder_begin_render_pass_mrt",
-    "js_encoder_begin_compute_pass",
+    "js_encoder_begin_render_pass_ex",     "js_encoder_begin_compute_pass",
 };
 // void verbs:
 const wgpu_void = [_][]const u8{
-    "js_surface_present",               "js_queue_write_buffer",
-    "js_buffer_destroy",                "js_texture_destroy",
-    "js_bind_group_destroy",            "js_bind_group_layout_destroy",
-    "js_pipeline_layout_destroy",       "js_render_pipeline_destroy",
-    "js_compute_pipeline_destroy",      "js_sampler_destroy",
-    "js_shader_module_destroy",         "js_texture_view_destroy",
-    "js_queue_write_texture",           "js_queue_write_texture_region",
-    "js_encoder_copy_buffer_to_buffer", "js_encoder_copy_texture_to_buffer",
-    "js_buffer_read_into",              "js_buffer_read_release",
-    "js_queue_submit",                  "js_render_pass_set_pipeline",
-    "js_render_pass_set_bind_group",    "js_render_pass_set_vertex_buffer",
-    "js_render_pass_set_index_buffer",  "js_render_pass_draw",
-    "js_render_pass_draw_indexed",      "js_render_pass_set_scissor_rect",
-    "js_render_pass_end",               "js_compute_pass_set_pipeline",
-    "js_compute_pass_set_bind_group",   "js_compute_pass_dispatch_workgroups",
-    "js_compute_pass_end",
+    "js_surface_present",                   "js_queue_write_buffer",
+    "js_buffer_destroy",                    "js_texture_destroy",
+    "js_bind_group_destroy",                "js_bind_group_layout_destroy",
+    "js_pipeline_layout_destroy",           "js_render_pipeline_destroy",
+    "js_compute_pipeline_destroy",          "js_sampler_destroy",
+    "js_shader_module_destroy",             "js_texture_view_destroy",
+    "js_queue_write_texture",               "js_queue_write_texture_region",
+    "js_encoder_copy_buffer_to_buffer",     "js_encoder_copy_texture_to_buffer",
+    "js_buffer_read_into",                  "js_buffer_read_release",
+    "js_queue_submit",                      "js_render_pass_set_pipeline",
+    "js_render_pass_set_bind_group",        "js_render_pass_set_vertex_buffer",
+    "js_render_pass_set_index_buffer",      "js_render_pass_draw",
+    "js_render_pass_draw_indexed",          "js_render_pass_set_scissor_rect",
+    "js_render_pass_end",                   "js_compute_pass_set_pipeline",
+    "js_compute_pass_set_bind_group",       "js_compute_pass_dispatch_workgroups",
+    "js_compute_pass_end",                  "js_queue_begin_upload_batch",
+    "js_queue_end_upload_batch",            "js_queue_write_texture_layer",
+    "js_render_pass_set_viewport",          "js_render_pass_draw_indirect",
+    "js_render_pass_draw_indexed_indirect", "js_render_pass_multi_draw_indexed_indirect",
+    "js_gpu_tag",
 };
-// specials handled by runner (packed size / advancing clock):
+// specials handled by runner (packed size / advancing clock / the device's limits):
 const wgpu_special = [_][]const u8{
-    "js_surface_get_size",       "js_surface_get_css_size",          "js_now_ms",
-    "js_compute_pipeline_state", "js_compute_pipeline_milliseconds",
+    "js_surface_get_size",               "js_surface_get_css_size",          "js_now_ms",
+    "js_compute_pipeline_state",         "js_compute_pipeline_milliseconds", "js_device_get_capabilities",
+    "js_device_workgroup_storage_limit", "js_adapter_info",                  "js_gpu_ms_last",
+    "js_gpu_rows_take",
 };
 
 const dom_names = [_][]const u8{
@@ -293,13 +303,14 @@ fn hasExport(exports: Handle, name: []const u8) bool {
     return false;
 }
 
-/// Call a numeric SUT export, or 0 when this build does not export it (an older wasm,
-/// or a non-runner build) - so every optional counter reads the same way.
-fn sutNumberOrZero(exports: Handle, id_h: Handle, comptime name: []const u8) f64 {
+/// What a counter of the SUT says, or 0 when this build does not export it (an older wasm, or a non-runner build) - so
+/// every optional counter reads the same way. Whole, as the SUT returns it: std.fmt's path for a float does not come
+/// through c2js (`printPass`), and as an `f64` every leak printed as "grew by 0 (0 -> 0)".
+fn sutCount(exports: Handle, id_h: Handle, comptime name: []const u8) i32 {
     if (!hasExport(exports, name)) {
         return 0;
     }
-    return js_to_num(js_call2(host(), "sutCall", 7, id_h, s(name)));
+    return @trunc(js_to_num(js_call2(host(), "sutCall", 7, id_h, s(name))));
 }
 
 /// The runner's default cap on a page's call log (`webtests/runner.mjs`, `MAX_LOG`); past it, calls are
@@ -395,46 +406,73 @@ fn printByType(_: []const u8) void {
 // (Command/pass encoders are frame-transient and deliberately excluded.)
 const ResType = struct {
     name: []const u8,
-    create: []const u8,
+    /// Every verb that makes one (`src/wgpu.zig`): a texture view, for one, is made of a whole texture, of a mip level,
+    /// of a layer, of several, or of a cube. A verb missing here is a resource that is destroyed and was never made.
+    creates: []const []const u8,
     destroy: []const u8,
-    /// A second verb that makes the same resource, if there is one: a compute pipeline the browser makes in the
-    /// background (`wgpu.createComputePipelineInBackground`) is destroyed as one made in the call is.
-    create_in_background: ?[]const u8 = null,
 };
 
 const res_types = [_]ResType{
-    .{ .name = "texture", .create = "js_device_create_texture", .destroy = "js_texture_destroy" },
-    .{ .name = "buffer", .create = "js_device_create_buffer", .destroy = "js_buffer_destroy" },
-    .{ .name = "bind_group", .create = "js_device_create_bind_group", .destroy = "js_bind_group_destroy" },
+    .{
+        .name = "texture",
+        .creates = &.{ "js_device_create_texture", "js_device_create_texture_cube" },
+        .destroy = "js_texture_destroy",
+    },
+    .{ .name = "buffer", .creates = &.{"js_device_create_buffer"}, .destroy = "js_buffer_destroy" },
+    .{ .name = "bind_group", .creates = &.{"js_device_create_bind_group"}, .destroy = "js_bind_group_destroy" },
     .{
         .name = "bind_group_layout",
-        .create = "js_device_create_bind_group_layout",
+        .creates = &.{"js_device_create_bind_group_layout"},
         .destroy = "js_bind_group_layout_destroy",
     },
     .{
         .name = "pipeline_layout",
-        .create = "js_device_create_pipeline_layout",
+        .creates = &.{"js_device_create_pipeline_layout"},
         .destroy = "js_pipeline_layout_destroy",
     },
     .{
         .name = "render_pipeline",
-        .create = "js_device_create_render_pipeline",
+        .creates = &.{"js_device_create_render_pipeline"},
         .destroy = "js_render_pipeline_destroy",
     },
     .{
         .name = "compute_pipeline",
-        .create = "js_device_create_compute_pipeline",
+        // The second is made by the browser in the background (`wgpu.createComputePipelineInBackground`).
+        .creates = &.{ "js_device_create_compute_pipeline", "js_device_create_compute_pipeline_async" },
         .destroy = "js_compute_pipeline_destroy",
-        .create_in_background = "js_device_create_compute_pipeline_async",
     },
-    .{ .name = "sampler", .create = "js_device_create_sampler", .destroy = "js_sampler_destroy" },
+    .{
+        .name = "sampler",
+        .creates = &.{ "js_device_create_sampler", "js_device_create_sampler_aniso" },
+        .destroy = "js_sampler_destroy",
+    },
     .{
         .name = "shader_module",
-        .create = "js_device_create_shader_module_wgsl",
+        .creates = &.{"js_device_create_shader_module_wgsl"},
         .destroy = "js_shader_module_destroy",
     },
-    .{ .name = "texture_view", .create = "js_texture_create_view", .destroy = "js_texture_view_destroy" },
+    .{
+        .name = "texture_view",
+        .creates = &.{
+            "js_texture_create_view",
+            "js_texture_create_view_mip",
+            "js_texture_create_view_array",
+            "js_texture_create_view_layer",
+            "js_texture_create_view_cube",
+        },
+        .destroy = "js_texture_view_destroy",
+    },
 };
+
+/// Whether the call `name` makes a resource of `kind`.
+fn makesOne(kind: *const ResType, name: []const u8) bool {
+    for (kind.creates) |verb| {
+        if (eql(u8, name, verb)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // Net GPU handles (created - destroyed) over the whole run, per resource type.
 // With no deinit called this is the example's working set; a per-frame leaker
@@ -455,8 +493,7 @@ fn printLiveHandles(prefix: []const u8) [res_types.len]i32 {
         const nm: []const u8 = bareName(entry);
         var k: usize = 0;
         while (k < res_types.len) : (k += 1) {
-            const made_in_background: bool = if (res_types[k].create_in_background) |verb| eql(u8, nm, verb) else false;
-            if (eql(u8, nm, res_types[k].create) or made_in_background) {
+            if (makesOne(&res_types[k], nm)) {
                 live[k] += 1;
                 break;
             }
@@ -725,6 +762,19 @@ fn printClobberFail(label: []const u8, c: *const ClobberScan) void {
     printFail(label, msg);
 }
 
+/// The page's start failed. Its own words say why: `main`'s error is the last thing that it wrote.
+fn printNotStarted(id_h: Handle, label: []const u8) void {
+    var text_buf: [300]u8 = undefined;
+    const text: []const u8 = jsStrInto(js_call1(host(), "sutText", 7, id_h), &text_buf);
+    var buf: [420]u8 = undefined;
+    const msg: []const u8 = bufPrint(
+        &buf,
+        "NOT STARTED: its frames make no call at all. The page wrote: {s}",
+        .{if (text.len > 0) text else "nothing"},
+    ) catch "NOT STARTED: its frames make no call at all";
+    printFail(label, msg);
+}
+
 fn smoke(path: []const u8, label: []const u8) bool {
     const bytes: Handle = js_call1(host(), "readFile", 8, s(path));
     const spec: Handle = buildImportSpec();
@@ -756,24 +806,24 @@ fn smoke(path: []const u8, label: []const u8) bool {
     // deinit passes the lifecycle check below, yet kills a page that runs for minutes (the counting
     // allocator's exact total - no fragmentation noise). Growth per frame is reported, not failed on.
     const counts_live: bool = hasExport(exports, "runnerLiveBytes");
-    var live_mid: f64 = 0;
+    var live_mid: i32 = 0;
     while (f < st.frames) : (f += 1) {
         _ = js_call3(host(), "sutCall", 7, id_h, s("update"), js_num(1.0 / 60.0));
         const frame_end: u32 = logLen(id_h);
         clobber.scanFrame(id_h, frame_start, frame_end, f);
         frame_start = frame_end;
         if (counts_live and f + 1 == st.frames / 2) {
-            live_mid = js_to_num(js_call2(host(), "sutCall", 7, id_h, s("runnerLiveBytes")));
+            live_mid = sutCount(exports, id_h, "runnerLiveBytes");
         }
     }
     if (counts_live and st.frames >= 4) {
-        const live_end: f64 = js_to_num(js_call2(host(), "sutCall", 7, id_h, s("runnerLiveBytes")));
-        const half: f64 = @floatFromInt(st.frames - st.frames / 2);
+        const live_end: i32 = sutCount(exports, id_h, "runnerLiveBytes");
+        const half: i32 = @intCast(st.frames - st.frames / 2);
         var lbuf: [200]u8 = undefined;
         const line: []const u8 = bufPrint(
             &lbuf,
-            "    live CPU bytes: {d:.0} at frame {d}, {d:.0} at frame {d} - {d:.1} bytes a frame",
-            .{ live_mid, st.frames / 2, live_end, st.frames, (live_end - live_mid) / half },
+            "    live CPU bytes: {d} at frame {d}, {d} at frame {d} - {d} bytes a frame",
+            .{ live_mid, st.frames / 2, live_end, st.frames, @divTrunc(live_end - live_mid, half) },
         ) catch "    live CPU bytes: (unprintable)";
         print(line);
     }
@@ -789,6 +839,13 @@ fn smoke(path: []const u8, label: []const u8) bool {
         printFail(label, msg);
         return false;
     }
+    // A page whose start failed lives on: its frames do nothing, and every count that follows is that of a page at
+    // rest. No page that runs draws a frame without a call.
+    const has_started: bool = st.frames == 0 or total_calls > init_calls;
+    if (!has_started) {
+        printNotStarted(id_h, label);
+        return false;
+    }
     printPass(label, sutBytes(bytes), init_calls, total_calls);
     // Leak probe: run the example's deinit, then re-measure the handle balance.
     // The delta vs the line above is what deinit freed (ideal: back to the engine
@@ -796,8 +853,8 @@ fn smoke(path: []const u8, label: []const u8) bool {
     if (hasExport(exports, "runnerDeinit")) {
         _ = js_call2(host(), "sutCall", 7, id_h, s("runnerDeinit"));
         const c1: [res_types.len]i32 = printLiveHandles("    GPU handles after deinit:  ");
-        const b1: f64 = sutNumberOrZero(exports, id_h, "runnerLiveBytes");
-        const engine_b1: f64 = sutNumberOrZero(exports, id_h, "runnerEngineLiveBytes");
+        const b1: i32 = sutCount(exports, id_h, "runnerLiveBytes");
+        const engine_b1: i32 = sutCount(exports, id_h, "runnerEngineLiveBytes");
         if (hasExport(exports, "runnerReinit")) {
             // TWICE-LIFECYCLE: re-init -> re-tick -> re-deinit. The engine
             // persists (its lazy init is guarded), so a census that GROWS over
@@ -816,9 +873,9 @@ fn smoke(path: []const u8, label: []const u8) bool {
             }
             _ = js_call2(host(), "sutCall", 7, id_h, s("runnerDeinit"));
             const c2: [res_types.len]i32 = printLiveHandles("    GPU handles after 2nd deinit: ");
-            const b2: f64 = sutNumberOrZero(exports, id_h, "runnerLiveBytes");
-            const engine_b2: f64 = sutNumberOrZero(exports, id_h, "runnerEngineLiveBytes");
-            const wrong_side_frees: f64 = sutNumberOrZero(exports, id_h, "runnerWrongSideFrees");
+            const b2: i32 = sutCount(exports, id_h, "runnerLiveBytes");
+            const engine_b2: i32 = sutCount(exports, id_h, "runnerEngineLiveBytes");
+            const wrong_side_frees: i32 = sutCount(exports, id_h, "runnerWrongSideFrees");
             if (tracing) {
                 printLeakTrace(id_h);
             }
@@ -827,7 +884,7 @@ fn smoke(path: []const u8, label: []const u8) bool {
             var sides_buf: [200]u8 = undefined;
             print(bufPrint(
                 &sides_buf,
-                "    live bytes after each deinit: example {d:.0} -> {d:.0}, engine {d:.0} -> {d:.0}",
+                "    live bytes after each deinit: example {d} -> {d}, engine {d} -> {d}",
                 .{ b1, b2, engine_b1, engine_b2 },
             ) catch "    live bytes: (format overflow)");
             // ENFORCE for `.managed` examples: the census must be FLAT across the
@@ -889,7 +946,7 @@ fn smoke(path: []const u8, label: []const u8) bool {
                     const leak_msg: []const u8 = bufPrint(
                         &leak_buf,
                         "CPU LEAK (managed): deinit did not free every allocation - net live bytes " ++
-                            "grew by {d:.0} ({d:.0} -> {d:.0}) across the second lifecycle",
+                            "grew by {d} ({d} -> {d}) across the second lifecycle",
                         .{ b2 - b1, b1, b2 },
                     ) catch "CPU LEAK (managed): deinit did not free every allocation (net live bytes grew)";
                     printFail(label, leak_msg);
@@ -902,8 +959,8 @@ fn smoke(path: []const u8, label: []const u8) bool {
                     var engine_buf: [240]u8 = undefined;
                     const engine_msg: []const u8 = bufPrint(
                         &engine_buf,
-                        "ENGINE LEAK (managed): the engine kept {d:.0} bytes the example caused " ++
-                            "({d:.0} -> {d:.0} across the second lifecycle) - engine memory must not " ++
+                        "ENGINE LEAK (managed): the engine kept {d} bytes the example caused " ++
+                            "({d} -> {d} across the second lifecycle) - engine memory must not " ++
                             "outlive the example that caused it",
                         .{ engine_b2 - engine_b1, engine_b1, engine_b2 },
                     ) catch "ENGINE LEAK (managed): engine live bytes grew across the second lifecycle";
@@ -916,7 +973,7 @@ fn smoke(path: []const u8, label: []const u8) bool {
                     var wrong_buf: [200]u8 = undefined;
                     const wrong_msg: []const u8 = bufPrint(
                         &wrong_buf,
-                        "WRONG-ALLOCATOR FREE: {d:.0} block(s) freed through the other side's allocator " ++
+                        "WRONG-ALLOCATOR FREE: {d} block(s) freed through the other side's allocator " ++
                             "(example vs engine) - free with the allocator that made it",
                         .{wrong_side_frees},
                     ) catch "WRONG-ALLOCATOR FREE: memory freed through the other side's allocator";

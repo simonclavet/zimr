@@ -190,6 +190,7 @@ const State = struct {
     hit_sphere: bool = false,
 
     rt: z.RenderTexture,
+    font: z.Font,
     ui_host: z.UiHost,
 
     cam_dist_scale: f32 = 1.0, // pinch zoom scales the fixed camera
@@ -197,7 +198,7 @@ const State = struct {
 };
 
 fn deinit(gpa: Allocator, s: *State) void {
-    _ = gpa;
+    z.unloadFont(gpa, s.font);
     // Per-object uniforms + bind groups (NOT obj.mesh - those alias s.meshes below).
     for (s.objs) |o| {
         z.wgpu.destroyBuffer(o.vs_ubo);
@@ -370,6 +371,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     z.wgpu.destroyShaderModule(vs_mod);
     z.wgpu.destroyShaderModule(fs_mod);
 
+    const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 22);
     s.* = .{
         .gpa = gpa,
         .pipeline = pipeline,
@@ -378,7 +380,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .meshes = .{ ground, cube, sphere }, // 3 unique; obj mesh fields alias these
 
         .rt = .{},
-        .ui_host = z.UiHost.init(gpa, try z.loadFont(f, gpa, atkinson_mono_ttf, 22)),
+        .font = font,
+        .ui_host = z.UiHost.init(gpa, font),
     };
 }
 

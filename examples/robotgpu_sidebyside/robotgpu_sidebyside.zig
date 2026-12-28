@@ -685,6 +685,7 @@ fn deinit(gpa: Allocator, s: *State) void {
     z.unloadMesh(gpa, s.sphere);
     z.unloadMesh(gpa, s.cylinder);
     z.unloadMesh(gpa, s.cylinder_capped);
+    z.unloadFont(gpa, s.font);
 }
 
 /// The next scene shown in place of this one.

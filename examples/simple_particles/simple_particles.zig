@@ -43,8 +43,8 @@ const State = struct {
 };
 
 fn deinit(gpa: Allocator, s: *State) void {
-    _ = gpa;
-    _ = s;
+    z.unloadFont(gpa, s.font);
+    gpa.free(s.particles);
 }
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {

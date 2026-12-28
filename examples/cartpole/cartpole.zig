@@ -209,6 +209,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
 fn deinit(gpa: Allocator, s: *State) void {
     z.unloadFont(gpa, s.font);
+    z.unloadMesh(gpa, s.cube);
+    z.unloadMesh(gpa, s.cylinder);
     s.ui_host.deinit();
     s.display.deinit();
     s.trainer.deinit();
