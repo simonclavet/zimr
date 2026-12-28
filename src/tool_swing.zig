@@ -106,8 +106,8 @@ pub const Settings = struct {
     /// So far beside the best way, as a share of it, a blow has lost two thirds of what it can lose.
     forgives: f32 = 0.30,
     /// The arms raise the tool with this share of their strength, and no faster than `rise_mps`.
-    rise_share: f32 = 0.35,
-    rise_mps: f32 = 3.6,
+    rise_share: f32 = 0.50,
+    rise_mps: f32 = 4.4,
     /// Whoever holds it raised for so long lets it sink again.
     tires_s: f32 = 4.0,
     /// How stiffly the hands hold the tool to its arc while it rises and while it falls, in 1/s.
@@ -134,8 +134,8 @@ pub const Touch = struct {
 
 /// What is there where the tool arrives.
 pub const Met = union(enum) {
-    /// Air, or what gives way as leaves do: the tool goes through.
-    nothing,
+    /// Air, leaves, or what breaks with the blow: the tool goes on behind it with this share of its speed.
+    lets_it_through: f32,
     /// Wood, earth: the edge goes in so far, in metres, and stays.
     takes_it_in: f32,
     /// Stone: the tool comes back with this share of its speed.
@@ -222,7 +222,8 @@ pub const Blow = struct {
             blow.way = blow.fell_from;
             // The press counts at once: nothing of the way up is left to be stopped first.
             blow.speed = @min(blow.speed, 0.0);
-        } else if (!finger.is_down and (blow.stage == .falls or blow.stage == .stays)) {
+        } else if ((!finger.is_down or finger.is_pressed) and (blow.stage == .falls or blow.stage == .stays)) {
+            // A finger that is pressed anew was up meanwhile, however short.
             blow.stage = .rises;
             blow.waited_s = 0.0;
         }
@@ -304,7 +305,7 @@ pub const Blow = struct {
     ) void {
         const came_with: f32 = touch.speed_mps / settings.best_way_m;
         blow.speed = switch (met) {
-            .nothing => -came_with,
+            .lets_it_through => |share| -share * came_with,
             .takes_it_in => 0.0,
             .throws_it_back => |share| share * came_with,
         };
@@ -378,9 +379,13 @@ pub const Figure = struct {
         for (&figure.legs) |*leg| {
             const knee_was: Vec = leg[1].place;
             const heel: Joint = leg[2];
-            leg[0].place = figure.pelvis.place + rotate(of_pelvis, leg[0].place - pelvis_was);
-            bendLimb(leg, heel.place, knee_was + (knee_was - splat(0.5) * (leg[0].place + heel.place)));
-            leg[2] = heel;
+            const hip: Vec = figure.pelvis.place + rotate(of_pelvis, leg[0].place - pelvis_was);
+            const hip_moved: Vec = hip - leg[0].place;
+            for (leg) |*joint| {
+                joint.place += hip_moved;
+            }
+            bendLimb(leg, heel.place, knee_was + (knee_was - splat(0.5) * (hip + heel.place)));
+            leg[2].turn = heel.turn;
         }
     }
 };
@@ -732,8 +737,9 @@ pub const Swing = struct {
         const axis: Vec = swing.arc.axis;
         const hardness: f32 = touch.speed_share;
         switch (met) {
-            .nothing => {
+            .lets_it_through => |share| {
                 swing.sunk_m = 0.0;
+                swing.jolt_speed += axis * splat(-0.9 * hardness * (1.0 - share));
             },
             .takes_it_in => |deep_m| {
                 swing.sunk_m = deep_m;
@@ -873,3 +879,282 @@ pub const Swing = struct {
         arm[2].turn = slerp(arm[2].turn, along_y, taken);
     }
 };
+
+// ---- Tests ----
+
+/// Somebody 1.7 m tall who stands and looks along y, the arms hanging.
+const somebody: Figure = .{
+    .pelvis = .{ .place = .{ 0.0, 0.0, 0.93, 0.0 } },
+    .spine = .{ .place = .{ 0.0, 0.0, 1.05, 0.0 } },
+    .chest = .{ .place = .{ 0.0, -0.01, 1.22, 0.0 } },
+    .neck = .{ .place = .{ 0.0, -0.01, 1.46, 0.0 } },
+    .head = .{ .place = .{ 0.0, 0.02, 1.56, 0.0 } },
+    .arms = .{
+        .{
+            .{ .place = .{ -0.18, -0.01, 1.42, 0.0 } },
+            .{ .place = .{ -0.23, -0.04, 1.15, 0.0 } },
+            .{ .place = .{ -0.24, 0.06, 0.92, 0.0 } },
+        },
+        .{
+            .{ .place = .{ 0.18, -0.01, 1.42, 0.0 } },
+            .{ .place = .{ 0.23, -0.04, 1.15, 0.0 } },
+            .{ .place = .{ 0.24, 0.06, 0.92, 0.0 } },
+        },
+    },
+    .legs = .{
+        .{
+            .{ .place = .{ -0.09, 0.0, 0.89, 0.0 } },
+            .{ .place = .{ -0.11, 0.03, 0.49, 0.0 } },
+            .{ .place = .{ -0.12, -0.02, 0.09, 0.0 } },
+        },
+        .{
+            .{ .place = .{ 0.09, 0.0, 0.89, 0.0 } },
+            .{ .place = .{ 0.11, 0.03, 0.49, 0.0 } },
+            .{ .place = .{ 0.12, -0.02, 0.09, 0.0 } },
+        },
+    },
+};
+const test_axe: Tool = .{
+    .weight_kg = 2.4,
+    .grip_m = -0.10,
+    .other_grip_m = -0.25,
+    .carried_grip_m = -0.198,
+    .edge = .{ 0.22, 0.135, 0.0, 0.0 },
+};
+const test_blade: Tool = .{
+    .weight_kg = 1.1,
+    .grip_m = -0.15,
+    .carried_grip_m = -0.175,
+    .edge = .{ 0.19, 0.032, 0.0, 0.0 },
+};
+
+/// A whole blow by `somebody`, step by step.
+const TestBlow = struct {
+    swing: Swing = .{},
+    tool: *const Tool,
+    spot: Spot,
+    frame_s: f32 = 1.0 / 60.0,
+    /// How high it is let fall, in best ways.
+    falls_from: f32 = 1.0,
+    figure: Figure = somebody,
+    at: Joint = .{},
+    passed_s: f32 = 0.0,
+    is_pressed: bool = false,
+
+    fn step(self: *TestBlow, finger: Finger) News {
+        const hand: Vec = somebody.arms[1][2].place;
+        const carried: Joint = .{ .place = hand - vec(self.tool.carried_grip_m, 0.0, 0.0) };
+        const wish: Wish = .{
+            .finger = finger,
+            .tool = self.tool,
+            .figure = &somebody,
+            .facing = vec(0.0, 1.0, 0.0),
+            .spot = self.spot,
+            .carried = carried,
+        };
+        const news: News = self.swing.step(&wish, self.frame_s);
+        self.passed_s += self.frame_s;
+        self.figure = somebody;
+        self.at = if (self.swing.isAtWork()) self.swing.bend(&self.figure, wish.facing, self.tool) else carried;
+        return news;
+    }
+
+    /// A tap, and a press once it is up. Returns the touch, or null if none comes.
+    fn strike(self: *TestBlow) ?Touch {
+        _ = self.step(.{ .is_pressed = true, .is_down = true });
+        while (self.swing.blow.way < self.falls_from) {
+            _ = self.step(.{});
+        }
+        self.passed_s = 0.0;
+        var news: News = self.step(.{ .is_pressed = true, .is_down = true });
+        while (news.touched == null and self.passed_s < 2.0) {
+            news = self.step(.{ .is_down = true });
+        }
+        return news.touched;
+    }
+
+    const trunk: Spot = .{ .place = .{ 0.15, 0.85, 1.20, 0.0 }, .out = .{ 0.0, -1.0, 0.0, 0.0 } };
+};
+
+test "the speed of a blow is the work of the arms, at any frame rate" {
+    const Case = struct { tool: *const Tool, speed_mps: f32, energy_j: f32, falls_s: f32 };
+    // Two arms pull 4.8 kg with 220 N over 2.2 m, one arm pulls 2.3 kg with 130 N: v = sqrt(2 F s / m).
+    for ([_]Case{
+        .{ .tool = &test_axe, .speed_mps = 14.2, .energy_j = 242.0, .falls_s = 0.31 },
+        .{ .tool = &test_blade, .speed_mps = 15.8, .energy_j = 137.0, .falls_s = 0.28 },
+    }) |case| {
+        for ([_]f32{ 1.0 / 240.0, 1.0 / 144.0, 1.0 / 60.0, 1.0 / 30.0 }) |frame_s| {
+            var blow: TestBlow = .{ .tool = case.tool, .spot = TestBlow.trunk, .frame_s = frame_s };
+            const touch: Touch = blow.strike().?;
+            // At 30 frames a second nobody presses at the very best moment.
+            try expectApproxEqAbs(case.speed_mps, touch.speed_mps, 0.4);
+            try expectApproxEqAbs(case.energy_j, touch.energy_j, 14.0);
+            try expectApproxEqAbs(case.falls_s, blow.passed_s, 0.02 + frame_s);
+        }
+    }
+}
+
+test "a blow is the fastest at the best moment, and one pressed at once is hardly any" {
+    const settings: Settings = .{};
+    try expectApproxEqAbs(1.0, Blow.speedShare(1.0, &settings), 1.0e-5);
+    var share: f32 = 0.0;
+    for (1..11) |tenth| {
+        const earlier: f32 = share;
+        share = Blow.speedShare(0.1 * _f32(tenth), &settings);
+        try expect(share > earlier);
+    }
+    for (11..15) |tenth| {
+        const earlier: f32 = share;
+        share = Blow.speedShare(0.1 * _f32(tenth), &settings);
+        try expect(share < earlier and share > settings.slowest);
+    }
+    var hasty: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk, .falls_from = 0.02 };
+    try expect(hasty.strike().?.energy_j < 0.15 * 242.0);
+}
+
+test "the tool goes with the finger: down as long as it stays, and up again as soon as it leaves" {
+    var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk };
+    try expect(!blow.swing.isAtWork());
+    try expect(blow.step(.{ .is_pressed = true, .is_down = true }).is_raised);
+    while (blow.swing.blow.way < 1.0) {
+        try expect(blow.step(.{}).touched == null);
+    }
+    try expect(blow.step(.{ .is_pressed = true, .is_down = true }).is_let_fall);
+    for (0..8) |_| {
+        try expect(blow.step(.{ .is_down = true }).touched == null);
+    }
+    // Let go before it touches: no blow, and it rises again without another tap.
+    const let_go_at: f32 = blow.swing.blow.way;
+    try expect(let_go_at > 0.1 and let_go_at < 0.95);
+    try expect(blow.step(.{}).is_raised);
+    var lowest: f32 = let_go_at;
+    while (blow.swing.blow.way < 1.0) {
+        try expect(blow.step(.{}).touched == null);
+        lowest = @min(lowest, blow.swing.blow.way);
+    }
+    try expect(lowest > 0.0);
+    // Held until it touches: one blow. It stays in the wood for as long as the finger does, and rises after that.
+    var touches: u32 = 0;
+    _ = blow.step(.{ .is_pressed = true, .is_down = true });
+    for (0..120) |_| {
+        const touched: ?Touch = blow.step(.{ .is_down = true }).touched;
+        if (touched) |touch| {
+            blow.swing.meet(.{ .takes_it_in = 0.04 }, touch);
+            touches += 1;
+        }
+    }
+    try expectEqual(@as(u32, 1), touches);
+    try expectEqual(Blow.Stage.stays, blow.swing.blow.stage);
+    const edge_in_wood: Vec = blow.at.at(blow.tool.edge);
+    try expect(length3(edge_in_wood - TestBlow.trunk.place) < 0.07);
+    try expect(blow.step(.{}).is_raised);
+
+    // Put to rest it sinks back into the hand, and touches nothing on its way.
+    blow.swing.rest();
+    for (0..60) |_| {
+        try expect(blow.step(.{}).touched == null);
+    }
+    try expect(!blow.swing.isAtWork());
+}
+
+test "a raised tool waits, and whoever forgets it lets it sink" {
+    var blow: TestBlow = .{ .tool = &test_blade, .spot = TestBlow.trunk };
+    _ = blow.step(.{ .is_pressed = true, .is_down = true });
+    var widest: f32 = 0.0;
+    while (blow.swing.isArmed() and blow.passed_s < 20.0) {
+        _ = blow.step(.{});
+        widest = @max(widest, blow.swing.circle());
+    }
+    const settings: Settings = .{};
+    try expectApproxEqAbs(settings.widest, widest, 0.02);
+    try expect(blow.passed_s > settings.tires_s and blow.passed_s < settings.tires_s + 2.0);
+}
+
+test "what it met takes the tool in, throws it back or lets it through" {
+    const Case = struct { met: Met, least: f32, most: f32 };
+    for ([_]Case{
+        .{ .met = .{ .takes_it_in = 0.04 }, .least = 0.0, .most = 0.0 },
+        .{ .met = .{ .throws_it_back = 0.4 }, .least = 0.10, .most = 0.60 },
+        .{ .met = .{ .lets_it_through = 1.0 }, .least = -0.41, .most = -0.30 },
+        .{ .met = .{ .lets_it_through = 0.4 }, .least = -0.35, .most = -0.10 },
+    }) |case| {
+        var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk };
+        blow.swing.blow = .{};
+        const touch: Touch = blow.strike().?;
+        blow.swing.meet(case.met, touch);
+        for (0..60) |_| {
+            _ = blow.step(.{ .is_down = true });
+        }
+        try expect(blow.swing.blow.way >= case.least and blow.swing.blow.way <= case.most);
+    }
+}
+
+test "wherever the spot is the edge comes to it, the hands stay on the handle and no bone changes its length" {
+    const spots = [_]Spot{
+        TestBlow.trunk,
+        .{ .place = .{ 0.15, 0.75, 0.40, 0.0 }, .out = .{ 0.0, -1.0, 0.0, 0.0 } },
+        .{ .place = .{ 0.15, 0.75, 1.95, 0.0 }, .out = .{ 0.0, -1.0, 0.0, 0.0 } },
+        .{ .place = .{ -0.25, 0.80, 1.10, 0.0 }, .out = .{ 1.0, 0.0, 0.0, 0.0 } },
+        .{ .place = .{ 0.45, 0.75, 1.30, 0.0 }, .out = .{ -1.0, 0.0, 0.0, 0.0 } },
+        .{ .place = .{ 0.15, 0.80, 0.00, 0.0 }, .out = .{ 0.0, 0.0, 1.0, 0.0 } },
+        .{ .place = .{ 0.15, 0.70, 0.66, 0.0 }, .out = .{ 0.0, 0.0, 1.0, 0.0 } },
+        .{ .place = .{ 0.15, 0.60, 2.00, 0.0 }, .out = .{ 0.0, 0.0, -1.0, 0.0 } },
+        .{ .place = .{ 0.15, 0.85, 1.25, 0.0 } },
+    };
+    for ([_]*const Tool{ &test_axe, &test_blade }) |tool| {
+        for (spots) |spot| {
+            var blow: TestBlow = .{ .tool = tool, .spot = spot };
+            _ = blow.step(.{ .is_pressed = true, .is_down = true });
+            var was: Joint = blow.at;
+            var touched_at: ?usize = null;
+            for (0..150) |frame| {
+                const is_let_fall: bool = blow.swing.blow.stage == .rises and blow.swing.blow.way >= 1.0;
+                const news: News = blow.step(.{ .is_pressed = is_let_fall, .is_down = frame > 1 });
+                if (news.touched) |touch| {
+                    touched_at = frame;
+                    blow.swing.meet(.{ .takes_it_in = 0.04 }, touch);
+                }
+                if (touched_at) |at_frame| {
+                    // The springs of the hands bring it those last centimetres within the next frames, and the wood
+                    // has taken in four.
+                    const beside_m: f32 = length3(blow.at.at(tool.edge) - spot.place);
+                    const most_m: f32 = if (frame < at_frame + 4) 0.18 else 0.08;
+                    try expect(beside_m < most_m + blow.swing.arc.too_far_m);
+                }
+                // No faster than the fastest whip of a head, 25 m/s.
+                const head: Vec = vec(0.25, 0.0, 0.0);
+                try expect(length3(blow.at.at(head) - was.at(head)) < 25.0 * blow.frame_s);
+                was = blow.at;
+                try expectBonesOf(&somebody, &blow.figure);
+                try expectHandOn(blow.figure.arms[1], blow.at, tool.grip_m, tool.carried_grip_m);
+                if (tool.other_grip_m) |other_m| {
+                    if (blow.swing.taken_up == 1.0) {
+                        try expectHandOn(blow.figure.arms[0], blow.at, other_m, other_m);
+                    }
+                }
+            }
+            try expect(touched_at != null);
+        }
+    }
+}
+
+/// The middle of the hand is on the handle between the two grips.
+fn expectHandOn(arm: [3]Joint, at: Joint, grip_m: f32, carried_grip_m: f32) !void {
+    const from_wrist: Vec = rotate(conjugate(at.turn), arm[2].place - at.place);
+    const along_m: f32 = clamp(from_wrist[0], @min(grip_m, carried_grip_m), @max(grip_m, carried_grip_m));
+    try expect(length3(from_wrist - vec(along_m, 0.0, 0.0)) < Swing.palm_m + 0.02);
+}
+
+fn expectBonesOf(want: *const Figure, got: *const Figure) !void {
+    for (want.arms ++ want.legs, got.arms ++ got.legs) |limb, bent| {
+        for (0..2) |bone| {
+            const bone_m: f32 = length3(limb[bone + 1].place - limb[bone].place);
+            try expectApproxEqAbs(bone_m, length3(bent[bone + 1].place - bent[bone].place), 2.0e-3);
+        }
+    }
+    try expectApproxEqAbs(
+        length3(want.neck.place - want.chest.place),
+        length3(got.neck.place - got.chest.place),
+        1.0e-3,
+    );
+}
