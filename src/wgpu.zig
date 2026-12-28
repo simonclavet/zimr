@@ -141,6 +141,7 @@ extern "wgpu" fn js_surface_get_size(surface: u32) u32;
 extern "wgpu" fn js_surface_get_css_size(surface: u32) u32;
 extern "wgpu" fn js_now_ms() f64;
 extern "wgpu" fn js_gpu_ms_last() f64;
+extern "wgpu" fn js_gpu_ms_of_last_pass() f64;
 extern "wgpu" fn js_gpu_tag(tag: u32, kernel: u32) void;
 extern "wgpu" fn js_gpu_rows_take(rows: [*]f64, capacity: u32) u32;
 
@@ -518,6 +519,7 @@ const web_host = struct {
     pub const surfaceGetCssSize = js_surface_get_css_size;
     pub const nowMs = js_now_ms;
     pub const gpuMsLast = js_gpu_ms_last;
+    pub const gpuMsOfLastPass = js_gpu_ms_of_last_pass;
     pub const gpuTag = js_gpu_tag;
     pub const gpuRowsTake = js_gpu_rows_take;
     pub const deviceCreateBuffer = js_device_create_buffer;
@@ -738,6 +740,19 @@ pub fn gpuMs() f64 {
         return 0;
     }
     return gpu_host.gpuMsLast();
+}
+
+/// Of that time, the part for the frame's last pass, which draws the screen.
+///
+/// A RULER FOR THE CARD'S CLOCK. A phone's card runs slower while there is time: it saves power, and takes about the
+/// same share of every frame, whether a frame holds little or much. Then `gpuMs` says how long the card took, and not
+/// how much it had to do. An app whose last pass does the same work in every frame can tell the two apart: where that
+/// pass takes twice as long, the clock is half as fast.
+pub fn gpuMsOfLastPass() f64 {
+    if (comptime !host.has_gpu) {
+        return 0;
+    }
+    return gpu_host.gpuMsOfLastPass();
 }
 
 /// The time of each pass the card has finished since the last call, for the profiler (`profiler.recordGpuSpans`): `out`
