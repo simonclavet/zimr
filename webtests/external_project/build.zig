@@ -85,5 +85,5 @@ pub fn build(b: *std.Build) void {
 
     project.addTest(b.path("src/util.zig"));
     project.addModuleTest(server);
-    project.addJobKernelTest(project.zimrPath("examples/four_ways/kernels.zig"));
+    _ = project.addJobKernelTest(project.zimrPath("examples/four_ways/kernels.zig"));
 }
