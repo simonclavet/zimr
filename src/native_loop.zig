@@ -1739,7 +1739,8 @@ pub fn run(
 /// file `ZIMR_SCRIPT` names - followed as it grows when `ZIMR_FOLLOW` is set, for a live session - or the standard
 /// input when it names "-"; with no script, the run draws a second of frames. Replies go to the standard output, one
 /// line each; the log goes to the standard error. `ZIMR_SCREEN=390x844` gives the screen another size than the app's:
-/// a phone's, to see an app as it looks there.
+/// a phone's, to see an app as it looks there. `ZIMR_SOCKETS=1` lets it open sockets to its own machine, for two runs
+/// that play together (`headless_platform.openSocketsHere`).
 pub const headless = struct {
     /// What a run does without a script: a second of frames.
     const default_script: []const u8 = ".{ .advance = 60 }\n";
@@ -1811,6 +1812,11 @@ pub const headless = struct {
         var folder_buffer: [512]u8 = undefined;
         if (native_os.environmentVariable("ZIMR_VALUES_DIR", &folder_buffer)) |values_folder| {
             headless_platform.keepValuesIn(values_folder);
+        }
+        var sockets_buffer: [16]u8 = undefined;
+        const sockets_setting: []const u8 = native_os.environmentVariable("ZIMR_SOCKETS", &sockets_buffer) orelse "0";
+        if (!eql(u8, sockets_setting, "0")) {
+            headless_platform.openSocketsHere();
         }
     }
 
