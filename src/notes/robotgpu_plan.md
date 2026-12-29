@@ -2318,6 +2318,22 @@ THE WHOLE
      with last night's push. AND THE HOURS DO NOT MEND WHAT A TRIAL SHOWS: behind the four sticks of last night its
      chosen trial fell 12 times, its hours kept that between 3 and 16, and only the falling rate brought it to 2 and 4;
      tonight's fell 127 times behind the same four, and half an hour made it 366.
+  i  A PULL WITH A WIDE BOUND: HARD FROM FAR AWAY, GENTLE NEAR IT. The second recipe (h) kept its falls too, 209 at
+     round 480 and 237 at 1,440, and was stopped at 1:15. What his hips' speed costs is a square up to
+     `root_velocity_bound` and a line past it: it pulls with twice the weight times the gap near the speed asked, with
+     twice the weight times the bound far from it. A weight of 3 with the bound 0.5 had made both three times as stiff,
+     and near his speed that spring meets the swing of his hips within every step, a third of a metre a second. A weight
+     of 1 with the bound 1.5 pulls as hard from far away: 40.0 and 138 falls for 40.0 and 157. With the learner's step
+     half as long (`simulator_gradient.target_step` 0.04; his choices swing about the best ones by the length of it)
+     38.0 and 85 after 120 rounds, last night's walker standing at 32.5 and 77. That recipe goes on from 1:43.
+  j  HE LANDS HARD BECAUSE OF HIS FLYWHEELS (`geno.Drive`). An axis of a joint turns 2 kg m^2, so that the servo is
+     strong enough to hold him (S2c), and a leg whose knee cannot be bent without speeding up a flywheel is a pole: in
+     the first sixtieth of a second the floor stops him with 4.6 times his weight at the game's walk, with 6.3 at its
+     run. With 0.5 kg m^2 and springs of 60 Hz for 20 it is 2.4 and 4.6, with networks that never knew that body. The
+     springs have to be quicker, for a joint is as strong as its inertia times (w / (1 + w))^2, w = 2 pi f dt: with
+     20 Hz he is a third as strong, and the game's force carries him. WHAT IT DOES NOT DO: the force pulls as before,
+     1.26 of his weight for 1.24. The pull is not the ground's blow coming back, as d had left open. And by himself he
+     falls more often until he has learned that body: the heavy flywheels had also smoothed what his network asks.
 
 ## 5. The day
 
@@ -2891,3 +2907,11 @@ Since Dec 27. (Until then: git.)
   FOUND ON THE WAY: (1) the run's own judge had another push than the trials' judge, so its first line could not be laid
   beside theirs: a run is read by the judge that chose it. (2) Two reasons that explained everything were wrong, and a
   trial of five minutes said so each time. A cause is tried before it is believed.
+- Dec 29, 00:39 to 02:00: STOPPED A SECOND TIME, AND THE BODY LOOKED AT IN PLACE OF THE LESSONS (4.36 i, j). Five more
+  trials on his laptop; the best goes on from 1:43. Meanwhile, in the cloud: why he lands so hard, his flywheels as a
+  number of a recipe, and what the game's force pulls against.
+  FOUND ON THE WAY: (1) The first measure of light flywheels said nothing about their springs: the number that was to
+  change them never reached the servo. Two settings that had to differ gave the same figures to the last digit, and that
+  is how it showed. (2) What sounded certain was wrong again: the ground's blow comes down to half, and the force pulls
+  as before. (3) What a body is made of belongs into the file of the network that learned it, or the game builds
+  another body for it without a word.
