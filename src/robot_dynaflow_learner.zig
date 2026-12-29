@@ -109,6 +109,11 @@ pub const HostForward = struct {
     widths: [4]u32,
     /// `rows_at_once` rows of the widest layer, twice.
     scratch: [2][]f32,
+    /// ITS WEIGHTS WHERE THEY LIE IN A PLAYER's FILE, as many as `weightCount`: then `act` reads these, and is handed
+    /// none. In bfloat16 they are half the bytes of the same numbers widened, there is nothing to do before the first
+    /// look, and a look is no slower, for each number is widened as it is multiplied: 0.35 ms for 0.44 in V8, the
+    /// network of 3.1 million weights that the walker's game plays, on a cloud machine.
+    in_file: ?NetworkFile.Numbers = null,
 
     /// Two hidden layers of `hidden` between `inputs` and `outputs`; its scratch from `gpa`.
     pub fn init(gpa: Allocator, inputs: u32, hidden: u32, outputs: u32) !HostForward {
@@ -141,10 +146,27 @@ pub const HostForward = struct {
     }
 
     /// Each row of `inputs` (`widths[0]` numbers a row) through the layers of `weights` - the mirror, the average, or
-    /// any weights laid as the kit lays them - into `out` (`widths[3]` a row).
+    /// any weights laid as the kit lays them - into `out` (`widths[3]` a row). Its own (`in_file`) where it has them.
     pub fn act(
         forward: *const HostForward,
         weights: []const f32,
+        inputs: []const f32,
+        out: []f32,
+    ) void {
+        const in_file: NetworkFile.Numbers = forward.in_file orelse {
+            return forward.actBy([]const f32, weights, inputs, out);
+        };
+        assertf(weights.len == 0, @src(), "HostForward.act: {d} weights beside its own", .{weights.len});
+        switch (in_file) {
+            inline else => |numbers| forward.actBy(@TypeOf(numbers), numbers, inputs, out),
+        }
+    }
+
+    /// `act` by weights of either kind, `Weights` a slice of f32 or of bfloat16's bits.
+    fn actBy(
+        forward: *const HostForward,
+        comptime Weights: type,
+        weights: Weights,
         inputs: []const f32,
         out: []f32,
     ) void {
@@ -163,7 +185,7 @@ pub const HostForward = struct {
         while (first < rows) : (first += rows_at_once) {
             const end: usize = @min(first + rows_at_once, rows);
             const together: []const f32 = inputs[first * input_width .. end * input_width];
-            forward.actTogether(weights, together, out[first * output_width .. end * output_width]);
+            forward.actTogether(Weights, weights, together, out[first * output_width .. end * output_width]);
         }
     }
 
@@ -174,10 +196,16 @@ pub const HostForward = struct {
         return forward.scratch[1][row * width ..][0..width];
     }
 
-    /// `act` on `rows_at_once` rows or fewer.
+    /// A weight as it is multiplied.
+    inline fn widened(weight: anytype) f32 {
+        return if (@TypeOf(weight) == u16) zm.bfloat16ToFloat(weight) else weight;
+    }
+
+    /// `actBy` on `rows_at_once` rows or fewer.
     fn actTogether(
         forward: *const HostForward,
-        weights: []const f32,
+        comptime Weights: type,
+        weights: Weights,
         inputs: []const f32,
         out: []f32,
     ) void {
@@ -189,10 +217,12 @@ pub const HostForward = struct {
             const out_width: usize = forward.widths[layer + 1];
             const is_head: bool = layer == 2;
             const layer_outputs: []f32 = if (is_head) out else forward.scratch[layer % 2][0 .. row_count * out_width];
-            const layer_weights: []const f32 = weights[weights_at..][0 .. in_width * out_width];
-            const biases: []const f32 = weights[weights_at + in_width * out_width ..][0..out_width];
+            const layer_weights: Weights = weights[weights_at..][0 .. in_width * out_width];
+            const biases: Weights = weights[weights_at + in_width * out_width ..][0..out_width];
             for (0..row_count) |row| {
-                @memcpy(layer_outputs[row * out_width ..][0..out_width], biases);
+                for (layer_outputs[row * out_width ..][0..out_width], biases) |*sum, bias| {
+                    sum.* = widened(bias);
+                }
             }
             // Every sum at once, four inputs at a time: each output still begins at its bias and adds its inputs in
             // order - the kit's order, to the bit - while the weights are read four rows at a time, in the order they
@@ -201,27 +231,27 @@ pub const HostForward = struct {
             const by_four: usize = in_width - in_width % 4;
             var first: usize = 0;
             while (first < by_four) : (first += 4) {
-                const four_rows: []const f32 = layer_weights[first * out_width ..][0 .. 4 * out_width];
-                const row_0: []const f32 = four_rows[0..out_width];
-                const row_1: []const f32 = four_rows[out_width..][0..out_width];
-                const row_2: []const f32 = four_rows[2 * out_width ..][0..out_width];
-                const row_3: []const f32 = four_rows[3 * out_width ..][0..out_width];
+                const four_rows: Weights = layer_weights[first * out_width ..][0 .. 4 * out_width];
+                const row_0: Weights = four_rows[0..out_width];
+                const row_1: Weights = four_rows[out_width..][0..out_width];
+                const row_2: Weights = four_rows[2 * out_width ..][0..out_width];
+                const row_3: Weights = four_rows[3 * out_width ..][0..out_width];
                 for (0..row_count) |row| {
                     // Copied: a compiler that has to think of them as changed by the sums does those one by one.
                     const four: [4]f32 = layer_inputs[row * in_width + first ..][0..4].*;
                     const sums: []f32 = layer_outputs[row * out_width ..][0..out_width];
                     for (sums, row_0, row_1, row_2, row_3) |*sum, weight_0, weight_1, weight_2, weight_3| {
-                        const with_two: f32 = sum.* + four[0] * weight_0 + four[1] * weight_1;
-                        sum.* = with_two + four[2] * weight_2 + four[3] * weight_3;
+                        const with_two: f32 = sum.* + four[0] * widened(weight_0) + four[1] * widened(weight_1);
+                        sum.* = with_two + four[2] * widened(weight_2) + four[3] * widened(weight_3);
                     }
                 }
             }
             for (by_four..in_width) |input_index| {
-                const weights_row: []const f32 = layer_weights[input_index * out_width ..][0..out_width];
+                const weights_row: Weights = layer_weights[input_index * out_width ..][0..out_width];
                 for (0..row_count) |row| {
                     const input: f32 = layer_inputs[row * in_width + input_index];
                     for (layer_outputs[row * out_width ..][0..out_width], weights_row) |*sum, weight| {
-                        sum.* += input * weight;
+                        sum.* += input * widened(weight);
                     }
                 }
             }

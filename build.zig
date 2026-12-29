@@ -195,6 +195,7 @@ const EngineShader = struct {
 pub const LintRule = enum {
     import_cycle, // files must not import each other, directly or through others
     stale_pointer, // a pointer into a list or a map ends where that list may change
+    dead_code, // unreachable files, declarations, methods, cycles, or test-only pub code
     raw_pass_state_bind, // bind pipeline/bind-groups through the PassState cache
     parse_error, // file failed to parse, AST checks skipped
     zig_fmt, // the file is laid out as `zig fmt` lays it out
@@ -4608,6 +4609,8 @@ pub const AppContext = struct {
     bridge_import_check: ?*Compile = null,
     /// `-Dsanitize`: what this context's native programs are compiled with (`sanitizedExe`).
     sanitize: Sanitize = .none,
+    /// When set (by `Project.init`), `addShaderDepWith` registers shader & library modules for `dead-code`.
+    lint_run: ?*Run = null,
 
     /// Example module using the SHARED common/font modules (no fresh per-example
     /// instances) so the file graph stays single-owner. Mirrors `buildUserMod`.
@@ -4674,6 +4677,16 @@ pub const AppContext = struct {
         const dep: ShaderDep = ctx.shader_cache.get(basename) orelse blk: {
             const src: LazyPath = dir.path(b, b.fmt("{s}.zig", .{basename}));
             const io_path: LazyPath = dir.path(b, b.fmt("{s}_io.zig", .{basename}));
+            if (ctx.lint_run) |lint_run| {
+                lint_run.addArg("--module");
+                lint_run.addPrefixedFileArg(b.fmt("{s}=", .{basename}), src);
+                lint_run.addArg("--module");
+                lint_run.addPrefixedFileArg(b.fmt("{s}_io=", .{basename}), io_path);
+                for (library) |lib| {
+                    lint_run.addArg("--module");
+                    lint_run.addPrefixedFileArg(b.fmt("{s}=", .{lib.name}), b.path(lib.path));
+                }
+            }
             const sh: ShaderPipeline.ShaderOutput = ctx.shader_pipeline.addShaderEx(src, .{
                 .shader_io = io_path,
                 .shader_basename = basename,
@@ -5360,6 +5373,9 @@ pub const Project = struct {
     check_step: *Step,
     /// Set when `Config.lint` is: every app's step and `check` depend on it.
     lint_step: ?*Step,
+    /// The check run inside `lint_step`, so `addApp`, `addHostProgram`, and `addTest` can hand it
+    /// their entry/test roots automatically for `dead-code`.
+    lint_run: ?*Run,
     /// What every served page needs beside its own files: zimr.js, and the public directory's gallery. A web app's
     /// own step installs these and that app only; the default install, every app.
     site_step: *Step,
@@ -5550,6 +5566,7 @@ pub const Project = struct {
             .test_step = b.step("test", "Run the host unit tests"),
             .check_step = b.step("check", "Lint (when configured), host tests, and build every app"),
             .lint_step = null,
+            .lint_run = null,
             .site_step = gatheringStep(b, "the site's shared files"),
             .serve_exe = engine.serve_exe,
             .port = config.port,
@@ -5649,9 +5666,12 @@ pub const Project = struct {
                 .enable = lint.enable,
                 .fix_command = "zig build lint-fix",
             };
-            lint_step.dependOn(&addLint(b, dep, lint_options).step);
+            const lint_run: *Run = addLint(b, dep, lint_options);
+            lint_step.dependOn(&lint_run.step);
             p.check_step.dependOn(lint_step);
             p.lint_step = lint_step;
+            p.lint_run = lint_run;
+            p.ctx.lint_run = lint_run;
             // `zig build lint-fix` - what every fixable finding points to, and the one step that rewrites a source:
             // the autofixes, each file written once and laid out as `zig fmt` lays it out (whether or not the
             // project's rules check layout), and the diff of every file printed as it is written. Named beside
@@ -5801,6 +5821,47 @@ pub const Project = struct {
         ));
         if (p.lint_step) |lint_step| {
             app_step.dependOn(lint_step);
+        }
+        if (p.lint_run) |lint_run| {
+            lint_run.addArg("--entry");
+            lint_run.addFileArg(root);
+            if (app.job_kernels) {
+                lint_run.addArg("--entry");
+                lint_run.addFileArg(app_dir.path(b, "kernels.zig"));
+            }
+            for (app.compute_kernels) |k| {
+                const kernel_src: LazyPath = if (k.source_path) |custom|
+                    b.path(custom)
+                else
+                    app_dir.path(b, b.fmt("{s}.zig", .{k.basename}));
+                lint_run.addArg("--module");
+                lint_run.addPrefixedFileArg(b.fmt("{s}=", .{k.basename}), kernel_src);
+                if (k.host) |host| {
+                    lint_run.addArg("--module");
+                    lint_run.addPrefixedFileArg(b.fmt("{s}=", .{host.import_name}), b.path(host.source));
+                }
+                var syms: ArrayList(u8) = .empty;
+                if (k.entries) |entries| {
+                    for (entries) |entry| {
+                        if (syms.items.len > 0) {
+                            syms.append(b.allocator, ',') catch @panic("OOM");
+                        }
+                        syms.appendSlice(b.allocator, entry) catch @panic("OOM");
+                    }
+                }
+                for (k.native_entries) |entry| {
+                    if (syms.items.len > 0) {
+                        syms.append(b.allocator, ',') catch @panic("OOM");
+                    }
+                    syms.appendSlice(b.allocator, entry) catch @panic("OOM");
+                }
+                lint_run.addArg("--entry");
+                if (syms.items.len > 0) {
+                    lint_run.addPrefixedFileArg(b.fmt("{s}=", .{syms.items}), kernel_src);
+                } else {
+                    lint_run.addFileArg(kernel_src);
+                }
+            }
         }
         if (sanitizeRefusal(b, p.platform, p.sanitize, app.name)) |refusal| {
             app_step.dependOn(refusal);
@@ -5970,6 +6031,12 @@ pub const Project = struct {
             test_run.addArg("--heap=plain");
         }
         p.test_step.dependOn(&test_run.step);
+        if (p.lint_run) |lint_run| {
+            if (module.root_source_file) |test_root| {
+                lint_run.addArg("--test-root");
+                lint_run.addFileArg(test_root);
+            }
+        }
     }
 
     /// The tests of an app's `kernels.zig` (`App.job_kernels`), run by `zig build test` on this machine with the
@@ -6014,6 +6081,12 @@ pub const Project = struct {
             b.fmt("Build {s} and run it, with what follows `--`", .{name}),
         );
         run_step.dependOn(&program_run.step);
+        if (p.lint_run) |lint_run| {
+            if (module.root_source_file) |prog_root| {
+                lint_run.addArg("--entry");
+                lint_run.addFileArg(prog_root);
+            }
+        }
     }
 
     /// Bake a mesh (.glb or .obj) into a proxy module `mod` imports as `import_name`
@@ -13230,6 +13303,10 @@ pub fn build(b: *std.Build) void {
             // arena of a frame, which does the same for a pointer kept past the frame.
             "src/checked_heap.zig",
             "src/frame_arena.zig",
+            // `snug_arena.zig` - an arena that takes hardly more than it is asked for, for what stays on a page; and
+            // `page_heap.zig`, which weighs what something takes of a page's memory. std alone.
+            "src/snug_arena.zig",
+            "src/page_heap.zig",
             // `i18n.zig` - compile-time verified translation tables, named-placeholder formatting, plurals, locales.
             "src/i18n.zig",
             // `system_font.zig` - native OS TTF/TTC/OTF CJK fallback loader and rasterizer.
@@ -14330,6 +14407,268 @@ pub fn build(b: *std.Build) void {
     lint_fix.addArg("--fix");
     const lint_step: *Step = steps.part("lint", "Run AST-based style linter on Zig sources");
     lint_step.dependOn(&lint_run.step);
+
+    // Whole-project dead-code analysis (`tools/dead_code.zig`):
+    //   * `zig build dead-code`     -- library-safe mode: declared public API modules stay live even
+    //                                  if examples move out of zimr; private decls, internal modules,
+    //                                  examples, tools, cycles, test-only pub decls, and orphan files
+    //                                  are strictly checked.
+    //   * `zig build dead-code-api` -- strict API usage audit: drops `--api` so only examples, tools,
+    //                                  and any `-- --used-by <dir>` (e.g. `../JustHike/src`) keep
+    //                                  exported library symbols alive.
+    if (lint_files.items.len > 0 and b.package.isRoot()) {
+        const lint_list_text: []const u8 = std.mem.join(b.allocator, "\n", lint_files.items) catch @panic("OOM");
+        const lint_list: LazyPath = b.addWriteFiles().add("dead_code_files.txt", lint_list_text);
+        var common_roots: ArrayList(u8) = .empty;
+        const api_roots = [_][]const u8{
+            "src/zimr.zig",
+            "src/zimrmath.zig",
+            "src/zimrnum.zig",
+            "src/zimrrl.zig",
+            "src/kompute.zig",
+            "src/zimrphysics.zig",
+            "src/net_core.zig",
+            "src/forest_light_land.zig",
+            "src/i18n.zig",
+            "src/shader_interface.zig",
+            "src/shader_builtins.zig",
+            "src/shader_codegen.zig",
+            "src/command_line.zig",
+            "src/land_map.zig",
+            "src/flat_meshes.zig",
+            "src/sw_runtime.zig",
+            "build.zig",
+        };
+        const entry_roots = [_][]const u8{
+            "src/wgpu_runner.zig",
+            "src/bridge.zig",
+            "src/audio_worklet.zig",
+            "src/jobs_worker.zig",
+            "src/test_runner.zig",
+            "src/address_checks.zig",
+            "src/vk_hello.zig",
+            "src/robot_bake_clip.zig",
+            "src/robot_bench.zig",
+            "src/robot_bmpc_cartpole.zig",
+            "src/robot_st_bench.zig",
+            "src/steered_character_tutorial.zig",
+            "src/shaders/zm_gpu_probe.zig",
+            "src/shaders/zn_rl_gpu_probe.zig",
+            "examples/sw_mandelbrot.zig",
+            "examples/comptime_mandelbrot.zig",
+            "examples/sw_engine_shader.zig",
+            "examples/julia_gallery.zig",
+            "examples/sw_julia.zig",
+            "examples/comptime_julia.zig",
+            "examples/launcher/launcher.zig",
+            "examples/launcher/kernels.zig",
+            "examples/zimr_gallery/zimr_gallery.zig",
+            "examples/wgpu_bringup/wgpu_bringup.zig",
+            "examples/trivial_fs.zig",
+            "examples/bridge_slice/bridge_slice.zig",
+            "examples/bridge_classic_probe/bridge_classic_probe.zig",
+            "examples/four_ways/escape_javascript.zig",
+            "examples/native_plot_png/main.zig",
+            "examples/zimrnum_hello.zig",
+            "examples/goban/goban_play.zig",
+            "examples/goban/goban_problems_tool.zig",
+            "examples/particle_life/life_search.zig",
+            "examples/shadowmap_sw/native_verify.zig",
+            "examples/cel_shading/native_verify.zig",
+            "examples/shader_effects/native_verify.zig",
+            "examples/hybrid_render/native_verify.zig",
+        };
+        for (entry_roots) |path| {
+            common_roots.appendSlice(b.allocator, b.fmt("entry {s}\n", .{path})) catch @panic("OOM");
+        }
+        // Alternate build-selected size-profile modules copied beside `zn_mlp.zig` / `robotgpu.zig`.
+        const size_profile_roots = [_][]const u8{
+            "src/gpu/zn_mlp_sizes_imaginer.zig",
+            "src/gpu/zn_mlp_sizes_lab.zig",
+            "src/gpu/zn_mlp_sizes_trainer.zig",
+            "src/gpu/zn_mlp_sizes_trainer_portable.zig",
+            "src/gpu/zn_mlp_sizes_walker.zig",
+            "src/gpu/zn_mlp_sizes_walker_portable.zig",
+            "src/robotgpu_sizes_bench.zig",
+            "src/robotgpu_sizes_page.zig",
+            "src/robotgpu_sizes_test.zig",
+        };
+        for (size_profile_roots) |sp| {
+            common_roots.appendSlice(b.allocator, b.fmt("api {s}\n", .{sp})) catch @panic("OOM");
+        }
+        for (wgpu_apps) |wapp| {
+            common_roots.appendSlice(
+                b.allocator,
+                b.fmt("entry examples/{s}/{s}.zig\n", .{ wapp.name, wapp.name }),
+            ) catch @panic("OOM");
+            if (wapp.job_kernels) {
+                common_roots.appendSlice(
+                    b.allocator,
+                    b.fmt("entry examples/{s}/kernels.zig\n", .{wapp.name}),
+                ) catch @panic("OOM");
+            }
+            for (wapp.compute_kernels) |k| {
+                const kpath: []const u8 = k.source_path orelse
+                    b.fmt("examples/{s}/{s}.zig", .{ wapp.name, k.basename });
+                common_roots.appendSlice(
+                    b.allocator,
+                    b.fmt("module {s}={s}\n", .{ k.basename, kpath }),
+                ) catch @panic("OOM");
+                if (k.host) |host| {
+                    common_roots.appendSlice(
+                        b.allocator,
+                        b.fmt("module {s}={s}\n", .{ host.import_name, host.source }),
+                    ) catch @panic("OOM");
+                }
+                var syms: ArrayList(u8) = .empty;
+                if (k.entries) |entries| {
+                    for (entries) |entry| {
+                        if (syms.items.len > 0) {
+                            syms.append(b.allocator, ',') catch @panic("OOM");
+                        }
+                        syms.appendSlice(b.allocator, entry) catch @panic("OOM");
+                    }
+                }
+                for (k.native_entries) |entry| {
+                    if (syms.items.len > 0) {
+                        syms.append(b.allocator, ',') catch @panic("OOM");
+                    }
+                    syms.appendSlice(b.allocator, entry) catch @panic("OOM");
+                }
+                if (syms.items.len > 0) {
+                    common_roots.appendSlice(
+                        b.allocator,
+                        b.fmt("entry {s}:{s}\n", .{ kpath, syms.items }),
+                    ) catch @panic("OOM");
+                } else {
+                    common_roots.appendSlice(b.allocator, b.fmt("entry {s}\n", .{kpath})) catch @panic("OOM");
+                }
+            }
+        }
+        for (host_test_kernels) |hk| {
+            common_roots.appendSlice(b.allocator, b.fmt("entry {s}\n", .{hk.source})) catch @panic("OOM");
+            common_roots.appendSlice(
+                b.allocator,
+                b.fmt("module {s}={s}\n", .{ hk.import_name, hk.source }),
+            ) catch @panic("OOM");
+            if (hk.twin) |twin| {
+                common_roots.appendSlice(b.allocator, b.fmt("test {s}\n", .{twin})) catch @panic("OOM");
+            }
+        }
+        // Every top-level CLI tool under tools/ that declares its own main is a standalone program root.
+        for (lint_files.items) |file| {
+            if (startsWith(u8, file, "tools/") and endsWith(u8, file, ".zig")) {
+                const is_lib_tool: bool = eql(u8, file, "tools/ast_children.zig") or
+                    eql(u8, file, "tools/dead_code.zig") or
+                    eql(u8, file, "tools/import_graph.zig") or
+                    eql(u8, file, "tools/line_diff.zig") or
+                    eql(u8, file, "tools/stale_pointers.zig") or
+                    eql(u8, file, "tools/file_descriptions.zig");
+                if (!is_lib_tool) {
+                    common_roots.appendSlice(b.allocator, b.fmt("entry {s}\n", .{file})) catch @panic("OOM");
+                }
+            } else if (startsWith(u8, file, "webtests/") and endsWith(u8, file, ".zig")) {
+                common_roots.appendSlice(b.allocator, b.fmt("entry {s}\n", .{file})) catch @panic("OOM");
+            }
+        }
+        // Standalone test roots.
+        const test_root_paths = [_][]const u8{
+            "src/tests.zig",
+            "src/robot_tests.zig",
+            "src/robotgpu_tests.zig",
+            "src/robot_walker_tests.zig",
+            "src/robot_dynaflow_tests.zig",
+            "src/kit_mlp_tests.zig",
+            "src/kit_ppo_tests.zig",
+            "src/audio_worklet_test_module.zig",
+            "src/tests/ragdoll_bvh_test.zig",
+            "src/forest_light_tests.zig",
+            "src/gpu/rt_kernels_tests.zig",
+            "examples/fluid_3d/fluid_3d_kernels_tests.zig",
+            "examples/fluid_sort/sort_kernels_tests.zig",
+            "examples/motion_matching/kernels_tests.zig",
+            "examples/particle_life/life_kernels_tests.zig",
+            "examples/zimrnum_fit/kernels_tests.zig",
+            "examples/zimrnum_flow/kernels_tests.zig",
+            "examples/zimrnum_flow/network_tests.zig",
+            "examples/zimrnum_flow/tests.zig",
+        };
+        for (test_root_paths) |tr| {
+            common_roots.appendSlice(b.allocator, b.fmt("test {s}\n", .{tr})) catch @panic("OOM");
+        }
+        // Explicit module aliases used across zimr.
+        const module_pairs = [_][]const u8{
+            "module zm=src/zimrmath.zig",
+            "module zimr=src/zimr.zig",
+            "module zn=src/zimrnum.zig",
+            "module zrl=src/zimrrl.zig",
+            "module kompute=src/kompute.zig",
+            "module zimrphysics=src/zimrphysics.zig",
+            "module net_core=src/net_core.zig",
+            "module forest_light_land=src/forest_light_land.zig",
+            "module i18n=src/i18n.zig",
+            "module cli=src/command_line.zig",
+            "module shader_interface=src/shader_interface.zig",
+            "module shader_builtins=src/shader_builtins.zig",
+            "module shader_codegen=src/shader_codegen.zig",
+            "module profiler=src/profiler.zig",
+            "module robot=src/robot.zig",
+            "module bvtree=src/bvtree.zig",
+            "module sw_runtime=src/sw_runtime.zig",
+            "module example_common=examples/example_common.zig",
+            "module music_theory=examples/music_theory/music_theory.zig",
+            "module spv2wgsl=src/spv2wgsl.zig",
+            "module land_map=src/land_map.zig",
+            "module flat_meshes=src/flat_meshes.zig",
+            "module zn_conformance=src/gpu/zn_conformance.zig",
+            "module zn_mlp=src/gpu/zn_mlp.zig",
+            "module zn_mlp_twin=src/gpu/zn_mlp.zig",
+            "module zn_mlp_sizes=src/gpu/zn_mlp_sizes.zig",
+            "module robotgpu_host=src/robotgpu_host.zig",
+            "module robotgpu_sizes=src/robotgpu_sizes_test.zig",
+        };
+        for (module_pairs) |mp| {
+            common_roots.appendSlice(b.allocator, b.fmt("{s}\n", .{mp})) catch @panic("OOM");
+        }
+
+        var lib_roots: ArrayList(u8) = .empty;
+        for (api_roots) |ap| {
+            lib_roots.appendSlice(b.allocator, b.fmt("api {s}\n", .{ap})) catch @panic("OOM");
+        }
+        lib_roots.appendSlice(b.allocator, common_roots.items) catch @panic("OOM");
+
+        const wf: *Step.WriteFile = b.addWriteFiles();
+        const lib_roots_file: LazyPath = wf.add("dead_code_roots.txt", lib_roots.items);
+        const api_roots_file: LazyPath = wf.add("dead_code_api_roots.txt", common_roots.items);
+
+        const dead_code_run: *Run = b.addRunArtifact(zimrlint_exe);
+        dead_code_run.setCwd(b.path("."));
+        dead_code_run.addArgs(&.{ "--enable=dead-code", "--dead-code-stats" });
+        dead_code_run.addArg("--files-from");
+        dead_code_run.addFileArg(lint_list);
+        dead_code_run.addArg("--roots-from");
+        dead_code_run.addFileArg(lib_roots_file);
+        dead_code_run.addPassthruArgs();
+        const dead_code_step: *Step = steps.part(
+            "dead-code",
+            "Whole-project dead-code check (library-safe: public API stays live without examples)",
+        );
+        dead_code_step.dependOn(&dead_code_run.step);
+
+        const dead_code_api_run: *Run = b.addRunArtifact(zimrlint_exe);
+        dead_code_api_run.setCwd(b.path("."));
+        dead_code_api_run.addArgs(&.{ "--enable=dead-code", "--dead-code-stats" });
+        dead_code_api_run.addArg("--files-from");
+        dead_code_api_run.addFileArg(lint_list);
+        dead_code_api_run.addArg("--roots-from");
+        dead_code_api_run.addFileArg(api_roots_file);
+        dead_code_api_run.addPassthruArgs();
+        const dead_code_api_step: *Step = steps.part(
+            "dead-code-api",
+            "Audit exported zimr APIs unused by in-repo examples/tools (pass `-- --used-by ../JustHike/src`)",
+        );
+        dead_code_api_step.dependOn(&dead_code_api_run.step);
+    }
     const lint_coverage_step: *Step = steps.check(
         "lint-coverage",
         "Fail if the linter's walk misses any tracked node of the linted sources",

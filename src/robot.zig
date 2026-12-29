@@ -144,6 +144,8 @@ const std = @import("std");
 const allocPrint = std.fmt.allocPrint;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
+/// What a body's memory lies in, handed on to whoever keeps bodies: a file belongs to one module, this one to ours.
+pub const SnugArena = @import("snug_arena.zig").SnugArena;
 const testing_allocator = std.testing.allocator;
 const eql = std.mem.eql;
 const swap = std.mem.swap;
@@ -3539,7 +3541,7 @@ fn jointIndex(joint: anytype) u32 {
 
 pub const Data = struct {
     /// Heap-allocated for the same reason as `Model.arena` - see the note there.
-    arena: *ArenaAllocator,
+    arena: *SnugArena,
 
     /// How far the pipeline has been advanced. Writing state knocks it back to `.stale`;
     /// each stage raises it; readers assert on it. Never read it to DECIDE anything - it
@@ -3803,9 +3805,9 @@ pub const Data = struct {
     actuator_joint_forces: []f32,
 
     pub fn init(gpa: Allocator, m: *const Model) !Data {
-        const arena: *ArenaAllocator = try gpa.create(ArenaAllocator);
+        const arena: *SnugArena = try gpa.create(SnugArena);
         errdefer gpa.destroy(arena);
-        arena.* = ArenaAllocator.init(gpa);
+        arena.* = SnugArena.init(gpa);
         errdefer arena.deinit();
         const a: Allocator = arena.allocator();
 
@@ -3938,6 +3940,16 @@ pub const Data = struct {
         return d;
     }
 
+    /// DATA FOR A BODY THAT IS ONLY POSED: where its parts are can be asked (`kinematics`, `lowestPoint`), and it is
+    /// never stepped. It has no room for contacts nor for the rows that a solver makes of them, which are nearly all of
+    /// `init`'s: 2 MB for a grown body with 256 contacts.
+    pub fn initPosed(gpa: Allocator, m: *const Model) !Data {
+        var without_contacts: Model = m.*;
+        without_contacts.opt.max_contacts = 0;
+        without_contacts.constraint_capacity = 0;
+        return Data.init(gpa, &without_contacts);
+    }
+
     pub fn deinit(self: *Data) void {
         const gpa: Allocator = self.arena.child_allocator;
         self.arena.deinit();
@@ -3957,7 +3969,7 @@ pub const Data = struct {
         @setEvalBranchQuota(100_000);
         const info: std.lang.Type.Struct = @typeInfo(Data).@"struct";
         inline for (info.field_names, info.field_types) |name, Field| {
-            if (comptime Field == *ArenaAllocator) {
+            if (comptime eql(u8, name, "arena")) {
                 continue;
             }
             const is_a_slice: bool = comptime switch (@typeInfo(Field)) {

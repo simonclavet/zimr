@@ -928,9 +928,9 @@ wrong access, with a report that says where the memory was made and freed. Relea
   correct code.
 - **How.** The heap of a debug build (`host.heap`, `src/checked_heap.zig`) gives each block pages of its own, ends it at
   a closed page, closes it when it is freed and never hands an address out twice; the processor refuses the rest. Every
-  heap of a program is `host.heap`, and an arena that is reset is a `FrameArena`, never std's: std's hands its memory
-  out again, and a pointer kept too long reads the next frame's values. (The few that are std's still, and why:
-  `memory_safety_plan.md`, choice 3.)
+  heap of a program is `host.heap`, and an arena that is reset is a `FrameArena`, or a `SnugArena` where it holds
+  something large (the next section), never std's: std's hands its memory out again, and a pointer kept too long reads
+  the next frame's values. (The few that are std's still, and why: `memory_safety_plan.md`, choice 3.)
 - **The two options** build for longer (`address`: twice), so they are for a doubt, for work on pointers or threads, and
   before a landing. They work on every native app, on `<app>-headless` and on every test step, zimr's and a project's.
   `address` on Linux and Windows, with nothing to install: its other half is `src/address_checks.zig`.
@@ -947,6 +947,30 @@ wrong access, with a report that says where the memory was made and freed. Relea
 - **`optional == null` copies the whole value in a debug build** to look at it. For a large thing that threads share, a
   mutex inside it is read with the rest, without its lock: the thread sanitizer named it in `native_os.servicesIo`, on
   the example's first run under it. What several threads may start is `Once` there: one starts it, the others wait.
+
+## ★★ WHAT A PAGE HAS TAKEN IT KEEPS: WEIGH WHAT YOU ADD (Dec 29)
+
+A phone's browser puts away a tab that has grown too large, and a page never shrinks. Its heap, std's
+`wasm_allocator`, hands out powers of two, from 64 KB on whole ones, and what is given back serves only pieces of its
+own size again. So a page grows by more than is asked of it, and nothing tells so.
+
+**`z.PageHeap` tells it on the desk**: an allocator that counts by the same rules over any other. Put it under what you
+want to weigh, look at `grown_bytes`, and hold it there with a test (`robot_walker_tests.zig`, "he takes little of a
+page's memory").
+
+The walker of the game had grown its page by 68 MB, for 7 MB of files (Dec 29). Where they were:
+
+| what | then | now |
+| --- | --- | --- |
+| std's arena inside std's arena inside std's arena: each takes half as much again as it has and is asked for | 24 MB for 5 | `z.SnugArena`: 3.4 MB |
+| the numbers of a network, widened from two bytes to four before the first look | 16 MB | read where they lie in the file (`kit_mlp.NetworkFile.numbersInPlace`): none, and a look is no slower |
+| a body that is only posed, made with room for all its contacts | 2 MB each, three times | `robot.Data.initPosed` |
+| a job's result that holds what nobody reads, and the room for it a little over a power of two | 8 MB | 4 MB, asked for as `(4 << 20) - 64` |
+
+- **An arena that is reset and holds something large is a `SnugArena`**: a large piece takes what it is, and a reset
+  keeps every block, so that who begins anew takes nothing. In a native debug build it gives them back, and a pointer
+  kept past the reset stops the program, as with a `FrameArena`. That one stays the arena of a frame.
+- **Large and short-lived: make it as large each time**, or one after the other in the same place.
 
 ## Disk and the zig cache
 

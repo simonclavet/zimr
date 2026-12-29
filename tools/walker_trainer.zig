@@ -130,8 +130,9 @@ const Settings = struct {
     learning: kit_ppo.Settings = .{},
     /// `learning.most_change` as the run ends, where he learns on the card.
     last_most_change: f32 = 0.01,
-    /// How many of the last rounds his average is over, about.
-    average_rounds: f32 = 200,
+    /// HIS AVERAGE is over so large a share of all his rounds, about, the last ones counting the most. The longer he
+    /// has practised, the more rounds it takes to tell what one more has taught him from chance.
+    average_share: f32 = 0.2,
     judge_every_minutes: f32 = 5,
     /// Each judgement plays every course once for each of these (`robot_walker.Settings.waits_share`).
     judge_waits: []const f32 = &.{ 0.58, 0.59, 0.61, 0.62 },
@@ -606,10 +607,10 @@ const Run = struct {
         return _f64(foretold);
     }
 
-    /// The weights of this round into his average: at first each round counts alike, and later the last ones the most.
+    /// THE ROUND's WEIGHTS INTO HIS AVERAGE (`Settings.average_share`).
     fn averageOn(run: *Run) void {
-        run.averaged_rounds = @min(run.averaged_rounds + 1, run.settings.average_rounds);
-        const share: f32 = 1 / run.averaged_rounds;
+        run.averaged_rounds += 1;
+        const share: f32 = 1 / @max(run.settings.average_share * run.averaged_rounds, 1);
         for (run.average, run.crowd.weights()) |*average, weight| {
             average.* += share * (weight - average.*);
         }
@@ -982,8 +983,11 @@ fn problemWith(settings: Settings) ?[]const u8 {
     if (!(settings.discount > 0 and settings.discount < 1)) {
         return "discount: between 0 and 1";
     }
-    if (settings.agreement_every_rounds == 0 or !(settings.average_rounds >= 1)) {
-        return "agreement_every_rounds and average_rounds: at least 1";
+    if (settings.agreement_every_rounds == 0) {
+        return "agreement_every_rounds: at least 1";
+    }
+    if (!(settings.average_share >= 0 and settings.average_share <= 1)) {
+        return "average_share: between 0 and 1";
     }
     if (settings.in_pairs and (settings.chunks < 2 or settings.settles_every_rounds == 0)) {
         return "in_pairs: chunks from 2 on, settles_every_rounds from 1 on";

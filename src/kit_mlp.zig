@@ -77,6 +77,7 @@
 //! anything that needs this frame's numbers on a GPU keeps them on the device.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zm = @import("zm");
 const zn = @import("zn");
 const compute_host = @import("compute_host.zig");
@@ -91,6 +92,7 @@ const pi = zm.pi;
 const sinRad = zm.sinRad;
 const Random = std.Random;
 const ArenaAllocator = std.heap.ArenaAllocator;
+const bytesAsSlice = std.mem.bytesAsSlice;
 const eql = std.mem.eql;
 const readInt = std.mem.readInt;
 const writeInt = std.mem.writeInt;
@@ -4054,6 +4056,41 @@ pub const NetworkFile = struct {
         numbers: []const f32,
     };
 
+    /// A BLOCK's NUMBERS WHERE THEY LIE among the file's bytes (`numbersInPlace`), whatever their address, in the
+    /// file's own format: for whoever would rather widen each as he reads it than all of them beforehand. Whoever
+    /// keeps them keeps the file's bytes.
+    pub const Numbers = union(NumberFormat) {
+        float32: []align(1) const f32,
+        bfloat16: []align(1) const u16,
+
+        pub fn count(numbers: Numbers) usize {
+            return switch (numbers) {
+                inline else => |lying| lying.len,
+            };
+        }
+
+        /// Whether none of them is infinite or no number: without its sign, the bits of each are below infinity's.
+        pub fn areFinite(numbers: Numbers) bool {
+            switch (numbers) {
+                .float32 => |lying| {
+                    var most: u32 = 0;
+                    for (lying) |number| {
+                        const bits: u32 = @bitCast(number);
+                        most = @max(most, bits & 0x7FFF_FFFF);
+                    }
+                    return most < 0x7F80_0000;
+                },
+                .bfloat16 => |lying| {
+                    var most: u16 = 0;
+                    for (lying) |bits| {
+                        most = @max(most, bits & 0x7FFF);
+                    }
+                    return most < 0x7F80;
+                },
+            }
+        }
+    };
+
     pub const ReadError = error{
         /// The bytes are not a network file of this layout, whole.
         NotANetworkFile,
@@ -4306,6 +4343,23 @@ pub const NetworkFile = struct {
     ) ReadError!usize {
         const stored: StoredBlock = try storedOfShape(bytes, name, shape);
         return stored.number_bytes.len / stored.format.numberBytes();
+    }
+
+    /// BLOCK `name`'s NUMBERS WHERE THEY LIE in `bytes`, not copied (`Numbers`) - where the file holds a block of that
+    /// name whose shape is `shape`; the error otherwise.
+    pub fn numbersInPlace(
+        bytes: []const u8,
+        name: []const u8,
+        shape: []const u32,
+    ) ReadError!Numbers {
+        if (comptime builtin.cpu.arch.endian() != .little) {
+            @compileError("a file's numbers are little-endian, and this machine's are not");
+        }
+        const stored: StoredBlock = try storedOfShape(bytes, name, shape);
+        return switch (stored.format) {
+            .float32 => .{ .float32 = bytesAsSlice(f32, stored.number_bytes) },
+            .bfloat16 => .{ .bfloat16 = bytesAsSlice(u16, stored.number_bytes) },
+        };
     }
 
     /// BLOCK `name`'s NUMBERS, copied into `out_numbers` - where the file holds a block of that name whose shape is

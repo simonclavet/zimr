@@ -9,8 +9,9 @@
 //! WHO OWNS WHAT, the types say. What a slice or a pointer lets one write to is owned, and what it leads to is written;
 //! where both lead to the same place, that place is shared and left as it is. What may only be read through it
 //! (`[]const`) is somebody else's, or is written where its owner is met; it stays `to`'s own, and so do allocators,
-//! arenas, functions and `*anyopaque`. A type that says itself how it is copied (`copyFrom`, of two pointers) is copied
-//! so. And whoever calls names the fields to leave alone, wherever they are: big ones that no step reads again.
+//! arenas - whatever gives out memory (`allocator`) -, functions and `*anyopaque`. A type that says itself how it is
+//! copied (`copyFrom`, of two pointers) is copied so. And whoever calls names the fields to leave alone, wherever they
+//! are: big ones that no step reads again.
 //!
 //! THAT NOTHING WAS FORGOTTEN only the thing itself can tell: go on alike with both, and compare them to the bit
 //! (`robot_walker_tests.zig`, "becomes").
@@ -19,7 +20,6 @@ const std = @import("std");
 const zm = @import("zm");
 
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const eql = std.mem.eql;
 const testing_allocator = std.testing.allocator;
@@ -37,9 +37,23 @@ fn isNamed(comptime name: []const u8, comptime names: []const []const u8) bool {
     return false;
 }
 
+/// Whether a `T` has a function `name` of the type `Function`.
+fn hasMember(comptime T: type, comptime name: []const u8, comptime Function: type) bool {
+    const has_members: bool = switch (@typeInfo(T)) {
+        .@"struct", .@"union" => true,
+        else => false,
+    };
+    return has_members and @hasDecl(T, name) and @TypeOf(@field(T, name)) == Function;
+}
+
+/// Whether a `T` is an arena, or a heap, or anything else that has memory to give.
+fn givesOutMemory(comptime T: type) bool {
+    return hasMember(T, "allocator", fn (*T) Allocator);
+}
+
 /// What each keeps of its own, whatever the other holds (this file's head).
 fn staysItsOwn(comptime T: type) bool {
-    if (T == Allocator or T == ArenaAllocator or T == Io) {
+    if (T == Allocator or T == Io or givesOutMemory(T)) {
         return true;
     }
     return switch (@typeInfo(T)) {
@@ -71,14 +85,7 @@ fn leadsSomewhere(comptime T: type) bool {
 
 /// Whether a `T` says itself how it is copied: `copyFrom(to: *T, from: *const T)`.
 fn copiesItself(comptime T: type) bool {
-    const has_members: bool = switch (@typeInfo(T)) {
-        .@"struct", .@"union" => true,
-        else => false,
-    };
-    if (!has_members or !@hasDecl(T, "copyFrom")) {
-        return false;
-    }
-    return @TypeOf(T.copyFrom) == fn (*T, *const T) void;
+    return hasMember(T, "copyFrom", fn (*T, *const T) void);
 }
 
 /// `path`: how one comes to it from the whole, field after field, for whoever reads what went wrong.
