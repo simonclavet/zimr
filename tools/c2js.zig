@@ -11559,7 +11559,8 @@ const stopped_page_js: []const u8 =
     \\
     \\  // The calls of the program's own in a stack, the innermost first, without the panic that ended them. Chrome
     \\  // writes "at name (wasm://...:wasm-function[7]:0x1a2b)", Firefox "name@https://...:wasm-function[7]:0x1a2b",
-    \\  // and Safari "<?>.wasm-function[name]@[wasm code]", with no place in the code.
+    \\  // and Safari "name@app.wasm:wasm-function[7]", with no place in the code. An older Safari's line was
+    \\  // "<?>.wasm-function[name]@[wasm code]".
     \\  function callsOf(stack) {
     \\    var calls = [];
     \\    String(stack).split("\n").forEach(function (line) {

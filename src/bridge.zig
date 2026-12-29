@@ -2517,8 +2517,13 @@ const ZimrWgpu = struct {
         }
         ignoreRejection(clipboard.call("readText", .{}).call("then", .{func(&onClipboardText)}));
     }
+    /// Lets the mouse go. A browser without the pointer lock, as Safari on a phone may be, has no `exitPointerLock` and
+    /// never held it - but an app frees the mouse whenever its play ends, on every device.
     fn jsExitPointerLock() void {
-        _ = global().get("document").call("exitPointerLock", .{});
+        const page_document: Value = global().get("document");
+        if (page_document.get("exitPointerLock").truthy()) {
+            _ = page_document.call("exitPointerLock", .{});
+        }
     }
     fn jsPointerLockActive() f64 {
         const locked: Value = global().get("document").get("pointerLockElement");
