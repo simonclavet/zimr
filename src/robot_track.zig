@@ -3395,20 +3395,19 @@ pub const StepRecording = struct {
 pub const CharacterQueue = struct {
     count: usize,
     next: std.atomic.Value(usize) = .init(0),
-
     /// The characters taken at once: few enough to even out, enough that the counter is not what the threads do.
-    const taken_at_once: usize = 4;
+    taken_at_once: usize = 4,
 
     /// CHARACTERS [`first`, `end`), a queue's taking.
     pub const Taken = struct { first: usize, end: usize };
 
     /// The next characters, no other thread's - or null, none left.
     pub fn take(queue: *CharacterQueue) ?Taken {
-        const first: usize = queue.next.fetchAdd(taken_at_once, .monotonic);
+        const first: usize = queue.next.fetchAdd(queue.taken_at_once, .monotonic);
         if (first >= queue.count) {
             return null;
         }
-        return .{ .first = first, .end = @min(first + taken_at_once, queue.count) };
+        return .{ .first = first, .end = @min(first + queue.taken_at_once, queue.count) };
     }
 };
 
