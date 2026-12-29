@@ -108,14 +108,25 @@ pub const Capsule = struct {
 /// HOW HE IS LED, AND HOW MUCH HE IS HELPED.
 pub const Settings = struct {
     /// THE HELPING FORCE on the land. It draws him wherever his leader's hips are, however low (`none_under`): nobody
-    /// lies down in a game, and up steep stairs a leader's hips are low over the land. Measured on Dec 28 at 3.78 and
-    /// 6.16 m/s over level land, stairs and hills of cubes (this file's measuring test): 8 cm from the capsule on
-    /// average, 54 at most, and never lost. While steps still held his toes (`robot_ground.Field.wall_grip`) and there
-    /// was no leash it was 12 cm; at 3 times his weight he then lost it twice in 189 s, and with none under 0.45 m six
-    /// times.
-    help: track.Help = .{ .most_share = 4, .joints_share = 0.5, .none_under = -10, .all_over = -9 },
+    /// lies down in a game, and up steep stairs a leader's hips are low over the land. HIS OWN LEGS CARRY HIM: of what
+    /// its spring asks for up and down he gets a fifth, which catches him where he sinks.
+    ///
+    /// Measured on Dec 28 at 3.78 and 6.16 m/s over level land, stairs and hills of cubes, 189 s of it, five times
+    /// (this file's measuring test): 8 cm from the capsule on average, 50 at most, never lost, and pulled by 1.2 times
+    /// his weight. With all that the spring asks for it was 1.5 times, and he floated through a run, both feet off the
+    /// ground. With nothing up and down it was 1.1 times, but he stumbled on the stairs, and his pose was 18 cm from
+    /// his leader's in place of 14. While steps still held his toes (`robot_ground.Field.wall_grip`) and there was no
+    /// leash he was 12 cm away; at 3 times his weight he then lost the capsule twice in 189 s, and with none under
+    /// 0.45 m six times.
+    help: track.Help = .{
+        .most_share = 4,
+        .joints_share = 0.5,
+        .none_under = -10,
+        .all_over = -9,
+        .lifts_share = 0.2,
+    },
     /// The most it pulls while the capsule jumps, falls, or stands on something that is no land: as a share of his
-    /// weight.
+    /// weight. There it lifts him too, whatever `help` says.
     most_share_off_the_land: f32 = 5,
     /// How fast his leader's place comes to the capsule's: it closes this many times the gap in a second.
     draws_per_second: f32 = 14,
@@ -665,6 +676,7 @@ pub const Walker = struct {
         const is_helped_up: bool = walker.is_off_the_land and help.most_share > 0;
         if (is_helped_up) {
             help.most_share = @max(help.most_share, walker.settings.most_share_off_the_land);
+            help.lifts_share = 1;
         }
         if (help.most_share == 0) {
             return .{};
@@ -1302,6 +1314,26 @@ test "robot_walker: on the leash he keeps near a capsule that turns at a run, an
     }
 }
 
+test "robot_walker: over land his own legs carry him, and the force mostly takes him along" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    var pulls: [2]f64 = undefined;
+    for ([2]f32{ 1, (Settings{}).help.lifts_share }, &pulls) |lifts_share, *pull| {
+        walker.settings = .{};
+        walker.settings.help.lifts_share = lifts_share;
+        var game: TestGame = .beginAt(.level, .{ 0, 0 }, 0);
+        const walking: Asked = .{ .seconds = 4, .velocity = vec(test_walk, 0, 0) };
+        const measures: Measures = try play(&game, walker, &.{ .{ .seconds = 0.5 }, walking });
+        errdefer measures.print("straight on");
+        try expectEqual(0, measures.times_begun);
+        try expectEqual(0, measures.low_frames);
+        try expect(measures.most_away < 0.4);
+        pull.* = measures.pull_sum / _f64(measures.frames);
+    }
+    errdefer report.print("\n  pulled by {d:.2} of his weight, lifted fully {d:.2}\n", .{ pulls[1], pulls[0] });
+    try expect(pulls[1] < 0.8 * pulls[0]);
+}
+
 test "robot_walker: where he leads the capsule stays with him, as calm as a walk, and comes where the keys say" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
@@ -1393,9 +1425,15 @@ test "robot_walker: measured - level land, stairs and hills, at the game's walk 
         .{ .label = "hills, the walk", .land = .{ .hills = field }, .speed = test_walk },
         .{ .label = "hills, the run", .land = .{ .hills = field }, .speed = test_run },
     };
-    const Way = struct { label: []const u8, leads_share: f32, most_share: f32 };
+    const Way = struct {
+        label: []const u8,
+        leads_share: f32,
+        most_share: f32,
+        lifts_share: f32 = (Settings{}).help.lifts_share,
+    };
     const ways = [_]Way{
         .{ .label = "HE FOLLOWS, 4 weights", .leads_share = 0, .most_share = 4 },
+        .{ .label = "HE FOLLOWS, 4, lifted fully", .leads_share = 0, .most_share = 4, .lifts_share = 1 },
         .{ .label = "HE FOLLOWS, 1 weight", .leads_share = 0, .most_share = 1 },
         .{ .label = "HE LEADS, 1 weight", .leads_share = 1, .most_share = 1 },
         .{ .label = "HE LEADS, by himself", .leads_share = 1, .most_share = 0 },
@@ -1403,6 +1441,7 @@ test "robot_walker: measured - level land, stairs and hills, at the game's walk 
     for (ways) |way| {
         walker.settings = .{ .leads_share = way.leads_share };
         walker.settings.help.most_share = way.most_share;
+        walker.settings.help.lifts_share = way.lifts_share;
         report.print("\n", .{});
         var sum: Measures = .{};
         for (courses) |course| {

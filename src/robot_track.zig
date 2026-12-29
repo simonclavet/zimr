@@ -765,6 +765,9 @@ pub const Help = struct {
     /// Toward hips so high over the ground or lower, in metres, there is none; so high or higher, all of it.
     none_under: f32 = 0.45,
     all_over: f32 = 0.65,
+    /// HOW MUCH OF THE PULL GOES UP AND DOWN: at 1 all that its spring asks for, and his hips are as high as the
+    /// reference's; at 0 none, it only takes him along the floor, and his own legs carry him.
+    lifts_share: f32 = 1,
     /// How far his joints aim at the reference's pose instead of at his network's: 0, he moves himself; 1, his joints
     /// play what the reference does, and of his network only how stiff his limbs are is left.
     joints_share: f32 = 0,
@@ -905,6 +908,7 @@ pub const Help = struct {
         for (&asked, frequencies, apart[0..6], speed[0..6], own_speeds) |*rate, hertz, way, asked_speed, own_speed| {
             rate.* = rbt.stableSpringAccelToward(way, own_speed, asked_speed, hertz, 1, m.opt.timestep);
         }
+        asked[2] *= help.lifts_share;
         rbt.massMatrixDense(m, d, dense);
         // What takes the whole of him along so, on row `row`.
         const whole = struct {
@@ -14373,6 +14377,13 @@ test "robot_track: the helping force turns him by a couple, and pulls him by his
     const about_hips: Vec = rotate(conjugate(d.body_orientations[1]), cross(lever, pull));
     const met: Vec = vec(forces[3], forces[4], forces[5]);
     try expectApproxEqAbs(0, length3(met - about_hips) / weight, 1.0e-4);
+    // The same way without its part upward: as hard as it may again, all of it along the floor.
+    var along: Help = help;
+    along.lifts_share = 0;
+    @memset(forces, 0);
+    _ = along.give(m, d, &.{ 0.8, 0.4, -0.2, 0, 0, 0 }, &still, 1, weight, dense, forces);
+    const along_floor: Vec = normalize3(vec(0.8, 0.4, 0)) * splat(0.25);
+    try expectApproxEqAbs(0, length3(vec(forces[0], forces[1], forces[2]) / splat(weight) - along_floor), 1.0e-4);
     // Its turn is a spring of its own, whatever the pull's: one twice as stiff asks for (w / (1 + w dt))^2 as much, its
     // step taken at its own end.
     var couples: [2]f32 = undefined;
