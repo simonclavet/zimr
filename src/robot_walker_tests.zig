@@ -516,17 +516,15 @@ test "robot_walker: turned right about at the run his leader's legs reach its fe
             const velocity: Vec = way * splat(practice.run_speed);
             try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = velocity, .facing = way });
             const left, const right = walker.mover.matched.controller.virtual_toes;
-            short.* = @max(short.*, @min(left.leg_short_by, right.leg_short_by));
+            const both_short: f32 = @min(left.leg_short_by, right.leg_short_by);
+            short.* = @max(short.*, both_short);
             const has_turned: bool = frame % frames_a_way >= turning_frames;
             if (has_turned) {
                 off.* += length3(game.velocityMissing()) / counted;
             }
         }
-        report.print("  at most {d:.1} times as fast as captured: both legs up to {d:.2} m too short, {d:.2} m/s off\n", .{
-            most_pace,
-            short.*,
-            off.*,
-        });
+        report.print("  at most {d:.1} times as fast as captured: both legs up to {d:.2} m too short, " ++
+            "{d:.2} m/s off\n", .{ most_pace, short.*, off.* });
     }
     try expect(short_metres[1] < 0.6 * short_metres[0]);
     try expect(off_mps[1] < off_mps[0]);
