@@ -4892,12 +4892,12 @@ test "robot_dynaflow_trainer: a policy keeps its springs in a run whose stiffnes
     try expect(startsWith(u8, rigid.problem().?, "learner.supertrack.dynaflow.stiffness_octaves"));
     var paid: dynaflow_trainer.Recipe = narrow_recipe;
     paid.aux.power = -1;
-    const names_the_three: []const u8 = "learner.supertrack.dynaflow.aux: torque, power and acceleration";
-    try expect(startsWith(u8, paid.problem().?, names_the_three));
+    const names_the_four: []const u8 = "learner.supertrack.dynaflow.aux: torque, power, acceleration and pull";
+    try expect(startsWith(u8, paid.problem().?, names_the_four));
     var uncounted: dynaflow_trainer.Recipe = narrow_recipe;
     uncounted.aux.torque = 1;
     uncounted.objective = .kernels;
-    try expect(startsWith(u8, uncounted.problem().?, names_the_three));
+    try expect(startsWith(u8, uncounted.problem().?, names_the_four));
 }
 
 test "robot_dynaflow_trainer: a policy's file says how the joints of the body it learned with are driven (4.36)" {

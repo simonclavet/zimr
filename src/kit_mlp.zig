@@ -4162,34 +4162,58 @@ pub const NetworkFile = struct {
     /// The bytes of a file holding `blocks`, in their order, its numbers in `format` - in bfloat16, each the nearest
     /// to the block's own (`zm.floatToBfloat16`). Memory: with `gpa`, the caller's.
     pub fn encodeAs(gpa: Allocator, blocks: []const Block, format: NumberFormat) ![]u8 {
-        const count_bytes: usize = @sizeOf(u32);
-        const number_bytes: usize = format.numberBytes();
         const file_magic: *const [8]u8 = format.magicOf();
-        var byte_count: usize = file_magic.len + count_bytes;
+        var byte_count: usize = file_magic.len + @sizeOf(u32);
         for (blocks) |block| {
-            byte_count += count_bytes + block.name.len;
-            byte_count += count_bytes + count_bytes * block.shape.len;
-            byte_count += count_bytes + number_bytes * block.numbers.len;
+            byte_count += blockBytes(block, format);
         }
         const bytes: []u8 = try gpa.alloc(u8, byte_count);
         @memcpy(bytes[0..file_magic.len], file_magic);
         var at: usize = file_magic.len;
         at = writeCount(bytes, at, blocks.len);
         for (blocks) |block| {
-            at = writeCount(bytes, at, block.name.len);
-            @memcpy(bytes[at..][0..block.name.len], block.name);
-            at += block.name.len;
-            at = writeCount(bytes, at, block.shape.len);
-            for (block.shape) |shape_number| {
-                at = writeCount(bytes, at, shape_number);
-            }
-            at = writeCount(bytes, at, block.numbers.len);
-            for (block.numbers) |number| {
-                at = format.writeNumber(bytes, at, number);
-            }
+            at = writeBlock(bytes, at, block, format);
         }
         assertf(at == bytes.len, @src(), "a network file of {d} bytes, {d} written", .{ bytes.len, at });
         return bytes;
+    }
+
+    /// How many bytes of a file `block` takes: three counts, its name, its shape and its numbers.
+    fn blockBytes(block: Block, format: NumberFormat) usize {
+        const count_bytes: usize = @sizeOf(u32);
+        const number_bytes: usize = format.numberBytes() * block.numbers.len;
+        return 3 * count_bytes + block.name.len + count_bytes * block.shape.len + number_bytes;
+    }
+
+    /// `block` written at `from`; where the next thing goes.
+    fn writeBlock(bytes: []u8, from: usize, block: Block, format: NumberFormat) usize {
+        var at: usize = writeCount(bytes, from, block.name.len);
+        @memcpy(bytes[at..][0..block.name.len], block.name);
+        at += block.name.len;
+        at = writeCount(bytes, at, block.shape.len);
+        for (block.shape) |shape_number| {
+            at = writeCount(bytes, at, shape_number);
+        }
+        at = writeCount(bytes, at, block.numbers.len);
+        for (block.numbers) |number| {
+            at = format.writeNumber(bytes, at, number);
+        }
+        return at;
+    }
+
+    /// THE FILE `bytes` WITH `block` IN THE PLACE OF ITS OWN ONE OF THAT NAME, whatever the shape of either: its
+    /// numbers in the file's format, and all else as it is. Memory: with `gpa`, the caller's.
+    pub fn withBlock(gpa: Allocator, bytes: []const u8, block: Block) ![]u8 {
+        const maybe_stored: ?StoredBlock = try StoredBlocks.find(bytes, block.name);
+        const stored: StoredBlock = maybe_stored orelse return error.BlockMissing;
+        const file_at: usize = @intFromPtr(bytes.ptr);
+        const from: usize = @intFromPtr(stored.name.ptr) - file_at - @sizeOf(u32);
+        const after: []const u8 = bytes[@intFromPtr(stored.number_bytes.ptr) - file_at + stored.number_bytes.len ..];
+        const written: []u8 = try gpa.alloc(u8, from + blockBytes(block, stored.format) + after.len);
+        @memcpy(written[0..from], bytes[0..from]);
+        const after_at: usize = writeBlock(written, from, block, stored.format);
+        @memcpy(written[after_at..], after);
+        return written;
     }
 
     /// One u32 written at `at`, little-endian; where the next thing goes.

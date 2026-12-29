@@ -15752,14 +15752,21 @@ pub const ChunkShow = struct {
     /// one is owed - one at most, the rest owed to the next frame, and never more than one decision's worth held over
     /// (a slow frame slows the show rather than bursts it). True where a decision was taken.
     pub fn stepForFrame(show: *ChunkShow, dt: f32) bool {
+        const decides: bool = show.isDueIn(dt);
+        if (decides) {
+            show.decide();
+        }
+        return decides;
+    }
+
+    /// `dt` seconds more owed to real time, and whether a decision is due for them, which its caller then takes.
+    pub fn isDueIn(show: *ChunkShow, dt: f32) bool {
         show.owed_seconds = @min(show.owed_seconds + dt, 2 * show.decision_seconds);
         const decision_owed: bool = show.owed_seconds >= show.decision_seconds;
-        if (!decision_owed) {
-            return false;
+        if (decision_owed) {
+            show.owed_seconds -= show.decision_seconds;
         }
-        show.owed_seconds -= show.decision_seconds;
-        show.decide();
-        return true;
+        return decision_owed;
     }
 
     /// ONE DECISION, now: every character's action from the actor, then the decision's physics, whole - each
@@ -15767,18 +15774,27 @@ pub const ChunkShow = struct {
     /// brought on before it, where it follows one (`leadOn`), and how it plays behind it (`saveItselfOrNot`), or its
     /// user heard, where it obeys one (`tellNow`) - and, in a show that rises or follows, its way after it
     /// (`followFall`).
+    ///
+    /// In two halves, for whoever asks the network of many characters at once in between (`ChunkActor.ask`).
     pub fn decide(show: *ChunkShow) void {
-        const characters: usize = show.fleet.options.envs;
-        for (0..characters) |character| {
+        show.beginDecision();
+        show.finishDecision();
+    }
+
+    /// A decision's first half: all that its characters are to know as they choose.
+    pub fn beginDecision(show: *ChunkShow) void {
+        for (0..show.fleet.options.envs) |character| {
             show.keepJoints(character);
         }
-        {
-            const zone: profiler.Zone = profiler.zoneNamed(@src(), "robot.leader");
-            defer zone.end();
-            show.leadOn();
-            show.saveItselfOrNot();
-            show.tellNow();
-        }
+        const zone: profiler.Zone = profiler.zoneNamed(@src(), "robot.leader");
+        defer zone.end();
+        show.leadOn();
+        show.saveItselfOrNot();
+        show.tellNow();
+    }
+
+    /// Its second: they choose, and their bodies move.
+    pub fn finishDecision(show: *ChunkShow) void {
         {
             const zone: profiler.Zone = profiler.zoneNamed(@src(), "robot.network");
             defer zone.end();
@@ -15786,7 +15802,7 @@ pub const ChunkShow = struct {
             actor.act(actor.context, show.fleet, show.actions);
         }
         _ = show.fleet.step(show.actions);
-        for (0..characters) |character| {
+        for (0..show.fleet.options.envs) |character| {
             const begins_episode: bool = show.fleet.steps[character] == 0;
             if (begins_episode) {
                 show.keepJoints(character);

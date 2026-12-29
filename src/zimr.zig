@@ -517,6 +517,8 @@ pub const robot_geno = @import("robot_geno.zig");
 pub const robot_lab = @import("robot_lab.zig");
 /// GENO IN A GAME: behind the capsule that it moves its player by, on its land, in physics.
 pub const robot_walker = @import("robot_walker.zig");
+/// A CROWD OF HIM IN SMALL GAMES, where he learns by trial, and where every network of his is measured.
+pub const robot_walker_practice = @import("robot_walker_practice.zig");
 /// A TOOL SWUNG BY ONE ARM OR TWO: a tap raises it, a press brings it down, by force and weight, over any body's pose.
 pub const tool_swing = @import("tool_swing.zig");
 // The three robots below are rows of the asset table (assets/assets.zon), which build.zig gives the engine and its
@@ -536,6 +538,8 @@ pub const robot_sites_and_activations_arm = @import("tests/fixtures/robot/sites_
 /// The networks and the resident data on the GPU: blocks, the feature ring, the reference tables.
 pub const robot_latent_kit = @import("robot_latent_kit.zig");
 pub const kit_mlp = @import("kit_mlp.zig");
+/// LEARNING BY TRIAL on that kit: what went better than expected is made likelier (proximal policy optimisation).
+pub const kit_ppo = @import("kit_ppo.zig");
 /// The kit's networks on the processor, many rows together: a flow and its decoder played without a device.
 pub const kit_host = @import("kit_host.zig");
 /// The flow-matching character's motion, read and prepared as the reference prepares it, its pose vector, its frame

@@ -79,17 +79,23 @@ pub const Behavior = struct {
     /// `sqrt(gravity * depth * slope / bed_drag)`.
     bed_drag: f32 = 0.025,
     /// How strongly whirls too small for the grid mix the speeds of neighbouring cells, in square meters per second.
-    stirring_m2ps: f32 = 0.03,
+    /// Kept low so shear layers behind boulders roll into lively eddies instead of smearing out.
+    stirring_m2ps: f32 = 0.012,
+    /// Bounded vorticity confinement strength restoring grid-damped swirls behind boulders and in side coves.
+    eddy_confinement: f32 = 0.55,
     /// A film thinner than this does not flow, in meters.
     film_m: f32 = 0.004,
     /// No water runs faster than this, in meters per second.
     fastest_mps: f32 = 9.0,
-    /// White water: how much of it a meter of lost height makes, for each meter that the water goes, and how long it
-    /// lasts, in seconds.
+    /// White water (energetic aerated boil): how much a meter of lost height makes, and how long it lasts, in seconds.
     white_per_loss: f32 = 5.0,
-    white_lasts_s: f32 = 2.2,
+    white_lasts_s: f32 = 1.9,
+    /// Long-lived lacy surface foam trails fed by white boil and eddy-line shear, tracing eddies and V-shoulders.
+    lace_lasts_s: f32 = 6.5,
+    lace_from_white: f32 = 0.11,
+    lace_from_shear: f32 = 0.045,
     /// A loss of height smaller than this, for each meter that the water goes, makes no white water.
-    quiet_loss: f32 = 0.06,
+    quiet_loss: f32 = 0.08,
     /// Where the moving part of a river borders on the part that stands still, its water is led back to its calm level
     /// (`ShallowWater.calm`): within so many meters of the border, and in about so many seconds right at it.
     border_m: f32 = 6.0,
@@ -133,8 +139,10 @@ pub const Water = struct {
     velocity: Vec2 = .{ 0.0, 0.0 },
     /// How much the surface rises for each meter along x and along y.
     slope: Vec2 = .{ 0.0, 0.0 },
-    /// From 0, clear, to 1, all white.
+    /// Energetic aerated boil foam from 0 (clear) to 1 (full whitewater boil).
     white: f32 = 0.0,
+    /// Long-lived lacy surface foam trails (0..1) tracing V-shoulders and swirling eddy lines.
+    lace: f32 = 0.0,
 };
 
 /// One row as it is kept: `offset` is where its cell number `first` lies in the arrays.
@@ -187,7 +195,7 @@ fn carried(
 }
 
 /// How many numbers a cell has: the arrays of `ShallowWater` lie one after the other in one allocation.
-const array_count: usize = 10;
+const array_count: usize = 12;
 
 /// A body of water over its ground.
 pub const ShallowWater = struct {
@@ -208,8 +216,12 @@ pub const ShallowWater = struct {
     /// What flows through those sides, in square meters per second: the speed times the depth that crosses the sill.
     flow_x: []f32,
     flow_y: []f32,
-    /// How white the water is, from 0 to 1.
+    /// Energetic aerated boil foam, from 0 to 1.
     white: []f32,
+    /// Long-lived lacy foam streaks tracing eddy seams and V-shoulders, from 0 to 1.
+    lace: []f32,
+    /// Cell-centered discrete vertical vorticity `dv/dx - du/dy` (1/s) for eddy confinement and shear lace.
+    curl: []f32,
     /// How deep the water stands when all of it runs and nobody troubles it, in meters: the mean of the last seconds
     /// of `settle`, which make up for the waves and the eddies that come and go. It says something once `knows_calm`.
     calm: []f32,
@@ -275,6 +287,8 @@ pub const ShallowWater = struct {
             .next_x = all[7 * cell_count ..][0..cell_count],
             .next_y = all[8 * cell_count ..][0..cell_count],
             .calm = all[9 * cell_count ..][0..cell_count],
+            .lace = all[10 * cell_count ..][0..cell_count],
+            .curl = all[11 * cell_count ..][0..cell_count],
         };
         @memset(water.bed, wall_m);
         return water;
@@ -365,6 +379,16 @@ pub const ShallowWater = struct {
 
     /// `step` for the rows from `low` up to but not including `high`, counted from the first row that is kept.
     fn stepOnce(water: *ShallowWater, low: usize, high: usize, delta_seconds: f32) void {
+        if (low >= high) {
+            return;
+        }
+        // Compute discrete cell vorticity across active rows plus one halo row on each side so `pushRow` can take
+        // centered vorticity-magnitude gradients without reading stale curl across borders.
+        const curl_low: usize = low - 1;
+        const curl_high: usize = high + 1;
+        for (curl_low..curl_high) |number| {
+            water.computeCurlRow(number);
+        }
         for (low..high) |number| {
             water.pushRow(number, delta_seconds);
         }
@@ -400,6 +424,41 @@ pub const ShallowWater = struct {
             }
         }
         water.calmBorders(low, high, delta_seconds);
+    }
+
+    /// Computes discrete cell-centered vertical vorticity `dv/dx - du/dy` (1/s) on wet cells of `number`.
+    /// Dry cells stay 0 so walls never inject spurious vorticity.
+    fn computeCurlRow(water: *ShallowWater, number: usize) void {
+        const row: Row = water.rows[number];
+        if (row.active.isEmpty()) {
+            return;
+        }
+        const own: i32 = row.shift();
+        const to_south: i32 = water.rows[number - 1].shift() - own;
+        const to_north: i32 = water.rows[number + 1].shift() - own;
+        const film_m: f32 = water.behavior.film_m;
+        const inv_two_dx: f32 = 0.5 / water.cell_m;
+        const depth: []const f32 = water.depth;
+        const u: []const f32 = water.speed_x;
+        const v: []const f32 = water.speed_y;
+
+        var x: i32 = row.active.first;
+        while (x < row.active.past) : (x += 1) {
+            const here: usize = _usize(own + x);
+            if (depth[here] <= film_m) {
+                water.curl[here] = 0.0;
+                continue;
+            }
+            const west: usize = here - 1;
+            const east: usize = here + 1;
+            const south: usize = _usize(own + x + to_south);
+            const north: usize = _usize(own + x + to_north);
+            const v_east: f32 = 0.5 * (v[east] + v[north + 1]);
+            const v_west: f32 = 0.5 * (v[west] + v[north - 1]);
+            const u_north: f32 = 0.5 * (u[north] + u[north + 1]);
+            const u_south: f32 = 0.5 * (u[south] + u[south + 1]);
+            water.curl[here] = (v_east - v_west - u_north + u_south) * inv_two_dx;
+        }
     }
 
     /// Leads the water back to its calm depth near a border between rows that move and those that stand still.
@@ -461,6 +520,9 @@ pub const ShallowWater = struct {
         const pull: f32 = behavior.gravity_mps2 * steps_per_cell;
         const mixing: f32 = behavior.stirring_m2ps * delta_seconds / (water.cell_m * water.cell_m);
         const drag: f32 = behavior.bed_drag * delta_seconds;
+        const inv_dx: f32 = 1.0 / water.cell_m;
+        const conf_coeff: f32 = behavior.eddy_confinement * water.cell_m * delta_seconds;
+        const conf_max_dv: f32 = 2.5 * delta_seconds;
 
         const own: i32 = row.shift();
         const to_south: i32 = water.rows[number - 1].shift() - own;
@@ -474,6 +536,7 @@ pub const ShallowWater = struct {
         const v: []const f32 = water.speed_y;
         const flow_x: []const f32 = water.flow_x;
         const flow_y: []const f32 = water.flow_y;
+        const curl: []const f32 = water.curl;
 
         var x: i32 = row.active.first;
         while (x < row.active.past) : (x += 1) {
@@ -508,7 +571,20 @@ pub const ShallowWater = struct {
                 const share: f32 = @min(steps_per_cell / in_square, 0.8 / @max(comes_in, 1.0e-6));
                 const aside: f32 = 0.25 * (v[west] + v[here] + v[north - 1] + v[north]);
                 const smoothing: f32 = mixing * (u[west] + u[east] + u[south] + u[north] - 4.0 * speed);
-                const pushed: f32 = speed + share * gain + smoothing + pull * (from_west - from_here);
+                // Bounded vorticity confinement on wet internal faces to keep behind-rock eddies crisp and lively.
+                var conf_dv: f32 = 0.0;
+                if (conf_coeff > 0.0 and from_west > 0.08 and from_here > 0.08) {
+                    const omega: f32 = 0.5 * (curl[west] + curl[here]);
+                    const eta_x: f32 = (@abs(curl[here]) - @abs(curl[west])) * inv_dx;
+                    const eta_y: f32 = 0.25 * (@abs(curl[north]) + @abs(curl[north - 1]) -
+                        @abs(curl[south]) - @abs(curl[south - 1])) * inv_dx;
+                    const eta_len: f32 = sqrt(eta_x * eta_x + eta_y * eta_y);
+                    if (eta_len > 0.05) {
+                        const wet_scale: f32 = clamp01((@min(from_west, from_here) - 0.08) / 0.18);
+                        conf_dv = clamp(conf_coeff * (eta_y / eta_len) * omega, -conf_max_dv, conf_max_dv) * wet_scale;
+                    }
+                }
+                const pushed: f32 = speed + share * gain + smoothing + conf_dv + pull * (from_west - from_here);
                 const crossing: f32 = if (pushed > 0.0) from_west else from_here;
                 const total: f32 = sqrt(pushed * pushed + aside * aside);
                 const slowed: f32 = pushed / (1.0 + drag * total / @max(crossing, behavior.film_m));
@@ -536,7 +612,19 @@ pub const ShallowWater = struct {
                 const share: f32 = @min(steps_per_cell / in_square, 0.8 / @max(comes_in, 1.0e-6));
                 const aside: f32 = 0.25 * (u[south] + u[south + 1] + u[here] + u[east]);
                 const smoothing: f32 = mixing * (v[west] + v[east] + v[south] + v[north] - 4.0 * speed);
-                const pushed: f32 = speed + share * gain + smoothing + pull * (from_south - from_here_south);
+                var conf_dv: f32 = 0.0;
+                if (conf_coeff > 0.0 and from_south > 0.08 and from_here_south > 0.08) {
+                    const omega: f32 = 0.5 * (curl[south] + curl[here]);
+                    const eta_x: f32 = 0.25 * (@abs(curl[east]) + @abs(curl[south + 1]) -
+                        @abs(curl[west]) - @abs(curl[south - 1])) * inv_dx;
+                    const eta_y: f32 = (@abs(curl[here]) - @abs(curl[south])) * inv_dx;
+                    const eta_len: f32 = sqrt(eta_x * eta_x + eta_y * eta_y);
+                    if (eta_len > 0.05) {
+                        const wet_scale: f32 = clamp01((@min(from_south, from_here_south) - 0.08) / 0.18);
+                        conf_dv = clamp(-conf_coeff * (eta_x / eta_len) * omega, -conf_max_dv, conf_max_dv) * wet_scale;
+                    }
+                }
+                const pushed: f32 = speed + share * gain + smoothing + conf_dv + pull * (from_south - from_here_south);
                 const crossing: f32 = if (pushed > 0.0) from_south else from_here_south;
                 const total: f32 = sqrt(pushed * pushed + aside * aside);
                 const slowed: f32 = pushed / (1.0 + drag * total / @max(crossing, behavior.film_m));
@@ -599,9 +687,9 @@ pub const ShallowWater = struct {
         }
     }
 
-    /// Continuity: every cell of a row takes what comes in and gives what goes out. Along with it goes the white of the
-    /// water, and more of it is made where the water loses height without gaining speed: at the foot of a drop, in a
-    /// breaking wave, and against a rock.
+    /// Continuity: every cell of a row takes what comes in and gives what goes out. Along with it go both foam
+    /// channels: short-lived aerated boil (`white`) made at hydraulic jumps, drops, and supercritical breaking crests,
+    /// and long-lived lacy surface trails (`lace`) fed by boil and eddy-line shear.
     fn moveRow(water: *ShallowWater, number: usize, delta_seconds: f32) void {
         const row: Row = water.rows[number];
         const behavior: Behavior = water.behavior;
@@ -609,6 +697,7 @@ pub const ShallowWater = struct {
         const to_south: i32 = water.rows[number - 1].shift() - row.shift();
         const steps_per_cell: f32 = delta_seconds / water.cell_m;
         const white_stays: f32 = @max(1.0 - delta_seconds / behavior.white_lasts_s, 0.0);
+        const lace_stays: f32 = @max(1.0 - delta_seconds / behavior.lace_lasts_s, 0.0);
         var x: i32 = row.active.first;
         while (x < row.active.past) : (x += 1) {
             const here: usize = _usize(row.shift() + x);
@@ -621,23 +710,26 @@ pub const ShallowWater = struct {
             const in_south: f32 = water.flow_y[here];
             const out_north: f32 = water.flow_y[north];
             const before_m: f32 = water.depth[here];
-            const after_m: f32 = before_m + steps_per_cell * (in_west - out_east + in_south - out_north);
+            const net_in: f32 = in_west - out_east + in_south - out_north;
+            const after_m: f32 = before_m + steps_per_cell * net_in;
             water.depth[here] = clamp(after_m, 0.0, behavior.deepest_m);
             if (after_m <= behavior.film_m) {
                 water.white[here] = 0.0;
+                water.lace[here] = 0.0;
                 continue;
             }
 
-            // What comes in from each side brings its white, and the height it had. A height is the level and what the
-            // speed is worth, `speed^2 / 2g`.
+            // What comes in from each side brings its boil & lace, and the head it had (`level + speed^2 / 2g`).
             const own_head: f32 = water.headOf(here, north);
             var brings_white: f32 = 0.0;
+            var brings_lace: f32 = 0.0;
             var loses: f32 = 0.0;
             const neighbours = [4]usize{ west, east, south, north };
             const comes = [4]f32{ in_west, -out_east, in_south, -out_north };
             for (neighbours, comes) |other, flow| {
                 if (flow > 0.0) {
                     brings_white += flow * (water.white[other] - water.white[here]);
+                    brings_lace += flow * (water.lace[other] - water.lace[here]);
                     const its_head: f32 = water.bed[other] + water.depth[other] +
                         water.speedWorth(other);
                     loses += flow * @max(its_head - own_head - behavior.quiet_loss * water.cell_m, 0.0);
@@ -645,9 +737,26 @@ pub const ShallowWater = struct {
             }
             const holds_m: f32 = @max(after_m, 0.05);
             const renewed: f32 = @min(steps_per_cell / holds_m, 1.0);
-            const made: f32 = behavior.white_per_loss * renewed * loses;
+            // Supercritical breaking wave / submerged-boulder crest boil: smooth accelerating V-tongues stay clear
+            // while sharp deceleration or supercritical convergence breaks into white foam.
+            const u_c: f32 = 0.5 * (water.speed_x[here] + water.speed_x[east]);
+            const v_c: f32 = 0.5 * (water.speed_y[here] + water.speed_y[north]);
+            const speed_c: f32 = sqrt(u_c * u_c + v_c * v_c);
+            const froude: f32 = speed_c / sqrt(behavior.gravity_mps2 * @max(after_m, 0.06));
+            const conv_rate: f32 = @max(net_in / (water.cell_m * @max(after_m, 0.12)), 0.0);
+            const crest_boil: f32 = if (froude > 1.02 and conv_rate > 0.55)
+                0.65 * clamp01(froude - 1.02) * clamp01((conv_rate - 0.55) * 0.5) * delta_seconds
+            else
+                0.0;
+            const made_white: f32 = behavior.white_per_loss * renewed * loses + crest_boil;
             const carried_white: f32 = water.white[here] + renewed * brings_white;
-            water.white[here] = clamp01(carried_white * white_stays + made);
+            const next_white: f32 = clamp01(carried_white * white_stays + made_white);
+            water.white[here] = next_white;
+
+            const shear_lace: f32 = behavior.lace_from_shear * clamp(@abs(water.curl[here]) - 2.2, 0.0, 5.0);
+            const made_lace: f32 = (behavior.lace_from_white * next_white + shear_lace) * delta_seconds;
+            const carried_lace: f32 = water.lace[here] + renewed * brings_lace;
+            water.lace[here] = clamp01(carried_lace * lace_stays + made_lace);
         }
     }
 
@@ -717,6 +826,7 @@ pub const ShallowWater = struct {
             found.level_m += weight * levels[which];
             found.velocity += velocity * splat2(weight);
             found.white += weight * water.white[cell];
+            found.lace += weight * water.lace[cell];
             weight_sum += weight;
         }
         const scale: f32 = 1.0 / @max(weight_sum, 1.0e-6);
@@ -724,6 +834,7 @@ pub const ShallowWater = struct {
         found.level_m *= scale;
         found.velocity *= splat2(scale);
         found.white *= scale;
+        found.lace *= scale;
         const rise_x: f32 = (levels[1] - levels[0]) * (1.0 - part_y) + (levels[3] - levels[2]) * part_y;
         const rise_y: f32 = (levels[2] - levels[0]) * (1.0 - part_x) + (levels[3] - levels[1]) * part_x;
         found.slope = .{ rise_x / water.cell_m, rise_y / water.cell_m };
@@ -1069,4 +1180,104 @@ test "shallow_water: a tower of water falls down and runs off, and no number gro
         try expect(depth_m < 2.0 * spread_m);
         try expect(@abs(u) < 2.0 and @abs(v) < 2.0);
     }
+}
+
+test "shallow_water: wing boulder beside side cove makes a strong inverted eddy and swirling foam lace" {
+    const wide: i32 = 34;
+    const long: usize = 64;
+    var water: ShallowWater = try testCanal(wide, long);
+    defer water.deinit(testing_allocator);
+    const slope: f32 = 0.024;
+    for (0..long) |y| {
+        const ground_m: f32 = -slope * 0.5 * _f32(y);
+        for (0.._usize(wide)) |x| {
+            const is_cove: bool = x >= 2 and x < 12 and y >= 22 and y < 44;
+            const is_wing: bool = x < 16 and y >= 15 and y < 22;
+            const is_left_bank: bool = x < 12 and !is_cove;
+            const bed_m: f32 = if (is_wing or is_left_bank)
+                5.0
+            else if (is_cove)
+                ground_m - 0.35
+            else
+                ground_m;
+            water.setBed(_i32(x), _i32(y), bed_m);
+            water.fillTo(_i32(x), _i32(y), ground_m + 0.72);
+        }
+    }
+    const inlet_count: usize = _usize(wide - 12);
+    const springs: []Spring = try testing_allocator.alloc(Spring, inlet_count);
+    const shores: []Shore = try testing_allocator.alloc(Shore, inlet_count);
+    for (springs, shores, 0..) |*spring, *shore, i| {
+        const x: i32 = 12 + _i32(i);
+        // 2.0 m^2/s discharge per meter width -> brisk class III rapid beside the wing boulder.
+        spring.* = .{ .cell = water.cellAt(x, 0).?, .rises_mps = 2.0 / 0.5 };
+        shore.* = .{ .cell = water.cellAt(x, long - 1).?, .level_m = -slope * 0.5 * _f32(long - 1) + 0.72 };
+    }
+    water.springs = springs;
+    water.shores = shores;
+    try water.settle(testing_allocator, 25.0, 20.0, 1.5, 6.0);
+
+    var min_cove_vy: f32 = 0.0;
+    var max_cove_lace: f32 = 0.0;
+    for (24..41) |y| {
+        for (3..14) |x| {
+            const sample: Water = water.at(.{ (_f32(x) + 0.5) * 0.5, (_f32(y) + 0.5) * 0.5 });
+            if (sample.depth_m > 0.2) {
+                min_cove_vy = @min(min_cove_vy, sample.velocity[1]);
+                max_cove_lace = @max(max_cove_lace, sample.lace);
+            }
+        }
+    }
+    const main_jet: Water = water.at(.{ 11.5, 13.0 });
+    try expect(main_jet.velocity[1] > 1.8);
+    try expect(min_cove_vy <= -0.8);
+    try expect(max_cove_lace > 0.1);
+}
+
+test "shallow_water: submerged sleeper boulder raises a surface pillow, V-shoulders, and downstream boil/lace" {
+    const wide: i32 = 24;
+    const long: usize = 52;
+    var water: ShallowWater = try testCanal(wide, long);
+    defer water.deinit(testing_allocator);
+    const slope: f32 = 0.025;
+    for (0..long) |y| {
+        const ground_m: f32 = -slope * 0.5 * _f32(y);
+        for (0.._usize(wide)) |x| {
+            // Smooth rounded sleeper boulder submerged ~0.20..0.30 m beneath the surface.
+            const dx: f32 = _f32(x) - 11.5;
+            const dy: f32 = _f32(y) - 21.5;
+            const r2: f32 = (dx * dx + dy * dy) / (2.2 * 2.2);
+            const bump_m: f32 = if (r2 < 1.0) 0.44 * (1.0 - r2) else 0.0;
+            water.setBed(_i32(x), _i32(y), ground_m + bump_m);
+            water.fillTo(_i32(x), _i32(y), ground_m + 0.68);
+        }
+    }
+    const springs: []Spring = try testing_allocator.alloc(Spring, _usize(wide));
+    const shores: []Shore = try testing_allocator.alloc(Shore, _usize(wide));
+    for (springs, shores, 0..) |*spring, *shore, x| {
+        spring.* = .{ .cell = water.cellAt(_i32(x), 0).?, .rises_mps = 1.8 / 0.5 };
+        shore.* = .{ .cell = water.cellAt(_i32(x), long - 1).?, .level_m = -slope * 0.5 * _f32(long - 1) + 0.68 };
+    }
+    water.springs = springs;
+    water.shores = shores;
+    try water.settle(testing_allocator, 20.0, 12.0, 1.5, 6.0);
+
+    // Rock stays submerged (wet over its crest), yet piles up a readable surface pillow above the open channel.
+    const crest: Water = water.at(.{ 6.0, 10.75 });
+    const open_same_y: Water = water.at(.{ 1.5, 10.75 });
+    try expect(crest.depth_m > 0.12);
+    try expect(crest.level_m > open_same_y.level_m + 0.04);
+
+    // Downstream of the sleeper, water plunges into a trough with aerated boil (`white`) and trailing `lace`.
+    var max_white: f32 = 0.0;
+    var max_lace: f32 = 0.0;
+    for (23..32) |y| {
+        for (9..15) |x| {
+            const sample: Water = water.at(.{ (_f32(x) + 0.5) * 0.5, (_f32(y) + 0.5) * 0.5 });
+            max_white = @max(max_white, sample.white);
+            max_lace = @max(max_lace, sample.lace);
+        }
+    }
+    try expect(max_white > 0.08);
+    try expect(max_lace > 0.08);
 }

@@ -561,7 +561,8 @@ const large_steps: std.StaticStringMap(u64) = .initComptime(.{
     .{ "launcher", 5200 * megabyte },
     .{ "geno_trainer", 4500 * megabyte },
     .{ "vk_host_test", 4200 * megabyte },
-    .{ "robot_walker", 4100 * megabyte },
+    .{ "robot_walker_tests", 4100 * megabyte },
+    .{ "walker_trainer", 4100 * megabyte },
     .{ "robot_lab", 4000 * megabyte },
     .{ "track_train", 3300 * megabyte },
     .{ "geno_train", 3300 * megabyte },
@@ -1870,7 +1871,11 @@ fn buildNativeExamples(
 /// take minutes and come again on every change to the robot family or the learning kit. Its own steps build those
 /// (`geno-trainer`, `geno-trainer-windows`), and so does `build-everything`; the gate compiles the trainer once, in
 /// Debug, for `geno-trainer-layout` - so it cannot rot unseen either.
-const tools_left_out_of_gate = [_][]const u8{ "tools/geno_trainer.zig", "tools/imaginer_trainer.zig" };
+const tools_left_out_of_gate = [_][]const u8{
+    "tools/geno_trainer.zig",
+    "tools/imaginer_trainer.zig",
+    "tools/walker_trainer.zig",
+};
 
 /// Tools that compile only on Linux, left out of `tools` and `check` elsewhere: the shader probe opens the Vulkan
 /// loader with `std.DynLib`, which this Zig has only where there is `dlopen`. Its own step (`vk-shader-probe`) fails
@@ -3647,6 +3652,39 @@ fn addImaginerTrainer(
         addHeadlessTool(b, target, inputs, cli_mod, engine, "tools/imaginer_trainer.zig", optimize);
     addSizedKitKernels(b, inputs, engine, tool_mod, "src/gpu/zn_mlp_sizes_imaginer.zig");
     return b.addExecutable(.{ .name = "imaginer_trainer", .root_module = tool_mod });
+}
+
+/// THE WALKER's TRAINER (`tools/walker_trainer.zig`), who learns by trial in a small copy of a game: the engine on the
+/// native host, the kit's kernels at its own sizes - `trainer_portable`: those that every device binds - and the public
+/// network and takes that a game gives its walker.
+fn addWalkerTrainer(
+    b: *std.Build,
+    target: ResolvedTarget,
+    inputs: VulkanHostTestInputs,
+    cli_mod: *Module,
+    trainer_portable: bool,
+    optimize: std.builtin.OptimizeMode,
+) *Compile {
+    const engine: HeadlessEngine = addHeadlessEngine(b, target, inputs, optimize);
+    const root_source_file: []const u8 = "tools/walker_trainer.zig";
+    const tool_mod: *Module = addHeadlessTool(b, target, inputs, cli_mod, engine, root_source_file, optimize);
+    const his_assets = [_][]const u8{
+        "geno_policy_ground",
+        "starter_walk_from_3s",
+        "starter_walk_from_45s",
+        "starter_run_from_15s",
+        "starter_run_from_120s",
+        "aside_walk_from_148s",
+        "aside_walk_from_218s",
+        "aside_run_from_77s",
+    };
+    tool_mod.addImport("assets", inputs.assets.module("walker_trainer", &his_assets));
+    const sizes_file: []const u8 = if (trainer_portable)
+        "src/gpu/zn_mlp_sizes_walker_portable.zig"
+    else
+        "src/gpu/zn_mlp_sizes_walker.zig";
+    addSizedKitKernels(b, inputs, engine, tool_mod, sizes_file);
+    return b.addExecutable(.{ .name = "walker_trainer", .root_module = tool_mod });
 }
 
 /// The headless trainer (`tools/geno_trainer.zig`) built for `target`, in `optimize`: the engine on the native host,
@@ -8501,6 +8539,25 @@ pub fn build(b: *std.Build) void {
             "Analyse the imaginer's trainer without making it: its compile errors, without code generation",
         );
         imaginer_check_step.dependOn(&checked_imaginer_exe.step);
+        // ---- walker-trainer: the walker who practises in a small copy of a game and learns by trial
+        // (`tools/walker_trainer.zig`), beside the other trainers; `walker-trainer-check` its analysis alone.
+        const walker_exe: *Compile =
+            addWalkerTrainer(b, b.graph.host, host_test_inputs, cli_mod, trainer_portable, trainer_optimize);
+        const walker_install: *InstallArtifact = b.addInstallArtifact(walker_exe, .{
+            .dest_dir = .{ .override = .{ .custom = "headless/bin" } },
+        });
+        const walker_step: *Step = steps.build(
+            "walker-trainer",
+            "Build zig-out/headless/bin/walker_trainer: a walker who practises in a small copy of a game (PPO)",
+        );
+        walker_step.dependOn(&walker_install.step);
+        const checked_walker_exe: *Compile =
+            addWalkerTrainer(b, b.graph.host, host_test_inputs, cli_mod, trainer_portable, .Debug);
+        const walker_check_step: *Step = steps.part(
+            "walker-trainer-check",
+            "Analyse the walker's trainer without making it: its compile errors, without code generation",
+        );
+        walker_check_step.dependOn(&checked_walker_exe.step);
         const windows_trainer_exe: *Compile =
             addGenoTrainer(b, windows_target, host_test_inputs, cli_mod, trainer_portable, night_trainer_optimize);
         const windows_trainer_install: *InstallArtifact = installWindowsProgram(
@@ -13245,6 +13302,8 @@ pub fn build(b: *std.Build) void {
             "src/kit_mlp.zig",
             // The kit's networks on the processor, many rows together.
             "src/kit_host.zig",
+            // Learning by trial on the kit: its gradient, and a small problem that it has to solve.
+            "src/kit_ppo_tests.zig",
             "src/robot_track.zig",
             "src/robot_track_gradient.zig",
             "src/robot_critic.zig",
@@ -13264,8 +13323,8 @@ pub fn build(b: *std.Build) void {
             "src/robot_course.zig",
             // The motion a stick asks for, imagined: what the flow over chunks learns, and who plays what it draws.
             "src/robot_imaginer.zig",
-            // Geno in a game, behind the capsule that it moves its player by.
-            "src/robot_walker.zig",
+            // Geno in a game, behind the capsule that it moves its player by, and a crowd of him who practise there.
+            "src/robot_walker_tests.zig",
             "src/robot_world.zig",
             "src/robot_supertrack.zig",
             "src/robot_latent.zig",

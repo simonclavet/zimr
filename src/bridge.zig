@@ -5458,6 +5458,16 @@ const ZimrInput = struct {
             numArg(movement[1]),
             locked,
         });
+        // A button that goes down or comes up while another is held has no event of its own.
+        const buttons_down: u32 = @trunc(js_to_num(e.get("buttons").h));
+        if (dom_input.chordedButton(domButtonOf(e), buttons_down)) |chorded| {
+            if (chorded.is_down) {
+                const time_ms: f64 = js_to_num(e.get("timeStamp").h);
+                callIfPresent("input_push_mouse_button_down", .{ chorded.dom_button, numArg(time_ms) });
+            } else {
+                callIfPresent("input_push_mouse_button_up", .{chorded.dom_button});
+            }
+        }
     }
     fn onFullscreenChange(_: Handle) void {
         callIfPresent("input_push_fullscreen", .{@as(i32, @intFromBool(ZimrWgpu.isDocumentFullscreen()))});
