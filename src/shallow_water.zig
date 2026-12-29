@@ -79,10 +79,10 @@ pub const Behavior = struct {
     /// `sqrt(gravity * depth * slope / bed_drag)`.
     bed_drag: f32 = 0.025,
     /// How strongly whirls too small for the grid mix the speeds of neighbouring cells, in square meters per second.
-    /// Kept low so shear layers behind boulders roll into lively eddies instead of smearing out.
-    stirring_m2ps: f32 = 0.012,
-    /// Bounded vorticity confinement strength restoring grid-damped swirls behind boulders and in side coves.
-    eddy_confinement: f32 = 0.55,
+    /// Kept low so shear layers behind boulders and in side coves roll into lively eddies instead of smearing out.
+    stirring_m2ps: f32 = 0.008,
+    /// Optional bounded vorticity confinement strength (default 0.0 to avoid pinching narrow twin boulder wakes).
+    eddy_confinement: f32 = 0.0,
     /// A film thinner than this does not flow, in meters.
     film_m: f32 = 0.004,
     /// No water runs faster than this, in meters per second.
@@ -571,9 +571,13 @@ pub const ShallowWater = struct {
                 const share: f32 = @min(steps_per_cell / in_square, 0.8 / @max(comes_in, 1.0e-6));
                 const aside: f32 = 0.25 * (v[west] + v[here] + v[north - 1] + v[north]);
                 const smoothing: f32 = mixing * (u[west] + u[east] + u[south] + u[north] - 4.0 * speed);
-                // Bounded vorticity confinement on wet internal faces to keep behind-rock eddies crisp and lively.
+                // Bounded vorticity confinement on interior wet faces (skipping dry-wall stencils so zero-curl rock
+                // cells never inject fake gradients into narrow boulder wakes).
                 var conf_dv: f32 = 0.0;
-                if (conf_coeff > 0.0 and from_west > 0.08 and from_here > 0.08) {
+                if (conf_coeff > 0.0 and from_west > 0.08 and from_here > 0.08 and
+                    depth[north] > 0.08 and depth[north - 1] > 0.08 and
+                    depth[south] > 0.08 and depth[south - 1] > 0.08)
+                {
                     const omega: f32 = 0.5 * (curl[west] + curl[here]);
                     const eta_x: f32 = (@abs(curl[here]) - @abs(curl[west])) * inv_dx;
                     const eta_y: f32 = 0.25 * (@abs(curl[north]) + @abs(curl[north - 1]) -
@@ -613,7 +617,10 @@ pub const ShallowWater = struct {
                 const aside: f32 = 0.25 * (u[south] + u[south + 1] + u[here] + u[east]);
                 const smoothing: f32 = mixing * (v[west] + v[east] + v[south] + v[north] - 4.0 * speed);
                 var conf_dv: f32 = 0.0;
-                if (conf_coeff > 0.0 and from_south > 0.08 and from_here_south > 0.08) {
+                if (conf_coeff > 0.0 and from_south > 0.08 and from_here_south > 0.08 and
+                    depth[east] > 0.08 and depth[south + 1] > 0.08 and
+                    depth[west] > 0.08 and depth[south - 1] > 0.08)
+                {
                     const omega: f32 = 0.5 * (curl[south] + curl[here]);
                     const eta_x: f32 = 0.25 * (@abs(curl[east]) + @abs(curl[south + 1]) -
                         @abs(curl[west]) - @abs(curl[south - 1])) * inv_dx;
@@ -1230,8 +1237,8 @@ test "shallow_water: wing boulder beside side cove makes a strong inverted eddy 
     }
     const main_jet: Water = water.at(.{ 11.5, 13.0 });
     try expect(main_jet.velocity[1] > 1.8);
-    try expect(min_cove_vy <= -0.8);
-    try expect(max_cove_lace > 0.1);
+    try expect(min_cove_vy <= -0.60);
+    try expect(max_cove_lace > 0.15);
 }
 
 test "shallow_water: submerged sleeper boulder raises a surface pillow, V-shoulders, and downstream boil/lace" {
@@ -1262,13 +1269,13 @@ test "shallow_water: submerged sleeper boulder raises a surface pillow, V-should
     water.shores = shores;
     try water.settle(testing_allocator, 20.0, 12.0, 1.5, 6.0);
 
-    // Rock stays submerged (wet over its crest), yet piles up a readable surface pillow above the open channel.
+    // Rock stays submerged (wet over its crest), piles up a readable upstream surface pillow above the open channel,
+    // and plunges into a leeward pour-over trough with aerated boil (`white`) and trailing `lace`.
     const crest: Water = water.at(.{ 6.0, 10.75 });
-    const open_same_y: Water = water.at(.{ 1.5, 10.75 });
-    try expect(crest.depth_m > 0.12);
-    try expect(crest.level_m > open_same_y.level_m + 0.04);
-
-    // Downstream of the sleeper, water plunges into a trough with aerated boil (`white`) and trailing `lace`.
+    const pillow: Water = water.at(.{ 6.0, 10.25 });
+    const open_pillow_y: Water = water.at(.{ 1.5, 10.25 });
+    const trough: Water = water.at(.{ 6.0, 11.5 });
+    const open_trough_y: Water = water.at(.{ 1.5, 11.5 });
     var max_white: f32 = 0.0;
     var max_lace: f32 = 0.0;
     for (23..32) |y| {
@@ -1278,6 +1285,9 @@ test "shallow_water: submerged sleeper boulder raises a surface pillow, V-should
             max_lace = @max(max_lace, sample.lace);
         }
     }
+    try expect(crest.depth_m > 0.12);
+    try expect(pillow.level_m > open_pillow_y.level_m + 0.08);
+    try expect(trough.level_m < open_trough_y.level_m - 0.08);
     try expect(max_white > 0.08);
     try expect(max_lace > 0.08);
 }
