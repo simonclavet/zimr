@@ -385,6 +385,11 @@ pub const AuxWeights = struct {
     /// faster: here he is pulled on toward what is asked, wherever his reference is on the way there. Asked for
     /// something else than to move, to lie down or to dance, the reference's.
     root_velocity_asked: f32 = 0,
+    /// HOW FAR WHAT IS ASKED MAY LIE FROM THE REFERENCE's VELOCITY BEFORE HE IS PULLED TOWARD IT, in m/s: the aim stops
+    /// this far before what is asked, and nearer than this it is the reference's. Everybody's hips speed up and slow
+    /// down within each step, a reference's by 0.2 m/s. Pulled to a speed without that swing he learned short quick
+    /// steps, which have less of it, and fell (robotgpu_plan.md, 4.36). 0: what is asked, to the end.
+    root_velocity_free: f32 = 0,
     /// THE FEET's SLIP: each of the task's floor-touching bodies (`track.Task.contact_exempt`) that touches the floor
     /// - its lowest point under the judge's 12 mm (`track.QualityRule`) - its horizontal speed squared, (m/s)^2,
     /// summed over the feet. Whether a foot touches is read, never differentiated: the gradient is the speed's.
@@ -2146,7 +2151,7 @@ pub const ChunkTerms = struct {
     }
 
     /// THE VELOCITY THAT CHARACTER `character`'s HIPS ARE PULLED TO at a decision's end, where its reference goes at
-    /// `reference_velocity` (`AuxWeights.root_velocity_asked`), in the robot's world.
+    /// `reference_velocity` (`AuxWeights.root_velocity_asked` and `root_velocity_free`), in the robot's world.
     fn aimedRootVelocity(
         terms: *const ChunkTerms,
         character: usize,
@@ -2158,7 +2163,12 @@ pub const ChunkTerms = struct {
         }
         const input: CharacterInput = inputAhead(terms.fleet, character, 0, terms.input_book);
         const asked_velocity: Vec = if (input.action == .move) toRobotWorld(input.velocity) else reference_velocity;
-        return lerp(reference_velocity, asked_velocity, asked_share);
+        // How much is missing over the floor, and what of it lies past the free play.
+        const missing: Vec = asked_velocity - reference_velocity;
+        const missing_speed: f32 = @sqrt(missing[0] * missing[0] + missing[1] * missing[1]);
+        const free: f32 = terms.aux.root_velocity_free;
+        const share_past_it: f32 = if (missing_speed > free) 1 - free / missing_speed else 0;
+        return lerp(reference_velocity, asked_velocity, asked_share * share_past_it);
     }
 
     /// The measure the fleet's step calls at each character's decision's end (`track.StepRecording.tracking_measure`).

@@ -320,6 +320,12 @@ pub const Recipe = struct {
         if (asked_share > 0 and !recipe.draws.input_draw.enabled) {
             return "learner.supertrack.dynaflow.aux.root_velocity_asked: with the input told (draws.input_draw)";
         }
+        const free: f32 = recipe.aux.root_velocity_free;
+        const is_free_usable: bool = free == 0 or (free > 0 and free < 100 and asked_share > 0);
+        if (!is_free_usable) {
+            return "learner.supertrack.dynaflow.aux.root_velocity_free: 0 or above, in m/s, and only where " ++
+                "root_velocity_asked pulls him toward what is asked";
+        }
         if (recipe.aux.countsEffort() and recipe.objective == .kernels) {
             return "learner.supertrack.dynaflow.aux: torque, power and acceleration are the chunk's terms - not " ++
                 "under objective = .kernels, which counts none of them";

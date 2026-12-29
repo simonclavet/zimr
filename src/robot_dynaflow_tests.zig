@@ -6661,7 +6661,8 @@ test "robot_dynaflow: his hips are pulled to the speed that his player asks for,
     // Geno on the dance, asked for another velocity at every frame: at frame f, f / 100 m/s along the game's x and 2
     // against its z, which are the robot's x and y. The term, weighed 1, is the square of what his hips are off, over
     // the floor, the point that lies `share` of the way from his reference's velocity to the one asked where his
-    // reference stands. Asked to lie down, it is off his reference's, whatever the share.
+    // reference stands. Asked to lie down, it is off his reference's, whatever the share. With a free play the way ends
+    // that far before what is asked; a free play longer than the way leaves him his reference's.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -6687,11 +6688,12 @@ test "robot_dynaflow: his hips are pulled to the speed that his player asks for,
         for (inputs, 0..) |*input, at_frame| {
             input.* = .{ .velocity = vec(0.01 * _f32(at_frame), 0, -2), .action = action };
         }
-        for ([_]f32{ 0, 0.25, 1 }) |share| {
+        for ([_]f32{ 0, 0.25, 1, 1, 1 }, [_]f32{ 0, 0, 0, 0.5, 50 }) |share, free| {
             const weights: dynaflow.AuxWeights = .{
                 .world_positions = 0,
                 .root_velocity = 1,
                 .root_velocity_asked = share,
+                .root_velocity_free = free,
                 .feet_slip = 0,
                 .choice_rate = 0,
             };
@@ -6699,8 +6701,10 @@ test "robot_dynaflow: his hips are pulled to the speed that his player asks for,
             terms.input_book = .{ .clips = &.{clip}, .inputs = &.{inputs} };
             terms.startChunk(0);
             _ = terms.measure().measure(0, position_slopes, velocity_slopes);
-            const share_here: f32 = if (action == .move) share else 0;
-            const gap: Vec = hips - (reference + (asked - reference) * splat(share_here));
+            const way: Vec = asked - reference;
+            const way_speed: f32 = @sqrt(way[0] * way[0] + way[1] * way[1]);
+            const share_here: f32 = if (action == .move) share * @max(way_speed - free, 0) / way_speed else 0;
+            const gap: Vec = hips - (reference + way * splat(share_here));
             const expected: f32 = gap[0] * gap[0] + gap[1] * gap[1];
             try expectApproxEqAbs(expected, terms.parts[0].root_velocity, 1.0e-4);
         }

@@ -223,8 +223,10 @@ less and less, in the training too, 12 times a round, then 9, and it was still g
 second is the highest of the night, 48.8 where his leader makes 54, and turned back he is as quick as his leader. His
 weak places: a fall every 8 s behind the game's keys, every 20 s turned back, every 41 s behind the wild stick.
 
-So what makes him drift is what the learner's steps carry about, and a full rate for hours does harm. The twenty-ninth
-trial (`try_29_low_rate.zon`) goes on from here at a tenth of the rate, beside the run on the land: how far does it go?
+So what makes him drift is what the learner's steps carry about, and a full rate for hours does harm. A twenty-ninth
+trial (`try_29_low_rate.zon`: on from here at a tenth of the rate, forty minutes) was begun beside the run on the land and
+ended after 28 rounds: two trainers do not fit on his laptop's card, 4.1 of its 8 GB each. Its rounds took 6 to 9 s and
+the other's twice as long as alone. It waits for another night.
 
 So a recipe is not judged once but twice, some hundred rounds apart, and what counts is what the second says beside the
 first.
@@ -311,13 +313,44 @@ strength on the land. With all of it, at 903efd7: 1.52, 1.63 and 1.59 of his wei
 before that: 1.57, 1.68 and 1.71.)
 
 So the second half (`02_on_the_land.zon`, planned from half past three; played as `05_on_the_land_light.zon`, in the
-light body, or, if that one does not hold, as `04_on_the_land.zon`) takes the walker onto hills of cubes. Both have the
-first trial's lesson and not the third recipe's: his hips are pulled to his leader's speed, as last night, for whoever
-is pulled to the speed asked has drifted each time. And nobody asks for more than 6.5 m/s, for the game asks for 6.16. The
+light body; `04_on_the_land.zon` is the same in the heavy one) takes the walker onto hills of cubes. Both have the first
+trial's lesson and not the third recipe's: his hips are pulled to his leader's speed, as last night, for whoever is
+pulled to the speed asked at the full rate has drifted each time. And nobody asks for more than 6.5 m/s, for the game asks for 6.16. The
 steps under him grow from nothing, as fast as he keeps his feet (`robot_stream.Growth`), a quarter of the characters stay
 on the flat floor, and the speeds, the leader and the push are the first half's. HE HAS NEVER BEEN TOLD HOW THE GROUND
 LIES: his network gets the 35 inputs for it with weights of 0 (`Run.groundUnseenBy`), so that he begins as the walker he
 is, and learns what they are good for.
+
+HOW IT WENT. From 2:37 `05_on_the_land_light.zon`, in the light body, from the twenty-second trial's network. Judged on the
+flat floor, in its own body:
+
+| Round | its number | falls | without the keys | the gentle stick: a step | the land: highest step, down in a round on it and on the flat floor |
+|---|---|---|---|---|---|
+| 0, the twenty-second trial's, in the heavy body | 38.0 | 85 | 30 | 1.76 m |  |
+| 480 | 34.5 | 76 | 23 | 1.92 m | 14 cm, 13.4 %, 4.3 % |
+| 960 | 35.0 | 105 | 33 | 1.80 m | 18 cm, 13.0 %, 4.5 % |
+
+- **HE LEARNS THE LIGHT BODY IN TEN MINUTES**, with longer steps than any walker of the night and the fewest falls.
+- **PULLED TO HIS LEADER'S SPEED HE KEEPS HIS BALANCE** and loses three points of his first second, as in the trials.
+- **THE LAND HANGS**: 19 cm at round 296, and between 15 and 19 for the seven hundred rounds after it. At the same height
+  fewer go down than at first, 12.5 % for 15.8, so he learns, slowly.
+
+BY HIMSELF ON REAL LAND, the examiner's hills (`--course-ground`, 16 characters, half the push, nobody else holds him), a
+fall every so many seconds behind the gentle stick, the wild one and the game's keys:
+
+| Steps of | the land's walker, round 1,106 | the twenty-second trial's: sees no ground | the game's own, night 20 |
+|---|---|---|---|
+| 33 cm, the game's | 6.7, 5.5, 4.2 s | 5.9, 4.3, 3.7 s | 7.2, 5.4, 3.7 s |
+| 17 cm | 9.6, 10.4, 6.1 s | 7.4, 5.7, 4.5 s | 12.0, 8.8, 4.1 s |
+| 8 cm | 65, 48, 7.2 s | 24, 16, 6.3 s | 26, 6.8, 5.6 s |
+
+ON THE GAME'S STEPS NOBODY WALKS BY HIS OWN BALANCE, whatever he was taught. In the game nobody goes down on the same
+steps, for there the force holds him with up to four times his weight. Twenty-five minutes on the land have made him the
+best on low steps, and no better than the others on the game's.
+
+At 3:05 it was ended for `06_quick_on_the_land.zon`, which begins from its last network, on the same land and in the same
+body: the lesson that made him quick, ten minutes at the full rate, and by half an hour the rate is at its tenth and
+stays there. The risky step early in the night, with the way back at hand.
 
 Its bars, written before it ran:
 
