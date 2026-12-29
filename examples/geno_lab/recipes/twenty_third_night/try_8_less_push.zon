@@ -1,5 +1,6 @@
-// THE EIGHTH TRIAL, written at 23:09, after the sixth was read: the second, and he gets a quarter of his leader's push,
-// half as much as in the others. Judged with half of it, as they are.
+// THE EIGHTH TRIAL, written after the seventh was read and before it ran: the seventh, which the rule takes into the
+// night, and he gets a quarter of his leader's push, half as much as in the others. Judged with half of it, as they
+// are.
 .{
     .task = .{
         .motion = .one_minute,
@@ -43,7 +44,7 @@
                 .aux = .{
                     .torque = 0.1,
                     .acceleration = 5.0e-5,
-                    .root_velocity = 1,
+                    .root_velocity = 3,
                     .root_velocity_bound = 0.5,
                     .root_velocity_asked = 1,
                 },

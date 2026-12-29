@@ -52,7 +52,7 @@ points of him go, 32 characters, all behind THE EXAMINER, which is the first tri
 | `try_5_harder.zon` | the second, behind a leader of 20 m/s² and 0.3 of his weight, of which he gets a third |
 | `try_6_push.zon` | the second, and he gets all of the push |
 | `try_7_pull.zon` | the second, and his hips are pulled three times as hard |
-| `try_8_less_push.zon` | the second, and he gets a quarter of the push |
+| `try_8_less_push.zon` | the seventh, and he gets a quarter of the push |
 
 THE RULE, written before they ran. The number of a trial is the mean of four first seconds: wild, turned back, facing
 held, a game's keys. The second trial is the night's first run, and:
@@ -65,7 +65,9 @@ held, a game's keys. The second trial is the night's first run, and:
 
 THE EIGHTH was written at 23:09, when six had been read: he who had trained with all of the push made less of the first
 second than the others when he was judged with half of it, 33.5 for 37.8. So he leans on what he is given. Does he push
-off harder himself if he is given less than he gets at play? The second rule holds for this one too.
+off harder himself if he is given less than he gets at play? At 23:18, when the rule had taken the seventh in and the
+eighth had not begun, it was made the seventh's with less push, so that it tries what the night would play: it goes in
+if its number is 2 points or more over the seventh's, and he falls no more than half as often again as that one.
 
 ## The bars of the night, written before it ran
 
@@ -84,13 +86,16 @@ What his limbs work and how much they tremble is read and said, but has no bar t
 
 The game still plays the network of the twentieth night, for that one knows the land. Played in the game's own setting
 (`robot_walker.zig`'s measuring test: 189 s of level land, stairs and hills at its walk and its run, its force 4 weights
-at most), last night's two do no better, though they fall far less often by themselves:
+at most), last night's two do no better, though on a flat floor, by themselves, they fall far less often:
 
 | Network | from the capsule | the force, of his weight | by himself, down |
 |---|---|---|---|
-| the game's, night 20: knows the land | 9.3 cm | 1.57 | 24 % of the time |
-| last night's first, `01_balance` | 8.9 cm | 1.68 | 21 % |
-| last night's second, `02_quick` | 9.5 cm | 1.71 | 19 % |
+| the game's, night 20: knows the land | 7.8 cm | 1.52 | 25 % of the time |
+| last night's first, `01_balance` | 7.5 cm | 1.63 | 20 % |
+| last night's second, `02_quick` | 7.8 cm | 1.59 | 22 % |
+
+(From main 903efd7, where the game's capsule speeds up by at most 30 m/s². An hour before, without that limit: 9.3, 8.9
+and 9.5 cm, 1.57, 1.68 and 1.71 of his weight.)
 
 So the second half (`02_on_the_land.zon`, from half past three) takes the first half's walker onto hills of cubes. The
 steps under him grow from nothing, as fast as he keeps his feet (`robot_stream.Growth`), a quarter of the characters stay
@@ -100,8 +105,8 @@ is, and learns what they are good for.
 
 Its bars, written before it ran:
 
-1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls less than 1.57 of his weight and he
-   stays within 9.3 cm of the capsule, never down.
+1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls it less than the present one, 1.52 of his
+   weight, and he stays within 7.8 cm of the capsule, never down; both measured from one commit.
 2. HE KNOWS THE LAND if by himself on whole steps he falls half as often as the twentieth night's last. Behind tonight's
    examiner, on the game's takes (16 characters, `--course-ground=1`; a gentle stick, a wild one, a game's keys), that
    one falls every 9.0, 4.5 and 3.9 s, and last night's quick walker, who sees no ground, every 7.5, 4.5 and 3.5.
