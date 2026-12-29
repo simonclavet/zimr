@@ -1147,8 +1147,13 @@ const Course = struct {
     land: TestGame.Land,
     speed: f32,
 
-    /// Played with the walker's own settings: where he leads, the game's capsule goes by him.
-    fn playAll(course: Course, walker: *Walker) !Measures {
+    /// The ways that it is played in, one after the other.
+    const way_labels = [_][]const u8{ "straight on", "turning", "strafing", "jumping" };
+    const way_count: usize = way_labels.len;
+
+    /// Played with the walker's own settings: where he leads, the game's capsule goes by him. What each way measured is
+    /// added to `by_way`; all of it together is given back.
+    fn playAll(course: Course, walker: *Walker, by_way: *[way_count]Measures) !Measures {
         const ahead: Vec = vec(course.speed, 0, 0);
         const aside: Vec = vec(0, course.speed, 0);
         const slanting: Vec = vec(0.7 * course.speed, -0.7 * course.speed, 0);
@@ -1177,21 +1182,14 @@ const Course = struct {
             .{ .seconds = 1.5, .velocity = ahead, .jumps = true },
             .{ .seconds = 1 },
         };
-        const Way = struct { label: []const u8, asked: []const Asked };
-        const ways = [_]Way{
-            .{ .label = "straight on", .asked = &straight },
-            .{ .label = "turning", .asked = &about },
-            .{ .label = "strafing", .asked = &strafing },
-            .{ .label = "jumping", .asked = &jumping },
-        };
+        const ways = [way_count][]const Asked{ &straight, &about, &strafing, &jumping };
         var all: Measures = .{};
-        for (ways) |way| {
+        for (ways, by_way) |asked, *of_way| {
             var game: TestGame = .beginAt(course.land, .{ 0, 0 }, 0);
             game.walker = walker;
-            const measures: Measures = try play(&game, walker, way.asked);
+            const measures: Measures = try play(&game, walker, asked);
             all.add(measures);
-            var label_buffer: [64]u8 = undefined;
-            measures.print(try bufPrint(&label_buffer, "{s}, {s}", .{ course.label, way.label }));
+            of_way.add(measures);
         }
         return all;
     }
@@ -1410,6 +1408,18 @@ test "robot_walker: he starts with a key, jumps as the capsule does, and stands 
     try expect(walker.metresAway() < 0.2);
 }
 
+/// THE COURSES THAT ARE MEASURED: level land, nine stairs and `hills`, at the game's walk and at its run.
+fn measuredCourses(hills: robot_ground.Field) [6]Course {
+    return .{
+        .{ .label = "level, the walk", .land = .level, .speed = test_walk },
+        .{ .label = "level, the run", .land = .level, .speed = test_run },
+        .{ .label = "stairs, the walk", .land = .{ .stairs = 9 }, .speed = test_walk },
+        .{ .label = "stairs, the run", .land = .{ .stairs = 9 }, .speed = test_run },
+        .{ .label = "hills, the walk", .land = .{ .hills = hills }, .speed = test_walk },
+        .{ .label = "hills, the run", .land = .{ .hills = hills }, .speed = test_run },
+    };
+}
+
 test "robot_walker: measured - level land, stairs and hills, at the game's walk and run, turns, stops and jumps" {
     if (!report.requested()) {
         return error.SkipZigTest;
@@ -1420,15 +1430,7 @@ test "robot_walker: measured - level land, stairs and hills, at the game's walk 
     defer walker.destroy();
     const hills: []f32 = try (robot_ground.Hills{}).make(gpa);
     defer gpa.free(hills);
-    const field: robot_ground.Field = .{ .side_bits = 6, .heights = hills };
-    const courses = [_]Course{
-        .{ .label = "level, the walk", .land = .level, .speed = test_walk },
-        .{ .label = "level, the run", .land = .level, .speed = test_run },
-        .{ .label = "stairs, the walk", .land = .{ .stairs = 9 }, .speed = test_walk },
-        .{ .label = "stairs, the run", .land = .{ .stairs = 9 }, .speed = test_run },
-        .{ .label = "hills, the walk", .land = .{ .hills = field }, .speed = test_walk },
-        .{ .label = "hills, the run", .land = .{ .hills = field }, .speed = test_run },
-    };
+    const courses: [6]Course = measuredCourses(.{ .side_bits = 6, .heights = hills });
     const Way = struct {
         label: []const u8,
         leads_share: f32,
@@ -1449,10 +1451,73 @@ test "robot_walker: measured - level land, stairs and hills, at the game's walk 
         report.print("\n", .{});
         var sum: Measures = .{};
         for (courses) |course| {
-            const all: Measures = try course.playAll(walker);
+            var by_way: [Course.way_count]Measures = @splat(.{});
+            const all: Measures = try course.playAll(walker, &by_way);
+            for (by_way, Course.way_labels) |measures, label| {
+                var label_buffer: [64]u8 = undefined;
+                measures.print(try bufPrint(&label_buffer, "{s}, {s}", .{ course.label, label }));
+            }
             all.print(course.label);
             sum.add(all);
         }
         sum.print(way.label);
+    }
+}
+
+/// ONE NETWORK's ROWS, a mean of five plays each with hardly different waits: one throw of the dice says little, 0.03
+/// of his weight more or less, and two good networks lie no further apart than that.
+fn measureNetwork(gpa: Allocator, name: []const u8, network: []const u8) !void {
+    const takes: [7]TakeFile = testTakes();
+    const walker: *Walker = try .create(gpa, network, &takes, .{});
+    defer walker.destroy();
+    const hills: []f32 = try (robot_ground.Hills{}).make(gpa);
+    defer gpa.free(hills);
+    const courses: [6]Course = measuredCourses(.{ .side_bits = 6, .heights = hills });
+    for ([_]f32{ 4, 1 }) |most_share| {
+        var by_course: [courses.len]Measures = @splat(.{});
+        var by_way: [Course.way_count]Measures = @splat(.{});
+        var sum: Measures = .{};
+        for ([_]f32{ 0.58, 0.59, 0.6, 0.61, 0.62 }) |waits_share| {
+            walker.settings = .{ .waits_share = waits_share };
+            walker.settings.help.most_share = most_share;
+            for (courses, &by_course) |course, *of_course| {
+                const all: Measures = try course.playAll(walker, &by_way);
+                of_course.add(all);
+                sum.add(all);
+            }
+        }
+        report.print("\n{s}, at most {d:.0} of his weight:\n", .{ name, most_share });
+        for (courses, by_course) |course, of_course| {
+            of_course.print(course.label);
+        }
+        for (Course.way_labels, by_way) |label, of_way| {
+            of_way.print(label);
+        }
+        sum.print("all of it");
+    }
+}
+
+/// NETWORKS TO MEASURE BESIDE THE GAME's OWN: a folder of players' files (`geno_trainer --judge-saved --player=`), each
+/// under the name that its rows are to have. Where the folder is not there, the game's own is measured alone.
+const measured_folder: []const u8 = "zig-out/walkers";
+
+test "robot_walker: networks measured - the game's own and a folder's, with all of the force and with a quarter of it" {
+    if (!report.requested()) {
+        return error.SkipZigTest;
+    }
+    const gpa: Allocator = testing_allocator;
+    const io: Io = std.testing.io;
+    try measureNetwork(gpa, "the game's own", assets.geno_policy_ground.bytes());
+    const opened: Io.Dir.OpenError!Io.Dir = Io.Dir.cwd().openDir(io, measured_folder, .{ .iterate = true });
+    if (opened == error.FileNotFound) {
+        return;
+    }
+    var folder: Io.Dir = try opened;
+    defer folder.close(io);
+    var files: Io.Dir.Iterator = folder.iterate();
+    while (try files.next(io)) |file| {
+        const network: []u8 = try folder.readFileAlloc(io, file.name, gpa, .unlimited);
+        defer gpa.free(network);
+        try measureNetwork(gpa, file.name, network);
     }
 }
