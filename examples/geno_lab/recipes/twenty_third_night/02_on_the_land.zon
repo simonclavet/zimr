@@ -11,7 +11,7 @@
                 .help_share_per_speed = 0.2,
                 .most_acceleration = 12,
             },
-            .pushes_share = 0.25,
+            .pushes_share = 0.5,
             .course_ways = "from_noise",
             // THE LAND: hills of steps, a third of a metre each as the game's. A quarter of the characters stay on a
             // flat floor for good; the steps under the others grow while they go down at most three times as often as
@@ -49,13 +49,12 @@
                     .acceleration = 5.0e-5,
                     .root_velocity = 3,
                     .root_velocity_bound = 0.5,
-                    .root_velocity_asked = 1,
                 },
                 // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
                 .deviation_end = 100,
                 .start_from = "../../night23_first/01_quicker/chunk_policy.znet",
-                // He learns at the full rate for three hours, then settles: the rate falls to a tenth.
-                .policy_rate_fall = .{ .from_hours = 3, .to_hours = 3.7 },
+                // He learns at the full rate for three hours and a half, then settles: the rate falls to a tenth.
+                .policy_rate_fall = .{ .from_hours = 3.5, .to_hours = 4.1 },
                 .play_steps = 5,
                 .rise_steps = 5,
                 // The course's minutes judge him.

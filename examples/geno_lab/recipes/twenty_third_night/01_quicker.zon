@@ -1,6 +1,7 @@
-// THE NIGHT'S FIRST RUN, to half past three (README.md): last night's quick walker learns a game's speeds and to push
-// off harder. His leader speeds up by up to 12 m/s^2 and is lent twice last night's push, of which he himself gets a
-// quarter; and his own hips are pulled to the speed that the stick asks for, at once and three times as hard.
+// THE NIGHT'S FIRST RUN, from 0:42 to half past three (README.md): last night's quick walker learns a game's speeds and
+// to push off harder. His leader speeds up by up to 12 m/s^2 and is lent twice last night's push, of which he himself
+// gets half, as much for each missing m/s as last night; and his own hips are pulled to his leader's speed three times
+// as hard.
 .{
     .task = .{
         .motion = .one_minute,
@@ -12,7 +13,7 @@
                 .help_share_per_speed = 0.2,
                 .most_acceleration = 12,
             },
-            .pushes_share = 0.25,
+            .pushes_share = 0.5,
             .course_ways = "from_noise",
             // Whoever follows and has strayed gets his leader back before the next round, as at play.
             .answers_followers = true,
@@ -46,13 +47,12 @@
                     .acceleration = 5.0e-5,
                     .root_velocity = 3,
                     .root_velocity_bound = 0.5,
-                    .root_velocity_asked = 1,
                 },
                 // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
                 .deviation_end = 100,
                 .start_from = "../../night22_second/02_thrifty/chunk_policy.znet",
-                // He learns at the full rate for three hours, then settles: the rate falls to a tenth.
-                .policy_rate_fall = .{ .from_hours = 3, .to_hours = 3.7 },
+                // He learns at the full rate for two hours, then settles: the rate falls to a tenth.
+                .policy_rate_fall = .{ .from_hours = 2, .to_hours = 2.6 },
                 .play_steps = 5,
                 .rise_steps = 5,
                 // The course's minutes judge him.
