@@ -867,6 +867,12 @@ pub const Walker = struct {
     pub fn pulledBy(walker: *const Walker) f32 {
         return if (walker.show) |show| show.fleet.helped_shares[0] else 0;
     }
+
+    /// How hard it turned him, to keep him upright and facing as his leader does: the lever, in metres, on which his
+    /// own weight would turn him so.
+    pub fn turnedBy(walker: *const Walker) f32 {
+        return if (walker.show) |show| show.fleet.helped_turns[0] else 0;
+    }
 };
 
 // =============================================================================
@@ -1026,6 +1032,7 @@ const Measures = struct {
     most_leader_away: f32 = 0,
     pull_sum: f64 = 0,
     most_pull: f32 = 0,
+    turn_sum: f64 = 0,
     apart_sum: f64 = 0,
     most_apart: f32 = 0,
     /// How fast his feet go over the ground that they touch, summed over those that touch it (`track.QualityStep`),
@@ -1063,6 +1070,7 @@ const Measures = struct {
         measures.most_leader_away = @max(measures.most_leader_away, leader_away);
         measures.pull_sum += _f64(walker.pulledBy());
         measures.most_pull = @max(measures.most_pull, walker.pulledBy());
+        measures.turn_sum += _f64(walker.turnedBy());
         measures.apart_sum += _f64(fleet.poseApart(0));
         measures.most_apart = @max(measures.most_apart, fleet.poseApart(0));
         measures.slide_sum += _f64(fleet.quality[0].slip_speed_sum);
@@ -1080,6 +1088,7 @@ const Measures = struct {
         measures.most_leader_away = @max(measures.most_leader_away, more.most_leader_away);
         measures.pull_sum += more.pull_sum;
         measures.most_pull = @max(measures.most_pull, more.most_pull);
+        measures.turn_sum += more.turn_sum;
         measures.apart_sum += more.apart_sum;
         measures.most_apart = @max(measures.most_apart, more.most_apart);
         measures.slide_sum += more.slide_sum;
@@ -1107,9 +1116,11 @@ const Measures = struct {
             100 * measures.leader_away_sum / frames,
             100 * measures.most_leader_away,
         });
-        report.print("pulled {d:.2} {d:4.1}; apart {d:4.1} cm {d:3.0}; feet slide {d:3.0} cm/s, leader's {d:3.0}; ", .{
+        const how_held: []const u8 = "pulled {d:.2} {d:4.1}, turned {d:.2} m; apart {d:4.1} cm {d:3.0}; ";
+        report.print(how_held ++ "feet slide {d:3.0} cm/s, leader's {d:3.0}; ", .{
             measures.pull_sum / frames,
             measures.most_pull,
+            measures.turn_sum / frames,
             100 * measures.apart_sum / frames,
             100 * measures.most_apart,
             100 * measures.slide_sum / _f64(@max(measures.feet_down, 1)),

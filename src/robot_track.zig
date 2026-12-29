@@ -841,6 +841,8 @@ pub const Help = struct {
         turned_away: Vec = vec_zero,
         /// How hard it pulled, a share of his weight.
         pulled: f32 = 0,
+        /// HOW HARD IT TURNED HIM: on a lever this long, in metres, his own weight would turn him as hard.
+        turned: f32 = 0,
     };
 
     pub fn isOn(help: Help) bool {
@@ -975,6 +977,7 @@ pub const Help = struct {
             .turn_share = turn_share,
             .turned_away = vec(apart[3], apart[4], apart[5]),
             .pulled = pulled / weight,
+            .turned = length3(couple) * turn_share / weight,
         };
         // THE LEASH takes away in one step what is too much of his centre's speed as the pull leaves it.
         var leashed: f32 = 0;
@@ -4161,6 +4164,8 @@ pub const Fleet = struct {
     body_efforts: []rbt.BodyEffort,
     /// How hard each was helped in its last decision (`Task.help`), as a share of its weight: its physics steps' mean.
     helped_shares: []f32,
+    /// How hard each was turned by it in the same steps (`Help.Given.turned`), their mean.
+    helped_turns: []f32,
     /// The character's weight, its effort's torque scale (`rbt.characterWeight`).
     character_weight: f32,
     /// EACH BALL's ROTATION BOX over all the fleet's clips (`rbt.rotationBoxes`): its servo's targets clamped into it,
@@ -4352,6 +4357,7 @@ pub const Fleet = struct {
             .effort_sums = undefined,
             .body_efforts = undefined,
             .helped_shares = undefined,
+            .helped_turns = undefined,
             .character_weight = undefined,
             .rotation_boxes = undefined,
             .draw_seed = undefined,
@@ -4436,6 +4442,7 @@ pub const Fleet = struct {
             .effort_sums = try owned.alloc(rbt.EffortSums, options.envs),
             .body_efforts = try owned.alloc(rbt.BodyEffort, options.envs),
             .helped_shares = try owned.alloc(f32, options.envs),
+            .helped_turns = try owned.alloc(f32, options.envs),
             .character_weight = rbt.characterWeight(m),
             .rotation_boxes = try owned.alloc(?rbt.RotationBox, m.joint_count),
             .ended_this_decision = try owned.alloc(bool, options.envs),
@@ -4490,6 +4497,7 @@ pub const Fleet = struct {
         };
         @memset(fleet.pulls, null);
         @memset(fleet.helped_shares, 0);
+        @memset(fleet.helped_turns, 0);
         @memset(fleet.rise_origins, null);
         @memset(fleet.episode_numbers, 0);
         @memset(fleet.playheads, .{});
@@ -7285,6 +7293,7 @@ pub const Fleet = struct {
                 self.drive_failed[env] = true;
             };
             self.helped_shares[env] += drive.helped_share / _f32(self.options.decide_every);
+            self.helped_turns[env] += drive.given.turned / _f32(self.options.decide_every);
             self.body_efforts[env] = self.body_efforts[env].plus(drive.body_effort);
             if (step_record) |kept| {
                 kept.keepTaken(character, applied, drive);
@@ -8141,6 +8150,7 @@ pub const Fleet = struct {
         @memset(self.effort_sums, .{});
         @memset(self.body_efforts, .{});
         @memset(self.helped_shares, 0);
+        @memset(self.helped_turns, 0);
         // Every character's state recorded, in order.
         for (0..self.options.envs) |env| {
             const d: *rbt.Data = &self.data[env];
