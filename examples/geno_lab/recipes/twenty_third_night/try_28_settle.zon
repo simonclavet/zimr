@@ -1,6 +1,6 @@
-// THE TWENTY-EIGHTH TRIAL (README.md): the third recipe's round 480, settled. Judged at 960 its run was no quicker, 44.3
-// for 44.5, and fell 305 times for 174: at the full rate he drifts towards short quick steps. Last night's falls went
-// down only with its rate. So from round 480 the rate falls at once, to a tenth in 21 minutes.
+// THE TWENTY-EIGHTH TRIAL (README.md): the third recipe's round 480, settled. Judged at round 960 its run was no
+// quicker, 44.3 for 44.5, and fell 305 times for 174: at the full rate he drifts towards short quick steps. Last
+// night's falls went down only with its rate. So from round 480 the rate falls at once, to a tenth in 21 minutes.
 .{
     .task = .{
         .motion = .one_minute,

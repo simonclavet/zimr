@@ -1,5 +1,7 @@
-// ONTO THE LAND (README.md), in the place of `02_on_the_land.zon`, which was never played: the third recipe's walker
-// begins to see the ground, the steps under him grow from nothing, and all else is as in his own.
+// ONTO THE LAND (README.md), in the place of `02_on_the_land.zon`, which was never played: a walker begins to see the
+// ground, and the steps under him grow from nothing. THE LESSON IS THE FIRST TRIAL's, not the third recipe's: his hips
+// are pulled to his leader's speed, as last night, which kept his balance for three hours. Pulled to the speed asked,
+// he drifts within half an hour to short quick steps and falls. And nobody asks for more than the game does.
 .{
     .task = .{
         .motion = .one_minute,
@@ -25,7 +27,7 @@
                 .strafe_share = 0.5,
                 .long_stand_share = 0.1,
                 .travel_seconds = .{ 0.6, 3 },
-                .most_speed = 7,
+                .most_speed = 6.5,
             },
             // No take gets up from the floor: a fall ends the episode, and nobody begins on a fallen body.
             .body_starts = .{ .share = 0 },
@@ -38,7 +40,7 @@
         .supertrack = .{
             // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
             // defaults.
-            .simulator_gradient = .{ .enabled = true, .target_step = 0.04 },
+            .simulator_gradient = .{ .enabled = true },
             .dynaflow = .{
                 .enabled = true,
                 .command = .pose,
@@ -48,12 +50,11 @@
                     .torque = 0.1,
                     .acceleration = 5.0e-5,
                     .root_velocity = 1,
-                    .root_velocity_bound = 1.5,
-                    .root_velocity_asked = 1,
+                    .root_velocity_bound = 0.5,
                 },
                 // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
                 .deviation_end = 100,
-                .start_from = "../25_small_steps_long/chunk_policy.znet",
+                .start_from = "../22_small_steps/chunk_policy.znet",
                 // He learns at the full rate for four hours, then settles: the rate falls to a tenth.
                 .policy_rate_fall = .{ .from_hours = 4, .to_hours = 4.8 },
                 .play_steps = 5,

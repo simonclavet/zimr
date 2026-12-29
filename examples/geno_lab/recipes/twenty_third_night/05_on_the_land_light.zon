@@ -1,4 +1,4 @@
-// ONTO THE LAND IN THE LIGHT BODY (README.md): `04_on_the_land.zon`, from the twenty-fourth trial's walker.
+// ONTO THE LAND IN THE LIGHT BODY (README.md): `04_on_the_land.zon`, and in his joints turn light flywheels.
 .{
     .task = .{
         .motion = .one_minute,
@@ -24,7 +24,7 @@
                 .strafe_share = 0.5,
                 .long_stand_share = 0.1,
                 .travel_seconds = .{ 0.6, 3 },
-                .most_speed = 7,
+                .most_speed = 6.5,
             },
             // No take gets up from the floor: a fall ends the episode, and nobody begins on a fallen body.
             .body_starts = .{ .share = 0 },
@@ -37,7 +37,7 @@
         .supertrack = .{
             // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
             // defaults.
-            .simulator_gradient = .{ .enabled = true, .target_step = 0.04 },
+            .simulator_gradient = .{ .enabled = true },
             .dynaflow = .{
                 .enabled = true,
                 .command = .pose,
@@ -49,12 +49,11 @@
                     .torque = 0.1,
                     .acceleration = 5.0e-5,
                     .root_velocity = 1,
-                    .root_velocity_bound = 1.5,
-                    .root_velocity_asked = 1,
+                    .root_velocity_bound = 0.5,
                 },
                 // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
                 .deviation_end = 100,
-                .start_from = "../24_light/chunk_policy.znet",
+                .start_from = "../22_small_steps/chunk_policy.znet",
                 // He learns at the full rate for four hours, then settles: the rate falls to a tenth.
                 .policy_rate_fall = .{ .from_hours = 4, .to_hours = 4.8 },
                 .play_steps = 5,
