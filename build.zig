@@ -13195,6 +13195,14 @@ pub fn build(b: *std.Build) void {
             "src/kompute.zig",
             // `fixed_clock.zig` - how many steps of a simulation a displayed frame owes. Its closure is `zm`.
             "src/fixed_clock.zig",
+            // `same_state.zig` - one thing made as another of its kind is, each in its own memory. Its closure is `zm`.
+            "src/same_state.zig",
+            // `twin_critic.zig` - a critic that learns from the difference between two who began alike. Its closure is
+            // `zm` and `zn`.
+            "src/twin_critic.zig",
+            // `last_layer.zig` - learning by trial where only a network's last layer learns. Its closure is that of the
+            // critic above, which it shares its sums with.
+            "src/last_layer.zig",
             // `tool_swing.zig` - a tool swung by one arm or two, by force and weight. Its closure is `zm`.
             "src/tool_swing.zig",
             // `fastest_clock.zig` - how many steps a frame has room for at 60 frames a second. Its closure is `zm`, the

@@ -326,26 +326,42 @@ test "kit_ppo: two batches agree on the way to go where it was better, and not w
     defer learner.deinit();
     const spreads = [3]f32{ 0.2, 0.2, 0.2 };
     learner.setSpreads(&spreads);
+    // The round is one of pairs: two rows alike, and in the second everything the other way than in the first. It says
+    // nothing new, and must not count as a second voice.
     var rows: [row_count * 7]f32 = undefined;
-    for (&rows) |*number| {
-        number.* = random.floatNorm(f32);
+    for (0..row_count) |row| {
+        const read: []f32 = rows[row * 7 ..][0..7];
+        for (read, 0..) |*number, index| {
+            number.* = if (row % 2 == 0) random.floatNorm(f32) else rows[(row - 1) * 7 + index];
+        }
     }
     var choices: [row_count * 3]f32 = undefined;
     var log_probabilities: [row_count]f32 = undefined;
     var better: [row_count]f32 = undefined;
     var by_chance: [row_count]f32 = undefined;
     var scratch: [64]f32 = undefined;
+    // What chance does to the three numbers, and what it says of how that went.
+    var drawn: [4]f32 = undefined;
     for (&log_probabilities, &better, &by_chance, 0..) |*log_probability, *advantage, *chance, row| {
         var means: [3]f32 = undefined;
         learner.policy.forwardHost(weights, rows[row * 7 ..][2..7], &scratch, &means);
         const chosen: []f32 = choices[row * 3 ..][0..3];
-        for (chosen, means, spreads) |*choice, mean, spread| {
-            choice.* = mean + spread * random.floatNorm(f32);
+        if (row % 2 == 0) {
+            for (&drawn) |*one| {
+                one.* = random.floatNorm(f32);
+            }
+        } else {
+            for (&drawn) |*one| {
+                one.* = -one.*;
+            }
+        }
+        for (chosen, means, spreads, drawn[0..3]) |*choice, mean, spread, one| {
+            choice.* = mean + spread * one;
         }
         log_probability.* = kit_ppo.logProbability(&means, &spreads, chosen);
         // More of the first number is better, whatever was read.
         advantage.* = (chosen[0] - means[0]) / spreads[0];
-        chance.* = random.floatNorm(f32);
+        chance.* = drawn[3];
     }
     learner.load(&rows);
     var agreements: [2]f32 = undefined;

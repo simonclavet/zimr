@@ -53,6 +53,7 @@ const robot_climb = @import("robot_climb.zig");
 const robot_ground = @import("robot_ground.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
 const robot_stream = @import("robot_stream.zig");
+const same_state = @import("same_state.zig");
 const track = @import("robot_track.zig");
 
 const Allocator = std.mem.Allocator;
@@ -86,6 +87,7 @@ const Mover = robot_stream.Mover;
 const Room = robot_stream.Room;
 const TakeFile = matched_character.TakeFile;
 const assertf = zm.assertf;
+const makeSame = same_state.makeSame;
 const frame_seconds: f32 = robot_stream.frame_seconds;
 
 /// Geno's robot model (`robot_geno.writeSymmetricModel`).
@@ -474,6 +476,38 @@ pub const Walker = struct {
         try walker.makeOwnParts();
         walker.standing_mover.copyFrom(&first.standing_mover);
         return walker;
+    }
+
+    /// HE BECOMES AS `other` IS, who goes about in the same body (`createBeside`) and has begun as he has: how he
+    /// stands and moves, what his leader is about to do, and all that his game has told him. Told and answered alike
+    /// from here on the two go alike, to the bit; so whatever then differs between them comes of what one did
+    /// otherwise.
+    pub fn becomeLike(walker: *Walker, other: *const Walker) void {
+        const is_alike: bool = walker.player.weights.ptr == other.player.weights.ptr and
+            walker.show != null and other.show != null;
+        assertf(is_alike, @src(), "a walker of another body, or not begun: {} and {}", .{
+            walker.show != null,
+            other.show != null,
+        });
+        // Left alone: what all of them share, and room to work in, which nobody reads before he has written there.
+        makeSame(Walker, walker, other, &.{
+            "document",
+            "described",
+            "imported",
+            "player",
+            "learned_drive",
+            "motions",
+            "standing_mover",
+            "room",
+            "taken_down",
+            "posed",
+            "replay",
+            "worlds",
+            "bridges",
+            "terminal",
+            "apart",
+            "resume_state",
+        });
     }
 
     /// What is his alone, whoever's body he has: his leader, and where he and his leader's frames are made.

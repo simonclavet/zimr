@@ -23,6 +23,7 @@ const robot_walker = @import("robot_walker.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const eql = std.mem.eql;
 const testing_allocator = std.testing.allocator;
 const testing_io = std.testing.io;
 const expect = std.testing.expect;
@@ -588,11 +589,60 @@ test "robot_walker_practice: a round is the same whoever plays it, and goes on w
     }
     // Two legs and two arms of four joints each, three numbers a joint.
     try expectEqual(@as(usize, 48), tried);
-    try expectApproxEqAbs(likely, table.log_probabilities[table.pupils + 5], 0.02);
+    try expectApproxEqAbs(likely, table.log_probabilities[table.at(1, 5)], 0.02);
+}
+
+test "robot_walker_practice: whoever becomes as another is goes on as he does, to the bit, through falls too" {
+    const gpa: Allocator = std.heap.smp_allocator;
+    const io: Io = testing_io;
+    const crowd: *Crowd = try testCrowd(gpa, .{
+        .pupils = 8,
+        .chunks = 10,
+        .threads = 1,
+        .spread = 0.3,
+        .lessons = .{ .looser_share = 0.25, .lighter_share = 0.25, .shortest_life = 2, .longest_life = 6 },
+    });
+    defer crowd.destroy();
+    // Two seconds of chance: each has gone his own way, with a land, a wish and a leader of his own.
+    for (0..2) |_| {
+        try crowd.play(io);
+    }
+    const table: *const Round = &crowd.round;
+    const next: usize = table.chunks;
+    try expect(!eql(f32, table.rowOf(next, 0), table.rowOf(next, 1)));
+    var twin: usize = 1;
+    while (twin < crowd.pupils.len) : (twin += 2) {
+        crowd.pupils[twin].becomeLike(&crowd.pupils[twin - 1]);
+        @memcpy(table.rowOf(next, twin), table.rowOf(next, twin - 1));
+    }
+    // From here on nothing is left to chance but what each has drawn already, his wishes and his next lands.
+    crowd.spreadAs(0);
+    var falls: usize = 0;
+    var begun: usize = 0;
+    for (0..12) |_| {
+        const before: u32 = crowd.pupils[6].walker.times_begun;
+        try crowd.play(io);
+        for (0..table.chunks) |chunk| {
+            twin = 1;
+            while (twin < crowd.pupils.len) : (twin += 2) {
+                try expectEqualSlices(f32, table.rowOf(chunk, twin - 1), table.rowOf(chunk, twin));
+                try expectEqual(table.scores[table.at(chunk, twin - 1)], table.scores[table.at(chunk, twin)]);
+                falls += @intFromBool(table.carries[table.at(chunk, twin)] == 0);
+            }
+        }
+        begun += crowd.pupils[6].walker.times_begun - before;
+    }
+    // By themselves they fall every few seconds, and lives end: all of that went alike too.
+    try expect(falls > 0 and begun > 1);
 }
 
 test "robot_walker_practice: how much better than expected each chunk went - against sums done by hand" {
-    var played: Round = try .init(testing_allocator, 1, 3, 1, 1);
+    var played: Round = try .init(testing_allocator, .{
+        .stretches = 1,
+        .chunks = 3,
+        .row_width = 1,
+        .choice_width = 1,
+    });
     defer played.deinit(testing_allocator);
     // Three chunks: he falls in the second, and the third is another life, still going on.
     @memcpy(played.scores, &[_]f32{ 1, 2, 4 });
@@ -618,6 +668,62 @@ test "robot_walker_practice: how much better than expected each chunk went - aga
     }
     try expectApproxEqAbs(0, sum, 1.0e-5);
     try expectApproxEqAbs(3, squares, 1.0e-4);
+}
+
+test "robot_walker_practice: in pairs the second begins a stretch as the first, and does the opposite of his chance" {
+    const gpa: Allocator = std.heap.smp_allocator;
+    const io: Io = testing_io;
+    const pupils: usize = 8;
+    const crowd: *Crowd = try testCrowd(gpa, .{
+        .pupils = pupils,
+        .stretches = 3,
+        .chunks = 2,
+        .in_pairs = true,
+        .threads = 2,
+        .spread = 0.2,
+        .lessons = .{ .looser_share = 0.5, .lighter_share = 0.25, .shortest_life = 0.3, .longest_life = 1 },
+    });
+    defer crowd.destroy();
+    const table: *const Round = &crowd.round;
+    try expectEqual(@as(usize, 3 * pupils), table.stretches);
+    const both: []f32 = try gpa.alloc(f32, 2 * table.choice_width);
+    defer gpa.free(both);
+    const means: []f32 = both[0..table.choice_width];
+    const others_means: []f32 = both[table.choice_width..];
+    for (0..3) |_| {
+        try crowd.play(io);
+        var went_on: usize = 0;
+        var first: usize = 0;
+        while (first < table.stretches) : (first += 2) {
+            const other: usize = first + 1;
+            const pupil: usize = first % pupils;
+            try expectEqual(crowd.pupils[pupil].hold, crowd.pupils[pupil + 1].hold);
+            try expectEqualSlices(f32, table.rowOf(0, first), table.rowOf(0, other));
+            for (0..table.chunks) |chunk| {
+                crowd.desks[0].forward.act(crowd.weights(), table.rowOf(chunk, first)[told_width..], means);
+                crowd.desks[0].forward.act(crowd.weights(), table.rowOf(chunk, other)[told_width..], others_means);
+                for (0..table.choice_width) |number| {
+                    const did: f32 = table.choicesOf(chunk, first)[number] - means[number];
+                    const other_did: f32 = table.choicesOf(chunk, other)[number] - others_means[number];
+                    try expectApproxEqAbs(did, -other_did, 1.0e-4);
+                }
+            }
+            // What he felt is kept, also of where the stretch ends.
+            for (0..table.chunks + 1) |chunk| {
+                crowd.desks[0].forward.act(crowd.weights(), table.rowOf(chunk, other)[told_width..], means);
+                const felt: []const f32 = table.feelingsOf(chunk, other);
+                try expectEqualSlices(f32, crowd.desks[0].forward.feelings(0), felt[0 .. felt.len - 1]);
+                try expectEqual(@as(f32, 1), felt[felt.len - 1]);
+            }
+            // What they did parts them, and the next stretch goes on from where the first of them came.
+            try expect(!eql(f32, table.rowOf(1, first), table.rowOf(1, other)));
+            if (first + pupils < table.stretches) {
+                const last: []const f32 = table.rowOf(table.chunks, first);
+                went_on += @intFromBool(eql(f32, last, table.rowOf(0, first + pupils)));
+            }
+        }
+        try expect(went_on >= pupils / 2);
+    }
 }
 
 test "robot_walker_practice: a player's file of whoever has learned on - his weights, his joints, all else as it was" {
