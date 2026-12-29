@@ -97,6 +97,14 @@
       "functions": []
     },
     {
+      "name": "video_player",
+      "module": "audio",
+      "stars": 4,
+      "title": "zimr - WebGPU - streaming video player",
+      "description": "stream a WebM (VP8 + Vorbis) video into a WebGPU texture with overlaid HUD controls, using browser <video> on web and a pure-Zig decoder on native",
+      "functions": []
+    },
+    {
       "name": "comptime_mandelbrot",
       "module": "compute",
       "stars": 2,

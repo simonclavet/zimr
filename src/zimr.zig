@@ -155,6 +155,8 @@ pub const FrameArena = @import("frame_arena.zig").FrameArena;
 pub const wgpu_app = @import("wgpu_app.zig");
 // lint:off browser-call: the browser's module, offered to apps as z.web for what only a browser can do
 pub const web = @import("web.zig");
+/// Streaming WebM (VP8 + Vorbis) video player across Web (`<video>`) and Native (pure-Zig).
+pub const video = @import("video.zig");
 /// The platforms and their contract: `platform.current` is the one this build runs on.
 pub const platform = @import("platform.zig");
 

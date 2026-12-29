@@ -9491,6 +9491,11 @@ pub fn build(b: *std.Build) void {
         .{ .name = "composer_drum", .title = "zimr - WebGPU - composer drum" },
         .{ .name = "audio_stream_synth", .title = "zimr - WebGPU - audio stream synth" },
         .{ .name = "music_streaming", .title = "zimr - WebGPU - music streaming" },
+        .{
+            .name = "video_player",
+            .title = "zimr - WebGPU - streaming video player",
+            .assets = &.{"sample_webm"},
+        },
         .{ .name = "ui_panes", .title = "zimr - WebGPU - panes" },
         .{ .name = "textured_cube", .title = "zimr - WebGPU - textured cube" },
         .{ .name = "billboards", .title = "zimr - WebGPU - billboards" },
@@ -13147,6 +13152,9 @@ pub fn build(b: *std.Build) void {
             // `codecs.zig` - the image and audio codecs: PNG, GIF, WAV, Ogg Vorbis. Every root here imports it already;
             // `zig build test-codecs` runs its own tests alone.
             "src/codecs.zig",
+            // `video_stream.zig` - shader-free native WebM (VP8 + Vorbis) streaming decoder and decode-ahead worker;
+            // `zig build test-video_stream` runs its unit, ASan, and TSan tests in seconds.
+            "src/video_stream.zig",
             // `net_core.zig` - WebSocket framing, LocalChannelPair, pure-Zig UdpSocket, SecureChannel, WebSocketServer.
             "src/net_core.zig",
             // `checked_heap.zig` - the heap of a debug build, which finds a pointer kept too long: std alone. And the

@@ -8293,6 +8293,29 @@ pub const streams = struct {
         return ring_box.ring.freeFrames() >= ring_capacity_frames / 2;
     }
 
+    /// Frames the stream's ring can accept right now without dropping, or `ring_capacity_frames` before its ring is
+    /// made.
+    pub fn freeFrames(
+        state: *const StreamTable,
+        stream: AudioStream,
+    ) usize {
+        const slot: u32 = streamSlot(state, stream) orelse return 0;
+        const e: *const StreamEntry = state.getConst(slot) orelse return 0;
+        const ring_box: *RingBox = e.ring_box orelse return ring_capacity_frames;
+        return ring_box.ring.freeFrames();
+    }
+
+    /// Frames queued in the stream's ring and not yet read by the mixer's voice, or 0 before its ring is made.
+    pub fn queuedFrames(
+        state: *const StreamTable,
+        stream: AudioStream,
+    ) usize {
+        const slot: u32 = streamSlot(state, stream) orelse return 0;
+        const e: *const StreamEntry = state.getConst(slot) orelse return 0;
+        const ring_box: *RingBox = e.ring_box orelse return 0;
+        return ring_capacity_frames - ring_box.ring.freeFrames();
+    }
+
     /// Writes `frames` - interleaved f32, at the stream's rate and channels - into its ring, made at the first frames,
     /// and starts its voice if it has none: the stream sounds from its first frames. Frames past the ring's room are
     /// dropped: `isProcessed` says when there is room. A paused stream takes none: its voice is not reading, and frames
