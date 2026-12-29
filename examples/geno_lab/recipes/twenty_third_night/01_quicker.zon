@@ -1,4 +1,6 @@
-// THE NIGHT'S FIRST RUN, to half past three (README.md).
+// THE NIGHT'S FIRST RUN, to half past three (README.md): last night's quick walker learns a game's speeds and to push
+// off harder. His leader speeds up by up to 12 m/s^2 and is lent twice last night's push, of which he himself gets a
+// quarter; and his own hips are pulled to the speed that the stick asks for, at once and three times as hard.
 .{
     .task = .{
         .motion = .one_minute,
@@ -10,7 +12,7 @@
                 .help_share_per_speed = 0.2,
                 .most_acceleration = 12,
             },
-            .pushes_share = 0.5,
+            .pushes_share = 0.25,
             .course_ways = "from_noise",
             // Whoever follows and has strayed gets his leader back before the next round, as at play.
             .answers_followers = true,
@@ -42,7 +44,7 @@
                 .aux = .{
                     .torque = 0.1,
                     .acceleration = 5.0e-5,
-                    .root_velocity = 1,
+                    .root_velocity = 3,
                     .root_velocity_bound = 0.5,
                     .root_velocity_asked = 1,
                 },

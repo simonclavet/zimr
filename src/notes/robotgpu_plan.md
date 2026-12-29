@@ -7,7 +7,7 @@ motion by itself (4.24), has led nobody in training since Dec 25. The twenty-fir
 speed; the first second after a new wish did not come.
 THE TWENTY-SECOND NIGHT (4.35; a target that a body can do, 4.33; limbs from soft to rigid and a price on trembling,
 4.34) gave a walker who does not fall, takes longer steps and spends 40 % less. WHAT IS NEXT: he goes into the game's
-first try. All else that is open: 4.26 i, the one list.
+first try. All else that is open: 4.26 i, the one list. THE TWENTY-THIRD (4.36): a game's speeds, harder accelerations.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -33,7 +33,7 @@ HOW TO READ THIS FILE
   4  the design, then each day's work, in order  10  who does what
   5  Dec 22, hour by hour                        11  what stays from v9
   6  the recipe of its night, the seventeenth    12  the journal
-  4.32 is the handover of Dec 27: read it before all others. 4.33 to 4.35, the last parts of 4: what came of its c.
+  4.32 is the handover of Dec 27: read it before all others. 4.33 to 4.36, the last parts of 4: what came of its c.
 
 NAMES. THE MOTION MATCHING CHARACTER is a kinematic Geno played by Bob's `motion_matching.zig`. THE SIMULATED CHARACTER
 is Geno in physics, driven by the policy. A ROUND is one step of training: 33 decisions, 1.1 s of motion, of 256
@@ -2274,6 +2274,35 @@ THE WHOLE
      of 128 fell, a fifth to a third more work. So THE FIRST RUN IS THE ONE FOR THE GAME, and most of the late start
      sideways is neither the price nor the soft limbs.
 
+4.36 THE TWENTY-THIRD NIGHT (Dec 28, 23:30 to Dec 29, 08:00): A GAME's SPEEDS, AND HARDER ACCELERATIONS. Simon asked for
+     it at 21:39 and gave the word at 22:02. The tables, the trials, the rule and the bars, written before they ran, are
+     in `recipes/twenty_third_night/README.md`.
+  a  WHAT A SETTING CAN BRING IS READ OFF THE LEADER FIRST (`--judge-leader`): motion matching alone behind the judge's
+     sticks, half a second each, no walker and no card. His first second is the walker's ceiling. Thirty settings were
+     asked so before one was trained, and most ideas ended there: the root motion's scale does nothing while he keeps
+     his balance, and faster takes shorten his steps. His own limit and his push were what held him: 5.92 m/s^2 and 0.1
+     of his weight for each missing m/s, now 12 and 0.2.
+  b  THE GAME ASKED FOR WHAT HE HAD NEVER LEARNED. It walks at 3.78 m/s and runs at 6.16; his lessons ended at 4.5, and
+     at 3.2 with the facing held. Behind a game's keys (`Stick.keys`) last night's quick walker, who falls every four
+     minutes behind the wild stick, falls every twelve seconds. So his player now asks for up to 7 m/s
+     (`PlayerSettings.most_speed`).
+  c  HIS HIPS ARE PULLED TO WHAT IS ASKED, AT ONCE (`AuxWeights.root_velocity_asked`), and not to his leader's speed of
+     that moment; and three times as hard. A trial's number, the first second behind four hard sticks, went from 32.5
+     untrained over 35.3 with the new speeds and leader to 37.8 and 40.0 so.
+  d  THE GAME's FORCE DOES NOT DEPEND ON THE NETWORK: in the game's own setting it pulls the twentieth night's by 1.52
+     of his weight, last night's by 1.63 and 1.59. Its spring sets that. What another network can do there is to know
+     the land and the speeds, so the second half of the night goes onto hills of cubes.
+  e  A WALKER WHO LEARNED ON A FLOOR GOES ON TO THE LAND (`Run.groundUnseenBy`): the 35 inputs that tell him how the
+     ground lies come in with weights of 0. He begins as he was, to the bit.
+  f  THE TRAINER HAD BECOME SLOWER, and nobody had noticed. The network's forward on the processor was made quicker for
+     one body in the game; in the trainer fourteen threads each read its 12 MB of weights again for every row, more than
+     the laptop's 16 MB of L3 hold beside the rest: 350 ms of a round for 100. Eight rows go through a layer together
+     now (`HostForward.rows_at_once`).
+  g  WHO IS LENT LESS PUSHES OFF HARDER HIMSELF. All are judged with the same push. He who learned with twice as much
+     makes 33.5, he who learned with just that 37.8; and beside the seventh trial's 40.0 the same recipe with half as
+     much makes 42.0. So the push of the lessons is to be less than the one at play. It costs falls, and those a trial
+     of 120 rounds does not foretell: last night's chosen one fell too, and four hours later not one of 128 did.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
@@ -2833,3 +2862,11 @@ Since Dec 27. (Until then: git.)
 - Dec 28, 04:35 to 05:10: THE NIGHT'S FIRST RUN IS READ (4.35), and the run's own judge repaired: it had left out the
   push that he trains with. The second run was changed on those lines before they were understood. A LINE THAT SAYS A
   NIGHT IS LOST is first compared with the same measure of the network it began from.
+- Dec 28, 21:39 to 23:35: A GAME's SPEEDS, AND HARDER ACCELERATIONS (4.36). Simon asked for it at 21:39 and gave the word
+  at 22:02. Thirty leaders asked alone, eight trials on his laptop, the recipe chosen by a rule that was written before
+  they ran, and the second half of the night prepared for the land.
+  FOUND ON THE WAY: (1) the trainer's network ran three and a half times slower than last night's (4.36 f), found by the
+  laptop's session, which laid the parts of a round beside last night's: the very thing that Dec 24 had said to do
+  first. Mended while the trials ran; eight rounds before and after give the same network file, byte for byte. (2) He
+  leans on the push he is lent (4.36 g). (3) A trial that a rule keeps out has still said something: the takes played
+  40 % faster make him steadier at a game's speeds, a fall every 16 s for 9.

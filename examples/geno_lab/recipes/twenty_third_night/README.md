@@ -52,6 +52,7 @@ points of him go, 32 characters, all behind THE EXAMINER, which is the first tri
 | `try_5_harder.zon` | the second, behind a leader of 20 m/s² and 0.3 of his weight, of which he gets a third |
 | `try_6_push.zon` | the second, and he gets all of the push |
 | `try_7_pull.zon` | the second, and his hips are pulled three times as hard |
+| `try_8_less_push.zon` | the seventh, and he gets a quarter of the push |
 
 THE RULE, written before they ran. The number of a trial is the mean of four first seconds: wild, turned back, facing
 held, a game's keys. The second trial is the night's first run, and:
@@ -61,6 +62,68 @@ held, a game's keys. The second trial is the night's first run, and:
    falls no more than half as often again, behind all five sticks together;
 3. what does neither good nor harm stays out, but for the price: if the third trial falls no more often than the second
    and is as quick, the price stays at last night's quarter, since it costs nothing.
+
+THE EIGHTH was written at 23:09, when six had been read: he who had trained with all of the push made less of the first
+second than the others when he was judged with half of it, 33.5 for 37.8. So he leans on what he is given. Does he push
+off harder himself if he is given less than he gets at play? At 23:18, when the rule had taken the seventh in and the
+eighth had not begun, it was made the seventh's with less push, so that it tries what the night would play: it goes in
+if its number is 2 points or more over the seventh's, and he falls no more than half as often again as that one.
+
+## The trials, read at 23:40
+
+Judged by the examiner on Simon's own takes, 32 characters a stick. A trial's number is the mean of the four first
+seconds beside it; his leader's is 54.
+
+| Trial | its number | wild | turned back | facing held | keys | falls, all five sticks | behind the keys: a fall every | the speed asked, once under way |
+|---|---|---|---|---|---|---|---|---|
+| last night's quick walker, untrained | 32.5 | 55 % | 12 % | 28 % | 35 % | 77 | 11.9 s | 91 % |
+| `try_1_speeds` | 35.3 | 56 % | 18 % | 31 % | 36 % | 95 | 10.5 s | 87 % |
+| `try_2_asked` | 37.8 | 56 % | 21 % | 34 % | 40 % | 110 | 9.2 s | 85 % |
+| `try_3_free` | 38.3 | 55 % | 22 % | 35 % | 41 % | 103 | 9.4 s | 86 % |
+| `try_4_pace` | 36.5 | 54 % | 19 % | 34 % | 39 % | 74 | 16.3 s | 85 % |
+| `try_5_harder` | 37.5 | 55 % | 22 % | 35 % | 38 % | 95 | 11.9 s | 85 % |
+| `try_6_push` | 33.5 | 55 % | 14 % | 28 % | 37 % | 86 | 10.3 s | 89 % |
+| `try_7_pull` | 40.0 | 56 % | 27 % | 37 % | 40 % | 157 | 7.5 s | 83 % |
+| `try_8_less_push` | 42.0 | 57 % | 28 % | 39 % | 44 % | 235 | 7.4 s | 84 % |
+
+- **HIS HIPS' PULL IS WHAT HELPS**: to the speed asked and at once, 2.5 points; three times as hard, 2.3 more, and by the
+  rule that goes in, narrowly. It has a price after 120 rounds: he falls 1.4 times as often, and goes at 92 % of the
+  speed asked once under way, for 97.
+- **TORQUE AND TREMBLING AT NO PRICE** bring half a point, and he spends hardly more. So what he pays now does not hold
+  him back, and the price stays at last night's quarter.
+- **TAKES PLAYED 40 % FASTER** make him no quicker, as the leader alone had said. But he is steadier at a game's speeds:
+  a fall every 16 s for 9. Worth another look once he goes at them.
+- **A LEADER OF 20 m/s²** makes his steps longer behind all five sticks (2.01 m for 1.84 behind the wild one) and his
+  first second no better: he does not follow what he cannot do.
+- **ALL OF THE PUSH** makes him lean on it: judged with half, as everybody, he makes less of the first second than any
+  other trial.
+- **HALF AS MUCH PUSH, AND HE PUSHES OFF HARDER HIMSELF**: the eighth is the quickest of all behind each of the four
+  sticks, though what he is lent as he learns, 0.05 of his weight for each missing m/s, is half of last night's. The
+  price is again his feet: 235 falls for the seventh's 157, and now behind the gentle stick too, where 8 of 32 fell.
+
+THE EIGHTH GOES IN, and stands exactly on both bars: 2.0 points over the seventh, 1.4998 times its falls. Two narrow
+steps make a wide one: beside the second trial he is 4.3 points quicker and falls 2.1 times as often. What speaks for it
+beside the rule is what a short trial can foretell, seen last night: the trial that was chosen then fell every 920, 447,
+191 and 799 s after 120 rounds, and four hours later not one of 128 fell; but its first seconds, -1 and 21 % where a run
+is turned back and where the facing is held, stayed as they were, -1 and 20. So the quicker one is taken, and the hours
+are for his feet.
+
+THE WAY BACK, written before the night ran: if at half past three he falls more often than last night's quick walker,
+the second run gets half of the push again.
+
+## What the night plays
+
+`01_quicker.zon` is the eighth trial, without its end. What is new in it beside last night's quick run:
+
+| In the recipe | last night | tonight | |
+|---|---|---|---|
+| `task.stream.player.most_speed` | 4.5 | 7 | m/s, the most that the stick asks for |
+| `task.stream.balance.most_acceleration` | 5.92 | 12 | m/s², how quickly his leader changes speed |
+| `task.stream.balance.help_share_per_speed` | 0.1 | 0.2 | of his weight for each missing m/s: his leader's push |
+| `task.stream.pushes_share` | 1 | 0.25 | how much of that push he gets himself |
+| `aux.root_velocity` | 1 | 3 | how hard his hips are pulled to a speed |
+| `aux.root_velocity_asked` | 0 | 1 | and to which: 1 is the speed asked, 0 his leader's of that moment |
+
 
 ## The bars of the night, written before it ran
 
@@ -79,13 +142,16 @@ What his limbs work and how much they tremble is read and said, but has no bar t
 
 The game still plays the network of the twentieth night, for that one knows the land. Played in the game's own setting
 (`robot_walker.zig`'s measuring test: 189 s of level land, stairs and hills at its walk and its run, its force 4 weights
-at most), last night's two do no better, though they fall far less often by themselves:
+at most), last night's two do no better, though on a flat floor, by themselves, they fall far less often:
 
 | Network | from the capsule | the force, of his weight | by himself, down |
 |---|---|---|---|
-| the game's, night 20: knows the land | 9.3 cm | 1.57 | 24 % of the time |
-| last night's first, `01_balance` | 8.9 cm | 1.68 | 21 % |
-| last night's second, `02_quick` | 9.5 cm | 1.71 | 19 % |
+| the game's, night 20: knows the land | 7.8 cm | 1.52 | 25 % of the time |
+| last night's first, `01_balance` | 7.5 cm | 1.63 | 20 % |
+| last night's second, `02_quick` | 7.8 cm | 1.59 | 22 % |
+
+(From main 903efd7, where the game's capsule speeds up by at most 30 m/s². An hour before, without that limit: 9.3, 8.9
+and 9.5 cm, 1.57, 1.68 and 1.71 of his weight.)
 
 So the second half (`02_on_the_land.zon`, from half past three) takes the first half's walker onto hills of cubes. The
 steps under him grow from nothing, as fast as he keeps his feet (`robot_stream.Growth`), a quarter of the characters stay
@@ -95,8 +161,9 @@ is, and learns what they are good for.
 
 Its bars, written before it ran:
 
-1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls less than 1.57 of his weight and he
-   stays within 9.3 cm of the capsule, never down.
-2. HE KNOWS THE LAND if by himself on whole steps he falls half as often as the twentieth night's last, which went down
-   every ten seconds.
+1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls it less than the present one, 1.52 of his
+   weight, and he stays within 7.8 cm of the capsule, never down; both measured from one commit.
+2. HE KNOWS THE LAND if by himself on whole steps he falls half as often as the twentieth night's last. Behind tonight's
+   examiner, on the game's takes (16 characters, `--course-ground=1`; a gentle stick, a wild one, a game's keys), that
+   one falls every 9.0, 4.5 and 3.9 s, and last night's quick walker, who sees no ground, every 7.5, 4.5 and 3.5.
 3. HE IS STILL THE FIRST HALF'S WALKER if on the flat floor his first seconds are within 3 points of it.
