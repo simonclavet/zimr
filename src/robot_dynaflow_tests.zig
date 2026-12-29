@@ -1489,6 +1489,32 @@ test "robot_dynaflow_learner: the chunk policy's file - read back to the bit; an
     try expect(reader.mirror[0] == trained_before and reader.average[3] == average_before);
 }
 
+test "robot_dynaflow_learner: rows that go through the layers together come out as each by itself, to the bit" {
+    // Two whole groups of `rows_at_once` rows and three more, through layers whose widths no four divides.
+    const gpa: Allocator = testing_allocator;
+    const input_width: u32 = 23;
+    const output_width: u32 = 7;
+    const rows: usize = 2 * learner.HostForward.rows_at_once + 3;
+    var forward: learner.HostForward = try .init(gpa, input_width, 18, output_width);
+    defer forward.deinit(gpa);
+    const weight_count: usize = forward.weightCount();
+    const numbers: []f32 = try gpa.alloc(f32, weight_count + rows * input_width);
+    defer gpa.free(numbers);
+    var prng: Random.DefaultPrng = .init(1228);
+    for (numbers) |*number| {
+        number.* = 0.3 * prng.random().floatNorm(f32);
+    }
+    const weights: []const f32 = numbers[0..weight_count];
+    const inputs: []const f32 = numbers[weight_count..];
+    var together: [rows * output_width]f32 = undefined;
+    forward.act(weights, inputs, &together);
+    for (0..rows) |row| {
+        var alone: [output_width]f32 = undefined;
+        forward.act(weights, inputs[row * input_width ..][0..input_width], &alone);
+        try expectEqualSlices(f32, &alone, together[row * output_width ..][0..output_width]);
+    }
+}
+
 test "robot_dynaflow_learner: a policy told more than the file's was begins as the file's, whatever it is told" {
     // A small policy's file, read by one whose condition is three numbers longer (`readFileToldMore`). Rows of the
     // file's kind, and the same rows with three numbers more at the condition's end, large ones: both policies choose
