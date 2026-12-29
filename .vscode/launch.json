@@ -3621,6 +3621,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: video-player",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/video_player/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build video-player",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: viewport-scaling",
             "type": "chrome",
             "request": "launch",
@@ -7392,6 +7403,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build vertex-texture-test (windows)"
+        },
+        {
+            "name": "Debug: video-player (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/video_player.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build video-player (windows)"
         },
         {
             "name": "Debug: viewport-scaling (windows)",

@@ -3620,6 +3620,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: video-player",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/video_player/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build video-player"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: viewport-scaling",
         "type": "chrome",
         "request": "launch",
@@ -7718,6 +7729,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build vertex-texture-test (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: video-player (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/video_player.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build video-player (windows)"
     },
     {
         "adapter": "CodeLLDB",

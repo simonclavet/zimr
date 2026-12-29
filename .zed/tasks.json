@@ -7578,6 +7578,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build video-player",
+        "command": "zig",
+        "args": [
+            "build",
+            "video-player",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release video-player",
+        "command": "zig",
+        "args": [
+            "build",
+            "video-player",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build viewport-scaling",
         "command": "zig",
         "args": [
@@ -11525,6 +11548,17 @@
         "args": [
             "build",
             "vertex-texture-test",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build video-player (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "video-player",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

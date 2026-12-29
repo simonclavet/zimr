@@ -11880,6 +11880,42 @@
             "problemMatcher": []
         },
         {
+            "label": "zig: build video-player",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "video-player",
+                "-Dplatform=web"
+            ],
+            "dependsOn": [
+                "zig: serve-only (background)"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: release video-player",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "video-player",
+                "-Dplatform=web",
+                "-Dmode=release"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
             "label": "zig: build viewport-scaling",
             "type": "shell",
             "command": "zig",
@@ -17658,6 +17694,22 @@
             "args": [
                 "build",
                 "vertex-texture-test",
+                "-Dplatform=windows"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: build video-player (windows)",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "video-player",
                 "-Dplatform=windows"
             ],
             "presentation": {
