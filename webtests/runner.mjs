@@ -73,6 +73,9 @@ const FIXED_RETURNS = {
   // browser's is once its compile has finished: `wgpu.PipelineState.ready`, in no milliseconds.
   js_compute_pipeline_state: 1, js_compute_pipeline_milliseconds: 0,
   js_device_workgroup_storage_limit: DEVICE_LIMITS.workgroupStorageSize,
+  // video host facts (headless <video> stub for smoke-test)
+  js_video_state: 2, js_video_width: 176, js_video_height: 144,
+  js_video_time_s: 0, js_video_duration_s: 2.133, js_video_copy_to_texture: 1,
   // What this runner has none of: a GPU's name, its times.
   js_adapter_info: 0, js_gpu_ms_last: 0, js_gpu_ms_of_last_pass: 0, js_gpu_rows_take: 0,
 };

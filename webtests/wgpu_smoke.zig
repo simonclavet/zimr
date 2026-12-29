@@ -165,6 +165,13 @@ const dom_names = [_][]const u8{
     "js_get_overlay_textarea_text",          "js_set_overlay_textarea_read_only",
     "js_set_overlay_textarea_escape_clears", "js_set_overlay_textarea_allow_tab",
     "js_set_overlay_textarea_char_filters",  "js_set_overlay_textarea_ctrl_enter_for_newline",
+    "js_video_open_url",                     "js_video_open_mem",
+    "js_video_state",                        "js_video_width",
+    "js_video_height",                       "js_video_time_s",
+    "js_video_duration_s",                   "js_video_copy_to_texture",
+    "js_video_set_paused",                   "js_video_set_volume",
+    "js_video_set_muted",                    "js_video_set_loop",
+    "js_video_seek",                         "js_video_close",
 };
 
 const audio_names = [_][]const u8{
