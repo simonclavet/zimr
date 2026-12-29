@@ -22,6 +22,7 @@ pub const kernels = [_][:0]const u8{
     "adam",
     "ppo_mean_grad",
     "ppo_logstd_grad",
+    "ppo_held_mean_grad",
     "squash_fwd",
     "squash_logp",
     "sac_target",

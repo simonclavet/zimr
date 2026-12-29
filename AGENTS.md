@@ -64,7 +64,7 @@ steps succeeded.
   a variable of a function that has returned, `-Dsanitize=thread` (Linux) two threads on the same memory. They work on
   any native app, `<app>-headless` and every test step. After work on pointers, arenas or threads run them: `zbuild
   test-<stem> -Dsanitize=address`. Take memory from `z.host.heap` or the allocator you are given, and use `z.FrameArena`
-  for an arena that is reset: std's own heaps and arenas are not watched.
+  for an arena that is reset (`z.SnugArena` where it holds something large): std's own heaps and arenas are not watched.
 - **Style is checked, never applied by a build.** After editing, `zbuild lint-fix` applies the layout and the
   linter's fixes and prints each file's diff - read it; `-Dlint-files=a.zig,b.zig` keeps it to your own files when
   other agents share the folder. 120 columns, house naming (`src/notes/claude.md`'s first section).

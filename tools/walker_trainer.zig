@@ -19,11 +19,15 @@
 //! Where the rounds since the last judgement were worth clearly less than the best ones were, he is again who he was
 //! then, and goes on in smaller steps: a night does not end in a ditch that he went into in its first hour.
 //!
+//! WHO IS JUDGED AND KEPT IS HIS OWN AVERAGE over the last rounds. What a round teaches is mostly chance: two halves of
+//! it hardly agree on which way he should go (`KitPpo.agreement`, said with every line). His weights go the right way
+//! in small steps and every way in large ones, and the average has the first and little of the second.
+//!
 //! IN THE FOLDER, as it goes on:
 //!
-//!     walker.znet       as he was last judged: a player's file, which a game, the lab and `--measure` play
-//!     walker_NNN.znet   as he was after so many minutes
-//!     best.znet         as he was when his rounds were worth the most
+//!     walker.znet       his average as it was last judged: a player's file, which a game, the lab and `--measure` play
+//!     walker_NNN.znet   the same after so many minutes
+//!     best.znet         the same when his rounds were worth the most
 //!     practice.csv      a line every half minute: what the rounds since the last one showed
 //!     judged.csv        a line for each hold that he was judged in
 //!     stop              put there by whoever wants the run to end: it is judged and saved, and ends
@@ -72,6 +76,7 @@ const Tally = practice.Tally;
 const pow = zm.pow;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _u32 = zm._u32;
 
 /// HOW HE PRACTISES, AND FOR HOW LONG (`walker.zon`).
 const Settings = struct {
@@ -81,31 +86,38 @@ const Settings = struct {
     /// How many of him practise at once - a multiple of eight - and how many tenths of a second each plays in a round.
     pupils: u32 = 256,
     chunks: u32 = 16,
-    /// HOW BOLDLY HE TRIES THINGS OUT: how far chance changes each number that he chooses, where 1 is 0.6 rad at a
-    /// joint, as the run begins and as it ends.
-    spread: f32 = 0.05,
-    last_spread: f32 = 0.05,
+    /// HOW BOLDLY HE TRIES THINGS OUT, and where: how far chance changes a number that he chooses, where 1 is 0.6 rad
+    /// at a joint, as the run begins and as it ends.
+    spread: f32 = 0.15,
+    last_spread: f32 = 0.15,
+    tries: practice.Tries = .{},
     /// What the next thirtieth of a second is worth of what this one is, and how far a surprise is credited to what
     /// was done before it, for each tenth of a second in between.
     discount: f32 = 0.99,
-    fades: f32 = 0.95,
+    fades: f32 = 0.7,
     prices: practice.Prices = .{},
     lessons: practice.Lessons = .{},
     critic_hidden: []const u32 = &.{ 512, 512 },
     /// So many rounds are the critic's alone, who begins knowing nothing: its word would lead him astray.
     critic_alone_rounds: u32 = 100,
     batch_rows: u32 = 1024,
+    /// What he makes of what he feels stays as it is, and he learns only what to do about it.
+    last_layer_learns_alone: bool = true,
     /// His learning rate as he begins; `learning` says how it is steered from there.
     first_rate: f32 = 1e-5,
     learning: kit_ppo.Settings = .{},
     /// `learning.most_change` as the run ends.
     last_most_change: f32 = 0.01,
+    /// How many of the last rounds his average is over, about.
+    average_rounds: f32 = 200,
     judge_every_minutes: f32 = 5,
     /// Each judgement plays every course once for each of these (`robot_walker.Settings.waits_share`).
     judge_waits: []const f32 = &.{ 0.58, 0.59, 0.61, 0.62 },
     keep_every_minutes: f32 = 60,
     /// Worth so much less than his best, he goes back to it.
     goes_back_below: f32 = 0.04,
+    /// Every how many rounds two of its batches are asked whether they agree.
+    agreement_every_rounds: u32 = 25,
     seed: u32 = 1,
 };
 
@@ -113,6 +125,10 @@ const settings_file: []const u8 = "walker.zon";
 const most_settings_bytes: usize = 1 << 20;
 const most_network_bytes: usize = 1 << 28;
 const say_every_seconds: f64 = 30;
+/// WHILE THE CRITIC LEARNS ALONE it has all to learn, from what came rather than from its own word: a surprise counts
+/// for what was done long before it (`Settings.fades`), and its average is close behind it (`kit_ppo.Settings`).
+const first_fades: f32 = 0.95;
+const first_critic_follows: f32 = 0.05;
 
 const Args = struct {
     @"--run": []const u8 = "",
@@ -327,9 +343,14 @@ const Stretch = struct {
     study_ms: f64 = 0,
     worth: f64 = 0,
     foreseen: f64 = 0,
+    surprise: f64 = 0,
     change: f64 = 0,
+    change_learned: f64 = 0,
     epochs: f64 = 0,
     clipped: f64 = 0,
+    /// How often two batches were asked whether they agree, and by how much they did (`KitPpo.agreement`).
+    asked_to_agree: f64 = 0,
+    agreed: f64 = 0,
     tallies: [Hold.count]Tally = @splat(.{}),
 
     fn decisions(stretch: Stretch) f64 {
@@ -367,7 +388,10 @@ const Run = struct {
     said_at_minutes: f64 = 0,
     judged_at_minutes: f64 = 0,
     kept_at_minutes: f64 = 0,
-    /// His weights when his rounds were worth the most, and what they were worth.
+    /// HIS AVERAGE (this file's head), and over how many rounds by now.
+    average: []f32,
+    averaged_rounds: f32 = 0,
+    /// His average when his rounds were worth the most, and what they were worth.
     best_weights: []f32,
     best_worth: f64 = -1.0e30,
 
@@ -425,21 +449,32 @@ const Run = struct {
         learner.load(crowd.round.rows);
         try learner.valuesInto(crowd.round.values);
         const values_ms: f64 = run.millisecondsSince(&clock);
-        crowd.round.compare(settings.fades);
+        const critic_alone: bool = run.round < settings.critic_alone_rounds;
+        crowd.round.compare(if (critic_alone) first_fades else settings.fades);
         const worth: f64 = crowd.round.worth();
         const foreseen: f64 = crowd.round.foreseen();
+        const surprise: f64 = crowd.round.surprised();
         crowd.round.evenOut();
         var learning: kit_ppo.Settings = settings.learning;
         learning.most_change *= run.step_share * pow(settings.last_most_change / learning.most_change, gone);
-        learning.critic_alone = run.round < settings.critic_alone_rounds;
-        const studied: kit_ppo.Studied = try learner.study(.{
+        learning.critic_alone = critic_alone;
+        if (critic_alone) {
+            learning.critic_follows = first_critic_follows;
+        }
+        const answers: kit_ppo.Answers = .{
             .choices = crowd.round.choices,
             .log_probabilities = crowd.round.log_probabilities,
             .advantages = crowd.round.advantages,
             .returns = crowd.round.returns,
-        }, learning);
-        if (!learning.critic_alone) {
+        };
+        // Twice in the time of a line, and only where a round has two batches.
+        const asks_to_agree: bool = run.round % run.settings.agreement_every_rounds == 0 and
+            answers.returns.len >= 2 * settings.batch_rows;
+        const agreed: f32 = if (asks_to_agree) try learner.agreement(answers, learning) else 0;
+        const studied: kit_ppo.Studied = try learner.study(answers, learning);
+        if (!critic_alone) {
             try learner.policyInto(crowd.weights());
+            run.averageOn();
         }
         const study_ms: f64 = run.millisecondsSince(&clock);
         run.round += 1;
@@ -450,16 +485,29 @@ const Run = struct {
             stretch.study_ms += study_ms;
             stretch.worth += worth;
             stretch.foreseen += foreseen;
+            stretch.surprise += surprise;
             stretch.change += _f64(studied.change);
+            stretch.change_learned += _f64(studied.change_learned);
             stretch.epochs += _f64(studied.epochs);
             stretch.clipped += _f64(studied.clipped_share);
+            stretch.asked_to_agree += _f64(@intFromBool(asks_to_agree));
+            stretch.agreed += _f64(agreed);
             for (&stretch.tallies, crowd.tallies) |*tally, more| {
                 tally.add(more);
             }
         }
         // While the critic learns alone, what it says of the rounds' worth is not to be compared with anything.
-        if (learning.critic_alone) {
+        if (critic_alone) {
             run.since_judged = .{};
+        }
+    }
+
+    /// The weights of this round into his average: at first each round counts alike, and later the last ones the most.
+    fn averageOn(run: *Run) void {
+        run.averaged_rounds = @min(run.averaged_rounds + 1, run.settings.average_rounds);
+        const share: f32 = 1 / run.averaged_rounds;
+        for (run.average, run.crowd.weights()) |*average, weight| {
+            average.* += share * (weight - average.*);
         }
     }
 
@@ -470,8 +518,9 @@ const Run = struct {
         const decisions: f64 = stretch.decisions();
         const all_ms: f64 = stretch.play_ms + stretch.values_ms + stretch.study_ms;
         say(run.io, "{d:.1} min, round {d}: {d:.0} decisions a second, a round {d:.0} ms played, {d:.0} valued, " ++
-            "{d:.0} learned from; worth {d:.4}, foreseen {d:.2}; changed {d:.4} in {d:.1} times over, " ++
-            "{d:.0} % held back, rate {d:.7}, spread {d:.3}", .{
+            "{d:.0} learned from; worth {d:.4}, foreseen {d:.2} but for {d:.4}; agreed {d:.3}; " ++
+            "changed {d:.4} ({d:.4} there) in " ++
+            "{d:.1} times over, {d:.0} % held back, rate {d:.7}, spread {d:.3}", .{
             minutes,
             run.round,
             1000 * decisions / all_ms,
@@ -480,7 +529,10 @@ const Run = struct {
             stretch.aRound(stretch.study_ms),
             stretch.aRound(stretch.worth),
             stretch.aRound(stretch.foreseen),
+            stretch.aRound(stretch.surprise),
+            stretch.agreed / @max(stretch.asked_to_agree, 1),
             stretch.aRound(stretch.change),
+            stretch.aRound(stretch.change_learned),
             stretch.aRound(stretch.epochs),
             100 * stretch.aRound(stretch.clipped),
             run.learner.policy_rate,
@@ -496,10 +548,13 @@ const Run = struct {
             stretch.aRound(stretch.values_ms),
             stretch.aRound(stretch.study_ms),
         });
-        try row.writer.print(",{d:.5},{d:.4},{d:.5},{d:.3},{d:.4},{d:.8},{d:.4}", .{
+        try row.writer.print(",{d:.5},{d:.4},{d:.5},{d:.4},{d:.5},{d:.5},{d:.3},{d:.4},{d:.8},{d:.4}", .{
             stretch.aRound(stretch.worth),
             stretch.aRound(stretch.foreseen),
+            stretch.aRound(stretch.surprise),
+            stretch.agreed / @max(stretch.asked_to_agree, 1),
             stretch.aRound(stretch.change),
+            stretch.aRound(stretch.change_learned),
             stretch.aRound(stretch.epochs),
             stretch.aRound(stretch.clipped),
             run.learner.policy_rate,
@@ -538,8 +593,8 @@ const Run = struct {
     fn practiceHead(gpa: Allocator) ![]u8 {
         var head: Io.Writer.Allocating = .init(gpa);
         errdefer head.deinit();
-        try head.writer.writeAll("minutes,round,decisions,play_ms,values_ms,study_ms,worth,foreseen,change,epochs," ++
-            "held_back,rate,spread");
+        try head.writer.writeAll("minutes,round,decisions,play_ms,values_ms,study_ms,worth,foreseen,surprise,agreed," ++
+            "change,change_learned,epochs,held_back,rate,spread");
         for (std.enums.values(Hold)) |hold| {
             for ([_][]const u8{ "decisions", "falls", "speed_off_mps", "pulled", "turned_m" }) |name| {
                 try head.writer.print(",{s}_{s}", .{ @tagName(hold), name });
@@ -562,7 +617,7 @@ const Run = struct {
         const worth: f64 = stretch.aRound(stretch.worth);
         if (worth > run.best_worth) {
             run.best_worth = worth;
-            @memcpy(run.best_weights, run.crowd.weights());
+            @memcpy(run.best_weights, run.average);
             run.save("best.znet") catch |err| say(run.io, "best.znet not written: {s}", .{@errorName(err)});
             return;
         }
@@ -576,14 +631,21 @@ const Run = struct {
             run.step_share,
         });
         @memcpy(run.crowd.weights(), run.best_weights);
+        @memcpy(run.average, run.best_weights);
+        run.averaged_rounds = 0;
         run.learner.beginPolicyAnew(run.best_weights, run.settings.first_rate * run.step_share);
     }
 
-    /// HE IS JUDGED in every hold, and saved.
+    /// HIS AVERAGE IS JUDGED in every hold, and saved.
     fn judge(run: *Run) !void {
         const minutes: f64 = run.minutesNow();
         run.judged_at_minutes = minutes;
         run.since_judged = .{};
+        // The crowd plays the judged courses as his average, and the next round as himself again.
+        const himself: []f32 = try run.gpa.dupe(f32, run.crowd.weights());
+        defer run.gpa.free(himself);
+        @memcpy(run.crowd.weights(), run.average);
+        defer @memcpy(run.crowd.weights(), himself);
         say(run.io, "judged after {d:.1} min, round {d}:", .{ minutes, run.round });
         for (std.enums.values(Hold)) |hold| {
             const judgement: Judgement = try run.crowd.judge(run.io, hold, run.settings.judge_waits);
@@ -620,10 +682,10 @@ const Run = struct {
         return head.toOwnedSlice();
     }
 
-    /// Him as he is, as a player's file.
+    /// His average as it is, as a player's file.
     fn save(run: *Run, name: []const u8) !void {
         const gpa: Allocator = run.gpa;
-        const bytes: []u8 = try Player.encodeLearned(gpa, run.network, run.crowd.weights(), robot_walker.light_joints);
+        const bytes: []u8 = try Player.encodeLearned(gpa, run.network, run.average, robot_walker.light_joints);
         defer gpa.free(bytes);
         const file_path: []const u8 = try run.path(name);
         defer gpa.free(file_path);
@@ -670,6 +732,7 @@ fn practise(
         .chunks = settings.chunks,
         .threads = threads,
         .spread = settings.spread,
+        .tries = settings.tries,
         .discount = settings.discount,
         .prices = settings.prices,
         .lessons = settings.lessons,
@@ -683,6 +746,8 @@ fn practise(
         .policy_width = forward.widths[0],
         .policy_hidden = forward.widths[1..3],
         .choice_width = forward.widths[3],
+        .decisions = _u32(crowd.first.player.layout.decisions),
+        .last_layer_learns_alone = settings.last_layer_learns_alone,
         .critic_hidden = settings.critic_hidden,
         .most_rows = answers + settings.pupils,
         .most_answers = answers,
@@ -705,6 +770,8 @@ fn practise(
     defer practice_csv.close(io);
     const judged_csv: AppendingFile = try openLines(gpa, io, folder, "judged.csv", judged_head);
     defer judged_csv.close(io);
+    const average: []f32 = try gpa.dupe(f32, crowd.weights());
+    defer gpa.free(average);
     const best_weights: []f32 = try gpa.dupe(f32, crowd.weights());
     defer gpa.free(best_weights);
     var run: Run = .{
@@ -719,6 +786,7 @@ fn practise(
         .started = Io.Clock.now(.awake, io),
         .practice_csv = practice_csv,
         .judged_csv = judged_csv,
+        .average = average,
         .best_weights = best_weights,
     };
     try run.goOn();
@@ -745,6 +813,9 @@ fn problemWith(settings: Settings) ?[]const u8 {
     }
     if (!(settings.discount > 0 and settings.discount < 1)) {
         return "discount: between 0 and 1";
+    }
+    if (settings.agreement_every_rounds == 0 or !(settings.average_rounds >= 1)) {
+        return "agreement_every_rounds and average_rounds: at least 1";
     }
     return if (settings.judge_waits.len == 0) "judge_waits: at least one" else null;
 }

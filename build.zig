@@ -13295,6 +13295,10 @@ pub fn build(b: *std.Build) void {
             // arena of a frame, which does the same for a pointer kept past the frame.
             "src/checked_heap.zig",
             "src/frame_arena.zig",
+            // `snug_arena.zig` - an arena that takes hardly more than it is asked for, for what stays on a page; and
+            // `page_heap.zig`, which weighs what something takes of a page's memory. std alone.
+            "src/snug_arena.zig",
+            "src/page_heap.zig",
             // `i18n.zig` - compile-time verified translation tables, named-placeholder formatting, plurals, locales.
             "src/i18n.zig",
             // `system_font.zig` - native OS TTF/TTC/OTF CJK fallback loader and rasterizer.
