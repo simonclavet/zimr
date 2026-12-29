@@ -567,6 +567,7 @@ pub const Walker = struct {
         const widths: [4]u32 = first.player.forward.widths;
         walker.player.forward = try dynaflow_learner.HostForward.init(gpa, widths[0], widths[1], widths[3]);
         walker.player.forward.in_file = first.player.forward.in_file;
+        walker.player.forward.head_in_file = first.player.forward.head_in_file;
         errdefer walker.player.forward.deinit(gpa);
         try walker.makeOwnParts();
         walker.standing_mover.copyFrom(&first.standing_mover);

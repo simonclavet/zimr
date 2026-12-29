@@ -28,10 +28,12 @@ const track = @import("robot_track.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const Random = std.Random;
 const eql = std.mem.eql;
 const testing_allocator = std.testing.allocator;
 const testing_io = std.testing.io;
 const expect = std.testing.expect;
+const expectError = std.testing.expectError;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -1046,6 +1048,50 @@ test "robot_walker_practice: a player's file of whoever has learned on - his wei
     const back: []u8 = try Player.encodeLearned(gpa, written, before.weights, before.drive);
     defer gpa.free(back);
     try expectEqualSlices(u8, bytes, back);
+}
+
+test "robot_walker_practice: with the last layer of one who practised a player says what that one says, to the bit" {
+    const gpa: Allocator = testing_allocator;
+    const bytes: []const u8 = assets.geno_policy_ground.bytes();
+    var player: Player = try .readInPlace(gpa, bytes);
+    defer player.deinit(gpa);
+    var practised: Player = try .read(gpa, bytes);
+    defer practised.deinit(gpa);
+    const head_count: usize = practised.forward.headCount();
+    for (practised.weights[practised.weights.len - head_count ..], 0..) |*weight, index| {
+        // As its own file tells it, in bfloat16.
+        weight.* = zm.bfloat16ToFloat(zm.floatToBfloat16(weight.* * (1 + 0.1 * _f32(index % 3))));
+    }
+    const widths: [4]u32 = practised.forward.widths;
+    const head: []u8 = try Player.encodeHead(gpa, widths, practised.weights);
+    defer gpa.free(head);
+    try expect(head.len < 500_000);
+    var prng: Random.DefaultPrng = .init(7);
+    const reads: []f32 = try gpa.alloc(f32, widths[0]);
+    defer gpa.free(reads);
+    for (reads) |*number| {
+        number.* = prng.random().floatNorm(f32);
+    }
+    const said: []f32 = try gpa.alloc(f32, 3 * widths[3]);
+    defer gpa.free(said);
+    const by_himself: []f32 = said[0..widths[3]];
+    const by_practised: []f32 = said[widths[3]..][0..widths[3]];
+    const with_head: []f32 = said[2 * widths[3] ..];
+    player.forward.act(&.{}, reads, by_himself);
+    practised.forward.act(practised.weights, reads, by_practised);
+    try player.wearHead(head);
+    player.forward.act(&.{}, reads, with_head);
+    try expectEqualSlices(f32, by_practised, with_head);
+    try expect(!eql(f32, by_himself, with_head));
+    // A file that is no last layer of his is refused, and he goes on with the one that he has.
+    try expectError(error.NotANetworkFile, player.wearHead(head[0 .. head.len - 1]));
+    try expectError(error.BlockMissing, player.wearHead(bytes));
+    player.forward.act(&.{}, reads, with_head);
+    try expectEqualSlices(f32, by_practised, with_head);
+    // And without it he is who he was.
+    try player.wearHead(null);
+    player.forward.act(&.{}, reads, with_head);
+    try expectEqualSlices(f32, by_himself, with_head);
 }
 
 test "robot_walker_practice: crowd measured - decisions a second, and what each of them is worth" {

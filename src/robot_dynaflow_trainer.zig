@@ -1887,6 +1887,36 @@ pub const Player = struct {
         });
     }
 
+    /// WHAT SOMEBODY HAS LEARNED WHOSE LAST LAYER ALONE LEARNS (`last_layer.zig`): that layer of his `weights`, for a
+    /// network of `widths`, in a file of its own and in bfloat16. Memory: `gpa`'s, the caller's.
+    pub fn encodeHead(gpa: Allocator, widths: [4]u32, weights: []const f32) ![]u8 {
+        const shape = [2]u32{ widths[2], widths[3] };
+        const count: usize = @as(usize, shape[0] + 1) * shape[1];
+        assertf(weights.len > count, @src(), "encodeHead: {d} weights, {d} in the last layer", .{ weights.len, count });
+        const head: NetworkFile.Block = .{
+            .name = learner.head_block,
+            .shape = &shape,
+            .numbers = weights[weights.len - count ..],
+        };
+        return NetworkFile.encodeAs(gpa, &.{head}, .bfloat16);
+    }
+
+    /// FROM NOW ON HE PLAYS WITH THE LAST LAYER IN `file` (`encodeHead`'s), which the caller keeps as long as he does;
+    /// or with his own again. Refused is one of other widths or with a number that is none: then he stays as he was.
+    pub fn wearHead(player: *Player, file: ?[]const u8) !void {
+        const bytes: []const u8 = file orelse {
+            player.forward.head_in_file = null;
+            return;
+        };
+        const shape = [2]u32{ player.forward.widths[2], player.forward.widths[3] };
+        const numbers: NetworkFile.Numbers = try NetworkFile.numbersInPlace(bytes, learner.head_block, &shape);
+        const usable: bool = numbers.count() == player.forward.headCount() and numbers.areFinite();
+        if (!usable) {
+            return error.PlayerRefused;
+        }
+        player.forward.head_in_file = numbers;
+    }
+
     /// The player that the policy in `bytes` makes, played as `play_numbers` say (`play_names`); all else is read from
     /// the file and checked (`read`).
     fn readPlayedAs(
