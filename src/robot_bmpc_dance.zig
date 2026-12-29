@@ -110,6 +110,7 @@ pub const TrackCharacter = struct {
 
     /// A new episode where the trainer's stream says - a clip, and a frame inside it - with the controller's filter
     /// forgotten, its first observation into `observation`.
+    // lint:off dead-code: TrackCharacter environment interface for DanceTrainer
     pub fn reset(character: *TrackCharacter, rng: Rng, observation: []f32) void {
         const fleet: *track.Fleet = character.environment.fleet;
         const clip_count: u32 = @intCast(fleet.clips.len);
@@ -165,6 +166,7 @@ pub const DanceTrainer = Agent.Trainer(TrackCharacter);
 /// Character `index`'s settings for a run of `learner`: Geno's task and DReCon's bodies, the learner's interval,
 /// filter, action scale, episode length and aftermath, every end of an episode a cut (`clip_end = .bootstrap`), and a
 /// fleet of its own seeded apart from the others'.
+// lint:off dead-code: public DanceTrainer character setup helper
 pub fn characterOptions(learner: robot_lab.TdmpcLearner, index: usize) track_env.Options {
     const options: track_env.Options = .{
         .envs = 1,
@@ -220,6 +222,7 @@ pub fn trainerWithSchedule(
 /// (`robot_lab.TdmpcLearner.agentConfig`, `.schedule`), episodes of the learner's length in decisions, a replay of
 /// `replay_steps` decisions per character. Memory: everything in `arena`, which should outlive the trainer - the
 /// networks, the actor's and the learner's graphs and the replay all live there.
+// lint:off dead-code: public DanceTrainer entry point
 pub fn trainerFor(
     arena: Allocator,
     characters: []TrackCharacter,

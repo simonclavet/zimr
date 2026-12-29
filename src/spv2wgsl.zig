@@ -3370,6 +3370,7 @@ pub const ir = struct {
 
     /// Collect every phi `Param` in the function (header + merge phis of
     /// all constructs) so the emitter can hoist their `var` declarations.
+    // lint:off dead-code: spv2wgsl verification helper used by tests
     pub fn collectParams(
         gpa: Allocator,
         body: *const FnBody,
@@ -6794,19 +6795,6 @@ pub const ir_emit = struct {
         return !b.next;
     }
 
-    /// True when control leaving `blk` cannot fall through past it.
-    fn blockAlwaysDiverges(blk: *const ir.Block) bool {
-        return !blockBehaviors(blk).next;
-    }
-
-    fn termDiverges(term: ir.Terminator) bool {
-        return !termBehaviors(term).next;
-    }
-
-    fn constructAlwaysDiverges(c: *const ir.Construct) bool {
-        return !constructBehaviors(c).next;
-    }
-
     fn emitBlock(
         s: anytype,
         out: *EmitList,
@@ -9852,7 +9840,6 @@ pub const sampler_uniformity = struct {
         const composite_extract: u32 = 81;
         const vector_shuffle: u32 = 79;
         const phi: u32 = 245;
-        const loop_merge: u32 = 246;
         const selection_merge: u32 = 247;
         const label: u32 = 248;
         const branch_conditional: u32 = 250;
@@ -10382,10 +10369,7 @@ pub const sccp = struct {
         const constant_true: u32 = 41;
         const constant_false: u32 = 42;
         const constant: u32 = 43;
-        const constant_composite: u32 = 44;
         const constant_null: u32 = 46;
-        const function_parameter: u32 = 55;
-        const variable: u32 = 59;
         const store: u32 = 62;
         const logical_equal: u32 = 164;
         const logical_not_equal: u32 = 165;
@@ -10494,6 +10478,7 @@ pub const sccp = struct {
             return self.values.get(id) orelse .top;
         }
         /// If `block_id`'s terminator was constant-folded, the live target.
+        // lint:off dead-code: spv2wgsl verification helper used by tests
         pub fn foldedTarget(self: *const Analysis, block_id: u32) ?u32 {
             return self.folded.get(block_id);
         }
@@ -12715,6 +12700,7 @@ pub const wgsl_check = struct {
         /// These are explicit "I don't handle this yet" diagnostics.
         error_markers: u32 = 0,
 
+        // lint:off dead-code: spv2wgsl WGSL corpus bug scanner used by tests
         pub fn total(self: BugScan) u32 {
             // NOTE: phi_read_before_write is deliberately NOT summed here. Some
             // hand-crafted Tint corpus fixtures (the phi_Phi_* family) legitimately
@@ -12728,6 +12714,7 @@ pub const wgsl_check = struct {
 
     /// Scan WGSL for known-bug patterns.  Caller-allocator-free; uses
     /// scratch buffers on the stack.
+    // lint:off dead-code: spv2wgsl WGSL corpus bug scanner used by tests
     pub fn scanBugs(wgsl: []const u8) BugScan {
         var out: BugScan = .{};
 

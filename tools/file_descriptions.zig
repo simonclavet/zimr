@@ -68,13 +68,6 @@ pub const descriptions = [_]Entry{
             "plumbing.",
     },
     .{
-        .path = "src/wgpu_smoke_test.zig",
-        .text = "Wasm-root smoke harness compiled per example by the smoke build: boots the app " ++
-            "headlessly under webtests/runner.mjs (driving the dogfooded " ++
-            "webtests/wgpu_smoke.zig logic), counts bridge calls per frame, and reports " ++
-            "PASS lines the tier-a gate greps. Excluded from refAllDecls (wasm entry root).",
-    },
-    .{
         .path = "src/web.zig",
         .text = "The dom namespace: log/now_ms/canvas-size externs with host fallbacks, plus " ++
             "fetch/file-loading glue. The function-pointer sinks runtime.effects route " ++
@@ -236,16 +229,6 @@ pub const descriptions = [_]Entry{
             "computes per-file line/fn/test counts + deps/dependents, and assembles " ++
             "src/notes/files.md from //! headers + the curated table in " ++
             "file_descriptions.zig. Run via `zig build files-md`.",
-    },
-    .{
-        .path = "scripts/jpeg_section.zig",
-        .text = "Standalone host tool for dissecting JPEG sections — codec debugging aid from " ++
-            "the codecs.jpeg work.",
-    },
-    .{
-        .path = "scripts/ui_screenshot_repro.zig",
-        .text = "Standalone host repro harness that drives ui.zig's renderToPng for a specific " ++
-            "layout bug outside the test suite.",
     },
     .{
         .path = "examples/quad_glb_data.zig",

@@ -271,6 +271,7 @@ pub const core = struct {
 
     /// Install the browser-backed clock source.  Called by `App.create`
     /// in `zimr.zig` once the `dom` import is live.
+    // lint:off dead-code: raylib runtime core parity
     pub fn setNowFn(f: *const fn () f64) void {
         nowFn = f;
     }
@@ -281,6 +282,7 @@ pub const core = struct {
 
     /// Set the base time so `getTime(time)` returns 0 right after this call.
     /// Invoked by `App.create` after the runtime has wired `nowFn`.
+    // lint:off dead-code: raylib runtime core parity
     pub fn initTimer(
         time: *TimeState,
         fps: *FpsState,
@@ -296,6 +298,7 @@ pub const core = struct {
     /// Per-frame begin: capture the timestamp + compute the frame delta.
     /// Called by `zimr_frame` BEFORE the user's update so `getFrameTime`
     /// reports the just-elapsed frame.
+    // lint:off dead-code: raylib runtime core parity
     pub fn beginFrame(
         time: *TimeState,
         fps: *FpsState,
@@ -340,6 +343,7 @@ pub const core = struct {
         fps.average += fps.history[fps.index];
     }
 
+    // lint:off dead-code: raylib runtime core parity
     pub fn setWindowSize(
         window: *WindowState,
         width: i32,
@@ -371,6 +375,7 @@ pub const core = struct {
         return @round(1.0 / fps.average);
     }
 
+    // lint:off dead-code: raylib runtime core parity
     pub fn setTargetFPS(
         time: *TimeState,
         fps_target: i32,
@@ -386,6 +391,7 @@ pub const core = struct {
     // traceLog
     // ===========================================================================
 
+    // lint:off dead-code: raylib runtime core parity
     pub fn setTraceLogLevel(
         tracelog: *TraceLogState,
         level: TraceLogLevel,
@@ -393,10 +399,12 @@ pub const core = struct {
         tracelog.level = @backingInt(level);
     }
 
+    // lint:off dead-code: raylib runtime core parity
     pub fn getTraceLogLevel(tracelog: *const TraceLogState) TraceLogLevel {
         return @fromBackingInt(@intCast(tracelog.level));
     }
 
+    // lint:off dead-code: raylib runtime core parity
     pub fn setTraceLogCallback(
         tracelog: *TraceLogState,
         cb: ?TraceLogCallback,
@@ -435,6 +443,7 @@ pub const core = struct {
     // lint:off module-var: JS-bridge log sink (set by zimr.zig at startup)
     var defaultSink: ?*const fn (level: i32, msg: []const u8) void = null;
 
+    // lint:off dead-code: raylib runtime core parity
     pub fn setDefaultSink(sink: *const fn (level: i32, msg: []const u8) void) void {
         defaultSink = sink;
     }
@@ -463,6 +472,7 @@ pub const core = struct {
     /// raylib-style filter (currently nothing does - kept for future
     /// JS-driven errors like WebGL context loss).  Use `traceLog` from
     /// Zig code; this is the raw form for non-Zig callers.
+    // lint:off dead-code: raylib runtime core parity
     pub fn traceLogRaw(
         tracelog: *const TraceLogState,
         level: i32,
@@ -496,25 +506,7 @@ pub const core = struct {
         return window.render_height;
     }
 
-    /// Canvas size in BACKING pixels (= logical x DPR), packed as
-    /// `[2]f32` for direct push into a `setShaderValue(..., .vec2)`
-    /// call.  Backing pixels are the units of `gl_FragCoord.xy` in
-    /// GLSL, so this is the right value for a `u_resolution`-style
-    /// uniform when the shader compares against `gl_FragCoord`.
-    ///
-    /// For Zig-shader-pipeline shaders that use
-    /// `frag_tex_coord * u_resolution` (no `gl_FragCoord`), any
-    /// consistent unit works - logical px (`getScreenWidth` /
-    /// `getScreenHeight`) is simpler in that case.  See
-    /// `examples/mandelbrot.zig` for that style and
-    /// `examples/shader_uniforms.zig` for the `gl_FragCoord` style.
-    pub fn getShaderResolution(window: *const WindowState) [2]f32 {
-        return .{
-            @floatFromInt(window.render_width),
-            @floatFromInt(window.render_height),
-        };
-    }
-
+    // lint:off dead-code: raylib runtime core parity
     pub fn isWindowFocused(window: *const WindowState) bool {
         return window.focused;
     }
@@ -522,14 +514,17 @@ pub const core = struct {
     /// Mark the window as wanting to close.  Called by the input layer
     /// when the configured exit key is pressed.  Apps poll
     /// `windowShouldClose` in their main loop.
+    // lint:off dead-code: raylib runtime core parity
     pub fn requestClose(window: *WindowState) void {
         window.should_close = true;
     }
 
+    // lint:off dead-code: raylib runtime core parity
     pub fn windowShouldClose(window: *const WindowState) bool {
         return window.should_close;
     }
 
+    // lint:off dead-code: raylib runtime core parity
     pub fn setFocused(
         window: *WindowState,
         f: bool,
@@ -544,12 +539,14 @@ pub const core = struct {
     // ===========================================================================
 
     /// Set the browser tab's title (`document.title`).
+    // lint:off dead-code: raylib runtime core parity
     pub fn setWindowTitle(title: []const u8) void {
         platform.current.setTitle(title);
     }
 
     /// The drawing area's scale - device pixels per logical pixel - on both axes, as the platform reports it
     /// (`platform.current.size`): the browser's device pixel ratio, a Windows monitor's scale, 1 headless.
+    // lint:off dead-code: raylib runtime core parity
     pub fn getWindowScaleDPI() Vec2 {
         const scale: f32 = platform.current.size().scale;
         return .{ scale, scale };
@@ -564,6 +561,7 @@ pub const core = struct {
     /// Write `text` to the system clipboard.  Fire-and-forget - the
     /// browser may reject the call if the document doesn't have focus
     /// or the user hasn't granted permission.
+    // lint:off dead-code: raylib runtime core parity
     pub fn setClipboardText(text: []const u8) void {
         platform.current.setClipboardText(text);
     }
@@ -594,7 +592,7 @@ pub const core = struct {
     // Test helpers
     // ===========================================================================
 
-    pub fn _testReset() void {
+    fn _testReset() void {
         // TIME / FPS / WINDOW / TRACELOG retired in Phase 2 - tests
         // that need fresh state allocate locals (`var t: TimeState =
         // .{};`) and pass `&t` through.  Only the residuals that
@@ -606,7 +604,7 @@ pub const core = struct {
 
     /// Replace the clock source with a controllable fake so tests can
     /// drive frame-time advances deterministically.
-    pub fn _testSetNowFn(f: *const fn () f64) void {
+    fn _testSetNowFn(f: *const fn () f64) void {
         nowFn = f;
     }
 
@@ -662,6 +660,7 @@ pub const core = struct {
     /// cast happens at the slice-write boundary.
     /// Algorithm is reservoir-style for small counts; sufficient for
     /// shuffles/permutations.
+    // lint:off dead-code: raylib runtime core parity
     pub fn loadRandomSequence(
         gpa: Allocator,
         count: u32,
@@ -702,6 +701,7 @@ pub const core = struct {
     }
 
     /// Free a slice returned by `loadRandomSequence`.
+    // lint:off dead-code: raylib runtime core parity
     pub fn unloadRandomSequence(
         gpa: Allocator,
         seq: []i32,
@@ -719,6 +719,7 @@ pub const core = struct {
     /// Validate that `fileName` is a valid filename for the platform.
     /// Reject empty strings, names with control chars (<32), names with
     /// `< > : " / \ | ? *`, and names consisting only of period characters.
+    // lint:off dead-code: raylib runtime core parity
     pub fn isFileNameValid(fileName: []const u8) bool {
         if (fileName.len == 0) {
             return false;
@@ -1858,6 +1859,7 @@ pub const input = struct {
         return state.keyboard.released_this_frame[u] != 0;
     }
 
+    // lint:off dead-code: raylib input parity
     pub fn isKeyUp(
         state: *const InputState,
         key: KeyboardKey,
@@ -1878,6 +1880,7 @@ pub const input = struct {
     /// `@intFromEnum` cleanly, callers just won't get a meaningful tag
     /// match for them.
     /// Mutating: drains the queue.
+    // lint:off dead-code: raylib input parity
     pub fn getKeyPressed(state: *InputState) ?KeyboardKey {
         if (state.keyboard.queue_count == 0) {
             return null;
@@ -1915,6 +1918,7 @@ pub const input = struct {
         return @intCast(v);
     }
 
+    // lint:off dead-code: raylib input parity
     pub fn setExitKey(
         state: *InputState,
         key: KeyboardKey,
@@ -1930,6 +1934,7 @@ pub const input = struct {
     /// devtools when they inspect a keypress event.
     /// Letters and digits return their character form ("A", "5") for
     /// ergonomic display in keybinding overlays.
+    // lint:off dead-code: raylib input parity
     pub fn getKeyName(key: KeyboardKey) ?[]const u8 {
         return switch (@backingInt(key)) {
             // Letters: 'A'..'Z' (raylib uses uppercase ASCII as the key code)
@@ -2083,6 +2088,7 @@ pub const input = struct {
         return state.mouse.released_this_frame[i] != 0;
     }
 
+    // lint:off dead-code: raylib input parity
     pub fn isMouseButtonUp(
         state: *const InputState,
         button: @import("types.zig").MouseButton,
@@ -2152,28 +2158,6 @@ pub const input = struct {
         // only x,y drops the z component - that's exactly WHY a flat phone floats:
         // its gravity points along z, out of the screen plane, contributing none.
         return deviceVecToCanvas(-m.accel_x, -m.accel_y, m.screen_angle);
-    }
-
-    /// Mouse position in BACKING pixels with Y flipped to GL convention
-    /// (origin at bottom-left).  Drop-in for `u_mouse`-style shader
-    /// uniforms compared against `gl_FragCoord`.
-    ///
-    /// `getMousePosition` returns logical (CSS) pixels with browser-space
-    /// Y (origin at top) - the units the rest of the draw API expects.
-    /// `gl_FragCoord` in GLSL is in backing pixels with Y up, so mixing
-    /// the two silently works on desktop (DPR=1, height ~ logical) but
-    /// is off by a factor of DPR on phones.  Use this helper to keep
-    /// shader-uniform math unit-clean.
-    pub fn getShaderMouse(
-        state: *const InputState,
-        window: *const core.WindowState,
-    ) [2]f32 {
-        const m: Vec2 = state.mouse.current_position;
-        const rw: f32 = _f32(window.render_width);
-        const rh: f32 = _f32(window.render_height);
-        const sw: f32 = _f32(window.screen_width);
-        const dpr: f32 = rw / sw;
-        return .{ m[0] * dpr, rh - m[1] * dpr };
     }
 
     /// How far the mouse moved this frame: the motion its move events carried, summed. It equals the step between
@@ -2292,6 +2276,7 @@ pub const input = struct {
         return x;
     }
 
+    // lint:off dead-code: raylib input parity
     pub fn getMouseWheelMoveV(state: *const InputState) Vec2 {
         return state.mouse.current_wheel;
     }
@@ -2304,6 +2289,7 @@ pub const input = struct {
     /// Return the X coordinate of the *first* active touch point, in
     /// canvas pixels.  Convenience for single-touch examples.  0 if no
     /// fingers are down.
+    // lint:off dead-code: raylib input parity
     pub fn getTouchX(state: *const InputState) i32 {
         if (state.touch.count == 0) {
             return 0;
@@ -2311,6 +2297,7 @@ pub const input = struct {
         return @trunc(state.touch.points[0].x);
     }
 
+    // lint:off dead-code: raylib input parity
     pub fn getTouchY(state: *const InputState) i32 {
         if (state.touch.count == 0) {
             return 0;
@@ -2619,6 +2606,7 @@ pub const input = struct {
     }
 
     /// True if the button is currently NOT pressed.
+    // lint:off dead-code: raylib input parity
     pub fn isGamepadButtonUp(
         state: *const InputState,
         gamepad: i32,
@@ -2635,6 +2623,7 @@ pub const input = struct {
     /// `null` replaces the old `0` sentinel which collided with the real
     /// `@import("types.zig").GamepadButton.unknown` value (raylib used 0 here even though it's
     /// a legitimate enum tag).
+    // lint:off dead-code: raylib input parity
     pub fn getGamepadButtonPressed(state: *const InputState) ?@import("types.zig").GamepadButton {
         for (0..max_gamepads) |g| {
             if (!state.gamepad.ready[g]) {
@@ -2666,6 +2655,7 @@ pub const input = struct {
     /// just return `MAX_GAMEPAD_AXES` if the gamepad is connected,
     /// matching what the JS host populates.  Future work: track per-pad
     /// axis count via a separate state field.
+    // lint:off dead-code: raylib input parity
     pub fn getGamepadAxisCount(
         state: *const InputState,
         gamepad: i32,
@@ -2684,6 +2674,7 @@ pub const input = struct {
     /// `gamepad.id` (a free-form string); for now we return a generic
     /// "Gamepad N" placeholder.  Future work: pass the JS-side id through
     /// to wasm via a string pool.
+    // lint:off dead-code: raylib input parity
     pub fn getGamepadName(
         state: *const InputState,
         gamepad: i32,
@@ -2740,51 +2731,26 @@ pub const input = struct {
     }
 
     // ===========================================================================
-    // Test helpers - only used by inline tests below + cross-module
-    // tests in this file.  Each takes a `*InputState` since tests own
-    // a stack-local `var state: InputState = .{};`.
+    // Test helpers - only used by inline tests below in this file. Each takes
+    // a `*InputState` since tests own a stack-local `var state: InputState = .{};`.
     // ===========================================================================
 
-    pub fn _testReset(state: *InputState) void {
-        state.* = .{};
-    }
-
-    pub fn _testKeyDown(
+    fn _testKeyDown(
         state: *InputState,
         key: i32,
     ) void {
         pushKeyDown(state, key, 0);
     }
 
-    pub fn _testKeyUp(
+    fn _testKeyUp(
         state: *InputState,
         key: i32,
     ) void {
         pushKeyUp(state, key);
     }
 
-    pub fn _testEndFrame(state: *InputState) void {
+    fn _testEndFrame(state: *InputState) void {
         endFrame(state);
-    }
-
-    pub fn _testGetCurrentKeyState(
-        state: *const InputState,
-        key: i32,
-    ) bool {
-        if (key <= 0 or key >= max_keyboard_keys) {
-            return false;
-        }
-        return state.keyboard.current[@intCast(key)] != 0;
-    }
-
-    pub fn _testGetPreviousKeyState(
-        state: *const InputState,
-        key: i32,
-    ) bool {
-        if (key <= 0 or key >= max_keyboard_keys) {
-            return false;
-        }
-        return state.keyboard.previous[@intCast(key)] != 0;
     }
 
     // ===========================================================================
@@ -3141,11 +3107,7 @@ pub const input = struct {
     const key_b: i32 = 66;
     const key_s: i32 = 83;
     const key_space: i32 = 32;
-    const key_escape: i32 = 256;
     const k_a: KeyboardKey = .a;
-    const k_b: KeyboardKey = .b;
-    const k_space: KeyboardKey = .space;
-    const k_escape: KeyboardKey = .escape;
 
     // ===========================================================================
     // Keyboard edge detection
@@ -3832,7 +3794,6 @@ pub const gestures = struct {
     const minimum_pinch: f32 = 0.005;
     const tap_timeout: f64 = 0.3; // seconds
     const doubletap_range: f32 = 0.03;
-    const hold_duration_threshold: f64 = 0.5;
     const drag_timeout: f64 = 0.3;
 
     // ----- State
@@ -4155,6 +4116,7 @@ pub const gestures = struct {
     // ----- Public API
     /// Limit which gestures the detector emits.  Bit-or `Gesture`
     /// values; default is all enabled.
+    // lint:off dead-code: raylib gesture parity
     pub fn setGesturesEnabled(
         state: *GesturesState,
         flags: u32,
@@ -4165,6 +4127,7 @@ pub const gestures = struct {
     /// True if `gesture` matches the current detector state AND is
     /// enabled.  The matching is bitwise - caller can pass
     /// `Gesture.tap` or `Gesture.swipe_left` etc.
+    // lint:off dead-code: raylib gesture parity
     pub fn isGestureDetected(
         state: *const GesturesState,
         gesture: Gesture,
@@ -4240,12 +4203,6 @@ pub const gestures = struct {
     /// pinching. Zero unless two fingers were down this frame and last.
     pub fn getGesturePinchMidDelta(state: *const GesturesState) Vec2 {
         return state.pinch.mid_delta;
-    }
-
-    /// Reset detector + iteration state.  Used by tests; production
-    /// code shouldn't need this.
-    pub fn _testReset(state: *GesturesState) void {
-        state.* = .{};
     }
 
     test "tap: single down+up emits TAP" {
@@ -4374,11 +4331,13 @@ pub const effects = struct {
 
             /// Delta seconds for this frame (raylib `GetFrameTime()`).
             /// Multiply by velocity, etc.
+            // lint:off dead-code: effects Clock API
             pub fn frameTime(self: Clock) f32 {
                 return self.vtable.frameTime(self.userdata);
             }
 
             /// Current rolling FPS estimate (raylib `GetFPS()`).
+            // lint:off dead-code: effects Clock API
             pub fn fps(self: Clock) i32 {
                 return self.vtable.fps(self.userdata);
             }
@@ -4386,6 +4345,7 @@ pub const effects = struct {
             /// Wallclock ms since page load (wasm) or process start (host).
             /// Monotonic.  raylib doesn't expose this; useful for logs and
             /// "loading for N seconds..." UI.
+            // lint:off dead-code: effects Clock API
             pub fn wallMs(self: Clock) f64 {
                 return self.vtable.wallMs(self.userdata);
             }
@@ -4420,6 +4380,7 @@ pub const effects = struct {
                 self.fps = fps;
             }
 
+            // lint:off dead-code: effects Clock API
             pub fn clock(self: *Browser) Clock {
                 return .{ .userdata = self, .vtable = &browser_vtable };
             }
@@ -4489,11 +4450,13 @@ pub const effects = struct {
             /// Advance both `time` (seconds) and `wallMs` consistently.  This
             /// is the most common test idiom: simulate one frame's worth of
             /// elapsed time.
+            // lint:off dead-code: effects Clock API
             pub fn advance(self: *Mock, seconds: f64) void {
                 self.time_s += seconds;
                 self.wall_ms += seconds * 1000.0;
             }
 
+            // lint:off dead-code: effects Clock API
             pub fn clock(self: *Mock) Clock {
                 return .{ .userdata = self, .vtable = &mock_vtable };
             }
@@ -4944,6 +4907,7 @@ pub const effects = struct {
 
             /// Convert to raylib's i32 LOG_* constants for interop with
             /// `core.traceLog`.
+            // lint:off dead-code: effects Logger API
             pub fn toCInt(self: Level) i32 {
                 return @backingInt(self);
             }
@@ -4958,6 +4922,7 @@ pub const effects = struct {
                 emit: *const fn (?*anyopaque, Level, []const u8) void,
             };
 
+            // lint:off dead-code: effects Logger API
             pub fn trace(
                 self: Logger,
                 comptime fmt: []const u8,
@@ -4999,6 +4964,7 @@ pub const effects = struct {
                 emitFormatted(self, .err, fmt, args);
             }
 
+            // lint:off dead-code: effects Logger API
             pub fn fatal(
                 self: Logger,
                 comptime fmt: []const u8,
@@ -5056,6 +5022,7 @@ pub const effects = struct {
                 self.tracelog = tracelog;
             }
 
+            // lint:off dead-code: effects Logger API
             pub fn logger(self: *Browser) Logger {
                 return .{ .userdata = self, .vtable = &browser_vtable };
             }
@@ -5118,6 +5085,7 @@ pub const effects = struct {
             }
 
             /// Number of captured lines at or above `level`.
+            // lint:off dead-code: effects Logger API
             pub fn countAtLevel(self: *const Capture, level: Level) usize {
                 var n: usize = 0;
                 for (self.lines.items) |entry| {
@@ -5128,6 +5096,7 @@ pub const effects = struct {
                 return n;
             }
 
+            // lint:off dead-code: effects Logger API
             pub fn logger(self: *Capture) Logger {
                 return .{ .userdata = self, .vtable = &capture_vtable };
             }
@@ -5181,6 +5150,7 @@ pub const effects = struct {
                 return .{ .parent = parent, .prefix = prefix };
             }
 
+            // lint:off dead-code: effects Logger API
             pub fn logger(self: *const Prefixed) Logger {
                 return .{
                     .userdata = @constCast(self),
@@ -5484,6 +5454,7 @@ pub const effects = struct {
                 return .{};
             }
 
+            // lint:off dead-code: effects Loader API (C10)
             pub fn loader(self: *Browser) Loader {
                 return .{ .userdata = self, .vtable = &browser_vtable };
             }
@@ -5583,6 +5554,7 @@ pub const effects = struct {
                 self.table.deinit(gpa);
             }
 
+            // lint:off dead-code: effects Loader API (C10)
             pub fn loader(self: *Mock) Loader {
                 return .{ .userdata = self, .vtable = &mock_vtable };
             }
@@ -5600,6 +5572,7 @@ pub const effects = struct {
             }
 
             /// Advance the mock clock used for elapsedMs.
+            // lint:off dead-code: effects Loader API (C10)
             pub fn advance(self: *Mock, ms: f64) void {
                 self.now_ms += ms;
             }
@@ -5702,6 +5675,7 @@ pub const effects = struct {
                 return .{ .parent = parent, .base_path = base_path };
             }
 
+            // lint:off dead-code: effects Loader API (C10)
             pub fn loader(self: *const Scoped) Loader {
                 return .{
                     .userdata = @constCast(self),
@@ -6013,32 +5987,8 @@ pub const effects = struct {
 // ============================================================================
 
 pub const camera = struct {
-    const types = @import("types.zig");
-    const enums = @import("types.zig");
-    // zmath-adoption Z4a: `zmath` is the math library - all vector
-    // *compute* in this namespace goes through it, via the thin `v3*`
-    // bridge helpers below (they convert the `Vec` storage struct
-    // to/from the `Vec` compute type at the boundary).  No `zimrmath`
-    // dependency remains; `Vec` storage->`@Vector` conversion
-    // happens in `v3ToZm`/`v3FromZm`, and `add`/`sub`/`scale` use the
-    // `Vec` struct's own methods.
-    // (deduped intra-cluster import) const core = core;
-    const Clock = effects.clock.Clock;
-
-    const Camera = types.Camera;
-
     // ---- Z4a compute-surface bridges ------------------------------------
-    // Thin wrappers over the `zmath` compute API.  They take and return
-    // the `Vec` storage struct, converting to/from the `Vec`
-    // compute type at the boundary.  ALL vector math goes through
-    // zmath - including storage-to-storage `add`/`sub`/`scale`, which
-    // use the native `@Vector` operators on the compute type rather
-    // than the `Vec` struct's own methods (the bespoke struct API
-    // is what the zmath arc is eliminating).  If a storage-to-storage
-    // op ever proves a measured perf problem, the fix is a dedicated
-    // `arrayAdd`/`arrayDot`/... in `math.zig` - added then, proven by a
-    // benchmark, not speculatively.  When Z4b flips `Vec` to
-    // `[3]f32`, these bridges' bodies collapse to direct loads.
+    // Thin wrappers over the `zmath` compute API.
 
     inline fn v3ToZm(v: Vec) Vec {
         return zm.dirFromArr3(v);
@@ -6046,47 +5996,13 @@ pub const camera = struct {
     inline fn v3FromZm(v: Vec) Vec {
         return vec(v[0], v[1], v[2]);
     }
-    /// Vector sum `a + b` (native `@Vector` add on the compute type).
-    inline fn v3Add(a: Vec, b: Vec) Vec {
-        return v3FromZm(v3ToZm(a) + v3ToZm(b));
-    }
     /// Vector difference `a - b`.
     inline fn v3Sub(a: Vec, b: Vec) Vec {
         return v3FromZm(v3ToZm(a) - v3ToZm(b));
     }
-    /// Scalar multiply `v * s` (`@splat` broadcast - zmath has no
-    /// `scale` function, scalar-vector multiply is the operator).
-    inline fn v3Scale(v: Vec, s: f32) Vec {
-        return v3FromZm(v3ToZm(v) * splat(s));
-    }
     /// Normalize a 3-vector.
     inline fn v3Normalize(v: Vec) Vec {
         return v3FromZm(normalize3(v3ToZm(v)));
-    }
-    /// Cross product `a x b`.
-    inline fn v3Cross(a: Vec, b: Vec) Vec {
-        return v3FromZm(cross(v3ToZm(a), v3ToZm(b)));
-    }
-    /// Euclidean distance between two points.
-    inline fn v3Distance(a: Vec, b: Vec) f32 {
-        return length3(v3ToZm(a) - v3ToZm(b));
-    }
-    /// Unsigned angle between two vectors, in radians.
-    inline fn v3Angle(a: Vec, b: Vec) f32 {
-        return angle3(v3ToZm(a), v3ToZm(b));
-    }
-    /// Negate a vector.
-    inline fn v3Negate(v: Vec) Vec {
-        return vec(-v[0], -v[1], -v[2]);
-    }
-    /// Rotate a vector around an axis (need not be normalized) by an
-    /// angle in radians.
-    inline fn v3RotateByAxisAngle(
-        v: Vec,
-        axis: Vec,
-        angle: f32,
-    ) Vec {
-        return v3FromZm(zm.rotateByAxisAngle3(v3ToZm(v), v3ToZm(axis), angle));
     }
     /// Transform a point by a matrix (column-vector convention, w = 1).
     inline fn v3Transform(v: Vec, m: Matrix) Vec {
@@ -6101,23 +6017,10 @@ pub const camera = struct {
         return v3FromZm(zm.unproject3(v3ToZm(source), projection, view));
     }
 
-    /// Debug throttle counter - `beginMode3D` logs only its first 2
-    /// invocations, then goes silent.  Residual global; will move to
-    /// `Runtime.debug` (or similar) in Phase 2.
-    pub var debug_3d_log_count: u32 = 0; // lint:off module-var: debug throttle counter (will move to Runtime.debug)
     const Matrix = Mat;
 
-    /// Camera projection enum values matching raylib's `CameraProjection`.
+    /// Camera projection enum value matching raylib's `CameraProjection`.
     const camera_perspective: i32 = 0;
-    const camera_orthographic: i32 = 1;
-
-    // ===========================================================================
-    // BeginMode3D / EndMode3D
-    // ===========================================================================
-
-    // ===========================================================================
-    // 2D cam mode
-    // ===========================================================================
 
     // ===========================================================================
     // Camera math helpers
@@ -6125,6 +6028,7 @@ pub const camera = struct {
 
     /// Get the view matrix for `cam` (the look-at part of the transform
     /// chain).  Doesn't include projection.
+    // lint:off dead-code: raylib camera math parity
     pub fn getCameraMatrix(cam: Camera3D) Matrix {
         return zm.lookAtRh(
             cam.position,
@@ -6155,10 +6059,6 @@ pub const camera = struct {
         return result;
     }
 
-    /// As `getWorldToScreen`, but with explicit `width` and `height`.
-    /// Reads `gl.cull_distance_near` / `gl.cull_distance_far` (clip
-    /// planes for the projection matrix), `position`, `cam`, `width`,
-    /// `height`.  No mutation.
     /// Clip planes for the projection matrix used by the
     /// screen<->world transforms below.  Defaults mirror raylib's
     /// RL_CULL_DISTANCE_NEAR / RL_CULL_DISTANCE_FAR (the values the
@@ -6168,66 +6068,8 @@ pub const camera = struct {
         z_far: f64 = 1000.0,
     };
 
-    pub fn getWorldToScreenWithViewport(
-        position: Vec,
-        cam: Camera3D,
-        width: i32,
-        height: i32,
-        clip: ClipPlanes,
-    ) Vec2 {
-        const w: f32 = _f32(width);
-        const h: f32 = _f32(height);
-        const aspect: f32 = if (h > 0) w / h else 1.0;
-
-        // Compose projection.
-        var proj: Matrix = undefined;
-        if (cam.projection == camera_perspective) {
-            proj = zm.perspectiveFovRhGl(
-                radFromDeg(cam.fovy_deg),
-                aspect,
-                @floatCast(clip.z_near),
-                @floatCast(clip.z_far),
-            );
-        } else {
-            const top: f32 = cam.fovy_deg / 2.0;
-            const right: f32 = top * aspect;
-            proj = zm.orthographicOffCenterRhGl(
-                -right,
-                right,
-                // zmath signature: (left, right, TOP, BOTTOM, near, far)
-                // - top before bottom.
-                top,
-                -top,
-                @floatCast(clip.z_near),
-                @floatCast(clip.z_far),
-            );
-        }
-
-        const view: Matrix = zm.lookAtRh(
-            cam.position,
-            cam.target,
-            cam.up,
-        );
-
-        // World -> clip.  Inline the 4x4 transform - the `v3Transform`
-        // bridge assumes w=1 and drops the result's w.  We need w back
-        // to do the perspective divide.
-        const v_pos: Vec = vector4MatrixTransform(
-            .{ .x = position[0], .y = position[1], .z = position[2], .w = 1.0 },
-            view,
-        );
-        const clip_pos: Vec = vector4MatrixTransform(v_pos, proj);
-
-        // Perspective divide -> NDC ([-1, 1]).  Guard against w=0.
-        const inv_w: f32 = if (clip_pos.w != 0) 1.0 / clip_pos.w else 0;
-        const ndc_x: f32 = clip_pos[0] * inv_w;
-        const ndc_y: f32 = clip_pos[1] * inv_w;
-
-        // NDC -> screen pixels.  GL convention: NDC y up, screen y down.
-        return .{ (ndc_x + 1.0) * 0.5 * w, (1.0 - ndc_y) * 0.5 * h };
-    }
-
     /// Project a world-space 2D point into screen-space using a Camera2D.
+    // lint:off dead-code: raylib camera math parity
     pub fn getWorldToScreen2D(position: Vec2, cam: Camera2D) Vec2 {
         const m: Matrix = getCameraMatrix2D(cam);
         const transformed: Vec = v3Transform(vec(position[0], position[1], 0), m);
@@ -6235,6 +6077,7 @@ pub const camera = struct {
     }
 
     /// Inverse: screen-space pixel -> world-space point under a Camera2D.
+    // lint:off dead-code: raylib camera math parity
     pub fn getScreenToWorld2D(position: Vec2, cam: Camera2D) Vec2 {
         const m: Mat = zm.inverse(getCameraMatrix2D(cam));
         const transformed: Vec = v3Transform(vec(position[0], position[1], 0), m);
@@ -6253,6 +6096,7 @@ pub const camera = struct {
     /// the ray origin is the cam position; for ortho cameras the
     /// origin is the unprojected near-plane point (since orthographic
     /// rays don't converge).
+    // lint:off dead-code: raylib camera math parity
     pub fn getScreenToWorldRayWithViewport(
         position: Vec2,
         cam: Camera3D,
@@ -6318,58 +6162,8 @@ pub const camera = struct {
     }
 
     // ===========================================================================
-    // Internal helpers
-    // ===========================================================================
-
-    /// 4-component vector x column-major Matrix transform.  The
-    /// `v3Transform` bridge drops the w component; this preserves it
-    /// for projection-divide math.
-    inline fn vector4MatrixTransform(v: Vec, m: Matrix) Vec {
-        return .{
-            .x = m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2] + m[3][0] * v.w,
-            .y = m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2] + m[3][1] * v.w,
-            .z = m[0][2] * v[0] + m[1][2] * v[1] + m[2][2] * v[2] + m[3][2] * v.w,
-            .w = m[0][3] * v[0] + m[1][3] * v[1] + m[2][3] * v[2] + m[3][3] * v.w,
-        };
-    }
-
-    // ===========================================================================
     // Camera helpers + driver - Phase 12 port from zray
     // ===========================================================================
-
-    const input_for_camera = input;
-    const core_for_camera = core;
-
-    const camera_move_speed: f32 = 5.4; // units per second
-    const camera_rotation_speed: f32 = 0.03;
-    const camera_pan_speed: f32 = 0.2;
-    const camera_mouse_move_sensitivity: f32 = 0.003;
-    const camera_orbital_speed: f32 = 0.5; // radians per second
-
-    pub const CameraMode = enum(i32) {
-        custom = 0,
-        free = 1,
-        orbital = 2,
-        first_person = 3,
-        third_person = 4,
-    };
-
-    // Key constants (from raylib enum) used by the driver.
-    const KbK = @import("types.zig").KeyboardKey;
-    const MB = @import("types.zig").MouseButton;
-    const key_w: KbK = .w;
-    const key_a: KbK = .a;
-    const key_s: KbK = .s;
-    const key_d: KbK = .d;
-    const key_q: KbK = .q;
-    const key_e: KbK = .e;
-    const key_up: KbK = .up;
-    const key_down: KbK = .down;
-    const key_left: KbK = .left;
-    const key_right: KbK = .right;
-    const key_space: KbK = .space;
-    const key_left_control: KbK = .left_control;
-    const mouse_button_middle: MB = .middle;
 
     // ---- Basis vectors
     pub fn getCameraForward(cam: *Camera3D) Vec {
@@ -6502,128 +6296,10 @@ pub const camera = struct {
         cam.up = zm.rotateByAxisAngle3(cam.up, forward, angle);
     }
 
-    // ---- Drivers - `updateCamera` / `updateCameraPro`
-    /// Drive the cam using keyboard + mouse + (if available) gamepad
-    /// input.  Mode picks one of the high-level behaviors (free /
-    /// orbital / first-person / third-person).  `dt` is seconds since
-    /// last frame (pass `f.time.delta_time`); used to make movement speed
-    /// framerate-independent.
-    pub fn updateCamera(
-        cam: *Camera3D,
-        mode: CameraMode,
-        dt: f32,
-        input_state: *const input_for_camera.InputState,
-    ) void {
-        const mode_int: i32 = @backingInt(mode);
-        const move_in_world_plane: bool = (mode == .first_person) or (mode == .third_person);
-        const rotate_around_target: bool = (mode == .third_person) or (mode == .orbital);
-        const lock_view: bool = (mode == .free) or
-            (mode == .first_person) or
-            (mode == .third_person) or
-            (mode == .orbital);
-        const rotate_up: bool = false;
-
-        const move_speed: f32 = camera_move_speed * dt;
-        const rot_speed: f32 = camera_rotation_speed;
-        const pan_speed: f32 = camera_pan_speed;
-        const orbit_speed: f32 = camera_orbital_speed * dt;
-
-        if (mode == .custom) {
-            // Caller drives manually.
-        } else if (mode == .orbital) {
-            // `getCameraUp` returns a `Vec` post-Z4 - feed `matFromAxisAngle`
-            // directly.  `view` is a direction, `mul(view, rotation)` is the
-            // row-vector transform.
-            const up: Vec = getCameraUp(cam);
-            const rotation: Mat = zm.matFromAxisAngle(up, orbit_speed);
-            var view: Vec = cam.position - cam.target;
-            view = mulMatVec(rotation, view);
-            cam.position = cam.target + view;
-        } else {
-            // Keyboard rotation.
-            if (input_for_camera.isKeyDown(input_state, key_down)) {
-                cameraPitch(cam, -rot_speed, lock_view, rotate_around_target, rotate_up);
-            }
-            if (input_for_camera.isKeyDown(input_state, key_up)) {
-                cameraPitch(cam, rot_speed, lock_view, rotate_around_target, rotate_up);
-            }
-            if (input_for_camera.isKeyDown(input_state, key_right)) {
-                cameraYaw(cam, -rot_speed, rotate_around_target);
-            }
-            if (input_for_camera.isKeyDown(input_state, key_left)) {
-                cameraYaw(cam, rot_speed, rotate_around_target);
-            }
-            if (input_for_camera.isKeyDown(input_state, key_q)) {
-                cameraRoll(cam, -rot_speed);
-            }
-            if (input_for_camera.isKeyDown(input_state, key_e)) {
-                cameraRoll(cam, rot_speed);
-            }
-
-            // Pan with middle mouse in CAMERA_FREE.
-            if (mode == .free and input_for_camera.isMouseButtonDown(input_state, mouse_button_middle)) {
-                const md: Vec2 = input_for_camera.getMouseDelta(input_state);
-                if (md[0] > 0.0) {
-                    cameraMoveRight(cam, pan_speed, move_in_world_plane);
-                }
-                if (md[0] < 0.0) {
-                    cameraMoveRight(cam, -pan_speed, move_in_world_plane);
-                }
-                if (md[1] > 0.0) {
-                    cameraMoveUp(cam, -pan_speed);
-                }
-                if (md[1] < 0.0) {
-                    cameraMoveUp(cam, pan_speed);
-                }
-            } else {
-                // Mouse look.
-                const mouse_delta: Vec2 = input_for_camera.getMouseDelta(input_state);
-                // First-person inverts horizontal look (drag right turns left).
-                const yaw_sign: f32 = if (mode == .first_person) 1.0 else -1.0;
-                cameraYaw(cam, yaw_sign * mouse_delta[0] * camera_mouse_move_sensitivity, rotate_around_target);
-                cameraPitch(
-                    cam,
-                    -mouse_delta[1] * camera_mouse_move_sensitivity,
-                    lock_view,
-                    rotate_around_target,
-                    rotate_up,
-                );
-            }
-
-            // WASD.
-            if (input_for_camera.isKeyDown(input_state, key_w)) {
-                cameraMoveForward(cam, move_speed, move_in_world_plane);
-            }
-            if (input_for_camera.isKeyDown(input_state, key_a)) {
-                cameraMoveRight(cam, -move_speed, move_in_world_plane);
-            }
-            if (input_for_camera.isKeyDown(input_state, key_s)) {
-                cameraMoveForward(cam, -move_speed, move_in_world_plane);
-            }
-            if (input_for_camera.isKeyDown(input_state, key_d)) {
-                cameraMoveRight(cam, move_speed, move_in_world_plane);
-            }
-
-            if (mode == .free) {
-                if (input_for_camera.isKeyDown(input_state, key_space)) {
-                    cameraMoveUp(cam, move_speed);
-                }
-                if (input_for_camera.isKeyDown(input_state, key_left_control)) {
-                    cameraMoveUp(cam, -move_speed);
-                }
-            }
-        }
-
-        if (mode == .third_person or mode == .orbital or mode == .free) {
-            cameraMoveToTarget(cam, -input_for_camera.getMouseWheelMove(input_state));
-        }
-
-        _ = mode_int; // silence unused warn in some configs
-    }
-
     /// Lower-level cam drive: pass desired movement (forward/right/up
     /// in world units), rotation (pitch/yaw/roll in radians), and zoom
     /// delta directly.  Useful when the app handles input itself.
+    // lint:off dead-code: raylib camera math parity
     pub fn updateCameraPro(
         cam: *Camera3D,
         movement: Vec,
@@ -6847,70 +6523,6 @@ pub const allocator = struct {
     // Use a generous align for the underlying allocation so the user
     // pointer at offset 16 is still 16-byte aligned.
 
-    /// libc malloc.  Returns null on OOM, on size=0, or on non-wasm targets.
-    pub fn malloc(size: usize) ?*anyopaque {
-        if (comptime !is_wasm) {
-            return null;
-        }
-        if (size == 0) {
-            return null;
-        }
-
-        const total: usize = size + header_size;
-        const slice = std.heap.wasm_allocator.alignedAlloc(u8, block_alignment, total) catch return null;
-
-        // Store user-visible size in the last `usize` of the header so
-        // `free` can read it relative to the user pointer.
-        writeHeader(slice.ptr, size);
-
-        return @ptrCast(slice.ptr + header_size);
-    }
-
-    /// libc calloc - like malloc(nmemb * size) followed by memset to 0.
-    pub fn calloc(nmemb: usize, size: usize) ?*anyopaque {
-        if (comptime !is_wasm) {
-            return null;
-        }
-
-        // Saturating multiply: if the multiplication overflows, treat as
-        // OOM rather than producing a tiny allocation that the caller
-        // reads past.
-        const total = zm.mulChecked(usize, nmemb, size) catch return null;
-        const ptr: *anyopaque = malloc(total) orelse return null;
-        @memset(@as([*]u8, @ptrCast(ptr))[0..total], 0);
-        return ptr;
-    }
-
-    /// libc realloc.
-    /// - realloc(NULL, n) == malloc(n)
-    /// - realloc(p, 0) frees p and returns NULL
-    /// - otherwise: allocate, copy min(old, new), free old.  This is
-    ///   simpler than the libc semantics where realloc *may* extend in
-    ///   place; callers that rely on grow-in-place would be incorrect
-    ///   anyway.
-    pub fn realloc(ptr: ?*anyopaque, size: usize) ?*anyopaque {
-        if (comptime !is_wasm) {
-            return null;
-        }
-
-        if (ptr == null) {
-            return malloc(size);
-        }
-        if (size == 0) {
-            free(ptr);
-            return null;
-        }
-        const new_ptr: *anyopaque = malloc(size) orelse return null;
-        const old_size: usize = readHeader(ptr.?);
-        const copy: usize = @min(old_size, size);
-        @memcpy(
-            @as([*]u8, @ptrCast(new_ptr))[0..copy],
-            @as([*]const u8, @ptrCast(ptr.?))[0..copy],
-        );
-        free(ptr);
-        return new_ptr;
-    }
-
     /// libc free.  No-op on null; tolerant on host.
     pub fn free(ptr: ?*anyopaque) void {
         if (comptime !is_wasm) {
@@ -6925,11 +6537,6 @@ pub const allocator = struct {
     }
 
     // ---- Internal helpers
-    inline fn writeHeader(base: [*]u8, size: usize) void {
-        const size_field: *usize = @ptrCast(@alignCast(base + header_size - @sizeOf(usize)));
-        size_field.* = size;
-    }
-
     inline fn readHeader(user_ptr: *anyopaque) usize {
         const user_bytes: [*]u8 = @ptrCast(user_ptr);
         const size_field: *const usize = @ptrCast(@alignCast(user_bytes - @sizeOf(usize)));
@@ -7017,9 +6624,6 @@ pub const allocator = struct {
 pub const libc = struct {
     const allocator_mod = allocator;
 
-    pub const malloc = allocator_mod.malloc;
-    pub const calloc = allocator_mod.calloc;
-    pub const realloc = allocator_mod.realloc;
     pub const free = allocator_mod.free;
 };
 

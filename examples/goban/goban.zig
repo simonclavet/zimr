@@ -3110,7 +3110,7 @@ pub const ProblemFamily = struct {
     difficulty: u32 = 0,
 
     /// The moves of the correct line before the family's first step: 0 for the problem as published.
-    pub fn firstStart(family: ProblemFamily) u8 {
+    fn firstStart(family: ProblemFamily) u8 {
         return family.starts[0].moves;
     }
 
@@ -3185,7 +3185,7 @@ fn familyOf(name: []const u8) ProblemFamily {
 
 /// The published problem named `name` - `ggg-easy-01.sgf` - found at compile time: a name that is not one fails the
 /// build.
-pub fn familyNamed(comptime name: []const u8) ProblemFamily {
+fn familyNamed(comptime name: []const u8) ProblemFamily {
     const found: ProblemFamily = comptime found: {
         @setEvalBranchQuota(100 * (problem_families.len + 1));
         for (problem_families) |family| {
@@ -3302,7 +3302,7 @@ pub const kill_problem_sgfs = problem_index.kill_sgfs;
 pub const life_problem_sgfs = problem_index.life_sgfs;
 
 /// Every one of goban's problems: the kill problems, then the life problems.
-pub const problem_sgfs = kill_problem_sgfs ++ life_problem_sgfs;
+const problem_sgfs = kill_problem_sgfs ++ life_problem_sgfs;
 
 /// `first` and `second` taken one of each in turn, `first` leading, while both last; then the rest of the longer.
 fn alternated(

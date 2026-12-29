@@ -10051,10 +10051,7 @@ the observation, once more       a world that has just started is seen as it is 
 <p>The last line matters. The policy chooses its next action from the observation. Without observing again, a world
 that has just begun a new episode would be acted on from the last state of the episode that ended.</p>
 
-<details class="src-fold" data-src="src/robotgpu.zig" data-decl="pub fn stepDecision("><summary><code>stepDecision</code></summary><pre><code class="zig">/// ONE WHOLE DECISION on the twin, as the fleet's `step` is one: the physics steps (`runDecision`), the judgement
-/// (`runDecisionEnd`), then the restarts and the pushes (`runResets`, at `clock`). A world is compared with the
-/// fleet's only between whole decisions - in between, one side may have restarted or pushed and the other not yet.
-pub fn stepDecision(twin: CpuTwin, physics_steps: u32, clock: DecisionClock) void {
+<details class="src-fold" data-src="src/robotgpu.zig" data-decl="pub fn stepDecision("><summary><code>stepDecision</code></summary><pre><code class="zig">pub fn stepDecision(twin: CpuTwin, physics_steps: u32, clock: DecisionClock) void {
     twin.runDecision(physics_steps);
     twin.runDecisionEnd();
     twin.runResets(clock);

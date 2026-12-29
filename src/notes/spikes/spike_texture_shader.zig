@@ -1,3 +1,4 @@
+//! lint:off dead-code: documented @SpirvType spike (see src/notes/spikes/README.md)
 // Spike: a realistic textured fragment shader using the NEW zm helpers - the
 // no-zspv_rewrite path. Separate texture + sampler bindings (WGSL's model),
 // paired by OpSampledImage inside the inline `sampleLod`. Compiling this and

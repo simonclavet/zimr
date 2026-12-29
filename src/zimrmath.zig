@@ -361,7 +361,7 @@ pub const golden_ratio = 1.61803398874989484820458683436563811772030917980576286
 ///
 /// USE `zm.golden_ratio`. `phi` is free again for SSA phi nodes and for the azimuthal angle of
 /// spherical coordinates, which is what it means everywhere else in this tree.
-fn phi() void {} // lint:off unused-global: reference-pinned discoverability stub
+fn phi() void {} // lint:off unused-global,dead-code: reference-pinned discoverability stub
 
 /// Circle constant (tau)
 pub const tau = 2 * pi;

@@ -21,19 +21,11 @@ const x_col: Color = .{ .r = 236, .g = 72, .b = 60, .a = 255 };
 const o_col: Color = .{ .r = 90, .g = 190, .b = 235, .a = 255 };
 
 /// What one square holds. An enum makes the three states the only three states --
-/// you cannot store a 4 by accident -- and each carries its own draw colour.
+/// you cannot store a 4 by accident.
 const Cell = enum {
     empty,
     x,
     o,
-
-    fn color(self: Cell) Color {
-        return switch (self) {
-            .empty => bg_col,
-            .x => x_col,
-            .o => o_col,
-        };
-    }
 
     /// The other player. `.empty` has no opponent, so this is only called on x/o.
     fn other(self: Cell) Cell {

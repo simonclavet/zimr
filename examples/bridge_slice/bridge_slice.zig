@@ -10,7 +10,6 @@ pub const EvRec = extern struct { code: u32, a: f32, b: f32 };
 const dom = struct {
     extern "dom" fn create(tag: [*]const u8, len: u32) u32;
     extern "dom" fn attach_body(h: u32) void;
-    extern "dom" fn append(parent: u32, child: u32) void;
     extern "dom" fn set_text(h: u32, p: [*]const u8, l: u32) void;
     extern "dom" fn set_attr(
         element: u32,

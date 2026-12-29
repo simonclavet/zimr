@@ -1357,11 +1357,6 @@ pub const Learner = struct {
         policyWith(self.params, self.hidden1, self.hidden2, z, goal, seen, out);
     }
 
-    /// A character's live features and its reference's, both normalised.
-    fn liveFeatures(self: *Learner, env: usize) void {
-        self.liveFeaturesOf(self.fleet, env);
-    }
-
     /// The same for a character of ANY fleet on this model (a judge's). Left in `z_sim` and `z_ref`.
     fn liveFeaturesOf(self: *Learner, fleet: *track.Fleet, env: usize) void {
         const m: *const rbt.Model = fleet.m;
