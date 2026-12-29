@@ -3213,11 +3213,13 @@ const RunStream = struct {
         say(io, "geno_trainer: of those on their feet - {s}", .{fall_counts.buffered()});
         if (run_stream.recipe.land) |land| {
             const stream: *const robot_stream.Stream = run_stream.stream;
+            const whom: []const u8 = if (run_stream.recipe.taken_along.holds()) "of those who go by themselves" else "";
             say(io, "geno_trainer: the land - steps of up to {d:.1} cm; a round, {d:.1} % of those on it go down " ++
-                "unpushed, and {d:.1} % of those on the flat floor", .{
+                "unpushed, and {d:.1} % of those on the flat floor {s}", .{
                 100 * stream.steepness * land.hills.step,
                 100 * stream.going_down.on_the_land,
                 100 * stream.going_down.on_the_floor,
+                whom,
             });
         }
     }
@@ -17384,7 +17386,7 @@ fn runDynaFlow(
     z.kit_mlp.clearBuffers(zn_mlp, pipe);
     // His judges push him as his training does.
     var judge_task: track.Task = geno.tracking_task;
-    judge_task.help.leaders_share = fleet.options.task.help.leaders_share;
+    judge_task.help.leaders_share = run.task.stream.pushes_share;
     const made: ?DynaFlowRun = try DynaFlowRun.init(
         gpa,
         pipe,
@@ -18085,8 +18087,12 @@ fn runSuperTrack(
         const boxes_of_policy: ?[]const ?rbt.RotationBox = try policyBoxes(arena, io, policy_path);
         fleet_options.rotation_boxes = boxes_of_policy orelse run_stream.rotation_boxes;
         fleet_options.task.ground = run_stream.ground();
-        fleet_options.task.help = run.task.stream.taken_along;
-        fleet_options.task.help.leaders_share = run.task.stream.pushes_share;
+        // The force that takes some or all of them along, if one does, and the leader's push that the others get.
+        const pushes_share: f32 = run.task.stream.pushes_share;
+        const force: track.Help = run.task.stream.taken_along;
+        const takes_along: bool = force.holds();
+        fleet_options.task.help = if (takes_along) force else .{ .leaders_share = pushes_share };
+        fleet_options.task.help.others_leaders_share = pushes_share;
         const has_a_ground: bool = fleet_options.task.ground != null;
         const plays_on_the_floor: bool = !settings.dynaflow.enabled or asksForRollouts(&settings.dynaflow);
         if (has_a_ground and plays_on_the_floor) {

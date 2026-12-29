@@ -420,6 +420,16 @@ setting (main's test `networks measured`, at most 4 weights, 945 s):
   | 8 cm | 207, 78, 12.1 s | 225, 197, 13.6 s | 20.3, 6.4, 4.2 s |
 
   And behind the keys he keeps up better: 86 to 90 % of the speed asked, the game's own 59 to 69 %.
+- **BESIDE HIM, HANDED THEIR LEADER'S MOTION TOO**, a first second and a fall every so many seconds:
+
+  | Walker | number; falls; without the keys | gentle | wild | turned back | facing held | the keys |
+  |---|---|---|---|---|---|---|
+  | last night's quick one | 31.8; 123; 28 | 87 %, 442 s | 54, 159 | 8, 87 | 32, 391 | 33, 8.4 |
+  | the night's quickest, `try_28` at 1,200 | 41.0; 157; 65 | 88 %, 297 s | 59, 46 | 26, 49 | 37, 799 | 42, 8.7 |
+  | the game's walker at 2,880 | 32.0; 30; 5 | 89 %, 1,919 s | 53, 942 | 9, 790 | 30, 799 | 36, 32 |
+
+  Last night's loses its quick start with somebody else's motion in hand, and falls more often than with its own (77).
+  The night's quickest keeps most of his.
 - **THE FORCE PULLS HIM AS BEFORE**, and the measure has chance in it: 1.17, 1.21 and 1.23 for three rounds of one run
   that only became steadier. So two networks that differ by less than 0.05 there do not differ, and twenty networks,
   1.17 to 1.27, are one.

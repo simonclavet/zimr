@@ -783,6 +783,12 @@ pub const Help = struct {
     /// HE GETS NO FURTHER THAN SO FAR from a place that goes over the floor (`Leash`); null: he may. It comes with a
     /// pull (`most_share`).
     leash: ?Leash = null,
+    /// HOW MANY OF A FLEET's CHARACTERS IT TAKES ALONG (`of`); the others go by themselves, with that much of their
+    /// leader's push (`leaders_share`). Whoever learns inside it and nowhere else forgets to keep his balance, for its
+    /// turn holds him upright and costs him nothing: after ten minutes he fell every three seconds without it
+    /// (robotgpu_plan.md, 4.36 q).
+    taken_share: f32 = 1,
+    others_leaders_share: f32 = 0,
 
     /// A LEASH BETWEEN TWO WHO GO OVER A FLOOR. A spring pulls the harder the further they are apart, and so it swings
     /// them: this one does nothing to who is near, whatever way they go, and draws nobody back. All it looks at is how
@@ -845,6 +851,14 @@ pub const Help = struct {
     /// stands on his own feet.
     pub fn holds(help: Help) bool {
         return help.most_share > 0 or help.joints_share > 0;
+    }
+
+    /// WHAT CHARACTER `character` OF A FLEET GETS OF IT: all, or a share of his leader's push alone (`taken_share`).
+    /// They are told apart by twenties, for over each twenty the land is spread whole (`robot_stream.Growth`).
+    pub fn of(help: Help, character: usize) Help {
+        const twenty: f32 = _f32(character / 20);
+        const is_taken_along: bool = @floor((twenty + 1) * help.taken_share) > @floor(twenty * help.taken_share);
+        return if (is_taken_along) help else .{ .leaders_share = help.others_leaders_share };
     }
 
     /// `pushed`, a share of his weight along the world's axes, on every part of him alike, added to `forces`, the joint
@@ -6298,6 +6312,7 @@ pub const Fleet = struct {
         effort: *rbt.EffortSums,
         drive: *DriveScratch,
         pull: ?rbt.Pull,
+        task_help: Help,
     ) !void {
         // The servo aims where the reference is GOING: during the step from frame i to i+1 it drives
         // toward pose i+1, as SuperTrack's PD targets do (exp(a/2 o) x k_{i+1}). Aiming at pose i left
@@ -6336,7 +6351,7 @@ pub const Fleet = struct {
         } else {
             self.trackerTargets(reference_pose, applied_joints, drive);
         }
-        var help: Help = self.options.task.help;
+        var help: Help = task_help;
         if (help.leash) |*leash| {
             // What it is tied to has gone on since the decision began.
             const seconds_on: f32 = _f32(decision_steps_taken) * self.m.opt.timestep;
@@ -6596,6 +6611,7 @@ pub const Fleet = struct {
                 &self.effort_sums[env],
                 drive,
                 self.pulls[env],
+                self.options.task.help.of(env),
             );
             self.body_efforts[env] = self.body_efforts[env].plus(drive.body_effort);
             step_record.keepTaken(d, applied, drive);
@@ -6623,7 +6639,7 @@ pub const Fleet = struct {
         d.stage = .stale;
         const joint_numbers: usize = actionSize(self.m);
         self.commandTargets(step_record.reference_pose, step_record.applied[0..joint_numbers], drive);
-        const held_share: f32 = self.options.task.help.joints_share;
+        const held_share: f32 = self.options.task.help.of(env).joints_share;
         if (held_share > 0) {
             rbt.interpolatePose(self.m, drive.targets, step_record.reference_pose, held_share, drive.targets);
         }
@@ -6634,7 +6650,7 @@ pub const Fleet = struct {
             self.ground_places[env],
             frame_time,
             step_record.applied,
-            self.fedForward(step_record),
+            self.fedForward(env, step_record),
             drive,
         );
         Help.giveAgain(self.m, d, step_record.given, drive.dense, d.applied_joint_forces);
@@ -6643,9 +6659,13 @@ pub const Fleet = struct {
     }
 
     /// The velocities that the servo damped toward in a recorded step; null, where it damped toward none.
-    fn fedForward(self: *const Fleet, step_record: DecisionRecord.StepRecord) ?[]const f32 {
+    fn fedForward(
+        self: *const Fleet,
+        env: usize,
+        step_record: DecisionRecord.StepRecord,
+    ) ?[]const f32 {
         const feeds_forward: bool = self.options.task.gains.velocity_feedforward or
-            self.options.task.help.joints_share > 0;
+            self.options.task.help.of(env).joints_share > 0;
         return if (feeds_forward) step_record.target_velocity else null;
     }
 
@@ -6754,7 +6774,7 @@ pub const Fleet = struct {
     ) !void {
         const m: *const rbt.Model = self.m;
         const gains: Gains = self.options.task.gains;
-        const help: Help = self.options.task.help;
+        const help: Help = self.options.task.help.of(env);
         const is_held: bool = gains.assist > 0 or help.leash != null or help.joints_share >= 1;
         const is_differentiable: bool = self.options.task.contacts == .robot_floor and !is_held and
             self.pulls[env] == null;
@@ -6815,7 +6835,7 @@ pub const Fleet = struct {
                 m,
                 d,
                 drive.targets,
-                self.fedForward(step_record),
+                self.fedForward(env, step_record),
                 gains.law(),
                 self.limbsOf(step_record.applied),
                 record.frame_time,
@@ -7260,6 +7280,7 @@ pub const Fleet = struct {
                 effort,
                 drive,
                 pull,
+                self.options.task.help.of(env),
             ) catch {
                 self.drive_failed[env] = true;
             };
@@ -8422,6 +8443,8 @@ pub const CharacterApart = struct {
     effort: rbt.EffortSums = .{},
     /// The character's own place on the land (`Fleet.ground_places`).
     place: robot_ground.Place = .{},
+    /// Whose copy it is (`take`): as he is taken along, so is it (`Help.of`).
+    character: usize = 0,
     /// THE SCRATCH ITS PHYSICS STEPS WORK IN: null, the fleet's first. A copy that decides on a thread, beside others
     /// on theirs, is given its thread's own (`Fleet.drive_scratches`) - and is made in an arena of its own.
     drive: ?*DriveScratch = null,
@@ -8464,6 +8487,7 @@ pub const CharacterApart = struct {
         @memcpy(apart.given, given_before);
         apart.effort = .{};
         apart.place = fleet.ground_places[env];
+        apart.character = env;
     }
 
     /// ONE DECISION OF THE COPY, as the fleet's step runs a character's (`Fleet.step`, `Fleet.decideRecorded`):
@@ -8503,6 +8527,7 @@ pub const CharacterApart = struct {
                 &apart.effort,
                 drive,
                 null,
+                fleet.options.task.help.of(apart.character),
             );
             carried = fleet.clockCarried(clip_index, carried, 1);
         }

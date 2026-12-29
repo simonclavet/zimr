@@ -12141,6 +12141,35 @@ test "robot_geno: a force that helps him holds him by a share of his weight, and
         try expectApproxEqRel(falling.share_of_gravity * gravity * 0.5, gained, 0.01);
         try expectApproxEqAbs(1 - falling.share_of_gravity, fleet.helped_shares[0], 0.001);
     }
+    // A FORCE THAT TAKES HALF OF A FLEET ALONG holds every second twenty of them, and the others fall as anything does.
+    {
+        const nothing_for_all: []f32 = try gpa.alloc(f32, 40 * robot_track.actionSize(m));
+        defer gpa.free(nothing_for_all);
+        @memset(nothing_for_all, 0);
+        const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&high_up}, .{
+            .envs = 40,
+            .capacity = 640,
+            .restarts_episodes = false,
+            .decide_every = 2,
+            .task = .{ .gains = servo_gains, .help = .{ .most_share = 0.5, .taken_share = 0.5 } },
+        });
+        defer fleet.deinit();
+        const decisions: usize = 6;
+        for (0..decisions) |_| {
+            _ = fleet.step(nothing_for_all);
+        }
+        for (fleet.data, fleet.helped_shares, 0..) |*character, helped_share, env| {
+            const is_taken_along: bool = env >= 20;
+            const falls_at: f32 = -gravity * _f32(2 * decisions) * dt;
+            const speed: f32 = character.joint_velocities[2];
+            if (is_taken_along) {
+                try expect(speed > 0.6 * falls_at);
+            } else {
+                try expectApproxEqRel(falls_at, speed, 0.01);
+            }
+            try expectApproxEqAbs(@as(f32, if (is_taken_along) 0.5 else 0), helped_share, 0.001);
+        }
+    }
     // HIS LEADER's OWN HELPING HAND, a push that the clip names: he gets as much of it as is asked for, along the floor
     // as well as up, and every part of him alike, so that no joint of his is bent by it.
     {

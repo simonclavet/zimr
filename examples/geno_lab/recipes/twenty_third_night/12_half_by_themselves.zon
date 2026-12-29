@@ -1,0 +1,137 @@
+// HALF OF THEM INSIDE THE GAME's FORCE, HALF BY THEMSELVES (README.md): `11_inside_the_games_force.zon` once more, from
+// the same network, `09_the_games_walker.zon`'s. There all of them were taken along, and in ten minutes he unlearned
+// to keep his balance: the force's turn holds him upright and costs nothing. So the force takes every second twenty of
+// them, on whole steps, and the others go as they went in 09, on steps that grow while they keep their feet and with a
+// third of their leader's push. One network plays both and is not told which.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .stream = .{
+            .folder = "../../lantern_nav",
+            .balance = .{
+                .is_on = true,
+                .help_share = 0,
+                .help_share_per_speed = 0.5,
+                .most_acceleration = 30,
+            },
+            // Theirs who go by themselves; whom the force takes along gets none of it.
+            .pushes_share = 0.33,
+            // The game's force on the land. His leader waits for nobody here.
+            .taken_along = .{
+                .most_share = 4,
+                .joints_share = 0.5,
+                .none_under = -10,
+                .all_over = -9,
+                .lifts_share = 0.2,
+                .pull_bound = 0.5,
+                .taken_share = 0.5,
+            },
+            .course_ways = "from_noise",
+            // THE LAND: hills of steps, a third of a metre each as the game's, and a quarter of the characters on a
+            // flat floor. Under whom the force takes along the steps are whole; under the others they begin at 17 cm
+            // and grow while they go down at most three times as often as those on the flat floor.
+            .land = .{ .growth = .{ .begins = 0.5, .falls_more = 3 } },
+            // Whoever follows and has strayed gets his leader back before the next round, as at play.
+            .answers_followers = true,
+            .player = .{
+                .floor_share = 0,
+                .dance_share = 0,
+                .strafe_share = 0.5,
+                .long_stand_share = 0.1,
+                .travel_seconds = .{ 0.6, 3 },
+                .most_speed = 6.5,
+            },
+            // No take gets up from the floor: a fall ends the episode, and nobody begins on a fallen body.
+            .body_starts = .{ .share = 0 },
+            .limp_falls = 0,
+            .measured_rounds = 3,
+            .course_characters = 32,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true, .target_step = 0.04 },
+            .dynaflow = .{
+                .enabled = true,
+                .command = .pose,
+                .leans_on_leader = false,
+                .stiffness_octaves = 1.5,
+                // Light flywheels in his joints, and springs almost twice as fast (robotgpu_plan.md, 4.36).
+                .drive = .{ .flywheels = 0.5, .hertz = 36.4 },
+                .aux = .{
+                    .torque = 0.1,
+                    .acceleration = 5.0e-5,
+                    .root_velocity = 1,
+                    .root_velocity_bound = 0.5,
+                    .pull = 2,
+                },
+                // Nobody is put back for having strayed: only a fall ends an episode, or its ten seconds.
+                .deviation_end = 100,
+                .start_from = "../32_the_games_walker/chunk_policy.znet",
+                .policy_rate_fall = .{ .from_hours = 0.5, .to_hours = 1.2 },
+                .play_steps = 5,
+                .rise_steps = 5,
+                // The course's minutes judge him.
+                .judge_generation = false,
+                .generation_rollouts = 0,
+                .getup_rollouts = 0,
+                .getup_fall_rollouts = 0,
+                .steering_rollouts = 0,
+                .floor_terms = true,
+                .objective = .by_regime,
+                .chunk_exploration = .first_decision,
+                .draws = .{
+                    // Eight chunks of ten handed to him whole, as at play; two he makes up himself, told where six
+                    // points of him go.
+                    .time_draw = .{ .tracking_share = .{ .share = 0.8 } },
+                    .time_per_chunk = true,
+                    .mask_draw = .{ .none_given = 0.1, .every_given = 0.8 },
+                    // He begins to see how the ground lies around his feet and before him.
+                    .input_draw = .{ .enabled = true, .path_behind = 0.5, .sees_ground = true },
+                },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
+            .policy_average_decay = 0.995,
+            .characters = 256,
+            .physics = .cpu_fleet,
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // The fall's leash from the standing frames: lying down is part of the motion.
+            .metres_from = .standing_frames,
+            .collect = 32,
+            .rows = 1024,
+            .policy_hidden = 1024,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // Nobody shoves him.
+            .pushes = .{},
+            // A slot is written again every round: nothing starts, blends or weighs by a clip's frame.
+            .blends = .{},
+            .curriculum = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{
+        .stop_after_training_rounds = 0,
+        .stop_after_hours = 12.0,
+        .save_minutes = 2,
+        .checkpoint_every_iterations = 480,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 1440 },
+        // The recovery probe, while tracking: a nudge, a push that needs a step, then two harder.
+        .probe = .{},
+    },
+}

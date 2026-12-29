@@ -1434,11 +1434,19 @@ pub const Growth = struct {
     }
 
     /// `so_far` with one round more, in which those of `went_down` went down: the rounds before it fade over about
-    /// `rounds_counted`.
-    fn withRound(growth: Growth, so_far: GoingDown, went_down: []const bool) GoingDown {
+    /// `rounds_counted`. Whom the force of `help` takes along is not counted, for he hardly ever goes down.
+    fn withRound(
+        growth: Growth,
+        so_far: GoingDown,
+        went_down: []const bool,
+        help: track.Help,
+    ) GoingDown {
         var of_the_floor: [2]f32 = .{ 0, 0 };
         var of_the_land: [2]f32 = .{ 0, 0 };
         for (went_down, 0..) |goes_down, character| {
+            if (help.of(character).holds()) {
+                continue;
+            }
             const is_on_the_floor: bool = growth.partFor(character, went_down.len) == 0;
             const of_his: *[2]f32 = if (is_on_the_floor) &of_the_floor else &of_the_land;
             of_his[0] += _f32(@intFromBool(goes_down));
@@ -1891,23 +1899,27 @@ pub const Stream = struct {
 
     /// THE STEPS GROW OR SHRINK after a round (`Growth`): the land under each character stays where it is, and what is
     /// around it rises or falls. After their first round, which is played on a flat floor, each is given his own place
-    /// on the land (`placeToBegin`).
+    /// on the land (`placeToBegin`). Under whom a force takes along (`Recipe.taken_along`) they are whole from the
+    /// start, as in the game that has such a force.
     fn growSteps(stream: *Stream, fleet: *const track.Fleet) void {
         const field: robot_ground.Field = fleet.options.task.ground orelse return;
         const growth: Growth = stream.options.growth;
         const count: usize = stream.went_down.len;
+        const help: track.Help = fleet.options.task.help;
         const begins: bool = !stream.is_on_its_land;
         stream.is_on_its_land = true;
         if (begins) {
             stream.steepness = growth.begins;
         } else {
-            stream.going_down = growth.withRound(stream.going_down, stream.went_down);
+            stream.going_down = growth.withRound(stream.going_down, stream.went_down, help);
             stream.steepness = growth.next(stream.steepness, stream.going_down);
         }
         @memset(stream.went_down, false);
         for (fleet.ground_places, fleet.data, 0..) |*place, *data, character| {
             const here: Vec = data.body_positions[fleet.root];
-            const steepness: f32 = stream.steepness * growth.partFor(character, count);
+            const is_taken_along: bool = help.of(character).holds();
+            const grown: f32 = if (is_taken_along) 1 else stream.steepness;
+            const steepness: f32 = grown * growth.partFor(character, count);
             if (begins) {
                 place.* = placeToBegin(field, character, here, steepness);
             } else if (steepness != place.steepness) {
@@ -2433,9 +2445,10 @@ pub const Recipe = struct {
     /// too (`track.Help.leaders_share`): in training, and where the course judges him.
     pushes_share: f32 = 0,
     /// THE FORCE THAT TAKES WHOEVER FOLLOWS ALONG IN TRAINING, as a game's does at play (`robot_walker.Settings.help`):
-    /// how strong it is, and how far his joints are his leader's. Without a leash: whoever leads here waits for nobody.
-    /// Its `leaders_share` is not read, for `pushes_share` says it. The course judges him without the force. None by
-    /// default.
+    /// how strong it is, how far his joints are his leader's, and how many of the characters it takes along
+    /// (`track.Help.taken_share`). `pushes_share` is then theirs who go by themselves, and its own `leaders_share` that
+    /// of whom it takes along. Without a leash: whoever leads here waits for nobody. The course judges him without the
+    /// force. None by default.
     taken_along: track.Help = .{},
     player: PlayerSettings = .{},
     body_starts: Stream.BodyStarts = .{},
@@ -2518,10 +2531,11 @@ pub const Recipe = struct {
         }
         const force: track.Help = recipe.taken_along;
         const is_force_usable: bool = force.most_share >= 0 and force.joints_share >= 0 and force.joints_share < 1 and
-            force.leash == null and force.frequency > 0 and force.turning_frequency > 0;
+            force.leash == null and force.frequency > 0 and force.turning_frequency > 0 and force.taken_share >= 0 and
+            force.taken_share <= 1;
         if (!is_force_usable) {
             return "task.stream.taken_along: most_share 0 or above, joints_share under 1, frequencies above 0, no " ++
-                "leash";
+                "leash, taken_share from 0 to 1";
         }
         if (recipe.land) |land| {
             const hills: robot_ground.Hills = land.hills;
@@ -3892,12 +3906,18 @@ test "robot_stream: the steps grow while those on the land go down hardly more o
         on_the_land += @intFromBool(!is_on_the_floor);
     }
     try expectEqual(@as(usize, 5), on_the_floor);
-    var going_down: GoingDown = growth.withRound(.{}, &went_down);
+    var going_down: GoingDown = growth.withRound(.{}, &went_down, .{});
     try expectApproxEqAbs(@as(f32, 0.25), going_down.on_the_floor, 1.0e-6);
     try expectApproxEqAbs(@as(f32, 0.05), going_down.on_the_land, 1.0e-6);
-    going_down = growth.withRound(going_down, &@as([20]bool, @splat(false)));
+    going_down = growth.withRound(going_down, &@as([20]bool, @splat(false)), .{});
     try expectApproxEqAbs(@as(f32, 0.1875), going_down.on_the_floor, 1.0e-6);
     try expectApproxEqAbs(@as(f32, 0.0375), going_down.on_the_land, 1.0e-6);
+    // WHOM A FORCE TAKES ALONG IS NOT COUNTED: of forty, half taken along, the first twenty as above and all of the
+    // others down, it is as if there were the twenty alone.
+    const of_forty: [40]bool = went_down ++ @as([20]bool, @splat(true));
+    const half: track.Help = .{ .most_share = 4, .taken_share = 0.5 };
+    const by_twenty: GoingDown = growth.withRound(.{}, &went_down, .{});
+    try expectEqual(by_twenty, growth.withRound(.{}, &of_forty, half));
 }
 
 test "robot_stream: turned over on the land - each goes on from his body there, his leader from it on a flat floor" {
