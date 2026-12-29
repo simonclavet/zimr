@@ -144,6 +144,8 @@ const std = @import("std");
 const allocPrint = std.fmt.allocPrint;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
+/// What a body's memory lies in, handed on to whoever keeps bodies: a file belongs to one module, this one to ours.
+pub const SnugArena = @import("snug_arena.zig").SnugArena;
 const testing_allocator = std.testing.allocator;
 const eql = std.mem.eql;
 const swap = std.mem.swap;
@@ -3539,7 +3541,7 @@ fn jointIndex(joint: anytype) u32 {
 
 pub const Data = struct {
     /// Heap-allocated for the same reason as `Model.arena` - see the note there.
-    arena: *ArenaAllocator,
+    arena: *SnugArena,
 
     /// How far the pipeline has been advanced. Writing state knocks it back to `.stale`;
     /// each stage raises it; readers assert on it. Never read it to DECIDE anything - it
@@ -3803,9 +3805,9 @@ pub const Data = struct {
     actuator_joint_forces: []f32,
 
     pub fn init(gpa: Allocator, m: *const Model) !Data {
-        const arena: *ArenaAllocator = try gpa.create(ArenaAllocator);
+        const arena: *SnugArena = try gpa.create(SnugArena);
         errdefer gpa.destroy(arena);
-        arena.* = ArenaAllocator.init(gpa);
+        arena.* = SnugArena.init(gpa);
         errdefer arena.deinit();
         const a: Allocator = arena.allocator();
 
@@ -3938,11 +3940,75 @@ pub const Data = struct {
         return d;
     }
 
+    /// DATA FOR A BODY THAT IS ONLY POSED: where its parts are can be asked (`kinematics`, `lowestPoint`), and it is
+    /// never stepped. It has no room for contacts nor for the rows that a solver makes of them, which are nearly all of
+    /// `init`'s: 2 MB for a grown body with 256 contacts.
+    pub fn initPosed(gpa: Allocator, m: *const Model) !Data {
+        var without_contacts: Model = m.*;
+        without_contacts.opt.max_contacts = 0;
+        without_contacts.constraint_capacity = 0;
+        return Data.init(gpa, &without_contacts);
+    }
+
     pub fn deinit(self: *Data) void {
         const gpa: Allocator = self.arena.child_allocator;
         self.arena.deinit();
         gpa.destroy(self.arena);
         self.* = undefined;
+    }
+
+    /// THIS DATA MADE AS `other` IS, one of the same model: stepped alike from here on, the two go on alike, to the
+    /// bit. (`State` keeps less, for a replay that runs `forward` first.) Of the arrays with room for every contact
+    /// there could ever be, what is in use is copied and no more: under a man on a field of cubes that is a hundredth.
+    pub fn copyFrom(self: *Data, other: *const Data) void {
+        const room: usize = self.constraint_kind.len;
+        const is_of_the_same_model: bool = room == other.constraint_kind.len and
+            self.mass_matrix.len == other.mass_matrix.len and self.contacts.len == other.contacts.len;
+        assertf(is_of_the_same_model, @src(), "a body made as one of another model is", .{});
+        const rows: usize = @max(other.constraint_count, other.warm_count);
+        @setEvalBranchQuota(100_000);
+        const info: std.lang.Type.Struct = @typeInfo(Data).@"struct";
+        inline for (info.field_names, info.field_types) |name, Field| {
+            if (comptime eql(u8, name, "arena")) {
+                continue;
+            }
+            const is_a_slice: bool = comptime switch (@typeInfo(Field)) {
+                .pointer => true,
+                else => false,
+            };
+            if (!is_a_slice) {
+                @field(self, name) = @field(other, name);
+                continue;
+            }
+            const own: Field = @field(self, name);
+            const others: Field = @field(other, name);
+            const used: usize = if (comptime eql(u8, name, "contacts"))
+                other.contact_count
+            else if (comptime isByConstraint(name))
+                own.len / @max(room, 1) * rows
+            else
+                own.len;
+            @memcpy(own[0..used], others[0..used]);
+        }
+    }
+
+    /// Whether the array `name` has a row for each constraint (`Model.constraint_capacity` of them).
+    fn isByConstraint(name: []const u8) bool {
+        const is_by_dof: bool = eql(u8, name, "constraint_joint_forces");
+        const heads = [_][]const u8{
+            "constraint_",
+            "warm_",
+            "momentum_",
+            "newton_residual",
+            "newton_active",
+            "newton_row_",
+        };
+        for (heads) |head| {
+            if (startsWith(u8, name, head)) {
+                return !is_by_dof;
+            }
+        }
+        return false;
     }
 
     /// Return to the model's reference configuration and zero everything derived. The

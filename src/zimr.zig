@@ -152,6 +152,8 @@ pub const host = @import("host.zig");
 /// The arena of a frame, or of anything that is made anew again and again: in a debug build, a pointer kept past its
 /// reset stops the program. std's own arena, reset, finds none.
 pub const FrameArena = @import("frame_arena.zig").FrameArena;
+/// What something takes of a page's memory, weighed on any machine: a test holds it there.
+pub const PageHeap = @import("page_heap.zig").PageHeap;
 pub const wgpu_app = @import("wgpu_app.zig");
 // lint:off browser-call: the browser's module, offered to apps as z.web for what only a browser can do
 pub const web = @import("web.zig");
@@ -428,6 +430,8 @@ pub const updateTexture = wgpu_app.updateTexture;
 pub const FastestClock = @import("fastest_clock.zig").FastestClock;
 pub const FixedClock = @import("fixed_clock.zig").FixedClock;
 pub const Pace = @import("fixed_clock.zig").Pace;
+/// One thing made as another of its kind is, each in memory of its own: `z.makeSame(Body, &twin, &first, &.{})`.
+pub const makeSame = @import("same_state.zig").makeSame;
 pub const easings = @import("easings.zig");
 // ---- easing fns (flat re-exports, like GL zimr) ----
 pub const easeLinear = easings.linear;
@@ -463,6 +467,9 @@ pub const zimrphysics2d = @import("zimrphysics2d.zig");
 /// Reduced-coordinate articulated-body dynamics, in the style of MuJoCo. Complements
 /// zimrphysics: that one is for many loose bodies, this one is for machines with joints.
 pub const robot = @import("robot");
+/// The arena of something large that stays: it takes hardly more than it is asked for, and a reset keeps all of it for
+/// who comes next. On a page std's own holds two and three times as much.
+pub const SnugArena = robot.SnugArena;
 /// The seam between `robot` and `zimrphysics`: kinematic proxies out, contacts back.
 /// A separate module from `robot` on purpose - robot.zig depends only on zimrmath, so a
 /// headless rollout or a batched GPU job does not drag a collision engine along with it.
@@ -540,6 +547,10 @@ pub const robot_latent_kit = @import("robot_latent_kit.zig");
 pub const kit_mlp = @import("kit_mlp.zig");
 /// LEARNING BY TRIAL on that kit: what went better than expected is made likelier (proximal policy optimisation).
 pub const kit_ppo = @import("kit_ppo.zig");
+/// A critic for it that learns from the difference between two who began alike and then did the opposite of each other.
+pub const twin_critic = @import("twin_critic.zig");
+/// Learning by trial where only a network's last layer learns: without a graphics card.
+pub const last_layer = @import("last_layer.zig");
 /// The kit's networks on the processor, many rows together: a flow and its decoder played without a device.
 pub const kit_host = @import("kit_host.zig");
 /// The flow-matching character's motion, read and prepared as the reference prepares it, its pose vector, its frame
@@ -557,6 +568,8 @@ pub const motion_code = @import("motion_code.zig");
 pub const character_input = @import("character_input.zig");
 /// The motion matching character that `character_input` steers: what each capture is for, and who plays them.
 pub const matched_character = @import("matched_character.zig");
+/// A character's motions made while the game goes on: the jobs that read its takes and sort them for the search.
+pub const motion_jobs = @import("motion_jobs.zig");
 /// That character on Geno, frame by frame - alone, or ahead of a body that follows him.
 pub const robot_stream = @import("robot_stream.zig");
 /// The minutes a policy is judged by: a course of inputs, a gentle stick and a wild one, followed and alone.

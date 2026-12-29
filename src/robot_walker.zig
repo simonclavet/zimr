@@ -53,10 +53,11 @@ const robot_climb = @import("robot_climb.zig");
 const robot_ground = @import("robot_ground.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
 const robot_stream = @import("robot_stream.zig");
+const same_state = @import("same_state.zig");
 const track = @import("robot_track.zig");
 
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
+const SnugArena = rbt.SnugArena;
 const eql = std.meta.eql;
 
 const Vec = zm.Vec;
@@ -86,6 +87,7 @@ const Mover = robot_stream.Mover;
 const Room = robot_stream.Room;
 const TakeFile = matched_character.TakeFile;
 const assertf = zm.assertf;
+const makeSame = same_state.makeSame;
 const frame_seconds: f32 = robot_stream.frame_seconds;
 
 /// Geno's robot model (`robot_geno.writeSymmetricModel`).
@@ -107,35 +109,53 @@ pub const Capsule = struct {
 
 /// JOINTS THAT GIVE WAY, for a network that learned with heavy ones (`Settings.drive`): in each axis of each ball joint
 /// turns a quarter of the usual flywheel, and the springs are three times as quick, for with slower ones the joints are
-/// too weak to hold him. His leg then meets the ground less like a pole: the first blow of a landing is 3.0 times his
-/// weight in place of 5.1 at the walk and 3.9 in place of 6.7 at the run. He is pulled as hard as before and is as near
-/// the capsule, but his feet slide more, at 1.14 m/s in place of 0.89 (Dec 29, 567 s:
+/// too weak to hold him. His leg then meets the ground less like a pole, held as he begins: when he lands, with 3.1
+/// times his weight in place of 3.9 at the walk, and with 3.2 in place of 5.1 at the run (Dec 29, 66 s each). The
+/// hardest steps of all, one in a minute, are no softer. His feet slide at 0.90 m/s in place of 0.76. They do so too
+/// when he is held `firm` on heavy joints; `firm` on light ones they slide at 1.14 (567 s:
 /// examples/geno_lab/recipes/twenty_third_night/README.md, "Light flywheels").
 pub const light_joints: geno.Drive = .{ .flywheels = 0.5, .hertz = 60 };
 
-/// HOW HE IS LED, AND HOW MUCH HE IS HELPED.
+/// HOW HE IS LED, AND HOW MUCH HE IS HELPED: as he begins, as little as keeps him on his way, so that one sees a body
+/// that weighs something. Measured on Dec 28 and 29 with the game's network, 567 s and more of each, at 3.78 and 6.16
+/// m/s over level land, stairs and hills of cubes, with a new wish every second or so
+/// (examples/geno_lab/recipes/twenty_third_night/README.md, "What makes the force in the game weak"):
+///
+///                                                           firm     as he begins
+///     pulled, on average, by so many times his weight       1.21     0.78
+///     the first blow of a foot, at a walk and at a run      5.2, 7.0     2.8, 3.5 times his weight
+///     from the capsule                                      8 cm     6 cm
+///     of the way that a wish asks for in its first second,
+///     the player makes                                      82 %     66 %
+///
+/// What makes the difference: a free play for his hips (`letSwing`), half the lead (`leads_share`), and joints that
+/// give way (`drive`). With the last two at their old values, and the free play alone, he is pulled by 1.0 and the
+/// player loses nothing.
 pub const Settings = struct {
     /// THE HELPING FORCE on the land. It draws him wherever his leader's hips are, however low (`none_under`): nobody
     /// lies down in a game, and up steep stairs a leader's hips are low over the land. IT TAKES HIM ALONG AND HARDLY
     /// LIFTS HIM: of what its spring asks for up and down he gets a fifth, which catches him where he sinks.
     ///
-    /// Measured on Dec 28 at 3.78 and 6.16 m/s over level land, stairs and hills of cubes, 189 s of it, five times
-    /// (this file's measuring test): 8 cm from the capsule on average, 50 at most, never lost, and pulled by 1.2 times
-    /// his weight. With all that the spring asks for it was 1.5 times. With nothing up and down it was 1.1 times, but
-    /// he stumbled on the stairs, and his pose was 18 cm from his leader's in place of 14. While steps still held his
-    /// toes (`robot_ground.Field.wall_grip`) and there was no leash he was 12 cm away; at 3 times his weight he then
-    /// lost the capsule twice in 189 s, and with none under 0.45 m six times.
+    /// Measured on Dec 28 at 3.78 and 6.16 m/s over level land, stairs and hills of cubes, five times 189 s of it, and
+    /// held `firm`: 8 cm from the capsule on average, 50 at most, never lost, and pulled by 1.2 times his weight. With
+    /// all that the spring asks for it was 1.5 times. With nothing up and down it was 1.1 times, but he stumbled on the
+    /// stairs, and his pose was 18 cm from his leader's in place of 14. While steps still held his toes
+    /// (`robot_ground.Field.wall_grip`) and there was no leash he was 12 cm away; at 3 times his weight he then lost
+    /// the capsule twice in 189 s, and with none under 0.45 m six times.
     ///
     /// THE GROUND CARRIES HIM EITHER WAY: from step to step the force lifts him as much as it presses him, on level
     /// land by up to 2.7 times his weight with all of its spring and by up to 0.9 with a fifth. And either way he
     /// LANDS HARD: the ground bears 7 to 10 times his weight as a foot comes down, about three times what a runner's
     /// does, and he is in the air for 57 steps of 100 at 3.78 m/s and for 63 at 6.16 (47 and 61 with all of it).
     help: track.Help = .{
-        .most_share = 4,
+        .most_share = 2,
         .joints_share = 0.5,
+        .turning_frequency = 4,
         .none_under = -10,
         .all_over = -9,
         .lifts_share = 0.2,
+        .rest_metres = 0.05,
+        .rest_speed = swingingSpeed(0.05),
     },
     /// The most it pulls while the capsule jumps, falls, or stands on something that is no land: as a share of his
     /// weight. There it lifts him too, whatever `help` says.
@@ -163,8 +183,8 @@ pub const Settings = struct {
     saving_steps: u32 = 1,
     /// WHO DECIDES WHERE THE PLAYER IS (`Walker.leadCapsule`): at 0 the capsule goes as the keys say, and he comes
     /// after it; at 1 it goes where his body goes, and the keys only tell him where to. Between the two each gives way
-    /// to the other by its share.
-    leads_share: f32 = 0,
+    /// to the other by its share. Over 0 the game must ask `leadCapsule` in each step of its physics.
+    leads_share: f32 = 0.5,
     /// How calmly the capsule comes to him, where he leads: a spring's frequency, in Hz, that never swings past him.
     capsule_comes_hertz: f32 = 1.5,
     /// THE LEASH between the two (`robot_track.Help.Leash`): how long it is, in metres, how softly it brakes, and the
@@ -174,7 +194,21 @@ pub const Settings = struct {
     leash_most_share: f32 = 10,
     /// HOW HIS JOINTS ARE DRIVEN: as in the body that his network learned in (null), or otherwise, as with
     /// `light_joints`. Nobody's joints change while he walks: he is begun again with the new ones, beside the capsule.
-    drive: ?geno.Drive = null,
+    drive: ?geno.Drive = light_joints,
+
+    /// HELD FIRMLY, for a game whose player has to go just as the keys say: they alone lead the capsule, and he is
+    /// drawn after it by up to four times his weight, without a free play, on the joints that his network learned with.
+    pub const firm: Settings = .{
+        .help = .{
+            .most_share = 4,
+            .joints_share = 0.5,
+            .none_under = -10,
+            .all_over = -9,
+            .lifts_share = 0.2,
+        },
+        .leads_share = 0,
+        .drive = null,
+    };
 
     /// GIVES THE PULL A FREE PLAY, in one number (`track.Help.rest_metres`): so far his hips may swing beside their
     /// place before it asks for anything, and as fast as hips go that swing so far with every step, to and fro 2.5
@@ -182,7 +216,12 @@ pub const Settings = struct {
     /// from the capsule in place of 8 (Dec 29, 945 s: examples/geno_lab/recipes/twenty_third_night/README.md).
     pub fn letSwing(settings: *Settings, metres: f32) void {
         settings.help.rest_metres = metres;
-        settings.help.rest_speed = metres * 2.5 * tau;
+        settings.help.rest_speed = swingingSpeed(metres);
+    }
+
+    /// How fast hips go, in m/s, that swing so far to and fro with every step, 2.5 times in a second.
+    fn swingingSpeed(metres: f32) f32 {
+        return metres * 2.5 * tau;
     }
 
     /// How much of what is too fast on the leash the capsule gives up, and not his body: as he leads; and where no
@@ -230,6 +269,10 @@ const most_single_step: f32 = 0.45;
 /// So far over the land, or so fast on its way up, the capsule has left it: in metres, and m/s.
 const off_the_land_metres: f64 = 0.4;
 const jumping_speed: f32 = 2;
+
+/// Something holds a capsule that goes at less than this share of what it is asked, for longer than so many seconds.
+const goes_nowhere_share: f32 = 0.05;
+const held_after_seconds: f32 = 0.05;
 
 /// How high his hips are over his soles as he stands, in metres: about.
 const standing_hips: f32 = 0.86;
@@ -290,6 +333,8 @@ pub const Walker = struct {
 
     /// What the game says: its capsule, and the land's tops in its own heights.
     capsule: Capsule = .{ .place = .{ 0, 0, 0 } },
+    /// For how long something has held the capsule along the world's x and along its y (`noteWhatHoldsIt`).
+    held_seconds: [2]f32 = .{ 0, 0 },
     tops: [land_count]f64 = @splat(0),
     /// The land in his world: as his body meets it, and as his leader treads on it (`layLand`).
     body_tops: [land_count]f32 = @splat(0),
@@ -308,7 +353,7 @@ pub const Walker = struct {
     taken_down: TakenDown,
 
     /// HIS BODY, following (`robot_lab.ChunkShow`), in an arena of its own; null until his first step.
-    arena: ArenaAllocator,
+    arena: SnugArena,
     show: ?ChunkShow = null,
     origin: VecDouble = .{ 0, 0, 0 },
     /// How often he was begun.
@@ -344,34 +389,61 @@ pub const Walker = struct {
         }
     };
 
-    /// GENO WITH THE NETWORK `network` (a player's file, `robot_dynaflow_trainer.Player`) and the motions of `takes`.
-    /// He stands nowhere until his first step.
+    /// GENO WITH THE NETWORK `network` (a player's file, `robot_dynaflow_trainer.Player`) and the motions of `takes`,
+    /// here and now, for whoever can wait for him (`Making` for a game that goes on). He stands nowhere until his first
+    /// step.
     pub fn create(
         gpa: Allocator,
         network: []const u8,
         takes: []const TakeFile,
         settings: Settings,
     ) !*Walker {
-        var document: codecs.xml.Document = try codecs.xml.parse(gpa, geno_model, null);
-        errdefer document.deinit();
-        var described: mjcf.Robot = try mjcf.readRobot(gpa, &document);
-        errdefer described.deinit();
-        // The network before the body: his joints are driven as they were where it learned, or as he is to have them.
-        var player: dynaflow_trainer.Player = try .read(gpa, network);
-        errdefer player.deinit(gpa);
-        const learned_drive: geno.Drive = player.drive;
-        player.drive = settings.drive orelse learned_drive;
+        var making: Making = .{ .gpa = gpa, .network = network, .takes = takes, .settings = settings };
+        defer making.deinit();
+        return making.finish();
+    }
+
+    /// WHAT HIS BODY IS BUILT FROM, `geno_model`, read.
+    const Description = struct {
+        document: codecs.xml.Document,
+        described: mjcf.Robot,
+
+        fn read(gpa: Allocator) !Description {
+            var document: codecs.xml.Document = try codecs.xml.parse(gpa, geno_model, null);
+            errdefer document.deinit();
+            return .{ .document = document, .described = try mjcf.readRobot(gpa, &document) };
+        }
+
+        fn deinit(description: *Description) void {
+            description.described.deinit();
+            description.document.deinit();
+            description.* = undefined;
+        }
+    };
+
+    /// His body as `description` has it and `learned`, his network, both his from here on: the joints driven as they
+    /// were where it learned, or as he is to have them. He has no motions yet, and nothing that is made of them
+    /// (`makeOwnParts`). Where it fails both are still the caller's.
+    fn createBody(
+        gpa: Allocator,
+        description: Description,
+        learned: dynaflow_trainer.Player,
+        settings: Settings,
+    ) !*Walker {
+        var player: dynaflow_trainer.Player = learned;
+        player.drive = settings.drive orelse learned.drive;
+        var described: mjcf.Robot = description.described;
         player.drive.putInto(&described);
         const walker: *Walker = try gpa.create(Walker);
         errdefer gpa.destroy(walker);
         walker.* = .{
             .gpa = gpa,
             .settings = settings,
-            .document = document,
+            .document = description.document,
             .described = described,
             .imported = try robot_mjcf.build(gpa, &described, geno.physicsOptions()),
             .player = player,
-            .learned_drive = learned_drive,
+            .learned_drive = learned.drive,
             .motions = undefined,
             .mover = undefined,
             .kept_mover = undefined,
@@ -379,20 +451,19 @@ pub const Walker = struct {
             .room = undefined,
             .made = undefined,
             .taken_down = undefined,
-            .arena = ArenaAllocator.init(gpa),
+            .arena = SnugArena.init(gpa),
             .posed = undefined,
         };
-        errdefer walker.arena.deinit();
-        errdefer walker.imported.deinit();
-        var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
-        defer bind.deinit(gpa);
-        walker.motions = try GenoMotions.init(gpa, &walker.imported, bind, takes);
-        errdefer walker.motions.deinit();
-        try walker.makeOwnParts();
-        for (0..settling_frames) |_| {
-            walker.standing_mover.step(&walker.motions, &walker.room, .{}, .{}, walker.made);
-        }
         return walker;
+    }
+
+    fn destroyBody(walker: *Walker) void {
+        const gpa: Allocator = walker.gpa;
+        walker.player.deinit(gpa);
+        walker.imported.deinit();
+        walker.described.deinit();
+        walker.document.deinit();
+        gpa.destroy(walker);
     }
 
     /// ANOTHER WALKER IN `first`'s BODY, with his network and his motions, for a crowd of them: each goes his own way,
@@ -421,16 +492,49 @@ pub const Walker = struct {
             .room = undefined,
             .made = undefined,
             .taken_down = undefined,
-            .arena = ArenaAllocator.init(gpa),
+            .arena = SnugArena.init(gpa),
             .posed = undefined,
         };
         errdefer walker.arena.deinit();
         const widths: [4]u32 = first.player.forward.widths;
         walker.player.forward = try dynaflow_learner.HostForward.init(gpa, widths[0], widths[1], widths[3]);
+        walker.player.forward.in_file = first.player.forward.in_file;
         errdefer walker.player.forward.deinit(gpa);
         try walker.makeOwnParts();
         walker.standing_mover.copyFrom(&first.standing_mover);
         return walker;
+    }
+
+    /// HE BECOMES AS `other` IS, who goes about in the same body (`createBeside`) and has begun as he has: how he
+    /// stands and moves, what his leader is about to do, and all that his game has told him. Told and answered alike
+    /// from here on the two go alike, to the bit; so whatever then differs between them comes of what one did
+    /// otherwise.
+    pub fn becomeLike(walker: *Walker, other: *const Walker) void {
+        const is_alike: bool = walker.player.weights.ptr == other.player.weights.ptr and
+            walker.show != null and other.show != null;
+        assertf(is_alike, @src(), "a walker of another body, or not begun: {} and {}", .{
+            walker.show != null,
+            other.show != null,
+        });
+        // Left alone: what all of them share, and room to work in, which nobody reads before he has written there.
+        makeSame(Walker, walker, other, &.{
+            "document",
+            "described",
+            "imported",
+            "player",
+            "learned_drive",
+            "motions",
+            "standing_mover",
+            "room",
+            "taken_down",
+            "posed",
+            "replay",
+            "worlds",
+            "bridges",
+            "terminal",
+            "apart",
+            "resume_state",
+        });
     }
 
     /// What is his alone, whoever's body he has: his leader, and where he and his leader's frames are made.
@@ -442,7 +546,7 @@ pub const Walker = struct {
         errdefer gpa.free(walker.made);
         walker.taken_down = try TakenDown.init(gpa, &walker.imported.model);
         errdefer walker.taken_down.deinit(gpa);
-        walker.posed = try rbt.Data.init(gpa, &walker.imported.model);
+        walker.posed = try rbt.Data.initPosed(gpa, &walker.imported.model);
         errdefer walker.posed.deinit();
         const leads: matched_character.Settings = walker.leaderSettings();
         walker.mover = try Mover.init(gpa, &walker.motions, leads);
@@ -465,15 +569,116 @@ pub const Walker = struct {
         walker.room.deinit(gpa);
         if (walker.is_beside_another) {
             walker.player.forward.deinit(gpa);
+            gpa.destroy(walker);
         } else {
             walker.motions.deinit();
-            walker.player.deinit(gpa);
-            walker.imported.deinit();
-            walker.described.deinit();
-            walker.document.deinit();
+            walker.destroyBody();
         }
-        gpa.destroy(walker);
     }
+
+    /// HIM MADE WHILE THE GAME GOES ON, a piece a step: reading his takes and sorting them for the search is done in
+    /// the game's jobs (`GenoMotions.Loader`), and what has to be done on its own thread is spread over its frames.
+    pub const Making = struct {
+        gpa: Allocator,
+        /// A player's file (`robot_dynaflow_trainer.Player`) and the takes, which the caller keeps until he is there.
+        network: []const u8,
+        takes: []const TakeFile,
+        settings: Settings,
+        /// WHETHER THE CALLER KEEPS `network` AS LONG AS HE LIVES: then he plays from it as it lies there
+        /// (`Player.readInPlace`). Otherwise his weights are copied out of it.
+        plays_from_file: bool = false,
+        /// The next of the pieces before his motions, in this order.
+        piece: enum { network, description, body, motions } = .network,
+        /// WHAT OF HIM THERE IS: his network and what his body is built from, then the body, which has both, and his
+        /// motions on their way.
+        player: ?dynaflow_trainer.Player = null,
+        description: ?Description = null,
+        walker: ?*Walker = null,
+        bind: ?geno.Posed = null,
+        loader: ?GenoMotions.Loader = null,
+
+        pub fn deinit(making: *Making) void {
+            const gpa: Allocator = making.gpa;
+            if (making.loader) |*loader| {
+                loader.deinit();
+            }
+            if (making.bind) |*bind| {
+                bind.deinit(gpa);
+            }
+            if (making.walker) |walker| {
+                walker.destroyBody();
+            }
+            if (making.description) |*description| {
+                description.deinit();
+            }
+            if (making.player) |*player| {
+                player.deinit(gpa);
+            }
+            making.* = undefined;
+        }
+
+        /// ONE PIECE MORE, and he himself when that was the last one: the caller's from there on (`Walker.destroy`).
+        /// `registry` is the game's table of jobs, with those of `motion_jobs.zig` in it, and `room` is where a job's
+        /// result lands (`motion_jobs.MotionsLoader.step`).
+        pub fn step(making: *Making, comptime registry: type, room: []u8) !?*Walker {
+            if (making.loader) |*loader| {
+                const motions: GenoMotions = try loader.step(registry, room) orelse return null;
+                return try making.stand(motions);
+            }
+            try making.goOn();
+            return null;
+        }
+
+        /// All that is left of him, here and now.
+        pub fn finish(making: *Making) !*Walker {
+            while (making.loader == null) {
+                try making.goOn();
+            }
+            return making.stand(try making.loader.?.finish());
+        }
+
+        /// The next piece of those before his motions.
+        fn goOn(making: *Making) !void {
+            const gpa: Allocator = making.gpa;
+            switch (making.piece) {
+                .network => {
+                    making.player = if (making.plays_from_file)
+                        try .readInPlace(gpa, making.network)
+                    else
+                        try .read(gpa, making.network);
+                    making.piece = .description;
+                },
+                .description => {
+                    making.description = try .read(gpa);
+                    making.piece = .body;
+                },
+                .body => {
+                    making.walker = try .createBody(gpa, making.description.?, making.player.?, making.settings);
+                    making.description = null;
+                    making.player = null;
+                    making.piece = .motions;
+                },
+                .motions => {
+                    const body: *const robot_mjcf.Imported = &making.walker.?.imported;
+                    making.bind = try geno.readPose(gpa, geno.bind_bvh);
+                    making.loader = try GenoMotions.Loader.init(gpa, body, making.bind.?, making.takes);
+                },
+            }
+        }
+
+        /// `motions` are his, and with them he is whole.
+        fn stand(making: *Making, motions: GenoMotions) !*Walker {
+            const walker: *Walker = making.walker.?;
+            walker.motions = motions;
+            errdefer walker.motions.deinit();
+            try walker.makeOwnParts();
+            for (0..settling_frames) |_| {
+                walker.standing_mover.step(&walker.motions, &walker.room, .{}, .{}, walker.made);
+            }
+            making.walker = null;
+            return walker;
+        }
+    };
 
     /// THE LEADER's SETTINGS: he goes and turns as he is asked, at the capsule's own speed, whatever the captures'
     /// actor did, and his feet pay for it (`motion_matching.SteeringSettings`).
@@ -509,6 +714,7 @@ pub const Walker = struct {
     pub fn beginStep(walker: *Walker, capsule: Capsule, seconds: f32) !bool {
         const was_off_the_land: bool = walker.is_off_the_land;
         walker.capsule = capsule;
+        walker.noteWhatHoldsIt(seconds);
         const has_his_joints: bool = eql(walker.wantedDrive(), walker.player.drive);
         const is_behind_it: bool = walker.show != null and has_his_joints and !walker.hasLostIt();
         if (!is_behind_it) {
@@ -585,6 +791,8 @@ pub const Walker = struct {
     /// has slowed down to him.
     ///
     /// THEN THE LEASH, for what of it is the capsule's (`Settings.capsuleGivesUp`).
+    ///
+    /// Where its game has just put the capsule elsewhere he has no say: he is begun again beside it in his next step.
     pub fn leadCapsule(walker: *const Walker, about_to: CapsuleStep) Vec {
         if (walker.show == null) {
             return about_to.keys_velocity;
@@ -594,6 +802,10 @@ pub const Walker = struct {
         const place: Vec = vec(_f32(from_origin[0]), _f32(from_origin[1]), 0);
         const his_velocity: Vec = vec(walker.centre_velocity[0], walker.centre_velocity[1], 0);
         const his_place: Vec = vec(walker.centre[0], walker.centre[1], 0) + his_velocity * splat(about_to.seconds_on);
+        const is_elsewhere: bool = length3(his_place - place) > settings.begins_again_metres;
+        if (is_elsewhere) {
+            return about_to.keys_velocity;
+        }
         var comes_velocity: Vec = about_to.velocity;
         inline for (0..2) |axis| {
             comes_velocity[axis] += about_to.seconds * rbt.stableSpringAccelToward(
@@ -673,7 +885,7 @@ pub const Walker = struct {
             show.end();
             walker.show = null;
         }
-        _ = walker.arena.reset(.retain_capacity);
+        walker.arena.reset();
     }
 
     fn task(walker: *const Walker) track.Task {
@@ -851,11 +1063,34 @@ pub const Walker = struct {
         return if (is_over_the_land) .{ .field = steps.field, .place = .{ .base = soles[2] } } else steps;
     }
 
-    /// What the player asks, as his leader hears it.
+    /// WHERE A WALL HOLDS THE CAPSULE, or whatever else does: along an axis of the world, as a world of cubes has its
+    /// walls, it is asked to go and does not. One that sets off moves within a frame, by the share that the keys have.
+    /// Where he leads altogether it goes nowhere before he does, and this tells nothing.
+    fn noteWhatHoldsIt(walker: *Walker, seconds: f32) void {
+        const capsule: Capsule = walker.capsule;
+        inline for (0..2) |axis| {
+            const goes: f32 = @abs(capsule.velocity[axis]);
+            const by_the_keys: f32 = (1 - walker.settings.leads_share) * @abs(capsule.wanted_velocity[axis]);
+            const is_held: bool = goes < goes_nowhere_share * by_the_keys;
+            walker.held_seconds[axis] = if (is_held) walker.held_seconds[axis] + seconds else 0;
+        }
+    }
+
+    /// WHAT THE PLAYER ASKS, AS HIS LEADER HEARS IT: where something holds the capsule, nothing.
+    ///
+    /// Who heard the keys there ran on into the wall, as far as the anchor let him that draws him back: 0.44 m at a
+    /// run, and with half the lead twice that. The force drew his body after him, with up to all its weights, and one
+    /// whose jump had brought him over the wall's edge stood up there until the key was let go.
     fn askedInput(walker: *const Walker) CharacterInput {
         const capsule: Capsule = walker.capsule;
+        var wanted: Vec = vec(capsule.wanted_velocity[0], capsule.wanted_velocity[1], 0);
+        inline for (0..2) |axis| {
+            if (walker.held_seconds[axis] > held_after_seconds) {
+                wanted[axis] = 0;
+            }
+        }
         return .{
-            .velocity = toMotions(vec(capsule.wanted_velocity[0], capsule.wanted_velocity[1], 0)),
+            .velocity = toMotions(wanted),
             .aim_direction = if (capsule.facing) |facing| toMotions(facing) else null,
         };
     }

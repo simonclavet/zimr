@@ -122,7 +122,7 @@ const expectError = std.testing.expectError;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const Io = std.Io;
 const Random = std.Random;
-const ArenaAllocator = std.heap.ArenaAllocator;
+const SnugArena = rbt.SnugArena;
 const testing_allocator = std.testing.allocator;
 const indexOfScalar = std.mem.indexOfScalar;
 const sortSlice = std.mem.sort;
@@ -3015,7 +3015,8 @@ pub const ReferenceScratch = struct {
     /// Scratch for model `m`. Memory: `gpa`, freed by `deinit`.
     pub fn init(gpa: Allocator, m: *const rbt.Model) !ReferenceScratch {
         const feature_count: usize = localSize(m.body_count);
-        var data: rbt.Data = try .init(gpa, m);
+        // A reference is posed and never stepped (`Fleet.referenceStateInto`).
+        var data: rbt.Data = try .initPosed(gpa, m);
         errdefer data.deinit();
         var state: State = try .init(gpa, m.body_count);
         errdefer state.deinit(gpa);
@@ -3970,14 +3971,14 @@ pub const Fleet = struct {
     /// Everything the fleet owns comes from here, and goes back in one call. A dozen buffers
     /// allocated one at a time is a dozen chances to leak the previous eleven when the thirteenth
     /// fails; an arena has one.
-    arena: ArenaAllocator,
+    arena: SnugArena,
     /// ONE ARENA PER CHARACTER, for everything its physics step can allocate from - its data, its collision world (and
     /// that world's per-step scratch arena), its bridge - each backed by the fleet's `gpa` directly. Characters step on
     /// several threads at once (`Options.physics_threads`), and an arena is not safe to allocate from on two threads:
     /// with every character's allocations in an arena of its own, the only allocator two steps can reach at once is
     /// `gpa`, which must therefore be thread-safe (Zig's general-purpose allocators are) whenever the fleet has
     /// threads.
-    character_arenas: []ArenaAllocator,
+    character_arenas: []SnugArena,
     m: *rbt.Model,
     /// The clips themselves are BORROWED - they must outlive the fleet, and they are read every
     /// step - but the list of them is COPIED into the fleet's own memory. A caller naturally builds
@@ -4440,13 +4441,13 @@ pub const Fleet = struct {
             .goes_on = undefined,
             .went_on = undefined,
         };
-        fleet.arena = ArenaAllocator.init(gpa);
+        fleet.arena = SnugArena.init(gpa);
         errdefer fleet.arena.deinit();
         const owned: Allocator = fleet.arena.allocator();
         fleet.* = .{
             .gpa = gpa,
             .arena = fleet.arena,
-            .character_arenas = try owned.alloc(ArenaAllocator, options.envs),
+            .character_arenas = try owned.alloc(SnugArena, options.envs),
             .m = m,
             .clips = try owned.dupe(*const dance.Clip, clips),
             .root = rootBody(m),
@@ -4665,7 +4666,7 @@ pub const Fleet = struct {
         // Each character's data, collision world and bridge in its own arena (`character_arenas`): its physics
         // step allocates from nothing another character's can reach at the same time.
         for (fleet.character_arenas) |*character_arena| {
-            character_arena.* = ArenaAllocator.init(gpa);
+            character_arena.* = SnugArena.init(gpa);
         }
         // They hold `gpa`'s memory, not the fleet arena's: a later failure must free them too.
         errdefer for (fleet.character_arenas) |*character_arena| {

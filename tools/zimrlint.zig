@@ -98,6 +98,7 @@
 const std = @import("std");
 const ast_children = @import("ast_children.zig");
 const cli = @import("cli");
+const dead_code = @import("dead_code.zig");
 const line_diff = @import("line_diff.zig");
 const stale_pointers = @import("stale_pointers.zig");
 const ArrayList = std.ArrayList;
@@ -782,6 +783,7 @@ fn isWorkInProgressIn(notes: []const RuleNote, tag: []const u8) bool {
 }
 
 const stale_pointer_tag: []const u8 = "stale-pointer";
+const dead_code_tag: []const u8 = "dead-code";
 
 const rule_notes = [_]RuleNote{
     .{
@@ -834,6 +836,28 @@ const rule_notes = [_]RuleNote{
         \\All files of the run are read together, so the full-tree gate is the run that
         \\counts: a call into a file outside it is taken to change nothing. How it is
         \\found, and what is let pass: the head of tools/stale_pointers.zig.
+        ,
+    },
+    .{
+        .tag = dead_code_tag,
+        .title = "dead-code - unreachable files, declarations, methods, cycles, or test-only pub code",
+        .body =
+        \\Zig analyzes declarations lazily, so unused `pub` functions, dead struct methods,
+        \\unreachable cycles, stale features kept alive only by their old unit tests, and
+        \\orphan `.zig` files compile without a warning.
+        \\
+        \\This rule reads every file of the run together (tools/dead_code.zig) and traces
+        \\reachability from the build's declared entry points (`--entry`), public library
+        \\surfaces (`--api`), and standalone test roots (`--test-root`).
+        \\  * In an app (`--entry` roots only): every `pub` and private function, method,
+        \\    type, and file must be reachable from production entries, not merely tests.
+        \\  * In a library (`--api` roots): declared public exports stay live without
+        \\    in-repo examples; private decls, internal modules, tools, and orphan files
+        \\    stay strictly checked.
+        \\  * Deliberately kept dead code (debug tools, planned hooks): mark the root of
+        \\    the kept code with `// lint:off dead-code: <why>` (or file-level `//!`).
+        \\    Its private helpers stay live transitively, and once real code reaches it,
+        \\    the rule flags the directive as stale so it does not rot.
         ,
     },
     .{
@@ -8750,6 +8774,22 @@ const Args = struct {
     /// `--reads <folder>`: its .zig files are not linted, only read, so that `stale-pointer` knows what their functions
     /// change - a project hands over zimr's `src`. Repeatable.
     reads: []const []const u8 = &.{},
+    /// `--entry <path[:syms]>`: program/app/shader/kernel entry point for `dead-code`. Repeatable.
+    entries: []const []const u8 = &.{},
+    /// `--api <path>`: declared public library surface root for `dead-code`. Repeatable.
+    apis: []const []const u8 = &.{},
+    /// `--test-root <path>`: standalone test root for `dead-code`. Repeatable.
+    test_roots: []const []const u8 = &.{},
+    /// `--module <name>=<path>`: explicit build-wired module import target for `dead-code`. Repeatable.
+    modules: []const []const u8 = &.{},
+    /// `--used-by <folder>`: external consumer sources read as live callers for `dead-code`, never linted. Repeatable.
+    used_by: []const []const u8 = &.{},
+    /// `--roots-from <path>`: file listing dead-code roots/modules (`entry`/`api`/`test`/`module`), one per line.
+    roots_from: ?[]const u8 = null,
+    /// `--flag-private-test-only`: flag private decls in production files reached only by tests.
+    flag_private_test_only: bool = false,
+    /// `--dead-code-stats`: print summary counts of the dead-code pass.
+    dead_code_stats: bool = false,
     /// `--baseline <path>` grandfathers the violations a tree already has.
     ///
     /// WHY THIS EXISTS. `childNodes` returned no children for `.assign` and `.while_cont`, so
@@ -8929,6 +8969,14 @@ fn configHash(args: *const Args) u64 {
 const LintCli = struct {
     @"--files-from": ?[]const u8 = null,
     @"--reads": []const []const u8 = &.{},
+    @"--entry": []const []const u8 = &.{},
+    @"--api": []const []const u8 = &.{},
+    @"--test-root": []const []const u8 = &.{},
+    @"--module": []const []const u8 = &.{},
+    @"--used-by": []const []const u8 = &.{},
+    @"--roots-from": ?[]const u8 = null,
+    @"--flag-private-test-only": bool = false,
+    @"--dead-code-stats": bool = false,
     @"--enable": []const []const u8 = &.{},
     @"--decl-order-only": bool = false,
     @"--cache-dir": []const u8 = default_stamp_dir,
@@ -8951,6 +8999,14 @@ const lint_cli: cli.Config(LintCli) = .{
     .args = .{
         .@"--files-from" = .{ .description = "a list of more files to lint, one path a line (what a build passes)" },
         .@"--reads" = .{ .description = "a folder of sources to read, not to lint, for stale-pointer; repeatable" },
+        .@"--entry" = .{ .description = "entry point root (`path` or `path:sym1,sym2`) for dead-code; repeatable" },
+        .@"--api" = .{ .description = "public library API root file for dead-code; repeatable" },
+        .@"--test-root" = .{ .description = "standalone test root file for dead-code; repeatable" },
+        .@"--module" = .{ .description = "build-wired module map `name=path` for dead-code; repeatable" },
+        .@"--used-by" = .{ .description = "external consumer folder read as live callers for dead-code; repeatable" },
+        .@"--roots-from" = .{ .description = "file of dead-code roots (`entry`/`api`/`test`/`module`), one per line" },
+        .@"--flag-private-test-only" = .{ .description = "also flag private decls in prod files used only by tests" },
+        .@"--dead-code-stats" = .{ .description = "print dead-code pass summary counts" },
         .@"--enable" = .{ .description = "the rules to check, comma-separated; repeatable (see --list-rules)" },
         .@"--decl-order-only" = .{ .description = "run only the decl-order rule" },
         .@"--cache-dir" = .{ .description = "where the per-file clean stamps live" },
@@ -8996,6 +9052,14 @@ fn parseArgs(gpa: Allocator, arena: Allocator, argv: []const [:0]const u8) !Args
     errdefer a.files.deinit(gpa);
     a.files_from = parsed.@"--files-from";
     a.reads = parsed.@"--reads";
+    a.entries = parsed.@"--entry";
+    a.apis = parsed.@"--api";
+    a.test_roots = parsed.@"--test-root";
+    a.modules = parsed.@"--module";
+    a.used_by = parsed.@"--used-by";
+    a.roots_from = parsed.@"--roots-from";
+    a.flag_private_test_only = parsed.@"--flag-private-test-only";
+    a.dead_code_stats = parsed.@"--dead-code-stats";
     for (parsed.@"--enable") |list| {
         if (enableRules(&a.enabled, list)) |unknown_tag| {
             std.debug.print("zimrlint: --enable: '{s}' is not a rule\n", .{unknown_tag});
@@ -10397,6 +10461,190 @@ fn checkStalePointers(
     }
 }
 
+/// The 1-based lines of `source` where a `// lint:off <tag>` directive itself stands.
+fn directiveLinesFor(arena: Allocator, source: [:0]const u8, tag: []const u8) ![]const u32 {
+    var found: ArrayList(u32) = .empty;
+    var number: u32 = 1;
+    var lines: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, source, '\n');
+    while (lines.next()) |line| : (number += 1) {
+        if (indexOf(u8, line, tag) == null) {
+            continue;
+        }
+        if (lineHasDirectiveFor(source, number, tag, .anywhere)) {
+            try found.append(arena, number);
+        }
+    }
+    return found.items;
+}
+
+const EntrySpec = struct { path: []const u8, symbols: []const u8 };
+
+/// Split an `--entry` argument into `(path, symbols)`: accepts `path:sym1,sym2` (handles
+/// Windows drive letters by splitting only at `.zig:`) and `sym1,sym2=path` (for `addPrefixedFileArg`).
+fn splitEntrySpec(spec: []const u8) EntrySpec {
+    if (indexOf(u8, spec, ".zig:")) |pos| {
+        return .{ .path = spec[0 .. pos + 4], .symbols = spec[pos + 5 ..] };
+    }
+    if (indexOfScalar(u8, spec, '=')) |eq| {
+        return .{ .path = spec[eq + 1 ..], .symbols = spec[0..eq] };
+    }
+    return .{ .path = spec, .symbols = "" };
+}
+
+fn appendRootsFromText(
+    arena: Allocator,
+    text: []const u8,
+    roots: *ArrayList(dead_code.RootSpec),
+    modules: *ArrayList(dead_code.ModuleMap),
+) !void {
+    var lines: std.mem.TokenIterator(u8, .any) = std.mem.tokenizeAny(u8, text, "\r\n");
+    while (lines.next()) |raw| {
+        const line: []const u8 = trim(u8, raw, " \t");
+        if (line.len == 0 or line[0] == '#') {
+            continue;
+        }
+        if (startsWith(u8, line, "entry ")) {
+            const parts: EntrySpec = splitEntrySpec(trim(u8, line["entry ".len..], " \t"));
+            try roots.append(arena, .{ .path = parts.path, .kind = .entry, .symbols = parts.symbols });
+        } else if (startsWith(u8, line, "api ")) {
+            try roots.append(arena, .{ .path = trim(u8, line["api ".len..], " \t"), .kind = .api });
+        } else if (startsWith(u8, line, "test ")) {
+            try roots.append(arena, .{ .path = trim(u8, line["test ".len..], " \t"), .kind = .test_root });
+        } else if (startsWith(u8, line, "module ")) {
+            const rest: []const u8 = trim(u8, line["module ".len..], " \t");
+            if (indexOfScalar(u8, rest, '=')) |eq| {
+                try modules.append(arena, .{ .name = rest[0..eq], .path = rest[eq + 1 ..] });
+            }
+        }
+    }
+}
+
+/// -- `dead-code`: whole-project reachability over every file of the run --
+///
+/// Hands the files of the run, `--reads`, and `--used-by` consumers to `dead_code.check`.
+/// Clean runs leave a whole-tree stamp so subsequent builds skip the pass while nothing changed.
+fn checkDeadCode(
+    gpa: Allocator,
+    io: Io,
+    args: *const Args,
+    binary_mtime_ns: i128,
+    out_issues: *ArrayList(Issue),
+    stats_out: ?*dead_code.Stats,
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+
+    const read_files: []const []const u8 = try filesToRead(io, arena, args.reads);
+    const consumer_files: []const []const u8 = try filesToRead(io, arena, args.used_by);
+
+    var roots: ArrayList(dead_code.RootSpec) = .empty;
+    var modules: ArrayList(dead_code.ModuleMap) = .empty;
+    if (args.roots_from) |roots_path| {
+        const text: []u8 = try Io.Dir.cwd().readFileAlloc(io, roots_path, arena, .unlimited);
+        try appendRootsFromText(arena, text, &roots, &modules);
+    }
+    for (args.entries) |spec| {
+        const parts: EntrySpec = splitEntrySpec(spec);
+        try roots.append(arena, .{ .path = parts.path, .kind = .entry, .symbols = parts.symbols });
+    }
+    for (args.apis) |path| {
+        try roots.append(arena, .{ .path = path, .kind = .api });
+    }
+    for (args.test_roots) |path| {
+        try roots.append(arena, .{ .path = path, .kind = .test_root });
+    }
+    for (args.modules) |spec| {
+        if (indexOfScalar(u8, spec, '=')) |eq| {
+            try modules.append(arena, .{ .name = spec[0..eq], .path = spec[eq + 1 ..] });
+        }
+    }
+
+    var seen: StringHashMap(void) = .empty;
+    var state: std.hash.Wyhash = .init(0);
+    var sources: ArrayList(dead_code.Source) = .empty;
+
+    const groups = [_]struct { paths: []const []const u8, is_checked: bool, is_consumer: bool }{
+        .{ .paths = args.files.items, .is_checked = true, .is_consumer = false },
+        .{ .paths = read_files, .is_checked = false, .is_consumer = false },
+        .{ .paths = consumer_files, .is_checked = false, .is_consumer = true },
+    };
+    for (groups) |g| {
+        for (g.paths) |path| {
+            const whole_path: []const u8 = try std.fs.path.resolveAlloc(arena, &.{path});
+            if (seen.contains(whole_path)) {
+                continue;
+            }
+            try seen.put(arena, whole_path, {});
+            const stat: Io.Dir.Stat = Io.Dir.cwd().statFile(io, path, .{}) catch continue;
+            state.update(path);
+            state.update(asBytes(&stat.mtime.nanoseconds));
+            state.update(asBytes(&g.is_checked));
+            state.update(asBytes(&g.is_consumer));
+            try sources.append(arena, .{
+                .path = path,
+                .text = "",
+                .is_checked = g.is_checked and !isSkipped(path),
+                .is_consumer = g.is_consumer,
+            });
+        }
+    }
+    for (roots.items) |r| {
+        state.update(r.path);
+        state.update(@tagName(r.kind));
+        state.update(r.symbols);
+    }
+    for (modules.items) |m| {
+        state.update(m.name);
+        state.update("=");
+        state.update(m.path);
+    }
+    state.update(asBytes(&args.flag_private_test_only));
+
+    const stamp_path: []const u8 = try stampPathFor(arena, args.cache_dir, dead_code_tag);
+    const now: Stamp = .{ .source_mtime_ns = 0, .binary_mtime_ns = binary_mtime_ns, .config_hash = state.final() };
+    if (!args.dead_code_stats) {
+        if (loadStamp(io, gpa, stamp_path)) |before| {
+            if (before.binary_mtime_ns == now.binary_mtime_ns and before.config_hash == now.config_hash) {
+                return;
+            }
+        }
+    }
+
+    for (sources.items) |*source| {
+        source.text = try Io.Dir.cwd().readFileAllocOptions(io, source.path, arena, .unlimited, .@"1", 0);
+        source.file_suppressed = fileSuppressedByDirective(source.text, dead_code_tag);
+        source.lines_let_pass = try linesLetPass(arena, source.text, dead_code_tag);
+        source.directive_lines = try directiveLinesFor(arena, source.text, dead_code_tag);
+    }
+
+    var findings: ArrayList(dead_code.Finding) = .empty;
+    defer findings.deinit(gpa);
+    errdefer for (findings.items) |finding| {
+        gpa.free(finding.message);
+    };
+    try dead_code.check(gpa, io, sources.items, .{
+        .roots = roots.items,
+        .modules = modules.items,
+        .flag_private_test_only = args.flag_private_test_only,
+    }, &findings, stats_out);
+
+    try out_issues.ensureUnusedCapacity(gpa, findings.items.len);
+    for (findings.items) |finding| {
+        out_issues.appendAssumeCapacity(.{
+            .file = finding.path,
+            .line = finding.line,
+            .col = finding.column,
+            .tag = dead_code_tag,
+            .message = finding.message,
+            .rule = 0,
+        });
+    }
+    if (findings.items.len == 0) {
+        writeStamp(io, stamp_path, now);
+    }
+}
+
 /// Returns the exit code rather than calling `std.process.exit`, so every path out -
 /// the failing one included - unwinds the defers and reaches `start.zig`'s leak check.
 /// An `exit(1)` skipped it, which made a leak visible only on a CLEAN tree: the
@@ -10453,6 +10701,23 @@ pub fn main(init: std.process.Init) !u8 {
         break :blk stat.mtime.nanoseconds;
     };
 
+    var any_per_file_rule: bool = args.fix or args.write_baseline;
+    if (!any_per_file_rule) {
+        for (args.enabled, 0..) |on, idx| {
+            if (!on) {
+                continue;
+            }
+            const tag: []const u8 = rule_notes[idx].tag;
+            if (!eql(u8, tag, "import-cycle") and
+                !eql(u8, tag, stale_pointer_tag) and
+                !eql(u8, tag, dead_code_tag))
+            {
+                any_per_file_rule = true;
+                break;
+            }
+        }
+    }
+
     // ---- Module alias registry -------------------------------------
     // Collect every input file's `//! lint:alias <name>` BEFORE checking any
     // file: canonical-alias needs the declarations up front. Reads headers only
@@ -10460,19 +10725,21 @@ pub fn main(init: std.process.Init) !u8 {
     // cheap even though it also visits files the mtime cache would skip.
     var alias_list: ArrayList(AliasDecl) = .empty;
     defer alias_list.deinit(gpa);
-    for (args.files.items) |path| {
-        if (isSkipped(path)) {
-            continue;
+    if (any_per_file_rule) {
+        for (args.files.items) |path| {
+            if (isSkipped(path)) {
+                continue;
+            }
+            // NOTE: `.limited(n)` ERRORS on a file bigger than n rather than truncating,
+            // which silently skipped every module over 8 KB. Read whole files.
+            const head: []u8 = Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited) catch continue;
+            defer gpa.free(head);
+            const declared: []const u8 = declaredAliasOf(head) orelse continue;
+            try alias_list.append(gpa, .{
+                .stem = try arena.dupe(u8, moduleStem(path)),
+                .alias = try arena.dupe(u8, declared),
+            });
         }
-        // NOTE: `.limited(n)` ERRORS on a file bigger than n rather than truncating,
-        // which silently skipped every module over 8 KB. Read whole files.
-        const head: []u8 = Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited) catch continue;
-        defer gpa.free(head);
-        const declared: []const u8 = declaredAliasOf(head) orelse continue;
-        try alias_list.append(gpa, .{
-            .stem = try arena.dupe(u8, moduleStem(path)),
-            .alias = try arena.dupe(u8, declared),
-        });
     }
     args.aliases = alias_list.items;
     const config_hash: u64 = configHash(&args);
@@ -10538,8 +10805,13 @@ pub fn main(init: std.process.Init) !u8 {
     // to appear once per `lint-check` invocation, not once per file.
     var seen_tags: StringHashMap(void) = .empty;
     defer seen_tags.deinit(gpa);
+    var unused_global_sites: StringHashMap(void) = .empty;
+    defer unused_global_sites.deinit(arena);
+    const track_unused_dedup: bool = args.enabled[ruleIndex("unused-global").?] and
+        args.enabled[ruleIndex(dead_code_tag).?];
 
-    for (args.files.items) |path| {
+    const per_file_paths: []const []const u8 = if (any_per_file_rule) args.files.items else &.{};
+    for (per_file_paths) |path| {
         if (isSkipped(path)) {
             continue;
         }
@@ -10723,6 +10995,14 @@ pub fn main(init: std.process.Init) !u8 {
             try kept.appendSlice(gpa, issues.items);
         }
 
+        if (track_unused_dedup) {
+            for (kept.items) |is| {
+                if (eql(u8, is.tag, "unused-global")) {
+                    const site_key: []u8 = try allocPrint(arena, "{s}:{d}", .{ is.file, is.line });
+                    try unused_global_sites.put(arena, site_key, {});
+                }
+            }
+        }
         total_fixable += try printIssues(gpa, out, &seen_tags, kept.items, autofix_note);
         // Reports of rules in progress are printed with the rest but counted apart: they never fail the run.
         const failing: usize = failingCount(kept.items);
@@ -10776,6 +11056,46 @@ pub fn main(init: std.process.Init) !u8 {
         try checkStalePointers(gpa, io, &args, binary_mtime_ns, &stale_issues);
         total_fixable += try printIssues(gpa, out, &seen_tags, stale_issues.items, autofix_note);
         total_issues += stale_issues.items.len;
+    }
+    if (args.enabled[ruleIndex(dead_code_tag).?] and !args.fix) {
+        var dead_issues: ArrayList(Issue) = .empty;
+        defer {
+            for (dead_issues.items) |is| {
+                is.deinit(gpa);
+            }
+            dead_issues.deinit(gpa);
+        }
+        var dc_stats: dead_code.Stats = .{};
+        try checkDeadCode(gpa, io, &args, binary_mtime_ns, &dead_issues, &dc_stats);
+        if (unused_global_sites.count() > 0) {
+            var write_idx: usize = 0;
+            for (dead_issues.items) |is| {
+                const site_key: []u8 = try allocPrint(arena, "{s}:{d}", .{ is.file, is.line });
+                if (unused_global_sites.contains(site_key)) {
+                    is.deinit(gpa);
+                } else {
+                    dead_issues.items[write_idx] = is;
+                    write_idx += 1;
+                }
+            }
+            dead_issues.items.len = write_idx;
+        }
+        total_fixable += try printIssues(gpa, out, &seen_tags, dead_issues.items, autofix_note);
+        total_issues += dead_issues.items.len;
+        if (args.dead_code_stats) {
+            try out.print(
+                "dead-code stats: files={d} orphans={d} dead_decls={d} test_only_pub={d} " ++
+                    "test_only_private={d} stale_directives={d}\n",
+                .{
+                    dc_stats.files_total,
+                    dc_stats.orphan_files,
+                    dc_stats.dead_decls,
+                    dc_stats.test_only_pub_decls,
+                    dc_stats.test_only_private_decls,
+                    dc_stats.stale_directives,
+                },
+            );
+        }
     }
 
     if (total_work_in_progress > 0) {
@@ -12861,4 +13181,98 @@ test "stale-pointer: the call and the change in two files, a folder that is only
     try writeFileWhole(io, game, "//! lint:off stale-pointer: not in this file\n" ++ head ++ tail);
     try expectStaleLines(&args, &.{game}, &.{});
     try expect(loadStamp(io, testing_allocator, stamp_path).?.config_hash != stamp.config_hash);
+}
+
+test "dead-code: cross-file roots, transitive/stale lint:off, used-by consumer, and stamp cache" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const io: Io = std.testing.io;
+    var tmp: std.testing.TmpDir = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder: []const u8 = try allocPrint(arena, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const app: []const u8 = try allocPrint(arena, "{s}/app.zig", .{folder});
+    const lib: []const u8 = try allocPrint(arena, "{s}/lib.zig", .{folder});
+    const consumer_dir: []const u8 = try allocPrint(arena, "{s}/consumer", .{folder});
+    const consumer: []const u8 = try allocPrint(arena, "{s}/game.zig", .{consumer_dir});
+    try tmp.dir.createDirPath(io, "consumer");
+
+    try writeFileWhole(io, lib,
+        \\pub fn usedByApp() void {}
+        \\pub fn usedByConsumer() void {}
+        \\pub fn deadEverywhere() void {}
+        \\
+    );
+    try writeFileWhole(io, app,
+        \\const lib = @import("lib.zig");
+        \\// lint:off dead-code: kept debug entry
+        \\fn keptDebug() void {
+        \\    keptDebugHelper();
+        \\}
+        \\fn keptDebugHelper() void {}
+        \\pub fn main() void {
+        \\    lib.usedByApp();
+        \\}
+        \\
+    );
+    try writeFileWhole(io, consumer,
+        \\const lib = @import("../lib.zig");
+        \\pub fn main() void {
+        \\    lib.usedByConsumer();
+        \\}
+        \\
+    );
+
+    var args: Args = .{
+        .files = .empty,
+        .cache_dir = folder,
+        .entries = &.{app},
+    };
+    defer args.deinit(testing_allocator);
+    try args.files.appendSlice(testing_allocator, &.{ app, lib });
+
+    // Without `--used-by`, both `usedByConsumer` and `deadEverywhere` are reported.
+    {
+        var issues: ArrayList(Issue) = .empty;
+        defer {
+            for (issues.items) |is| {
+                is.deinit(testing_allocator);
+            }
+            issues.deinit(testing_allocator);
+        }
+        try checkDeadCode(testing_allocator, io, &args, 0, &issues, null);
+        try expect(issues.items.len == 2);
+    }
+
+    // With `--used-by consumer`, `usedByConsumer` becomes live; only `deadEverywhere` stays dead.
+    args.used_by = &.{consumer_dir};
+    {
+        var issues: ArrayList(Issue) = .empty;
+        defer {
+            for (issues.items) |is| {
+                is.deinit(testing_allocator);
+            }
+            issues.deinit(testing_allocator);
+        }
+        try checkDeadCode(testing_allocator, io, &args, 0, &issues, null);
+        try expect(issues.items.len == 1);
+        try expect(indexOf(u8, issues.items[0].message, "'deadEverywhere'") != null);
+    }
+
+    // Clean tree leaves a stamp and skips on repeat.
+    try writeFileWhole(io, lib,
+        \\pub fn usedByApp() void {}
+        \\pub fn usedByConsumer() void {}
+        \\
+    );
+    {
+        var issues: ArrayList(Issue) = .empty;
+        defer issues.deinit(testing_allocator);
+        try checkDeadCode(testing_allocator, io, &args, 0, &issues, null);
+        try expect(issues.items.len == 0);
+        const stamp_path: []const u8 = try stampPathFor(arena, folder, dead_code_tag);
+        try expect(loadStamp(io, testing_allocator, stamp_path) != null);
+        try checkDeadCode(testing_allocator, io, &args, 0, &issues, null);
+        try expect(issues.items.len == 0);
+    }
 }

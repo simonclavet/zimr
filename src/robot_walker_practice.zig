@@ -21,6 +21,14 @@
 //! that is what a fall costs. All of it stays in the round's rows (`Round`) for whoever learns from it
 //! (`tools/walker_trainer.zig`).
 //!
+//! EVERY MOMENT TWICE (`Options.in_pairs`). How well a tenth of a second goes hangs on a hundred things, and what
+//! chance did to his legs is the least of them. So the pupils go in pairs: before each stretch of a few chunks the
+//! second is made the same as the first, to the bit (`Walker.becomeLike`), in the same moment of the same game. Then
+//! one does what chance says, and the other the opposite of it. All that the two share - the land, the wish, how he
+//! stood, what the critic had wrong - is the same in both, and falls out where one's worth is taken from the other's:
+//! what is left is what chance did. A critic of their own learns to tell that early, from what the two feel
+//! (`twin_critic.zig`, `Round.feelings`).
+//!
 //! COORDINATES are the walker's: z up, metres, places in the game's world in f64.
 
 const std = @import("std");
@@ -30,14 +38,18 @@ const rbt = @import("robot");
 const dynaflow = @import("robot_dynaflow.zig");
 const dynaflow_learner = @import("robot_dynaflow_learner.zig");
 const lab = @import("robot_lab.zig");
+const last_layer = @import("last_layer.zig");
 const matched_character = @import("matched_character.zig");
 const robot_ground = @import("robot_ground.zig");
 const robot_stream = @import("robot_stream.zig");
 const robot_walker = @import("robot_walker.zig");
 const track = @import("robot_track.zig");
+const twin_critic = @import("twin_critic.zig");
 
 const Allocator = std.mem.Allocator;
+const Atomic = std.atomic.Value;
 const Io = std.Io;
+const indexOf = std.mem.indexOf;
 
 const Vec = zm.Vec;
 const VecDouble = zm.VecDouble;
@@ -89,7 +101,8 @@ pub const SmallGame = struct {
     capsule: Capsule = .{ .place = .{ 0, 0, 0 } },
     /// How steep the last metre and a half went up.
     grade: f32 = 0,
-    /// Who leads the capsule, if anybody does (`Walker.leadCapsule`).
+    /// Who has a say in where the capsule goes, by his own settings (`Walker.leadCapsule`). Without him it goes as it
+    /// is asked, which only a walker whose `leads_share` is 0 reckons with.
     walker: ?*const Walker = null,
 
     /// Level land; stairs up along x, two blocks deep each, a landing, and as many down; a ledge across x, so many
@@ -213,6 +226,11 @@ pub const Measures = struct {
     turn_sum: f64 = 0,
     /// How hard the ground pushed him up at most in one step.
     most_borne: f32 = 0,
+    /// HOW HARD HE LANDS: how many times his weight the ground bears as it meets him after a step without it, summed
+    /// over those landings; and what it bore the frame before.
+    landing_sum: f64 = 0,
+    landings: u32 = 0,
+    borne_before: f32 = 1,
     apart_sum: f64 = 0,
     most_apart: f32 = 0,
     /// How fast his feet go over the ground that they touch, summed over those that touch it (`track.QualityStep`),
@@ -253,7 +271,14 @@ pub const Measures = struct {
         measures.pull_sum += _f64(walker.pulledBy());
         measures.most_pull = @max(measures.most_pull, walker.pulledBy());
         measures.turn_sum += _f64(walker.turnedBy());
-        measures.most_borne = @max(measures.most_borne, walker.borneByGround());
+        const borne: f32 = walker.borneByGround();
+        measures.most_borne = @max(measures.most_borne, borne);
+        const has_landed: bool = measures.borne_before < 0.05 and borne > 0.05;
+        if (has_landed) {
+            measures.landing_sum += _f64(borne);
+            measures.landings += 1;
+        }
+        measures.borne_before = borne;
         measures.apart_sum += _f64(fleet.poseApart(0));
         measures.most_apart = @max(measures.most_apart, fleet.poseApart(0));
         measures.slide_sum += _f64(fleet.quality[0].slip_speed_sum);
@@ -273,6 +298,8 @@ pub const Measures = struct {
         measures.most_pull = @max(measures.most_pull, more.most_pull);
         measures.turn_sum += more.turn_sum;
         measures.most_borne = @max(measures.most_borne, more.most_borne);
+        measures.landing_sum += more.landing_sum;
+        measures.landings += more.landings;
         measures.apart_sum += more.apart_sum;
         measures.most_apart = @max(measures.most_apart, more.most_apart);
         measures.slide_sum += more.slide_sum;
@@ -288,6 +315,11 @@ pub const Measures = struct {
         measures.decide_milliseconds += more.decide_milliseconds;
         measures.longest_milliseconds = @max(measures.longest_milliseconds, more.longest_milliseconds);
         measures.decisions += more.decisions;
+    }
+
+    /// As how many times his weight the ground meets him, on average, when he has been off it.
+    pub fn landsWith(measures: Measures) f64 {
+        return measures.landing_sum / _f64(@max(measures.landings, 1));
     }
 
     /// All of it as one line of text, in `buffer`.
@@ -310,11 +342,14 @@ pub const Measures = struct {
             100 * measures.leader_away_sum / frames,
             100 * measures.most_leader_away,
         });
-        try text.print("pulled {d:.2} {d:4.1}, turned {d:.2} m, borne {d:4.1}; apart {d:4.1} cm {d:3.0}; ", .{
+        try text.print("pulled {d:.2} {d:4.1}, turned {d:.2} m, borne {d:4.1}, lands with {d:.1}; ", .{
             measures.pull_sum / frames,
             measures.most_pull,
             measures.turn_sum / frames,
             measures.most_borne,
+            measures.landsWith(),
+        });
+        try text.print("apart {d:4.1} cm {d:3.0}; ", .{
             100 * measures.apart_sum / frames,
             100 * measures.most_apart,
         });
@@ -503,17 +538,18 @@ pub const Hold = enum {
 pub const Prices = struct {
     /// To be on his feet at all: so that no other price ever makes a fall the better bargain.
     up: f32 = 0.5,
-    /// THE SPEED ASKED, half of it for being near and half for being exact: each half is worth a third where the
-    /// capsule goes otherwise than asked by so many m/s.
-    speed: f32 = 1,
-    near_mps: f32 = 2.5,
+    /// THE SPEED ASKED, half of it for being near and half for being exact. The near half falls evenly to nothing where
+    /// the capsule goes otherwise than asked by `far_mps`: so each m/s towards it is worth as much to him who stands
+    /// still as to him who is almost there. The exact half is worth a third at `exact_mps`.
+    speed: f32 = 1.5,
+    far_mps: f32 = 6,
     exact_mps: f32 = 0.5,
     /// His leader's pose and motion: all of it where he moves as his leader does.
     pose: f32 = 1,
     /// WHAT HOLDS HIM, so that he needs less of it: each of his weights that pulled him, and each metre of lever that
     /// they turned him on.
-    pull: f32 = 0.2,
-    turn: f32 = 0.2,
+    pull: f32 = 0.3,
+    turn: f32 = 0.3,
     /// Each m/s that a foot slides over the ground it stands on.
     slide: f32 = 0.05,
     /// HIS JOINTS' EFFORT (`robot_dynaflow.AuxWeights`): their torques and how suddenly they speed up.
@@ -553,8 +589,8 @@ pub const Worth = struct {
 pub const Lessons = struct {
     /// The pupils in each hold, for good: those whom nobody holds fall every few seconds, and would hardly be seen
     /// where each new life drew its hold. The rest are by themselves.
-    looser_share: f32 = 0.5,
-    lighter_share: f32 = 0.25,
+    looser_share: f32 = 0.3,
+    lighter_share: f32 = 0.35,
     /// Level land, stairs, and hills for the rest.
     level_share: f32 = 0.35,
     stairs_share: f32 = 0.2,
@@ -580,11 +616,47 @@ pub const Lessons = struct {
     }
 };
 
+/// WHERE HE TRIES THINGS OUT, times `Crowd.Options.spread`: 0 leaves a part of his body to his network. Of 120,000
+/// tenths of a second, how each went said something about what chance had done to his legs and arms, and hardly
+/// anything about the rest; and only about what it had done alike to a chunk's three decisions, for the joints follow a
+/// command slowly. What teaches nothing is noise to what does.
+pub const Tries = struct {
+    legs: f32 = 1,
+    arms: f32 = 1,
+    spine: f32 = 0,
+    head: f32 = 0,
+    /// How stiff each of his limbs is.
+    stiffnesses: f32 = 0,
+
+    /// At the joint of the body named `name`.
+    fn at(tries: Tries, name: []const u8) f32 {
+        const Part = struct { names: []const []const u8, tries: f32 };
+        const parts = [_]Part{
+            .{ .names = &.{ "Leg", "Foot", "Toe" }, .tries = tries.legs },
+            .{ .names = &.{ "Shoulder", "Arm", "Hand" }, .tries = tries.arms },
+            .{ .names = &.{"Spine"}, .tries = tries.spine },
+            .{ .names = &.{ "Neck", "Head" }, .tries = tries.head },
+        };
+        for (parts) |part| {
+            for (part.names) |part_name| {
+                if (indexOf(u8, name, part_name) != null) {
+                    return part.tries;
+                }
+            }
+        }
+        return 0;
+    }
+};
+
 /// His life is over with his head lower than this over the ground, or his hips so far from over the capsule: in metres.
 const least_head_height: f32 = 0.95;
 const most_metres_away: f32 = 1.75;
-/// How many numbers the critic is told beside the network's row, and what speeds are told as, times m/s.
-pub const told_width: usize = 24;
+/// How many numbers the critic is told beside the network's row, those of the player's next wishes after the others,
+/// and what speeds are told as, times m/s.
+const told_now: usize = 24;
+const told_a_wish: usize = 4;
+const wishes_to_come: usize = 3;
+pub const told_width: usize = told_now + wishes_to_come * told_a_wish;
 const speed_told: f32 = 0.25;
 
 /// `way` as one sees it who looks along `heading_rad`: ahead, to the left, up.
@@ -657,7 +729,11 @@ const Pupil = struct {
     /// In every life of his (`Lessons.holdOf`).
     hold: Hold,
     asked: Asked = .{ .seconds = 0 },
-    /// Which way the player goes, about the vertical.
+    /// What the player will ask after that, one wish after another. Only the critic is told: a wish is not the walker's
+    /// doing, and what it costs him is no surprise to whoever knew that it would come (Mao 2018, "Variance Reduction
+    /// for Reinforcement Learning in Input-Driven Environments").
+    to_come: [wishes_to_come]Asked = @splat(.{ .seconds = 0 }),
+    /// Which way the player goes, about the vertical, in the last of them.
     heading_rad: f32 = 0,
     wish_frame: u32 = 0,
     wish_frames: u32 = 0,
@@ -668,6 +744,15 @@ const Pupil = struct {
     /// His own chances, and how many of them he has drawn.
     rng: zn.Rng,
     drawn: u32 = 0,
+
+    /// HE BECOMES AS `other` IS, in the same moment of the same game, with the same wishes and chances to come.
+    pub fn becomeLike(pupil: *Pupil, other: *const Pupil) void {
+        const own: *Walker = pupil.walker;
+        own.becomeLike(other.walker);
+        pupil.* = other.*;
+        pupil.walker = own;
+        pupil.game.walker = own;
+    }
 
     fn chance(pupil: *Pupil) f32 {
         pupil.drawn +%= 1;
@@ -700,6 +785,11 @@ const Pupil = struct {
         pupil.begun_before = pupil.walker.times_begun;
         // He stands for a moment first, as a player does.
         pupil.asked = .{ .seconds = pupil.between(0.1, 0.6), .facing = facing };
+        var before: Asked = pupil.asked;
+        for (&pupil.to_come) |*wish| {
+            wish.* = pupil.wishAfter(before, lessons);
+            before = wish.*;
+        }
         pupil.wish_frame = 0;
         pupil.wish_frames = framesOf(pupil.asked.seconds);
         pupil.life_frame = 0;
@@ -710,8 +800,8 @@ const Pupil = struct {
         return @max(1, roundi(u32, seconds / frame_seconds));
     }
 
-    /// THE PLAYER's NEXT WISH: a little to the side of the last one, across it, or back.
-    fn wishAnew(pupil: *Pupil, lessons: Lessons) void {
+    /// THE PLAYER's NEXT WISH after `before`: a little to the side of it, across it, or back.
+    fn wishAfter(pupil: *Pupil, before: Asked, lessons: Lessons) Asked {
         const shortness: f32 = pupil.chance();
         const seconds: f32 = lerp(lessons.shortest_wish, lessons.longest_wish, shortness * shortness);
         const turn_drawn: f32 = pupil.chance();
@@ -721,20 +811,25 @@ const Pupil = struct {
         const stands: bool = pupil.chance() < lessons.stands_share;
         const speed: f32 = if (pupil.chance() < lessons.runs_share) run_speed else walk_speed;
         const looks_elsewhere: bool = pupil.chance() < lessons.looks_elsewhere_share;
-        pupil.asked = .{
+        return .{
             .seconds = seconds,
             .velocity = if (stands) vec_zero else way * splat(speed),
-            .facing = if (stands or looks_elsewhere) pupil.asked.facing else way,
+            .facing = if (stands or looks_elsewhere) before.facing else way,
             .jumps = pupil.chance() < lessons.jumps_share,
         };
-        pupil.wish_frame = 0;
-        pupil.wish_frames = framesOf(seconds);
     }
 
     /// One frame of his game. True where he is to decide (`Walker.beginStep`).
     fn goOneFrame(pupil: *Pupil, lessons: Lessons) !bool {
         if (pupil.wish_frame == pupil.wish_frames) {
-            pupil.wishAnew(lessons);
+            const last: usize = pupil.to_come.len - 1;
+            pupil.asked = pupil.to_come[0];
+            for (pupil.to_come[0..last], pupil.to_come[1..]) |*wish, later| {
+                wish.* = later;
+            }
+            pupil.to_come[last] = pupil.wishAfter(pupil.to_come[last], lessons);
+            pupil.wish_frame = 0;
+            pupil.wish_frames = framesOf(pupil.asked.seconds);
         }
         pupil.game.step(pupil.asked, pupil.asked.jumps and pupil.wish_frame == 0);
         pupil.game.tellLand(pupil.walker);
@@ -751,7 +846,7 @@ const Pupil = struct {
     }
 
     /// WHAT THE CRITIC IS TOLD OF HIM beside what his network reads (`told_width`): the capsule from his hips and what
-    /// is asked of it, as he sees it, and how he is held.
+    /// is asked of it and will be, as he sees it, and how he is held.
     fn tellCritic(pupil: *const Pupil, out: *[told_width]f32) void {
         const walker: *const Walker = pupil.walker;
         const fleet: *const track.Fleet = walker.show.?.fleet;
@@ -763,7 +858,7 @@ const Pupil = struct {
         const wanted: Vec = seenAlong(heading_rad, capsule.wanted_velocity);
         const faces: Vec = seenAlong(heading_rad, capsule.facing orelse vec_zero);
         const seconds_left: f32 = _f32(pupil.wish_frames - pupil.wish_frame) * frame_seconds;
-        out.* = .{
+        out[0..told_now].* = .{
             to_capsule[0],
             to_capsule[1],
             to_capsule[2],
@@ -789,17 +884,30 @@ const Pupil = struct {
             walker.headHeight(),
             fleet.poseApart(0),
         };
+        for (pupil.to_come, 0..) |wish, index| {
+            const wanted_then: Vec = seenAlong(heading_rad, wish.velocity);
+            out[told_now + index * told_a_wish ..][0..told_a_wish].* = .{
+                wanted_then[0] * speed_told,
+                wanted_then[1] * speed_told,
+                @floatFromInt(@intFromBool(wish.jumps)),
+                @min(wish.seconds, 2),
+            };
+        }
     }
 };
 
-/// WHAT A ROUND LEAVES TO LEARN FROM, chunk after chunk of every pupil: a table of `chunks` times `pupils` rows, and
-/// one chunk's rows more, which are asked and not answered yet.
+/// WHAT A ROUND LEAVES TO LEARN FROM, chunk after chunk of every stretch that a pupil played: a table of `chunks` times
+/// `stretches` rows, and one chunk's rows more, which are asked and not answered yet.
 pub const Round = struct {
-    pupils: usize,
+    /// All pupils' first stretches, then all pupils' second ones.
+    stretches: usize,
     chunks: usize,
     /// The numbers of a row, `told_width` first, for the critic alone; and of a chunk's choices.
     row_width: usize,
     choice_width: usize,
+    /// How many numbers chance may change in a choice, and how many numbers of what he feels are kept.
+    numbers: usize,
+    feels: usize,
     rows: []f32,
     choices: []f32,
     /// How likely the network was to choose so, as a logarithm.
@@ -814,26 +922,40 @@ pub const Round = struct {
     values: []f32,
     advantages: []f32,
     returns: []f32,
+    /// What chance did to each number of a chunk's choices, in parts of its spread (`Crowd.spreads`).
+    chances: []f32,
+    /// WHAT HE FELT as he was asked, `feels` numbers for each of the rows: what his network made of what it read,
+    /// before its last layer, and a 1 after that: he is there.
+    feelings: []f32,
 
-    pub fn init(
-        gpa: Allocator,
-        pupils: usize,
+    pub const Sizes = struct {
+        stretches: usize,
         chunks: usize,
         row_width: usize,
         choice_width: usize,
-    ) !Round {
-        const count: usize = pupils * chunks;
+        /// None where nobody asks for them.
+        numbers: usize = 0,
+        feels: usize = 0,
+    };
+
+    pub fn init(gpa: Allocator, sizes: Sizes) !Round {
+        const stretches: usize = sizes.stretches;
+        const row_width: usize = sizes.row_width;
+        const count: usize = stretches * sizes.chunks;
         var made: Round = undefined;
-        made.pupils = pupils;
-        made.chunks = chunks;
-        made.row_width = row_width;
-        made.choice_width = choice_width;
-        made.rows = try gpa.alloc(f32, (count + pupils) * row_width);
+        inline for (@typeInfo(Sizes).@"struct".field_names) |name| {
+            @field(made, name) = @field(sizes, name);
+        }
+        made.rows = try gpa.alloc(f32, (count + stretches) * row_width);
         errdefer gpa.free(made.rows);
-        made.choices = try gpa.alloc(f32, count * choice_width);
+        made.choices = try gpa.alloc(f32, count * sizes.choice_width);
         errdefer gpa.free(made.choices);
-        made.values = try gpa.alloc(f32, count + pupils);
+        made.values = try gpa.alloc(f32, count + stretches);
         errdefer gpa.free(made.values);
+        made.chances = try gpa.alloc(f32, count * sizes.numbers);
+        errdefer gpa.free(made.chances);
+        made.feelings = try gpa.alloc(f32, (count + stretches) * sizes.feels);
+        errdefer gpa.free(made.feelings);
         // Five numbers a chunk.
         const five: []f32 = try gpa.alloc(f32, 5 * count);
         made.log_probabilities = five[0..count];
@@ -846,6 +968,8 @@ pub const Round = struct {
 
     pub fn deinit(round: Round, gpa: Allocator) void {
         gpa.free(round.log_probabilities.ptr[0 .. 5 * round.log_probabilities.len]);
+        gpa.free(round.feelings);
+        gpa.free(round.chances);
         gpa.free(round.values);
         gpa.free(round.choices);
         gpa.free(round.rows);
@@ -853,32 +977,66 @@ pub const Round = struct {
 
     /// How many chunks were answered, and are there to learn from.
     pub fn chunkCount(round: *const Round) usize {
-        return round.pupils * round.chunks;
+        return round.stretches * round.chunks;
     }
 
-    pub fn rowOf(round: *const Round, chunk: usize, pupil: usize) []f32 {
-        return round.rows[(chunk * round.pupils + pupil) * round.row_width ..][0..round.row_width];
+    /// Which of the table's rows is chunk `chunk` of stretch `stretch`.
+    pub fn at(round: *const Round, chunk: usize, stretch: usize) usize {
+        return chunk * round.stretches + stretch;
     }
 
-    pub fn choicesOf(round: *const Round, chunk: usize, pupil: usize) []f32 {
-        return round.choices[(chunk * round.pupils + pupil) * round.choice_width ..][0..round.choice_width];
+    pub fn rowOf(round: *const Round, chunk: usize, stretch: usize) []f32 {
+        return round.rows[round.at(chunk, stretch) * round.row_width ..][0..round.row_width];
+    }
+
+    pub fn choicesOf(round: *const Round, chunk: usize, stretch: usize) []f32 {
+        return round.choices[round.at(chunk, stretch) * round.choice_width ..][0..round.choice_width];
+    }
+
+    pub fn chancesOf(round: *const Round, chunk: usize, stretch: usize) []f32 {
+        return round.chances[round.at(chunk, stretch) * round.numbers ..][0..round.numbers];
+    }
+
+    pub fn feelingsOf(round: *const Round, chunk: usize, stretch: usize) []f32 {
+        return round.feelings[round.at(chunk, stretch) * round.feels ..][0..round.feels];
+    }
+
+    /// The round for a critic of pairs, where the crowd played in pairs.
+    pub fn asPairs(round: *const Round) twin_critic.Played {
+        return .{
+            .stretches = round.stretches,
+            .chunks = round.chunks,
+            .feelings = round.feelings,
+            .scores = round.scores,
+            .carries = round.carries,
+        };
+    }
+
+    /// The round for whoever learns his last layer alone (`last_layer.zig`), once the advantages are known.
+    pub fn asTried(round: *const Round) last_layer.Tried {
+        return .{
+            .feelings = round.feelings[0 .. round.chunkCount() * round.feels],
+            .chances = round.chances,
+            .better = round.advantages,
+        };
     }
 
     /// HOW MUCH BETTER THAN EXPECTED EACH CHUNK WENT, once `values` holds what the critic expected: what it was worth
     /// itself and what came after it, for as long as a fall does not end it. What came long after counts by less, by
     /// `fades` a chunk, and the critic's word for it by as much more (generalised advantage estimation, Schulman 2015).
     pub fn compare(round: *Round, fades: f32) void {
-        for (0..round.pupils) |pupil| {
+        for (0..round.stretches) |stretch| {
             var advantage: f32 = 0;
             var chunk: usize = round.chunks;
             while (chunk > 0) {
                 chunk -= 1;
-                const at: usize = chunk * round.pupils + pupil;
-                const carries: f32 = round.carries[at];
-                const surprise: f32 = round.scores[at] + carries * round.values[at + round.pupils] - round.values[at];
+                const row: usize = round.at(chunk, stretch);
+                const carries: f32 = round.carries[row];
+                const later: f32 = round.values[row + round.stretches];
+                const surprise: f32 = round.scores[row] + carries * later - round.values[row];
                 advantage = surprise + carries * fades * advantage;
-                round.advantages[at] = advantage;
-                round.returns[at] = advantage + round.values[at];
+                round.advantages[row] = advantage;
+                round.returns[row] = advantage + round.values[row];
             }
         }
     }
@@ -892,16 +1050,16 @@ pub const Round = struct {
         }
     }
 
-    /// WHAT THE ROUND WAS WORTH: a decision of it, on average, with all that it led to (`compare`).
-    pub fn worth(round: *const Round) f64 {
-        return meanOf(round.returns);
-    }
-
     /// HOW MUCH OF WHAT CAME THE CRITIC FORESAW: 1 where it knew it all, 0 where it knew no more than the mean, and
     /// less than that where it was misled.
     pub fn foreseen(round: *const Round) f64 {
         const unforeseen: f64 = scatterOf(round.advantages, meanOf(round.advantages));
         return 1 - unforeseen / @max(scatterOf(round.returns, meanOf(round.returns)), 1.0e-12);
+    }
+
+    /// HOW FAR WHAT CAME WAS FROM WHAT THE CRITIC EXPECTED, as a spread: what he did himself has to show in it.
+    pub fn surprised(round: *const Round) f64 {
+        return @sqrt(scatterOf(round.advantages, meanOf(round.advantages)));
     }
 
     fn meanOf(numbers: []const f32) f64 {
@@ -923,6 +1081,64 @@ pub const Round = struct {
     }
 };
 
+/// A ROUND SHARED AMONG THREADS: the pupils in eights, which go through the network together, a chunk at a time and the
+/// eight furthest behind first. So all threads work until the last chunk. (Whole rounds handed out, 32 eights to 14
+/// threads: for a third of the time ten of them waited for the last four.)
+const Turns = struct {
+    eights: []Eight,
+    chunks: u32,
+    /// How many eights have played all their chunks.
+    finished: Atomic(usize) = .init(0),
+
+    const Eight = struct {
+        next_chunk: Atomic(u32) = .init(0),
+        is_taken: Atomic(bool) = .init(false),
+    };
+
+    const Turn = struct { eight: usize, chunk: u32 };
+
+    /// The next turn, no other thread's; null once the round is played.
+    fn take(turns: *Turns) ?Turn {
+        while (turns.finished.load(.acquire) < turns.eights.len) {
+            var furthest_behind: ?usize = null;
+            var least: u32 = turns.chunks;
+            for (turns.eights, 0..) |*eight, index| {
+                const next_chunk: u32 = eight.next_chunk.load(.monotonic);
+                const is_free: bool = !eight.is_taken.load(.monotonic);
+                if (is_free and next_chunk < least) {
+                    least = next_chunk;
+                    furthest_behind = index;
+                }
+            }
+            const index: usize = furthest_behind orelse {
+                std.Thread.yield() catch {}; // lint:off catch-suppression: then it waits without giving way
+                continue;
+            };
+            const eight: *Eight = &turns.eights[index];
+            // Another thread may have taken it since, or taken it and played it on: then another look.
+            if (eight.is_taken.cmpxchgStrong(false, true, .acquire, .monotonic) != null) {
+                continue;
+            }
+            const chunk: u32 = eight.next_chunk.load(.monotonic);
+            if (chunk < turns.chunks) {
+                return .{ .eight = index, .chunk = chunk };
+            }
+            eight.is_taken.store(false, .release);
+        }
+        return null;
+    }
+
+    /// `turn` is played: whoever takes the eight next sees all that it did.
+    fn giveBack(turns: *Turns, turn: Turn) void {
+        const eight: *Eight = &turns.eights[turn.eight];
+        eight.next_chunk.store(turn.chunk + 1, .monotonic);
+        eight.is_taken.store(false, .release);
+        if (turn.chunk + 1 == turns.chunks) {
+            _ = turns.finished.fetchAdd(1, .release);
+        }
+    }
+};
+
 /// WHAT A ROUND SHOWED OF ONE HOLD's PUPILS, sums over their decisions.
 pub const Tally = struct {
     decisions: u64 = 0,
@@ -939,6 +1155,14 @@ pub const Tally = struct {
         tally.speed_off_sum += more.speed_off_sum;
         tally.pull_sum += more.pull_sum;
         tally.turn_sum += more.turn_sum;
+    }
+
+    /// WHAT A DECISION WAS WORTH WITH ALL THAT IT LED TO, where the next one counts `discount` of it: what one is worth
+    /// by itself on average, and less by as much as falls cut off what was to come.
+    pub fn worthWithFalls(tally: Tally, discount: f64) f64 {
+        const decisions: f64 = _f64(@max(tally.decisions, 1));
+        const goes_on: f64 = 1 - _f64(tally.falls) / decisions;
+        return tally.worth.total() / decisions * (1 - discount) / (1 - discount * goes_on);
     }
 
     /// How long they stayed on their feet, on average: all their seconds, where nobody fell.
@@ -970,10 +1194,12 @@ pub const Crowd = struct {
     /// One for each thread.
     desks: []Desk,
     round: Round,
+    turns: Turns,
     rounds_played: u32 = 0,
     /// Of the last round, by hold.
     tallies: [Hold.count]Tally = @splat(.{}),
-    /// How far chance changes each number of a chunk's choices, and what that is worth in a logarithm of a likelihood.
+    /// How far chance changes each number of a decision, alike in all of a chunk's, and what that is worth in a
+    /// logarithm of a likelihood.
     spreads: []f32,
     log_spread_sum: f32 = 0,
     rng: zn.Rng,
@@ -981,11 +1207,16 @@ pub const Crowd = struct {
     pub const Options = struct {
         /// How many of them: a multiple of the eight that go through the network together.
         pupils: usize = 256,
-        /// How many chunks each plays in a round.
+        /// How many stretches each plays in a round, and of how many chunks.
+        stretches: usize = 1,
         chunks: usize = 16,
+        /// Every moment twice (this file's head): the second of two pupils begins each stretch as the first, and does
+        /// the opposite of what chance has the first do.
+        in_pairs: bool = false,
         threads: usize = 4,
         /// How far chance changes each number that he chooses: 1 is 0.6 rad at a joint.
         spread: f32 = 0.05,
+        tries: Tries = .{},
         /// What the next decision is worth of what this one is.
         discount: f32 = 0.99,
         prices: Prices = .{},
@@ -1032,21 +1263,25 @@ pub const Crowd = struct {
             .judged_hills = &.{},
             .desks = &.{},
             .round = undefined,
+            .turns = .{ .eights = &.{}, .chunks = _u32(options.stretches * options.chunks) },
             .spreads = &.{},
             .rng = rng,
         };
         errdefer crowd.lands.deinit(gpa);
         crowd.judged_hills = try (robot_ground.Hills{}).make(gpa);
         errdefer gpa.free(crowd.judged_hills);
-        crowd.round = try Round.init(
-            gpa,
-            options.pupils,
-            options.chunks,
-            told_width + layout.inputWidth(),
-            layout.outputWidth(),
-        );
+        crowd.round = try Round.init(gpa, .{
+            .stretches = options.pupils * options.stretches,
+            .chunks = options.chunks,
+            .row_width = told_width + layout.inputWidth(),
+            .choice_width = layout.outputWidth(),
+            .numbers = layout.action_width,
+            .feels = if (options.in_pairs) first.player.forward.widths[2] + 1 else 0,
+        });
         errdefer crowd.round.deinit(gpa);
-        crowd.spreads = try gpa.alloc(f32, layout.outputWidth());
+        crowd.turns.eights = try gpa.alloc(Turns.Eight, options.pupils / HostForward.rows_at_once);
+        errdefer gpa.free(crowd.turns.eights);
+        crowd.spreads = try gpa.alloc(f32, layout.action_width);
         errdefer gpa.free(crowd.spreads);
         crowd.spreadAs(options.spread);
         try crowd.seat();
@@ -1063,7 +1298,8 @@ pub const Crowd = struct {
             pupil.walker.destroy();
         };
         for (pupils, 0..) |*pupil, index| {
-            const hold: Hold = crowd.options.lessons.holdOf(index, pupils.len);
+            // Two and two alike: a pair is held in one way.
+            const hold: Hold = crowd.options.lessons.holdOf(index / 2 * 2, pupils.len);
             pupil.* = .{
                 .walker = try Walker.createBeside(gpa, crowd.first, hold.settings()),
                 .hold = hold,
@@ -1102,6 +1338,7 @@ pub const Crowd = struct {
         }
         gpa.free(crowd.pupils);
         gpa.free(crowd.spreads);
+        gpa.free(crowd.turns.eights);
         crowd.round.deinit(gpa);
         gpa.free(crowd.judged_hills);
         crowd.lands.deinit(gpa);
@@ -1114,27 +1351,46 @@ pub const Crowd = struct {
         return crowd.first.player.weights;
     }
 
-    /// Chance changes every number by `spread` from now on.
+    /// Chance changes the numbers of the joints that he tries things out with by `spread` from now on.
     pub fn spreadAs(crowd: *Crowd, spread: f32) void {
         crowd.options.spread = spread;
-        @memset(crowd.spreads, spread);
-        crowd.log_spread_sum = _f32(crowd.spreads.len) * (@log(spread) + 0.5 * @log(@as(f32, tau)));
+        const tries: Tries = crowd.options.tries;
+        const model: *const rbt.Model = &crowd.first.imported.model;
+        const root_dofs: u32 = rbt.rootDofCount(model);
+        // A decision's numbers are the joints' in the model's order, but for the root's, and after them the limbs'.
+        @memset(crowd.spreads, spread * tries.stiffnesses);
+        for (0..model.joint_count) |joint| {
+            const at_joint: f32 = spread * tries.at(crowd.first.imported.names[model.joint_body[joint]]);
+            const first_dof: u32 = model.joint_first_dof[joint];
+            for (first_dof..first_dof + model.joint_type[joint].dofCount()) |dof| {
+                if (dof >= root_dofs) {
+                    crowd.spreads[dof - root_dofs] = at_joint;
+                }
+            }
+        }
+        crowd.log_spread_sum = 0;
+        for (crowd.spreads) |of_number| {
+            if (of_number > 0) {
+                crowd.log_spread_sum += @log(of_number) + 0.5 * @log(@as(f32, tau));
+            }
+        }
     }
 
     // ---- a round ----
 
-    /// A ROUND: every pupil plays `Options.chunks` chunks on from where the last one left him, on `io`'s threads, and
-    /// leaves in `round` what there is to learn from it. Its critic's values are still to be asked for.
+    /// A ROUND: every pupil plays `Options.stretches` times `Options.chunks` chunks on from where the last one left
+    /// him, on `io`'s threads, and leaves in `round` what there is to learn from it. Its critic's values are still to
+    /// be asked for.
     pub fn play(crowd: *Crowd, io: Io) !void {
         crowd.rounds_played += 1;
-        var queue: track.CharacterQueue = .{
-            .count = crowd.pupils.len,
-            .taken_at_once = HostForward.rows_at_once,
-        };
+        for (crowd.turns.eights) |*eight| {
+            eight.* = .{};
+        }
+        crowd.turns.finished = Atomic(usize).init(0);
         var group: Io.Group = .init;
         for (crowd.desks) |*desk| {
             desk.tallies = @splat(.{});
-            group.async(io, playFrom, .{ crowd, &queue, desk });
+            group.async(io, playTurns, .{ crowd, desk });
         }
         group.await(io) catch |err| {
             assertUnreachable(@src(), "the pupils' tasks were canceled: {s}", .{@errorName(err)});
@@ -1150,69 +1406,118 @@ pub const Crowd = struct {
         }
     }
 
-    /// One of `play`'s tasks: the queue's pupils, eight at a time.
-    fn playFrom(crowd: *Crowd, queue: *track.CharacterQueue, desk: *Desk) void {
-        while (queue.take()) |taken| {
-            crowd.playTogether(taken.first, taken.end, desk) catch |err| {
+    /// One of `play`'s tasks: whichever eight pupils are furthest behind, a chunk at a time.
+    fn playTurns(crowd: *Crowd, desk: *Desk) void {
+        while (crowd.turns.take()) |turn| {
+            crowd.playTogether(turn, desk) catch |err| {
                 desk.failure = err;
-                return;
             };
+            crowd.turns.giveBack(turn);
         }
     }
 
-    /// Pupils [`first`, `end`)'s part of the round, their chunks answered together.
-    fn playTogether(crowd: *Crowd, first: usize, end: usize, desk: *Desk) !void {
+    /// Eight pupils' part of the round, for one chunk: they are answered together, and each plays on until he asks
+    /// again.
+    fn playTogether(crowd: *Crowd, turn: Turns.Turn, desk: *Desk) !void {
+        const table: *Round = &crowd.round;
+        const pupils: usize = crowd.pupils.len;
+        const chunk: usize = turn.chunk % table.chunks;
+        const before: usize = turn.chunk / table.chunks * pupils;
+        const first: usize = turn.eight * HostForward.rows_at_once;
+        const end: usize = first + HostForward.rows_at_once;
+        if (chunk == 0) {
+            for (first..end) |index| {
+                try crowd.beginStretch(index, before + index, desk);
+            }
+        }
+        crowd.askNetwork(chunk, before + first, desk);
+        for (first..end, 0..) |index, seat_index| {
+            const pupil: *Pupil = &crowd.pupils[index];
+            const stretch: usize = before + index;
+            const row: usize = table.at(chunk, stretch);
+            const choices: []f32 = table.choicesOf(chunk, stretch);
+            const chances: []f32 = table.chancesOf(chunk, stretch);
+            crowd.drawChances(index, turn.chunk, chances);
+            @memcpy(choices, desk.means[seat_index * table.choice_width ..][0..table.choice_width]);
+            table.log_probabilities[row] = crowd.changeByChance(chances, choices);
+            pupil.walker.answer(choices);
+            const lived: Lived =
+                try crowd.playUntilHeAsks(pupil, table.rowOf(chunk + 1, stretch), desk, .{ .is_answered = true });
+            table.scores[row] = lived.score;
+            table.carries[row] = lived.carries;
+        }
+        // And what each feels where his stretch ends, for whoever judges how he stands there.
+        const is_the_last: bool = chunk + 1 == table.chunks;
+        if (is_the_last and table.feels > 0) {
+            crowd.askNetwork(table.chunks, before + first, desk);
+        }
+    }
+
+    /// What the network says to chunk `chunk` of eight stretches, from `first` on, into the desk's means; and what it
+    /// feels, where that is kept.
+    fn askNetwork(crowd: *Crowd, chunk: usize, first: usize, desk: *Desk) void {
         const table: *Round = &crowd.round;
         const input_width: usize = table.row_width - told_width;
-        for (first..end) |index| {
-            const pupil: *Pupil = &crowd.pupils[index];
-            const row: []f32 = table.rowOf(0, index);
-            const begins: bool = crowd.rounds_played == 1 or pupil.life_frame >= pupil.life_frames;
-            if (begins) {
-                pupil.begin(crowd.options.lessons, crowd.lands);
-                _ = try crowd.playUntilHeAsks(pupil, row, desk, .{});
-            } else {
-                @memcpy(row, table.rowOf(table.chunks, index));
-            }
+        for (0..HostForward.rows_at_once) |seat_index| {
+            const row: []const f32 = table.rowOf(chunk, first + seat_index);
+            @memcpy(desk.rows[seat_index * input_width ..][0..input_width], row[told_width..]);
         }
-        const rows: []f32 = desk.rows[0 .. (end - first) * input_width];
-        const means: []f32 = desk.means[0 .. (end - first) * table.choice_width];
-        for (0..table.chunks) |chunk| {
-            for (first..end, 0..) |index, seat_index| {
-                @memcpy(rows[seat_index * input_width ..][0..input_width], table.rowOf(chunk, index)[told_width..]);
-            }
-            desk.forward.act(crowd.first.player.weights, rows, means);
-            for (first..end, 0..) |index, seat_index| {
-                const pupil: *Pupil = &crowd.pupils[index];
-                const at: usize = chunk * table.pupils + index;
-                const choices: []f32 = table.choicesOf(chunk, index);
-                const pupils_means: []const f32 = means[seat_index * table.choice_width ..][0..table.choice_width];
-                table.log_probabilities[at] = crowd.changeByChance(index, chunk, pupils_means, choices);
-                pupil.walker.answer(choices);
-                const lived: Lived =
-                    try crowd.playUntilHeAsks(pupil, table.rowOf(chunk + 1, index), desk, .{ .is_answered = true });
-                table.scores[at] = lived.score;
-                table.carries[at] = lived.carries;
+        desk.forward.act(crowd.first.player.weights, desk.rows, desk.means);
+        if (table.feels > 0) {
+            for (0..HostForward.rows_at_once) |seat_index| {
+                const kept: []f32 = table.feelingsOf(chunk, first + seat_index);
+                @memcpy(kept[0 .. kept.len - 1], desk.forward.feelings(seat_index));
+                kept[kept.len - 1] = 1;
             }
         }
     }
 
-    /// `means` changed by chance into `choices`, for a pupil's chunk of this round. Returned: how likely that was, as a
-    /// logarithm.
-    fn changeByChance(
-        crowd: *const Crowd,
-        pupil: usize,
-        chunk: usize,
-        means: []const f32,
-        choices: []f32,
-    ) f32 {
-        const rng: zn.Rng = crowd.rng.split(crowd.rounds_played).split(_u32(pupil));
-        const first_draw: u32 = _u32(chunk * means.len);
+    /// PUPIL `index`'s FIRST QUESTION OF A STRETCH: his last one's last, or a new life's first. The second of a pair
+    /// becomes as the first is, and asks what the first asks.
+    fn beginStretch(crowd: *Crowd, index: usize, stretch: usize, desk: *Desk) !void {
+        const table: *Round = &crowd.round;
+        const pupil: *Pupil = &crowd.pupils[index];
+        const row: []f32 = table.rowOf(0, stretch);
+        const is_the_second: bool = crowd.options.in_pairs and index % 2 == 1;
+        // Everybody begins once by himself: only who stands somewhere can become as another is.
+        const is_his_first: bool = crowd.rounds_played == 1 and stretch == index;
+        const is_over: bool = pupil.life_frame >= pupil.life_frames;
+        if (is_his_first or (is_over and !is_the_second)) {
+            pupil.begin(crowd.options.lessons, crowd.lands);
+            _ = try crowd.playUntilHeAsks(pupil, row, desk, .{});
+        } else if (!is_the_second) {
+            const pupils: usize = crowd.pupils.len;
+            const last: usize = if (stretch >= pupils) stretch - pupils else table.stretches - pupils + index;
+            @memcpy(row, table.rowOf(table.chunks, last));
+        }
+        if (is_the_second) {
+            pupil.becomeLike(&crowd.pupils[index - 1]);
+            @memcpy(row, table.rowOf(0, stretch - 1));
+        }
+    }
+
+    /// What chance does to a pupil's chunk `chunk` of this round; to the other of a pair, the opposite.
+    fn drawChances(crowd: *const Crowd, pupil: usize, chunk: usize, chances: []f32) void {
+        const in_pairs: bool = crowd.options.in_pairs;
+        const side: f32 = if (in_pairs and pupil % 2 == 1) -1 else 1;
+        const draws: usize = if (in_pairs) pupil / 2 else pupil;
+        const rng: zn.Rng = crowd.rng.split(crowd.rounds_played).split(_u32(draws));
+        const first_draw: u32 = _u32(chunk * chances.len);
+        for (chances, crowd.spreads, 0..) |*chance, spread, number| {
+            chance.* = if (spread == 0) 0 else side * rng.normal(f32, first_draw + _u32(number));
+        }
+    }
+
+    /// `choices` changed by chance: a number by as much in each of the chunk's decisions. Returned: how likely that
+    /// was, as a logarithm.
+    fn changeByChance(crowd: *const Crowd, chances: []const f32, choices: []f32) f32 {
         var squares: f32 = 0;
-        for (choices, means, crowd.spreads, 0..) |*choice, mean, spread, number| {
-            const drawn: f32 = rng.normal(f32, first_draw + _u32(number));
-            choice.* = mean + spread * drawn;
-            squares += drawn * drawn;
+        for (chances, crowd.spreads, 0..) |chance, spread, number| {
+            squares += chance * chance;
+            var at: usize = number;
+            while (at < choices.len) : (at += chances.len) {
+                choices[at] += spread * chance;
+            }
         }
         return -0.5 * squares - crowd.log_spread_sum;
     }
@@ -1270,7 +1575,7 @@ pub const Crowd = struct {
         const walker: *const Walker = pupil.walker;
         const fleet: *const track.Fleet = walker.show.?.fleet;
         const off: f32 = pupil.game.speedOff();
-        const near: f32 = @exp(-off * off / (prices.near_mps * prices.near_mps));
+        const near: f32 = @max(1 - off / prices.far_mps, 0);
         const exact: f32 = @exp(-off * off / (prices.exact_mps * prices.exact_mps));
         const like_his_leader: f32 =
             @max(fleet.super_mimic_rewards[0], 0) / fleet.options.task.super_mimic.maxStepTracking();

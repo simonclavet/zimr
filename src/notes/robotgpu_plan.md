@@ -36,7 +36,7 @@ HOW TO READ THIS FILE
   4  the design, then each day's work, in order  10  who does what
   5  Dec 22, hour by hour                        11  what stays from v9
   6  the recipe of its night, the seventeenth    12  the journal
-  4.32 is the handover of Dec 27: read it before all others. 4.33 to 4.36, the last parts of 4: what came of its c.
+  4.32 is the handover of Dec 27: read it before all others. 4.33 to 4.37, the last parts of 4: what came of its c.
 
 NAMES. THE MOTION MATCHING CHARACTER is a kinematic Geno played by Bob's `motion_matching.zig`. THE SIMULATED CHARACTER
 is Geno in physics, driven by the policy. A ROUND is one step of training: 33 decisions, 1.1 s of motion, of 256
@@ -2420,6 +2420,52 @@ THE WHOLE
      game holds him he is pulled by 1.18. A start of his own and a balance of his own are still two walkers, p's and
      o's. NEXT, on Simon's word: a night inside w's hold with its free play, half of them by themselves, in the light
      body, with a price on the turn beside the one on the pull, for what has no price he leans on.
+
+4.37 LEARNING BY TRIAL, IN THE GAME ITSELF (Dec 29). Simon, 08:19: "Lets try to be as physical as possible by default.
+     Next nights lets use ppo to finetune so we actually control velocity precisely without falling. Ppo is slow and
+     noisy, but normally, after a night, it ends up doing what we want, right?" The nights before taught him to do as his
+     leader does, by the slope through the body's own physics (4.25). What the player gets - the capsule's speed, the
+     force's pull, a fall - has no slope there. Whoever learns by trial needs none: he does something a little otherwise,
+     and sees how it went. The trainer is `tools/walker_trainer.zig`; the night's recipe, its bars and the trials' tables
+     are in `recipes/twenty_fourth_night/README.md`.
+  a  HE PRACTISES IN THE GAME, and not in a world of the trainer's (`robot_walker_practice.zig`): 256 times the
+     `Walker` that the game has, each behind a capsule of a small game with its keys, land, jumps and force, and each on
+     the page's own physics in f32 on the processor. So what a round is worth is what the game's measure says, and
+     nothing has to be carried over. In three holds: the game's ("Looser"), a lighter one, and none.
+  b  THE LAPTOP PLAYS 16,000 TO 18,500 DECISIONS A SECOND so, about 470 million in a night. Others need 150 to 200
+     million for a walker from nothing; he walks already. The time of a round goes into the physics, not into learning.
+  c  WHAT CHANCE TRIES (`Tries`): of 120,000 tenths of a second, how well each went said something about what chance had
+     done to his legs and arms, alike for the whole tenth. What it had done to his spine, his head and his stiffnesses,
+     and what it did otherwise in each thirtieth, was noise. So it changes 45 numbers for a tenth of a second.
+  d  THE MEASURE OF A WAY TO LEARN IS WHAT ITS STEP REALLY BRINGS. An estimate can not tell that of itself. So 10,432
+     pairs of walkers, alike to the bit, had one single tenth of a second changed, one the opposite of the other, and
+     were watched for 1.6 s with nothing else left to chance. That is the truth, as noisy as it is. A step from other
+     tries is laid along those: its TRUE GAIN is how much better they went for as much of a change. It says that what one
+     tenth of a second does shows after one or two seconds only (the pair's scores differ by 0.002 after the first
+     tenth and by 0.046 after 1.6 s), that one of a pair fell in 14 of 100, and that a usual critic's word on a try is
+     hardly related to what comes of it: 0.09 after one tenth, 0.22 after two, 0.35 after four, 0.48 after eight.
+  e  EVERY MOMENT TWICE (`Options.in_pairs`, `Walker.becomeLike`, `same_state.zig`). The second of a pair is made the
+     same as the first, does the opposite, and what the two share falls out of the comparison. A round has half as many
+     different moments then, and is worth 1.2 times as much with the usual critic.
+  f  A CRITIC OF DIFFERENCES (`twin_critic.zig`). A critic that learns how well things go is right about the land and the
+     wish, and what a deed changed is a small difference between two of its words. One that learns from nothing but the
+     difference between the two of a pair, by a line in what his network feels before its last layer, solved for and not
+     stepped towards, foretells what becomes of the pair better: 1.6 times the gain. The two are made the same again
+     every four tenths of a second; the first tenth after that is worth the most.
+  g  THE STEP (`last_layer.zig`). The same tries, the same slope, and three ways to go: straight along it, each weight by
+     its own noise as Adam does it, or so that he changes the least for what he gains, the natural gradient. True gain of
+     one, four and thirty-nine rounds of 2,048 tries, times 1e-5: 245, 421, 709; the same; 314, 569, 1032. Its doubt may
+     be anything from 5 to 20. e, f and g together make 3.4 times of a round what the usual way does.
+  h  HIS LAST LAYER IS ENOUGH, TO BEGIN WITH. The same way for each layer (K-FAC): the last one alone gains 0.0102, the
+     middle one alone 0.0098, the first 0.0025, and the last and the middle together 0.0107: they learn the same thing.
+     So 46,000 weights learn and three million stay, a round's learning takes 35 ms on the processor, and THE GRAPHICS
+     CARD IS NOT NEEDED: the usual way on the card took 200 ms there and 2.5 s in the cloud.
+  i  WHAT MADE NO DIFFERENCE, by the same measure: wild outcomes cut off at two or three scatters (+2 %), each hold
+     weighed by its scatter (+1 %), the walkers whom nobody holds counted half, twice or four times (0, -5, -14 %).
+  j  THE FIRST GAINS ARE NEAR. As he starts, a step of one spread is worth 0.3 of a try's scatter; two hundred rounds
+     later the next step is worth nothing (`worthOfStep`, "gained" in the trainer's lines), and what is left are many
+     small gains under much noise. So he goes on in large steps, and who is judged and kept is his average over the last
+     fifth of his rounds (`average_share`), which has the way and little of the noise.
 
 ## 5. The day
 
