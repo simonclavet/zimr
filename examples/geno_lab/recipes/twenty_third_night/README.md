@@ -111,19 +111,56 @@ are for his feet.
 THE WAY BACK, written before the night ran: if at half past three he falls more often than last night's quick walker,
 the second run gets half of the push again.
 
+## Stopped at 0:14, and why
+
+The night began at 23:36 with the eighth trial's recipe. Judged at 0:09, after half an hour (round 1,440), he was the
+quickest of all, 47.3: 59, 42, 42 and 46 %. And he fell 520 times, once every 20, 12, 9, 39 and 5 s behind the five
+sticks, where the trial had fallen 235 times and last night's quick walker 77. His steps had got shorter, 1.39 m for
+2.04 behind the wild stick, and his work was 12 to 15 J for each kilogram and metre, for 6 to 12. In his own lessons he
+fell as often at the end as at the beginning. So the hours were not for his feet, and what is written above about it is
+wrong.
+
+WHAT WENT WRONG was looked for with more trials of 120 rounds, from last night's walker and judged as the others. The
+rule for them, written before the first was read: the night goes on with the quickest of those that fall no more often
+than the second trial, 110 times; if none does, with the one that falls least of those quicker than the second.
+
+| Trial | What is new | its number | falls | behind the wild stick: the speed asked, once under way, and his steps |
+|---|---|---|---|---|
+| `try_8_less_push` | the recipe that was stopped, after 120 rounds | 42.0 | 235 | 93 %, 1.80 m |
+| `try_9_worth` | the eighth, and a moment on his feet is worth 10, not 4.5 | 37.3 | 255 | 92 %, 1.79 m |
+| `try_11_gentle_pull` | the eighth, his hips pulled a third as hard, and a moment is worth 7.5 | 36.0 | 132 | 94 %, 1.90 m |
+| `try_13_half_a_second` | the eighth, and the last half second of each round is played and not taught | 41.8 | 287 | 90 %, 1.74 m |
+| `try_16_leaders_speed` | the thirteenth, and his hips are pulled to his leader's speed of that moment | 39.5 | 213 | 98 %, 1.99 m |
+
+1. NOT WHAT A MOMENT ON HIS FEET EARNS HIM. Each decision earns `beta` less its cost, and never less than nothing; a
+   fall loses him all that he would still have earned (`robot_dynaflow.ChunkTerms`). `beta` is 4.5, chosen when a moment
+   cost him about 1. By the trainer's own lines a moment cost last night's walker 0.8 at the end of his night and earned
+   3.7; in the stopped run it cost 6.8 and earned 1.7, and 45 of 100 earned nothing. So a fall cost him half. But worth
+   twice as much, he falls as often and is slower.
+2. NOT WHAT A ROUND DOES NOT SEE. It is 1.1 s long, and whoever loses his balance is down four or five tenths later: a
+   fall after its end is never held against the choices before it. But with the last five of its eleven chunks left out
+   of the lesson (`untaught_chunks`) he falls as often.
+3. IT IS THE HARD PULL TO THE SPEED ASKED. That speed is there at once, and no body has it: whatever he does, the pull
+   goes on, and what gives way is his balance. Pulled a third as hard, he falls half as often. Pulled as hard to his
+   leader's speed, which a body reaches by steps, he falls a quarter less often than the thirteenth, holds the speed
+   once he has it, and keeps his long steps. The plan had said so on Dec 23 (`../../../../src/notes/robotgpu_plan.md`,
+   4.22): a pull on his hips' speed cures his drift, and he falls more where a run is turned about.
+
+By the rule the sixteenth goes into the night, with two changes for which the pairs above speak: every chunk is taught
+(the thirteenth brought nothing beside the eighth), and he gets half of the push (the seventh fell 157 times, the eighth
+235).
+
 ## What the night plays
 
-`01_quicker.zon` is the eighth trial, without its end. What is new in it beside last night's quick run:
+`01_quicker.zon`, from 0:41. What is new in it beside last night's quick run:
 
 | In the recipe | last night | tonight | |
 |---|---|---|---|
 | `task.stream.player.most_speed` | 4.5 | 7 | m/s, the most that the stick asks for |
 | `task.stream.balance.most_acceleration` | 5.92 | 12 | m/s², how quickly his leader changes speed |
 | `task.stream.balance.help_share_per_speed` | 0.1 | 0.2 | of his weight for each missing m/s: his leader's push |
-| `task.stream.pushes_share` | 1 | 0.25 | how much of that push he gets himself |
-| `aux.root_velocity` | 1 | 3 | how hard his hips are pulled to a speed |
-| `aux.root_velocity_asked` | 0 | 1 | and to which: 1 is the speed asked, 0 his leader's of that moment |
-
+| `task.stream.pushes_share` | 1 | 0.5 | how much of that push he gets himself: as much for each m/s as last night |
+| `aux.root_velocity` | 1 | 3 | how hard his hips are pulled to his leader's speed |
 
 ## The bars of the night, written before it ran
 
@@ -146,12 +183,13 @@ at most), last night's two do no better, though on a flat floor, by themselves, 
 
 | Network | from the capsule | the force, of his weight | by himself, down |
 |---|---|---|---|
-| the game's, night 20: knows the land | 7.8 cm | 1.52 | 25 % of the time |
-| last night's first, `01_balance` | 7.5 cm | 1.63 | 20 % |
-| last night's second, `02_quick` | 7.8 cm | 1.59 | 22 % |
+| the game's, night 20: knows the land | 7.9 cm | 1.20 | 25 % of the time |
+| last night's first, `01_balance` | 7.7 cm | 1.29 | 20 % |
+| last night's second, `02_quick` | 7.9 cm | 1.25 | 22 % |
 
-(From main 903efd7, where the game's capsule speeds up by at most 30 m/s². An hour before, without that limit: 9.3, 8.9
-and 9.5 cm, 1.57, 1.68 and 1.71 of his weight.)
+(From main 7d324c5, where the game's capsule speeds up by at most 30 m/s² and the force lifts him with a fifth of its
+strength on the land. With all of it, at 903efd7: 1.52, 1.63 and 1.59 of his weight; without the capsule's limit, an hour
+before that: 1.57, 1.68 and 1.71.)
 
 So the second half (`02_on_the_land.zon`, from half past three) takes the first half's walker onto hills of cubes. The
 steps under him grow from nothing, as fast as he keeps his feet (`robot_stream.Growth`), a quarter of the characters stay
@@ -161,8 +199,8 @@ is, and learns what they are good for.
 
 Its bars, written before it ran:
 
-1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls it less than the present one, 1.52 of his
-   weight, and he stays within 7.8 cm of the capsule, never down; both measured from one commit.
+1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls it less than the present one, 1.20 of
+   his weight, and he stays within 7.9 cm of the capsule, never down; both measured from one commit.
 2. HE KNOWS THE LAND if by himself on whole steps he falls half as often as the twentieth night's last. Behind tonight's
    examiner, on the game's takes (16 characters, `--course-ground=1`; a gentle stick, a wild one, a game's keys), that
    one falls every 9.0, 4.5 and 3.9 s, and last night's quick walker, who sees no ground, every 7.5, 4.5 and 3.5.
