@@ -520,6 +520,7 @@ pub const StructureType = enum(i32) {
     physical_device_vulkan_1_1_properties = 50,
     physical_device_vulkan_1_2_features = 51,
     physical_device_vulkan_1_3_features = 53,
+    pipeline_cache_create_info = 17,
     pipeline_color_blend_state_create_info = 26,
     pipeline_depth_stencil_state_create_info = 25,
     pipeline_dynamic_state_create_info = 27,
@@ -3063,6 +3064,14 @@ pub const ShaderModuleCreateInfo = extern struct {
     p_code: ?[*]const u32 = null,
 };
 
+pub const PipelineCacheCreateInfo = extern struct {
+    s_type: StructureType = .pipeline_cache_create_info,
+    p_next: ?*const anyopaque = null,
+    flags: Flags = 0,
+    initial_data_size: usize = 0,
+    p_initial_data: ?*const anyopaque = null,
+};
+
 pub const DescriptorSetLayoutBinding = extern struct {
     binding: u32 = 0,
     descriptor_type: DescriptorType = @fromBackingInt(@intCast(0)),
@@ -3818,6 +3827,26 @@ pub const PfnUpdateDescriptorSets = *const fn (
     p_descriptor_copies: [*]const CopyDescriptorSet,
 ) callconv(call_conv) void;
 
+pub const PfnCreatePipelineCache = *const fn (
+    device: Device,
+    p_create_info: *const PipelineCacheCreateInfo,
+    p_allocator: ?*const AllocationCallbacks,
+    p_pipeline_cache: *PipelineCache,
+) callconv(call_conv) Result;
+
+pub const PfnDestroyPipelineCache = *const fn (
+    device: Device,
+    pipeline_cache: PipelineCache,
+    p_allocator: ?*const AllocationCallbacks,
+) callconv(call_conv) void;
+
+pub const PfnGetPipelineCacheData = *const fn (
+    device: Device,
+    pipeline_cache: PipelineCache,
+    p_data_size: *usize,
+    p_data: ?*anyopaque,
+) callconv(call_conv) Result;
+
 pub const PfnCreateGraphicsPipelines = *const fn (
     device: Device,
     pipeline_cache: PipelineCache,
@@ -4107,6 +4136,9 @@ pub const DeviceDispatch = struct {
     allocateDescriptorSets: PfnAllocateDescriptorSets,
     freeDescriptorSets: PfnFreeDescriptorSets,
     updateDescriptorSets: PfnUpdateDescriptorSets,
+    createPipelineCache: PfnCreatePipelineCache,
+    destroyPipelineCache: PfnDestroyPipelineCache,
+    getPipelineCacheData: PfnGetPipelineCacheData,
     createGraphicsPipelines: PfnCreateGraphicsPipelines,
     createComputePipelines: PfnCreateComputePipelines,
     destroyPipeline: PfnDestroyPipeline,

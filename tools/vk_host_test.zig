@@ -16545,6 +16545,19 @@ test "a pipe sized at run time holds what it is given, through a longer and a sh
     try opened.expectNoNewValidationErrors();
 }
 
+test "pipeline cache holds compiled shaders and serializes without validation errors" {
+    const timer: TestTimer = .start("pipeline cache");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const ProbeCompute: type = z.Compute(robotgpu_probe);
+    const entries: [robotgpu_probe.kernels.len]ProbeCompute.KernelWgsl =
+        spirvEntries(robotgpu_probe, robotgpu_probe_spirv);
+    var pipe: ProbeCompute = try .initGpu(testing.allocator, opened.device, opened.queue, &entries);
+    defer pipe.deinit();
+    try expect(vulkan_host.pipelineCacheBytes() > 0);
+    try opened.expectNoNewValidationErrors();
+}
+
 test "the validation layer reported no error over the whole run" {
     // No call of any test made the layer complain - judged at the host's shutdown, since an object never destroyed is
     // reported only when the device is. Declared next to last: every device test before it has run, and the coverage

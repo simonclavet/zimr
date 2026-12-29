@@ -624,6 +624,79 @@ pub fn removeValue(key: []const u8) void {
     removeValueIn(io, folder, key);
 }
 
+/// The folder holding every program's local machine caches (`zimr/<program>` under it): Windows' `%LOCALAPPDATA%`
+/// (falling back to `%APPDATA%`), Linux's `$XDG_CACHE_HOME` or `~/.cache`, macOS/iOS `~/Library/Caches`.
+fn cacheBaseFolder(buffer: []u8) ?[]const u8 {
+    if (comptime is_windows) {
+        if (environmentVariable("LOCALAPPDATA", buffer)) |local_app_data| {
+            if (local_app_data.len > 0) {
+                return local_app_data;
+            }
+        }
+        return environmentVariable("APPDATA", buffer);
+    }
+    if (comptime builtin.target.abi.isAndroid()) {
+        return null;
+    }
+    const is_apple: bool = builtin.target.os.tag == .macos or builtin.target.os.tag == .ios;
+    if (comptime is_apple) {
+        var home_buffer: [512]u8 = undefined;
+        const home: []const u8 = environmentVariable("HOME", &home_buffer) orelse return null;
+        return bufPrint(buffer, "{s}/Library/Caches", .{home}) catch null;
+    }
+    if (environmentVariable("XDG_CACHE_HOME", buffer)) |xdg_cache_home| {
+        if (xdg_cache_home.len > 0) {
+            return xdg_cache_home;
+        }
+    }
+    var home_buffer: [512]u8 = undefined;
+    const home: []const u8 = environmentVariable("HOME", &home_buffer) orelse return null;
+    return bufPrint(buffer, "{s}/.cache", .{home}) catch null;
+}
+
+/// The folder of this program's local caches, `<cache folder>/zimr/<program>`, written into `buffer`.
+fn cacheFolder(io: Io, buffer: []u8) ?[]const u8 {
+    var base_buffer: [512]u8 = undefined;
+    const base: []const u8 = cacheBaseFolder(&base_buffer) orelse return null;
+    var program_buffer: [512]u8 = undefined;
+    const program: []const u8 = programName(io, &program_buffer) orelse return null;
+    return bufPrint(buffer, "{s}{c}zimr{c}{s}", .{ base, separator, separator, program }) catch null;
+}
+
+/// Reads a local cache file `file_name` from this program's cache folder into `gpa`-allocated memory (at most
+/// `max_bytes`), or returns null when missing, oversized, or unavailable.
+pub fn loadCacheFile(gpa: Allocator, file_name: []const u8, max_bytes: usize) ?[]u8 {
+    if (comptime host.is_browser) {
+        return null;
+    }
+    const io: Io = servicesIo();
+    var folder_buffer: [value_path_room]u8 = undefined;
+    const folder: []const u8 = cacheFolder(io, &folder_buffer) orelse return null;
+    var path_buffer: [value_path_room]u8 = undefined;
+    const path: []const u8 = bufPrint(&path_buffer, "{s}{c}{s}", .{ folder, separator, file_name }) catch return null;
+    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_bytes)) catch null;
+}
+
+/// Saves `bytes` atomically into `file_name` under this program's cache folder (`<path>.new` then rename). Failures
+/// are silent: a cache is strictly advisory and rebuilt automatically on the next start if missing.
+pub fn saveCacheFile(file_name: []const u8, bytes: []const u8) void {
+    if (comptime host.is_browser) {
+        return;
+    }
+    const io: Io = servicesIo();
+    var folder_buffer: [value_path_room]u8 = undefined;
+    const folder: []const u8 = cacheFolder(io, &folder_buffer) orelse return;
+    var path_buffer: [value_path_room]u8 = undefined;
+    var new_path_buffer: [value_path_room]u8 = undefined;
+    const path: []const u8 = bufPrint(&path_buffer, "{s}{c}{s}", .{ folder, separator, file_name }) catch return;
+    const new_path: []const u8 =
+        bufPrint(&new_path_buffer, "{s}{c}{s}.new", .{ folder, separator, file_name }) catch return;
+    Io.Dir.cwd().createDirPath(io, folder) catch return;
+    Io.Dir.cwd().writeFile(io, .{ .sub_path = new_path, .data = bytes }) catch return;
+    const current_folder: Io.Dir = .cwd();
+    current_folder.rename(new_path, current_folder, path, io) catch return;
+}
+
 // ---- Files by path ----
 //
 // A native program reaches its files by path: a run folder a trainer writes into and a lab reads, a thumbnail

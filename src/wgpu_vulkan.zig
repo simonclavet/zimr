@@ -624,8 +624,9 @@ const Gpu = struct {
     physical_device: vk.PhysicalDevice,
     name: [vk.max_physical_device_name_size]u8,
     device_type: vk.PhysicalDeviceType,
-    /// The vendor's PCI id (`adapterInfo` names the usual ones) and the Vulkan version the driver offers.
+    /// The vendor's PCI id (`adapterInfo` names the usual ones), device id, and the Vulkan version the driver offers.
     vendor_id: u32,
+    device_id: u32,
     api_version: u32,
     queue_family: u32,
     /// How many `vkAllocateMemory` allocations may be live at once (one per pool block or dedicated resource).
@@ -939,6 +940,10 @@ const Host = struct {
     descriptor_pages: ArrayList(DescriptorPage) = .empty,
     /// The set layout with no bindings, made on first need: a pipeline layout's empty group slots use it.
     empty_set_layout: vk.DescriptorSetLayout = .null_handle,
+    /// Shared Vulkan pipeline cache loaded from disk at bring-up and persisted at shutdown so graphics and compute
+    /// shaders reuse compiled machine code across pipelines in one module and across restarts.
+    pipeline_cache: vk.PipelineCache = .null_handle,
+    pipeline_cache_dirty: bool = false,
     staging: Staging = .{},
     /// Released while an encoder was open: numbered by the first submit after the last encoder closes.
     pending_destroys: ArrayList(Destroy) = .empty,
@@ -1066,6 +1071,20 @@ pub fn statistics() Statistics {
         .waiting_destroys = self.retiring_destroys.items.len + self.pending_destroys.items.len,
         .memory_allocations = self.allocations,
     };
+}
+
+/// Serialized size of the host's active `VkPipelineCache` in bytes (0 if no device or cache is live).
+pub fn pipelineCacheBytes() usize {
+    const self: *Host = theHost();
+    if (self.device == .null_handle or self.pipeline_cache == .null_handle) {
+        return 0;
+    }
+    var size: usize = 0;
+    const result: vk.Result = self.device_dispatch.getPipelineCacheData(self.device, self.pipeline_cache, &size, null);
+    if (result != .success) {
+        return 0;
+    }
+    return size;
 }
 
 // ---- Bring-up: instance, surface, GPU, device ----
@@ -1591,6 +1610,7 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
             .name = properties.device_name,
             .device_type = properties.device_type,
             .vendor_id = properties.vendor_id,
+            .device_id = properties.device_id,
             .api_version = properties.api_version,
             .queue_family = family,
             .max_memory_allocations = properties.limits.max_memory_allocation_count,
@@ -1655,6 +1675,86 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
     logHalfProductShapes(compute);
     logTensorProducts(compute);
     return chosen;
+}
+
+/// Upper cap for persisted Vulkan pipeline cache files (64 MiB).
+const max_pipeline_cache_bytes: usize = 64 << 20;
+
+/// Per-GPU filename for the persisted `VkPipelineCache` so dual-GPU laptops keep NVIDIA and AMD caches separate.
+fn pipelineCacheFileName(gpu: Gpu, buffer: *[64]u8) ?[]const u8 {
+    return bufPrint(buffer, "vk_pipeline_cache_{x:0>4}_{x:0>4}.bin", .{ gpu.vendor_id, gpu.device_id }) catch null;
+}
+
+/// Whether reading and writing the disk `VkPipelineCache` is enabled (`ZIMR_VK_PIPELINE_CACHE=0` or `off` disables
+/// disk persistence while keeping the in-memory `VkPipelineCache` active for the session).
+fn pipelineCacheDiskEnabled() bool {
+    var env_buf: [32]u8 = undefined;
+    const raw: []const u8 = native_os.environmentVariable("ZIMR_VK_PIPELINE_CACHE", &env_buf) orelse return true;
+    return !eql(u8, raw, "0") and !eql(u8, raw, "off");
+}
+
+/// Creates the device's shared `VkPipelineCache`, seeded from disk when available. Falls back cleanly to an empty
+/// cache if the disk file is missing or rejected by the driver.
+fn createPipelineCache(self: *Host) void {
+    var name_buf: [64]u8 = undefined;
+    const disk_on: bool = pipelineCacheDiskEnabled();
+    const file_name: ?[]const u8 = if (disk_on) pipelineCacheFileName(self.gpu, &name_buf) else null;
+    const initial_bytes: ?[]u8 = if (file_name) |name|
+        native_os.loadCacheFile(self.gpa, name, max_pipeline_cache_bytes)
+    else
+        null;
+    defer if (initial_bytes) |bytes| {
+        self.gpa.free(bytes);
+    };
+
+    if (initial_bytes) |bytes| {
+        if (bytes.len > 0) {
+            const seeded_info: vk.PipelineCacheCreateInfo = .{
+                .initial_data_size = bytes.len,
+                .p_initial_data = bytes.ptr,
+            };
+            var cache: vk.PipelineCache = .null_handle;
+            if (self.device_dispatch.createPipelineCache(self.device, &seeded_info, null, &cache) == .success) {
+                self.pipeline_cache = cache;
+                log.info("pipeline cache: loaded {d} bytes ({s})", .{ bytes.len, file_name.? });
+                return;
+            }
+        }
+    }
+
+    const empty_info: vk.PipelineCacheCreateInfo = .{};
+    var cache: vk.PipelineCache = .null_handle;
+    if (self.device_dispatch.createPipelineCache(self.device, &empty_info, null, &cache) == .success) {
+        self.pipeline_cache = cache;
+        if (file_name) |name| {
+            log.info("pipeline cache: empty ({s})", .{name});
+        }
+    }
+}
+
+/// Serializes the active `VkPipelineCache` to disk on shutdown if new pipelines were compiled during this session.
+fn savePipelineCache(self: *Host) void {
+    if (self.pipeline_cache == .null_handle or !self.pipeline_cache_dirty or !pipelineCacheDiskEnabled()) {
+        return;
+    }
+    var name_buf: [64]u8 = undefined;
+    const file_name: []const u8 = pipelineCacheFileName(self.gpu, &name_buf) orelse return;
+    var size: usize = 0;
+    if (self.device_dispatch.getPipelineCacheData(self.device, self.pipeline_cache, &size, null) != .success) {
+        return;
+    }
+    if (size == 0 or size > max_pipeline_cache_bytes) {
+        return;
+    }
+    const bytes: []u8 = self.gpa.alloc(u8, size) catch return;
+    defer self.gpa.free(bytes);
+    var written: usize = size;
+    const result: vk.Result =
+        self.device_dispatch.getPipelineCacheData(self.device, self.pipeline_cache, &written, bytes.ptr);
+    if (result != .success or written == 0) {
+        return;
+    }
+    native_os.saveCacheFile(file_name, bytes[0..written]);
 }
 
 /// The device: the program's handle on the chosen GPU, through which every later object is made. Creating it asks for
@@ -1764,6 +1864,7 @@ fn createDevice(self: *Host) BringUpError!void {
         self.swapchain_dispatch = try vk.loadSwapchainDispatch(self.instance_dispatch.getDeviceProcAddr, self.device);
     }
     self.device_dispatch.getDeviceQueue(self.device, self.gpu.queue_family, 0, &self.queue);
+    createPipelineCache(self);
 }
 
 /// A binary semaphore: a flag signalled by one GPU operation and waited on by one other - the handshakes between
@@ -4395,12 +4496,13 @@ fn createRenderPipeline(self: *Host, request: RenderPipelineRequest) BringUpErro
     const pipelines: [*]vk.Pipeline = @ptrCast(&pipeline);
     try vk.check(self.device_dispatch.createGraphicsPipelines(
         self.device,
-        .null_handle,
+        self.pipeline_cache,
         1,
         @ptrCast(&pipeline_info),
         null,
         pipelines,
     ));
+    self.pipeline_cache_dirty = true;
     nameObject(self, .pipeline, @backingInt(pipeline), label);
     retainPipelineLayout(self, request.layout);
     return self.render_pipelines.add(self.gpa, .{
@@ -4652,10 +4754,9 @@ fn createComputePipeline(
         .base_pipeline_index = -1,
     };
     var pipeline: vk.Pipeline = .null_handle;
-    const no_pipeline_cache: vk.PipelineCache = .null_handle;
     const result: vk.Result = self.device_dispatch.createComputePipelines(
         self.device,
-        no_pipeline_cache,
+        self.pipeline_cache,
         1,
         @ptrCast(&create_info),
         null,
@@ -4671,6 +4772,7 @@ fn createComputePipeline(
         });
     }
     try vk.check(result);
+    self.pipeline_cache_dirty = true;
     nameObject(self, .pipeline, @backingInt(pipeline), label);
     retainPipelineLayout(self, layout_handle);
     return .{
@@ -4757,6 +4859,11 @@ pub fn shutdown() MessageCounts {
         }
         if (self.command_pool != .null_handle) {
             self.device_dispatch.destroyCommandPool(self.device, self.command_pool, null);
+        }
+        if (self.pipeline_cache != .null_handle) {
+            savePipelineCache(self);
+            self.device_dispatch.destroyPipelineCache(self.device, self.pipeline_cache, null);
+            self.pipeline_cache = .null_handle;
         }
         self.device_dispatch.destroyDevice(self.device, null);
     }
