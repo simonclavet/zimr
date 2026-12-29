@@ -465,6 +465,43 @@ test "robot_walker: after a turn right about nobody asks him for more than he ha
     try expect(by_what_is_due < 0.7 * all_at_once);
 }
 
+test "robot_walker: turned right about at the run he runs back, where longer strides alone leave him drawn along" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    const paces = [_]f32{ 1, (Settings{}).most_pace };
+    var off_mps: [paces.len]f32 = @splat(0);
+    var pulls: [paces.len]f32 = @splat(0);
+    for (paces, &off_mps, &pulls) |most_pace, *off, *pulled| {
+        walker.settings = .{ .most_pace = most_pace };
+        var game: SmallGame = gameWith(walker, .level);
+        try goOn(&game, walker, .{ .seconds = 0.5 });
+        // To and fro. His leader has half a second to turn each time, and he has it to come to his speed.
+        const turns: usize = 6;
+        const turning_frames: usize = 30;
+        const frames_a_way: usize = 90;
+        const counted: f32 = _f32(turns * (frames_a_way - turning_frames));
+        for (0..turns * frames_a_way) |frame| {
+            const goes_back: bool = (frame / frames_a_way) % 2 == 1;
+            const way: Vec = vec(if (goes_back) -1 else 1, 0, 0);
+            const velocity: Vec = way * splat(practice.run_speed);
+            try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = velocity, .facing = way });
+            const has_turned: bool = frame % frames_a_way >= turning_frames;
+            if (has_turned) {
+                off.* += length3(game.velocityMissing()) / counted;
+                pulled.* += walker.pulledBy() / counted;
+            }
+        }
+    }
+    report.print("  {d:.2} m/s off, pulled by {d:.2} of his weight; at a pace of his own {d:.2}, by {d:.2}\n", .{
+        off_mps[0],
+        pulls[0],
+        off_mps[1],
+        pulls[1],
+    });
+    try expect(off_mps[1] < 0.8 * off_mps[0]);
+    try expect(pulls[1] < 0.9 * pulls[0]);
+}
+
 /// The character tipped over his feet to +x, stiff, with the speeds he has.
 fn tipOver(fleet: *track.Fleet, angle_rad: f32) void {
     const data: *rbt.Data = &fleet.data[0];

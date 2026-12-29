@@ -179,6 +179,13 @@ pub const Settings = struct {
     /// run, he was pulled by 2.3 times his weight in the half second after a key and by 10.8 as he turned right about
     /// at a run; with one of 30 by 2.2 and 4.7, with one of 20 by 1.9 and 3.9.
     max_acceleration: f32 = 30,
+    /// HOW MANY TIMES AS FAST AS CAPTURED HIS LEADER's MOTIONS PLAY, at most, where he is asked to go faster than they
+    /// go (`motion_matching.SteeringSettings.most_pace`). They reach 4 m/s, and a game asks for 6. With longer strides
+    /// alone his leader's feet were left behind after a sharp turn, further than its legs reach, and his own trailed
+    /// over the ground as theirs did: he was drawn along like somebody on water skis, by twice his weight. Measured on
+    /// Dec 29 over 950 s: off by 0.22 m/s of the speed asked in place of 0.36, and pulled by 0.75 of his weight in
+    /// place of 0.86.
+    most_pace: f32 = 1.8,
     /// How fast the capsule falls faster, in m/s2.
     capsule_gravity: f32 = 24,
     /// Further than this from the capsule he is begun again beside it, in metres: the game put its player elsewhere.
@@ -239,6 +246,7 @@ pub const Settings = struct {
         },
         .leads_share = 0,
         .asks_more_share = 0,
+        .most_pace = 1,
         .drive = null,
         .catches = null,
     };
@@ -740,7 +748,7 @@ pub const Walker = struct {
     /// actor did, and his feet pay for it (`motion_matching.SteeringSettings`).
     fn leaderSettings(walker: *const Walker) matched_character.Settings {
         return .{ .controller = .{
-            .steering = .{ .velocity_share = 1, .turning_share = 1 },
+            .steering = .{ .velocity_share = 1, .turning_share = 1, .most_pace = walker.settings.most_pace },
             .mirrors = walker.motions.motions.database.hasMirrorImages(),
             .max_acceleration = walker.settings.max_acceleration,
         } };

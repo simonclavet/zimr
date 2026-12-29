@@ -444,14 +444,15 @@ pub fn play(io: Io, game: *SmallGame, walker: *Walker, asked: []const Asked) !Me
     return measures;
 }
 
-/// THE COURSES he is measured on: a land and a speed, and on each he goes straight on, turns, strafes and jumps.
+/// THE COURSES he is measured on: a land and a speed, and on each he goes straight on, turns, strafes, jumps, and turns
+/// right about.
 pub const Course = struct {
     label: []const u8,
     land: SmallGame.Land,
     speed: f32,
 
     /// The ways that it is played in, one after the other.
-    pub const way_labels = [_][]const u8{ "straight on", "turning", "strafing", "jumping" };
+    pub const way_labels = [_][]const u8{ "straight on", "turning", "strafing", "jumping", "right about" };
     pub const way_count: usize = way_labels.len;
 
     /// THE COURSES THAT EVERY NETWORK IS MEASURED ON: level land, nine stairs and `hills`, at the game's walk and at
@@ -497,7 +498,15 @@ pub const Course = struct {
             .{ .seconds = 1.5, .velocity = ahead, .jumps = true },
             .{ .seconds = 1 },
         };
-        const ways = [way_count][]const Asked{ &straight, &about, &strafing, &jumping };
+        const right_about = [_]Asked{
+            .{ .seconds = 1 },
+            .{ .seconds = 1.5, .velocity = ahead },
+            .{ .seconds = 1.5, .velocity = -ahead, .facing = .{ -1, 0, 0, 0 } },
+            .{ .seconds = 1.5, .velocity = ahead, .facing = .{ 1, 0, 0, 0 } },
+            .{ .seconds = 1.5, .velocity = -ahead, .facing = .{ 1, 0, 0, 0 } },
+            .{ .seconds = 1 },
+        };
+        const ways = [way_count][]const Asked{ &straight, &about, &strafing, &jumping, &right_about };
         var game: SmallGame = .beginAt(course.land, .{ 0, 0 }, 0);
         game.walker = walker;
         return play(io, &game, walker, ways[way]);
@@ -538,6 +547,7 @@ pub const Hold = struct {
     joints_share: f32 = Settings.light.help.joints_share,
     leads_share: f32 = Settings.light.leads_share,
     asks_more_share: f32 = Settings.light.asks_more_share,
+    most_pace: f32 = Settings.light.most_pace,
     catches: ?Settings.Catch = Settings.light.catches,
 
     /// Not more than so many in a recipe.
@@ -562,6 +572,7 @@ pub const Hold = struct {
             .joints_share = held.help.joints_share,
             .leads_share = held.leads_share,
             .asks_more_share = held.asks_more_share,
+            .most_pace = held.most_pace,
             .catches = held.catches,
         };
     }
@@ -577,6 +588,7 @@ pub const Hold = struct {
         var held: Settings = .{
             .leads_share = hold.leads_share,
             .asks_more_share = hold.asks_more_share,
+            .most_pace = hold.most_pace,
             .catches = hold.catches,
         };
         held.help.most_share = hold.most_share;
