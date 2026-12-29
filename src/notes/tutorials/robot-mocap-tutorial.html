@@ -33995,6 +33995,41 @@ pub const NetworkFile = struct {
         numbers: []const f32,
     };
 
+    /// A BLOCK's NUMBERS WHERE THEY LIE among the file's bytes (`numbersInPlace`), whatever their address, in the
+    /// file's own format: for whoever would rather widen each as he reads it than all of them beforehand. Whoever
+    /// keeps them keeps the file's bytes.
+    pub const Numbers = union(NumberFormat) {
+        float32: []align(1) const f32,
+        bfloat16: []align(1) const u16,
+
+        pub fn count(numbers: Numbers) usize {
+            return switch (numbers) {
+                inline else =&gt; |lying| lying.len,
+            };
+        }
+
+        /// Whether none of them is infinite or no number: without its sign, the bits of each are below infinity's.
+        pub fn areFinite(numbers: Numbers) bool {
+            switch (numbers) {
+                .float32 =&gt; |lying| {
+                    var most: u32 = 0;
+                    for (lying) |number| {
+                        const bits: u32 = @bitCast(number);
+                        most = @max(most, bits &amp; 0x7FFF_FFFF);
+                    }
+                    return most &lt; 0x7F80_0000;
+                },
+                .bfloat16 =&gt; |lying| {
+                    var most: u16 = 0;
+                    for (lying) |bits| {
+                        most = @max(most, bits &amp; 0x7FFF);
+                    }
+                    return most &lt; 0x7F80;
+                },
+            }
+        }
+    };
+
     pub const ReadError = error{
         /// The bytes are not a network file of this layout, whole.
         NotANetworkFile,
@@ -34247,6 +34282,23 @@ pub const NetworkFile = struct {
     ) ReadError!usize {
         const stored: StoredBlock = try storedOfShape(bytes, name, shape);
         return stored.number_bytes.len / stored.format.numberBytes();
+    }
+
+    /// BLOCK `name`'s NUMBERS WHERE THEY LIE in `bytes`, not copied (`Numbers`) - where the file holds a block of that
+    /// name whose shape is `shape`; the error otherwise.
+    pub fn numbersInPlace(
+        bytes: []const u8,
+        name: []const u8,
+        shape: []const u32,
+    ) ReadError!Numbers {
+        if (comptime builtin.cpu.arch.endian() != .little) {
+            @compileError("a file's numbers are little-endian, and this machine's are not");
+        }
+        const stored: StoredBlock = try storedOfShape(bytes, name, shape);
+        return switch (stored.format) {
+            .float32 =&gt; .{ .float32 = bytesAsSlice(f32, stored.number_bytes) },
+            .bfloat16 =&gt; .{ .bfloat16 = bytesAsSlice(u16, stored.number_bytes) },
+        };
     }
 
     /// BLOCK `name`'s NUMBERS, copied into `out_numbers` - where the file holds a block of that name whose shape is
@@ -43390,7 +43442,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>dense_fwd_tiled</code></td><td><code>dense_fwd</code> in blocks: y[r, o] = act(b[o] + sum_i x[r, i] W[i, o]), the sum over i ascending, each input through the layer's affine (<code>inputAffine</code>) - read at column 0's for a masked load, so a lane outside the inputs reads nothing past them.</td></tr>
 <tr><td><code>dense_bwd_x_tiled</code></td><td><code>dense_bwd_x</code> in blocks: dx[r, i] = sum_o dz[r, o] W[i, o], the sum over o ascending - W read transposed - then back through the input affine (<code>inputAffineScale</code>).</td></tr>
 <tr><td><code>dense_bwd_w_tiled</code></td><td><code>dense_bwd_w</code> in blocks: gW[i, o] = sum_r x[r, i] dz[r, o] for the <code>in_dim</code> weight rows, and the bias's gradient gb[o] = sum_r dz[r, o] as one more row whose x is 1 - each sum over r ascending, x read transposed, each x through the input affine (<code>inputAffine</code>; column 0's for a masked load).</td></tr>
-<tr><td><code>emulateTensorWorkgroup</code></td><td>THE TENSOR-CORE PRODUCT's DEVICE PATH, ONE WORKGROUP EMULATED ON THE CPU (kompute's cooperative matrices' head): workgroup <code>workgroup</code> of a dispatch of <code>product</code>, its 64 lanes run phase by phase where a device runs them side by side - at each step every lane's copies written into the slabs, then each subgroup's tiles multiplied; then each half's sums stored and every lane's read back; then every lane's sums finished.</td></tr>
+<tr><td><code>emulateTensorWorkgroup</code></td><td>—</td></tr>
 <tr><td><code>dense_fwd_tensor</code></td><td><code>dense_fwd_tiled</code> on tensor cores (the section's head): y[r, o] = act(sum_i x[r, i] W[i, o] + b[o]), x and W rounded to bfloat16, each input through the layer's affine first (<code>inputAffine</code>), the sum in f32.</td></tr>
 <tr><td><code>dense_bwd_x_tensor</code></td><td><code>dense_bwd_x_tiled</code> on tensor cores: dx[r, i] = sum_o dz[r, o] W[i, o], dz and W rounded to bfloat16, then back through the input affine (<code>inputAffineScale</code>).</td></tr>
 <tr><td><code>dense_bwd_w_tensor</code></td><td><code>dense_bwd_w_tiled</code> on tensor cores: gW[i, o] = sum_r x[r, i] dz[r, o] and the bias's gradient gb[o] = sum_r dz[r, o], x (through the input affine) and dz rounded to bfloat16 - written, or added to what the gradients hold (<code>accumulate</code>).</td></tr>
@@ -43398,6 +43450,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>mse_value</code></td><td>loss[0] = mean (y - t)^2, one thread: for the readback, not for training.</td></tr>
 <tr><td><code>ppo_mean_grad</code></td><td>d loss / d mean[r, k]: one thread per (row, action dimension), into dacts[dy_off].</td></tr>
 <tr><td><code>ppo_logstd_grad</code></td><td>d loss / d log_std[k]: one thread per action dimension, summed over the rows, into grads.</td></tr>
+<tr><td><code>ppo_held_mean_grad</code></td><td>d loss / d mean[r, k], as <code>ppo_mean_grad</code> writes it, where one chance holds for <code>count</code> decisions.</td></tr>
 <tr><td><code>adam</code></td><td>Adam over <code>count</code> elements from <code>w_off</code>, with the host's bias corrections.</td></tr>
 <tr><td><code>sgd</code></td><td>SGD WITH MOMENTUM over <code>count</code> parameters from <code>w_off</code>, ONE THREAD PER PARAMETER, in zimrnum's form (<code>zimrnum.sgdMomentum</code>): velocity = momentum x velocity + gradient, then w -= rate x velocity.</td></tr>
 <tr><td><code>grad_square_partials</code></td><td>The sum of squares of one chunk of the gradients, ONE THREAD PER CHUNK: <code>count</code> gradients from grads at <code>w_off</code>, in chunks of <code>stride</code> - chunk <code>id</code> covers [id x stride, (id + 1) x stride), the last one what is left - each chunk's compensated sum into acts at <code>y_off + id</code>.</td></tr>

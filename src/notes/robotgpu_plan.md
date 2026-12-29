@@ -2559,6 +2559,26 @@ THE WHOLE
      HOW MUCH OF THE LEAD IS HIS has the most to say about it now: with a quarter of it for the half, the game's network
      makes 74 % of the first second and is 0.20 m/s off, 0.17 over a step; he is 9.4 cm from the player then for 6.7, and
      pulled by 0.91 of his weight.
+  w  HIS LEADER HAD LEGS OF THREE METRES, and again a picture showed it. From 0.6 to 1.5 s after a turn right about at the
+     run both of his legs trailed behind him, his hips at half a metre: he water-skied on the helping force. No number
+     had seen it, "low" and "off" are fair then, and a count of his knees on the ground found only shins on the edges of
+     stairs. DRAW THE LEADER TOO: he did just the same. His motions reach 4 m/s and are steered at 6 to 8 (`steer`), and
+     the strides alone made up for the rest (`steeredFurther`), 1.6 times as long at a steady run, 4.7 times where he
+     began to run back by a motion of 1.5 m/s. Free places so far off are out of a leg's reach: his toes lay 1.5 and 1.9 m
+     behind him, the legs 1.0 and 1.2 m too short.
+     HE HURRIES NOW (`motion_matching.SteeringSettings.most_pace`): where he is asked for p times what his takes do they
+     play the root of p as fast, up to 1.8 times, and the strides have the other root to make up for. A character that
+     hurries lives in a time of its own (`Controller.step`), so nothing else had to know of it. Simon had proposed it the
+     evening before ("timescaling it 40 percent"); night 23 had tried faster takes with the leader that keeps his
+     balance, whose own limit held him, and found nothing.
+     Judged on 948 s, turned right about as well since: the game's network in its hold is 0.22 m/s off for 0.36, makes 66 %
+     of the first second for 64, and is pulled by 0.75 of his weight for 0.86; in `lighter` 0.70 off for 1.07, in
+     `own_legs` 1.15 for 1.55. With r's network, which had learned behind the old leader: 0.24 for 0.27, 0.35 for 0.37,
+     0.78 for 0.81. After turning right about alone he is 0.26 m/s off for 0.58 (40 s).
+     ALL RULES FOR THE PACE DO THE SAME, within the noise: by the root of what is missing, by all of it, by the asked
+     speed alone; up to 1.5, 1.8 or 2.2 times; there within 0.05 s or 0.2. The root it is, because people quicken and
+     lengthen their steps alike. NOT WORTH IT beside it, each tried alone and together: toes kept within the legs' reach,
+     strides no longer than that, both feet stepping at once, quicker steps to catch up.
 
 ## 5. The day
 
@@ -3150,7 +3170,7 @@ Since Dec 27. (Until then: git.)
   smaller by lessons, 0.15 of his weight; how the force holds him, asked for the first time at half past six, gave 0.45
   in an hour. ASK WHAT A NUMBER IS MADE OF BEFORE TEACHING IT AWAY. (4) A bar that a walker meets while everybody can
   see that he is worse has left something out: the pull says nothing about his pose and his feet.
-- Dec 29, 08:20 to 16:00: HE LEARNS BY TRIAL (4.37). What Simon asked for that morning: as physical as possible, the
+- Dec 29, 08:20 to 18:00: HE LEARNS BY TRIAL (4.37). What Simon asked for that morning: as physical as possible, the
   speed that is asked for exactly, and no falls, by PPO in the nights to come. A trainer that plays the game itself on
   the laptop's processor, seven trials, and the recipe of a night, which begins on his word.
   FOUND ON THE WAY: (1) The measure came first and chose the way: 10,432 tries whose outcomes are written down say what
@@ -3161,4 +3181,6 @@ Since Dec 27. (Until then: git.)
   hour the first stood for "the game today", and made what was gained look smaller than it is. (5) "Nobody leans so
   while he walks" was written after looking at the walk. At the run he does, as every runner. WHAT IS TO BE TRUE OF
   EVERYTHING HE DOES IS COUNTED OVER EVERYTHING HE DOES. (6) The largest single gain of the day was in no table: a
-  picture showed it within a minute, seven hours after the first number (v). LOOK AT HIM BEFORE TEACHING HIM.
+  picture showed it within a minute, seven hours after the first number (v). LOOK AT HIM BEFORE TEACHING HIM. (7) And
+  the next one stood in the same picture: his leader, drawn beside him, hung over the ground with both legs behind it,
+  and he did as it did (w). WHOEVER FOLLOWS SOMEBODY IS LOOKED AT TOGETHER WITH HIM.

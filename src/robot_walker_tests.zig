@@ -160,6 +160,35 @@ test "robot_walker: against a ledge that the capsule does not step up he stays b
     }
 }
 
+test "robot_walker: at something that he does not feel he stays with the capsule, though it is pushed to and fro" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    var game: SmallGame = gameWith(walker, .level);
+    walker.end();
+    const walking: Asked = .{ .seconds = 1, .velocity = vec(walk_speed, 0, 0) };
+    try goOn(&game, walker, walking);
+    // Two seconds of it. The game takes back each step that the capsule makes, but for 5 mm to and fro: 0.3 m/s.
+    const place: VecDouble = game.capsule.place;
+    var away: f32 = 0;
+    const frames: usize = 120;
+    for (0..frames) |frame| {
+        game.step(walking, false);
+        const is_out: bool = frame % 2 == 0;
+        game.capsule.place = place;
+        game.capsule.place[0] += if (is_out) 0.005 else 0;
+        game.capsule.velocity = vec(if (is_out) 0.3 else -0.3, 0, 0);
+        game.tellLand(walker);
+        try walker.step(game.capsule, frame_seconds);
+        away += if (frame < frames / 2) 0 else walker.metresAway();
+    }
+    away /= _f32(frames / 2);
+    errdefer report.print("\n  he stands {d:.2} m from it\n", .{away});
+    if (report.requested()) {
+        report.print("\n  he stands {d:.2} m from it\n", .{away});
+    }
+    try expect(away < 0.25);
+}
+
 test "robot_walker: he jumps against a wall and comes down at its foot, where the capsule is" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
@@ -463,6 +492,42 @@ test "robot_walker: after a turn right about nobody asks him for more than he ha
     const all_at_once: f32, const by_what_is_due: f32 = shoots_past_mps;
     report.print("  {d:.2} m/s past the speed asked, {d:.2} by what is due\n", .{ all_at_once, by_what_is_due });
     try expect(by_what_is_due < 0.7 * all_at_once);
+}
+
+test "robot_walker: turned right about at the run his leader's legs reach its feet, and he keeps his speed better" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    const paces = [_]f32{ 1, (Settings{}).most_pace };
+    // The most that both of his leader's legs were too short for its feet at once; and what he made of it.
+    var short_metres: [paces.len]f32 = @splat(0);
+    var off_mps: [paces.len]f32 = @splat(0);
+    for (paces, &short_metres, &off_mps) |most_pace, *short, *off| {
+        walker.settings = .{ .most_pace = most_pace };
+        var game: SmallGame = gameWith(walker, .level);
+        try goOn(&game, walker, .{ .seconds = 0.5 });
+        // To and fro. His leader has half a second to turn each time, and he has it to come to his speed.
+        const turns: usize = 6;
+        const turning_frames: usize = 30;
+        const frames_a_way: usize = 90;
+        const counted: f32 = _f32(turns * (frames_a_way - turning_frames));
+        for (0..turns * frames_a_way) |frame| {
+            const goes_back: bool = (frame / frames_a_way) % 2 == 1;
+            const way: Vec = vec(if (goes_back) -1 else 1, 0, 0);
+            const velocity: Vec = way * splat(practice.run_speed);
+            try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = velocity, .facing = way });
+            const left, const right = walker.mover.matched.controller.virtual_toes;
+            const both_short: f32 = @min(left.leg_short_by, right.leg_short_by);
+            short.* = @max(short.*, both_short);
+            const has_turned: bool = frame % frames_a_way >= turning_frames;
+            if (has_turned) {
+                off.* += length3(game.velocityMissing()) / counted;
+            }
+        }
+        report.print("  at most {d:.1} times as fast as captured: both legs up to {d:.2} m too short, " ++
+            "{d:.2} m/s off\n", .{ most_pace, short.*, off.* });
+    }
+    try expect(short_metres[1] < 0.6 * short_metres[0]);
+    try expect(off_mps[1] < off_mps[0]);
 }
 
 /// The character tipped over his feet to +x, stiff, with the speeds he has.
