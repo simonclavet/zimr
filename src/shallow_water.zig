@@ -91,11 +91,11 @@ pub const Behavior = struct {
     white_per_loss: f32 = 5.0,
     white_lasts_s: f32 = 1.9,
     /// Long-lived lacy surface foam trails fed by white boil and eddy-line shear, tracing eddies and V-shoulders.
-    lace_lasts_s: f32 = 9.5,
-    lace_from_white: f32 = 0.65,
-    lace_from_shear: f32 = 0.09,
+    lace_lasts_s: f32 = 6.5,
+    lace_from_white: f32 = 0.11,
+    lace_from_shear: f32 = 0.045,
     /// A loss of height smaller than this, for each meter that the water goes, makes no white water.
-    quiet_loss: f32 = 0.06,
+    quiet_loss: f32 = 0.08,
     /// Where the moving part of a river borders on the part that stands still, its water is led back to its calm level
     /// (`ShallowWater.calm`): within so many meters of the border, and in about so many seconds right at it.
     border_m: f32 = 6.0,
@@ -744,8 +744,8 @@ pub const ShallowWater = struct {
             const speed_c: f32 = sqrt(u_c * u_c + v_c * v_c);
             const froude: f32 = speed_c / sqrt(behavior.gravity_mps2 * @max(after_m, 0.06));
             const conv_rate: f32 = @max(net_in / (water.cell_m * @max(after_m, 0.12)), 0.0);
-            const crest_boil: f32 = if (froude > 0.85 and conv_rate > 0.35)
-                0.75 * clamp01(froude - 0.85) * clamp01((conv_rate - 0.35) * 0.5) * delta_seconds
+            const crest_boil: f32 = if (froude > 1.02 and conv_rate > 0.55)
+                0.65 * clamp01(froude - 1.02) * clamp01((conv_rate - 0.55) * 0.5) * delta_seconds
             else
                 0.0;
             const made_white: f32 = behavior.white_per_loss * renewed * loses + crest_boil;
@@ -753,7 +753,7 @@ pub const ShallowWater = struct {
             const next_white: f32 = clamp01(carried_white * white_stays + made_white);
             water.white[here] = next_white;
 
-            const shear_lace: f32 = behavior.lace_from_shear * clamp(@abs(water.curl[here]) - 1.8, 0.0, 5.0);
+            const shear_lace: f32 = behavior.lace_from_shear * clamp(@abs(water.curl[here]) - 2.2, 0.0, 5.0);
             const made_lace: f32 = (behavior.lace_from_white * next_white + shear_lace) * delta_seconds;
             const carried_lace: f32 = water.lace[here] + renewed * brings_lace;
             water.lace[here] = clamp01(carried_lace * lace_stays + made_lace);
