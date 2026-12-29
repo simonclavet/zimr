@@ -364,7 +364,25 @@ Everybody's hips speed up and slow down within each step, a leader's by 0.2 m/s.
 whoever is held to it pays for each step he takes, and least for small quick ones. So the pull got a FREE PLAY
 (`AuxWeights.root_velocity_free`): while his leader goes within half a metre a second of what is asked, he is pulled to
 his leader's speed, swing and all; else toward what is asked, to half a metre a second before it. `07_free_play.zon` is
-`06_quick_on_the_land.zon` with that one line more, from the same network.
+`06_quick_on_the_land.zon` with that one line more, from the same network. ON THE FLAT FLOOR, IN THE LIGHT BODY:
+
+| Round | `06`: its number, falls, a step | `07`, with the free play |
+|---|---|---|
+| 480, the full rate | 41.0, 230, 1.42 m | 38.5, 164, 1.86 m |
+| 960, half of it | 41.3, 261, 1.49 m | 40.5, 291, 1.64 m |
+
+It explains the steps and not the falls. WHERE THE FALLS COME FROM, asked of the examiner alone: the same networks once
+with no noise to begin a chunk from, and once handed their leader's chunk, as the game hands it to its own network:
+
+| Network | from noise, as he is judged | without the noise | handed his leader's motion |
+|---|---|---|---|
+| the twenty-second trial's | 85 falls | 109 | 88 |
+| `07` at 480 | 164 | 157 | 139 |
+| `07` at 960 | 291 | 277 | 178 |
+
+Not from the noise. What he makes up by himself is what gets worse, and what he does with his leader's motion in hand
+much less, 44 falls and then 70 without the keys, for 61 and 164. In the lessons he is never alone in that way: a chunk
+is handed to him whole or lies somewhere between the noise and his leader's. So they do not see it.
 
 Its bars, written before it ran:
 
