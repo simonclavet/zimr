@@ -913,15 +913,14 @@ const TestGame = struct {
     grade: f32 = 0,
     /// Who leads the capsule, if anybody does (`Walker.leadCapsule`).
     walker: ?*const Walker = null,
-    /// What the soles give at most, in m/s2.
-    most_acceleration: f32 = 30,
 
     /// Level land; stairs up along x, two blocks deep each, a landing, and as many down; a ledge across x, so many
     /// blocks high; or a field's hills.
     const Land = union(enum) { level, stairs: i32, ledge: i32, hills: robot_ground.Field };
     const block: f64 = 1.0 / 3.0;
-    /// How many times the gap to the speed asked the soles close in a second.
+    /// How many times the gap to the speed asked the soles close in a second, and what they give at most, in m/s2.
     const soles_grip: f32 = 11.2;
+    const most_acceleration: f32 = 30;
 
     fn beginAt(land: Land, corner: Column, height: f64) TestGame {
         var game: TestGame = .{ .land = land, .corner = corner, .height = height };
@@ -964,7 +963,7 @@ const TestGame = struct {
         const level: Vec = vec(capsule.velocity[0], capsule.velocity[1], 0);
         const missing: Vec = capsule.wanted_velocity - level;
         const grip: f32 = if (capsule.is_in_the_air) 3.5 else soles_grip;
-        var goes: Vec = level + clampLength2(missing * splat(seconds * grip), 0, game.most_acceleration * seconds);
+        var goes: Vec = level + clampLength2(missing * splat(seconds * grip), 0, most_acceleration * seconds);
         if (game.walker) |walker| {
             goes = walker.leadCapsule(.{
                 .place = capsule.place,
@@ -1029,9 +1028,16 @@ const Measures = struct {
     most_pull: f32 = 0,
     apart_sum: f64 = 0,
     most_apart: f32 = 0,
-    /// How fast his feet go over the ground that they touch, summed over those that touch it (`track.QualityStep`).
+    /// How fast his feet go over the ground that they touch, summed over those that touch it (`track.QualityStep`),
+    /// and how fast his leader's do.
     slide_sum: f64 = 0,
     feet_down: u32 = 0,
+    leaders_slide_sum: f64 = 0,
+    leaders_feet_down: u32 = 0,
+    /// HOW SOON THE PLAYER IS WHERE HIS KEYS ASK HIM TO BE: of what each wish to go somewhere asks for in its first
+    /// second, how much of the way the capsule makes, summed over the wishes. The camera goes with the capsule.
+    first_seconds_sum: f64 = 0,
+    wishes: u32 = 0,
     /// Frames with his head under a metre over the land he stands on.
     low_frames: u32 = 0,
     times_begun: u32 = 0,
@@ -1061,6 +1067,8 @@ const Measures = struct {
         measures.most_apart = @max(measures.most_apart, fleet.poseApart(0));
         measures.slide_sum += _f64(fleet.quality[0].slip_speed_sum);
         measures.feet_down += fleet.quality[0].contacts;
+        measures.leaders_slide_sum += _f64(fleet.quality[0].reference_slip_speed_sum);
+        measures.leaders_feet_down += fleet.quality[0].reference_contacts;
         measures.low_frames += @intFromBool(head_height < 1);
     }
 
@@ -1076,6 +1084,10 @@ const Measures = struct {
         measures.most_apart = @max(measures.most_apart, more.most_apart);
         measures.slide_sum += more.slide_sum;
         measures.feet_down += more.feet_down;
+        measures.leaders_slide_sum += more.leaders_slide_sum;
+        measures.leaders_feet_down += more.leaders_feet_down;
+        measures.first_seconds_sum += more.first_seconds_sum;
+        measures.wishes += more.wishes;
         measures.low_frames += more.low_frames;
         measures.times_begun += more.times_begun;
         measures.decide_milliseconds += more.decide_milliseconds;
@@ -1085,28 +1097,30 @@ const Measures = struct {
 
     fn print(measures: Measures, label: []const u8) void {
         const frames: f64 = _f64(measures.frames);
-        report.print(
-            "  {s:<30} {d:5.1} s: {d:5.1} cm away {d:4.0} most, leader {d:4.1} {d:4.0}; pulled {d:.2} {d:.1}; " ++
-                "apart {d:4.1} cm {d:4.0}; feet slide {d:.0} cm/s; low {d:4.1} %; begun again {d}; {d:.2} ms a " ++
-                "decision {d:.0} most\n",
-            .{
-                label,
-                frames * _f64(frame_seconds),
-                100 * measures.away_sum / frames,
-                100 * measures.most_away,
-                100 * measures.leader_away_sum / frames,
-                100 * measures.most_leader_away,
-                measures.pull_sum / frames,
-                measures.most_pull,
-                100 * measures.apart_sum / frames,
-                100 * measures.most_apart,
-                100 * measures.slide_sum / _f64(@max(measures.feet_down, 1)),
-                100 * _f64(measures.low_frames) / frames,
-                measures.times_begun,
-                measures.decide_milliseconds / _f64(@max(measures.decisions, 1)),
-                measures.longest_milliseconds,
-            },
-        );
+        const how_near: []const u8 = "{d:4.1} cm away {d:3.0} most, leader {d:4.1} {d:3.0}; ";
+        report.print("  {s:<20} {d:5.1} s: first second {d:3.0} %; " ++ how_near, .{
+            label,
+            frames * _f64(frame_seconds),
+            100 * measures.first_seconds_sum / _f64(@max(measures.wishes, 1)),
+            100 * measures.away_sum / frames,
+            100 * measures.most_away,
+            100 * measures.leader_away_sum / frames,
+            100 * measures.most_leader_away,
+        });
+        report.print("pulled {d:.2} {d:4.1}; apart {d:4.1} cm {d:3.0}; feet slide {d:3.0} cm/s, leader's {d:3.0}; ", .{
+            measures.pull_sum / frames,
+            measures.most_pull,
+            100 * measures.apart_sum / frames,
+            100 * measures.most_apart,
+            100 * measures.slide_sum / _f64(@max(measures.feet_down, 1)),
+            100 * measures.leaders_slide_sum / _f64(@max(measures.leaders_feet_down, 1)),
+        });
+        report.print("low {d:.1} %; begun again {d}; {d:.2} ms a decision {d:.0} most\n", .{
+            100 * _f64(measures.low_frames) / frames,
+            measures.times_begun,
+            measures.decide_milliseconds / _f64(@max(measures.decisions, 1)),
+            measures.longest_milliseconds,
+        });
     }
 };
 
@@ -1126,10 +1140,20 @@ fn play(game: *TestGame, walker: *Walker, asked: []const Asked) !Measures {
     const io: Io = std.testing.io;
     walker.end();
     walker.times_begun = 0;
+    const a_second: usize = @round(1 / frame_seconds);
     for (asked) |one| {
         const frames: usize = @round(one.seconds / frame_seconds);
+        const from: VecDouble = game.capsule.place;
+        const speed: f32 = length3(one.velocity);
         for (0..frames) |frame| {
             game.step(one, one.jumps and frame == 0);
+            const has_had_its_second: bool = speed > 0 and frame + 1 == a_second;
+            if (has_had_its_second) {
+                const way: VecDouble = game.capsule.place - from;
+                const along: f64 = way[0] * _f64(one.velocity[0]) + way[1] * _f64(one.velocity[1]);
+                measures.first_seconds_sum += along / _f64(speed * speed);
+                measures.wishes += 1;
+            }
             game.tellLand(walker);
             // lint:off own-clock: a measurement test's own timing, on the host
             const started: Io.Timestamp = Io.Clock.now(.awake, io);
@@ -1194,7 +1218,6 @@ const Course = struct {
         for (ways, by_way) |asked, *of_way| {
             var game: TestGame = .beginAt(course.land, .{ 0, 0 }, 0);
             game.walker = walker;
-            game.most_acceleration = walker.settings.max_acceleration;
             const measures: Measures = try play(&game, walker, asked);
             all.add(measures);
             of_way.add(measures);
@@ -1472,9 +1495,17 @@ test "robot_walker: measured - level land, stairs and hills, at the game's walk 
     }
 }
 
+/// A WAY TO HOLD HIM: the most that the force pulls, a share of his weight, and who leads (`Settings.leads_share`).
+const Held = struct { label: []const u8, most_share: f32, leads_share: f32 };
+const measured_ways = [_]Held{
+    .{ .label = "as the game holds him, by at most 4 of his weight", .most_share = 4, .leads_share = 0 },
+    .{ .label = "by at most his weight", .most_share = 1, .leads_share = 0 },
+    .{ .label = "by at most his weight, and the capsule goes where he goes", .most_share = 1, .leads_share = 1 },
+    .{ .label = "by at most half his weight, and it goes where he goes", .most_share = 0.5, .leads_share = 1 },
+};
+
 /// ONE NETWORK's ROWS, a mean of five plays each with hardly different waits: one throw of the dice says little, 0.03
-/// of his weight more or less, and two good networks lie no further apart than that. Held as the game holds him, then
-/// by at most his own weight, and so again behind a capsule that starts at 12 m/s2 for 30.
+/// of his weight more or less, and two good networks lie no further apart than that. In each of `measured_ways`.
 fn measureNetwork(gpa: Allocator, name: []const u8, network: []const u8) !void {
     const takes: [7]TakeFile = testTakes();
     const walker: *Walker = try .create(gpa, network, &takes, .{});
@@ -1482,24 +1513,20 @@ fn measureNetwork(gpa: Allocator, name: []const u8, network: []const u8) !void {
     const hills: []f32 = try (robot_ground.Hills{}).make(gpa);
     defer gpa.free(hills);
     const courses: [6]Course = measuredCourses(.{ .side_bits = 6, .heights = hills });
-    for ([_]f32{ 4, 1, 1 }, [_]f32{ 30, 30, 12 }) |most_share, max_acceleration| {
+    for (measured_ways) |held| {
         var by_course: [courses.len]Measures = @splat(.{});
         var by_way: [Course.way_count]Measures = @splat(.{});
         var sum: Measures = .{};
         for ([_]f32{ 0.58, 0.59, 0.6, 0.61, 0.62 }) |waits_share| {
-            walker.settings = .{ .waits_share = waits_share, .max_acceleration = max_acceleration };
-            walker.settings.help.most_share = most_share;
+            walker.settings = .{ .waits_share = waits_share, .leads_share = held.leads_share };
+            walker.settings.help.most_share = held.most_share;
             for (courses, &by_course) |course, *of_course| {
                 const all: Measures = try course.playAll(walker, &by_way);
                 of_course.add(all);
                 sum.add(all);
             }
         }
-        report.print("\n{s}, at most {d:.0} of his weight, behind a capsule of {d:.0} m/s2:\n", .{
-            name,
-            most_share,
-            max_acceleration,
-        });
+        report.print("\n{s}, {s}:\n", .{ name, held.label });
         for (courses, by_course) |course, of_course| {
             of_course.print(course.label);
         }
@@ -1514,7 +1541,7 @@ fn measureNetwork(gpa: Allocator, name: []const u8, network: []const u8) !void {
 /// under the name that its rows are to have. Where the folder is not there, the game's own is measured alone.
 const measured_folder: []const u8 = "zig-out/walkers";
 
-test "robot_walker: networks measured - the game's own and a folder's, with all of the force and a quarter of it" {
+test "robot_walker: networks measured - the game's own and a folder's, held as the game holds him and more loosely" {
     if (!report.requested()) {
         return error.SkipZigTest;
     }

@@ -458,8 +458,8 @@ HOW IT WENT, from the last network of the game's walker, at the full rate:
 - **THE PULL FALLS, FOR THE FIRST TIME**: by 0.15 of his weight, seen at two rounds, and most of it straight on, where it
   went from 0.90 to 0.72. In the lessons its eased square went from 0.56 to 0.31. A price on the thing itself does what
   no speed, no push and no land had done.
-- **HIS FEET SLIDE A THIRD AS MUCH** under the force: what their sliding costs went from 1.29 in the first ten rounds to
-  0.42. That is how the walkers from before go in the game.
+- **HIS FEET DO NOT SLIDE LESS IN THE GAME.** In the lessons what their sliding costs fell to a third, from 1.29 to 0.42.
+  In the game's setting they slide at 132 cm/s, the game's walker's at 125, and those of the game's own network at 89.
 - **AND HE HAS UNLEARNED TO KEEP HIS BALANCE**, in ten minutes: without the force he falls every two or three seconds. The
   force also turns him, by a spring of 10 Hz, and that had no price: it holds him upright for nothing.
 
