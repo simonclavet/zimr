@@ -70,6 +70,7 @@ pub const TextureFormat = enum(u32) {
     depth16_unorm = 9,
     depth24_plus = 10,
     depth32_float = 11,
+    r16_float = 12,
 };
 
 pub const BufferUsage = bitpack struct(u32) {
