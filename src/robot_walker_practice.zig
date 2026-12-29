@@ -91,6 +91,9 @@ pub const Asked = struct {
 pub const walk_speed: f32 = 3.78;
 pub const run_speed: f32 = 6.16;
 
+/// The frames that one of his steps takes, about: he makes 2.5 in a second.
+const step_frames: usize = 24;
+
 /// A GAME, as far as a walker knows one: a capsule that goes as it is asked within a tenth of a second and slower
 /// uphill, takes a step of one block up or down, stops at a higher one, jumps, and falls.
 pub const SmallGame = struct {
@@ -194,10 +197,14 @@ pub const SmallGame = struct {
         capsule.velocity = vec(goes[0], goes[1], upward);
     }
 
-    /// How fast the capsule goes otherwise than it is asked to, over the ground, in m/s.
-    pub fn speedOff(game: *const SmallGame) f32 {
+    /// What the capsule's velocity over the ground lacks of the one that it is asked for, and how much that is, in m/s.
+    pub fn velocityMissing(game: *const SmallGame) Vec {
         const missing: Vec = game.capsule.wanted_velocity - game.capsule.velocity;
-        return length3(vec(missing[0], missing[1], 0));
+        return vec(missing[0], missing[1], 0);
+    }
+
+    pub fn speedOff(game: *const SmallGame) f32 {
+        return length3(game.velocityMissing());
     }
 
     /// The land about the capsule, told to `walker`.
@@ -247,6 +254,9 @@ pub const Measures = struct {
     /// asked, over the ground, summed over those frames, in m/s.
     speed_off_sum: f64 = 0,
     steady_frames: u32 = 0,
+    /// THE SAME WITHOUT THE SWING OF EACH STEP: whoever runs is slowed by every foot that he puts down, pushes off with
+    /// it again, and sways over it. How fast the capsule goes otherwise than asked on average over `step_frames`.
+    step_off_sum: f64 = 0,
     /// Frames with his head under a metre over the land he stands on.
     low_frames: u32 = 0,
     times_begun: u32 = 0,
@@ -310,6 +320,7 @@ pub const Measures = struct {
         measures.wishes += more.wishes;
         measures.speed_off_sum += more.speed_off_sum;
         measures.steady_frames += more.steady_frames;
+        measures.step_off_sum += more.step_off_sum;
         measures.low_frames += more.low_frames;
         measures.times_begun += more.times_begun;
         measures.decide_milliseconds += more.decide_milliseconds;
@@ -330,11 +341,12 @@ pub const Measures = struct {
     ) Io.Writer.Error![]const u8 {
         const frames: f64 = _f64(@max(measures.frames, 1));
         var text: Io.Writer = .fixed(buffer);
-        try text.print("  {s:<20} {d:5.1} s: first second {d:3.0} %, then {d:.2} m/s off; ", .{
+        try text.print("  {s:<20} {d:5.1} s: first second {d:3.0} %, then {d:.2} m/s off, {d:.2} over a step; ", .{
             label,
             frames * _f64(frame_seconds),
             100 * measures.first_seconds_sum / _f64(@max(measures.wishes, 1)),
             measures.speed_off_sum / _f64(@max(measures.steady_frames, 1)),
+            measures.step_off_sum / _f64(@max(measures.steady_frames, 1)),
         });
         try text.print("{d:4.1} cm away {d:3.0} most, leader {d:4.1} {d:3.0}; ", .{
             100 * measures.away_sum / frames,
@@ -383,6 +395,7 @@ pub fn play(io: Io, game: *SmallGame, walker: *Walker, asked: []const Asked) !Me
     walker.end();
     walker.times_begun = 0;
     const a_second: usize = @round(1 / frame_seconds);
+    var missed: Vec = vec_zero;
     for (asked) |one| {
         const frames: usize = @round(one.seconds / frame_seconds);
         const from: VecDouble = game.capsule.place;
@@ -400,6 +413,12 @@ pub fn play(io: Io, game: *SmallGame, walker: *Walker, asked: []const Asked) !Me
             if (is_steady) {
                 measures.speed_off_sum += _f64(game.speedOff());
                 measures.steady_frames += 1;
+                missed += game.velocityMissing();
+                const steady: usize = frame + 1 - a_second;
+                if (steady % step_frames == 0 or frame + 1 == frames) {
+                    measures.step_off_sum += _f64(length3(missed));
+                    missed = vec_zero;
+                }
             }
             game.tellLand(walker);
             // lint:off own-clock: a measurement's own timing, on the host
@@ -513,6 +532,7 @@ pub const Hold = struct {
     joints_share: f32 = Settings.light.help.joints_share,
     leads_share: f32 = Settings.light.leads_share,
     asks_more_share: f32 = Settings.light.asks_more_share,
+    catches: ?Settings.Catch = Settings.light.catches,
 
     /// Not more than so many in a recipe.
     pub const most_of_them: usize = 8;
@@ -536,6 +556,7 @@ pub const Hold = struct {
             .joints_share = held.help.joints_share,
             .leads_share = held.leads_share,
             .asks_more_share = held.asks_more_share,
+            .catches = held.catches,
         };
     }
 
@@ -547,7 +568,11 @@ pub const Hold = struct {
     }
 
     pub fn settings(hold: Hold) Settings {
-        var held: Settings = .{ .leads_share = hold.leads_share, .asks_more_share = hold.asks_more_share };
+        var held: Settings = .{
+            .leads_share = hold.leads_share,
+            .asks_more_share = hold.asks_more_share,
+            .catches = hold.catches,
+        };
         held.help.most_share = hold.most_share;
         held.help.turning_frequency = hold.turning_hertz;
         held.help.joints_share = hold.joints_share;

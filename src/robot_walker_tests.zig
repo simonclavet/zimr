@@ -19,10 +19,12 @@ const matched_character = @import("matched_character.zig");
 const motion_jobs = @import("motion_jobs.zig");
 const page_heap = @import("page_heap.zig");
 const practice = @import("robot_walker_practice.zig");
+const rbt = @import("robot");
 const report = @import("test_report.zig");
 const robot_ground = @import("robot_ground.zig");
 const robot_stream = @import("robot_stream.zig");
 const robot_walker = @import("robot_walker.zig");
+const track = @import("robot_track.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -34,12 +36,19 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 
+const Quat = zm.Quat;
 const Vec = zm.Vec;
 const VecDouble = zm.VecDouble;
 const splat = zm.splat;
+const loadArr3 = zm.loadArr3;
+const qmul = zm.qmul;
+const quatFromAxisAngle = zm.quatFromAxisAngle;
+const rotate = zm.rotate;
+const storeArr3 = zm.storeArr3;
 const vec = zm.vec;
 const length3 = zm.length3;
 const tau = zm.tau;
+const degFromRad = zm.degFromRad;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 
@@ -429,6 +438,56 @@ test "robot_walker: who is slower than the keys say is asked for more, and then 
     }
     report.print("  {d:.2} m/s too slow; asked for it, {d:.2}\n", .{ lacks_mps[0] / 3, lacks_mps[1] / 3 });
     try expect(lacks_mps[1] < 0.8 * lacks_mps[0]);
+}
+
+/// The character tipped over his feet to +x, stiff, with the speeds he has.
+fn tipOver(fleet: *track.Fleet, angle_rad: f32) void {
+    const data: *rbt.Data = &fleet.data[0];
+    const tip: Quat = quatFromAxisAngle(vec(0, 1, 0), angle_rad);
+    const root: Vec = loadArr3(data.joint_positions[0..3].*);
+    const feet: Vec = vec(root[0], root[1], fleet.levelUnder(0));
+    storeArr3(data.joint_positions[0..3], feet + rotate(tip, root - feet));
+    @memcpy(data.joint_positions[3..7], &@as([4]f32, qmul(tip, data.joint_positions[3..7].*)));
+    data.stage = .stale;
+    rbt.forward(fleet.m, data);
+}
+
+test "robot_walker: who is about to fall is caught, and while he stands or walks no hand is there" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    for ([_]f32{ 30, 45, 60 }) |tipped| {
+        for ([_]?Settings.Catch{ null, .{} }) |hand| {
+            walker.settings = .light;
+            walker.settings.catches = hand;
+            const usual_hertz: f32 = walker.settings.help.turning_frequency;
+            var game: SmallGame = gameWith(walker, .level);
+            const walks: Asked = .{ .seconds = 2, .velocity = .{ practice.walk_speed, 0, 0, 0 } };
+            _ = try play(&game, walker, &.{ .{ .seconds = 1 }, walks });
+            const fleet: *track.Fleet = walker.show.?.fleet;
+            const helped: *const track.Help = &fleet.options.task.help;
+            try expect(helped.turning_frequency < 1.1 * usual_hertz);
+            tipOver(fleet, tipped * tau / 360);
+            const leaned: f32 = degFromRad(walker.leansRad());
+            var most_hertz: f32 = 0;
+            for (0..90) |_| {
+                try goOn(&game, walker, .{ .seconds = frame_seconds });
+                most_hertz = @max(most_hertz, helped.turning_frequency);
+            }
+            const leans: f32 = degFromRad(walker.leansRad());
+            report.print("  leans {d:.0} degrees, {s}: helped at up to {d:.1} Hz, 1.5 s later leans {d:.0}\n", .{
+                leaned,
+                if (hand == null) "nobody there" else "caught",
+                most_hertz,
+                leans,
+            });
+            if (hand) |there| {
+                try expect(most_hertz > 0.8 * there.turning_frequency and leans < 20);
+                try expectEqual(usual_hertz, helped.turning_frequency);
+            } else {
+                try expect(most_hertz == usual_hertz and leans > 30);
+            }
+        }
+    }
 }
 
 test "robot_walker: far out in a world he goes as he goes in its middle" {

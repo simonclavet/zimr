@@ -2503,6 +2503,21 @@ THE WHOLE
   p  WHAT TEACHES HIM NOTHING MORE. Practice with the leader who asks for more, or without him: the same after 12
      minutes. Practice with half the help that keeps him upright (1 Hz): there he lies for 7 % of the time after it, and
      for 8 % after practice in the other holds alone.
+  q  HIS FALLS, LOOKED AT FRAME BY FRAME, are few and alike. In 1,512 s he fell 21 times, 17 of them with at most his
+     weight to draw him along: nearly always as he ran backward or aside at 6.16 m/s, on hills, stairs and level land,
+     or ran up stairs. And each showed itself first: over the last 0.3 to 0.5 s his hips came to lean 30 to 50 degrees.
+     Nobody leans so while he walks. So A HAND THAT CATCHES HIM (`Settings.Catch`): from 20 degrees of lean on the help
+     grows, at 45 it turns him upright at 5 Hz, and draws him by up to twice his weight; below that it is not there.
+     With it he is low for 0.0 % of the time for 0.4, and is pulled and turned no more than before, 0.585 of his weight
+     for 0.583. The turning alone does it; the pull that comes with it changes nothing that one can measure.
+  r  WHAT KEPT HIM UPRIGHT ALL THE TIME WAS THERE FOR THOSE FEW MOMENTS. With the hand there he needs a quarter of the
+     spring of o, or a sixteenth of the game's: turned at 1 Hz he is as exact as at 2, on a lever of 0.19 m for 0.28 and
+     for 0.58 in the game, and low for 0.2 %; at half a Hz 0.15 m and 0.1 %. (Without the hand, 1 Hz: low for 7 %.) So
+     `Settings.light` has the hand, and 1 Hz.
+  s  AT FULL SIZE, ON THE LAPTOP, 20 minutes, 256 of him: 27,500 decisions a second now that a stretch is 16 tenths of a
+     second long, about 790 million in a night of eight hours. With at most his weight he goes 0.33 m/s otherwise than
+     asked for 0.83 as he began, with half of it 0.61 for 1.64; five minutes brought most of it, and the other fifteen
+     0.04 and 0.23. Without any force he became worse, from 24 % of the time low to 54: he never practises that.
 
 ## 5. The day
 

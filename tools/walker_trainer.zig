@@ -282,9 +282,10 @@ fn useTensorCores(gpa: Allocator, io: Io, pipe: *Pipe) !void {
 const Judged = struct {
     seconds: f64,
     /// Of the way that a wish asks for in its first second, how much he makes; and after that second, how fast he goes
-    /// otherwise than asked, in m/s.
+    /// otherwise than asked, in m/s: at any moment, and on average over a step.
     first_second: f64,
     speed_off_mps: f64,
+    step_off_mps: f64,
     /// How far he is from the capsule, in cm.
     away_cm: f64,
     /// Of his weight; and in metres of a lever that his weight turns him on.
@@ -307,6 +308,7 @@ const Judged = struct {
             .seconds = frames / 60,
             .first_second = measures.first_seconds_sum / _f64(@max(measures.wishes, 1)),
             .speed_off_mps = measures.speed_off_sum / _f64(@max(measures.steady_frames, 1)),
+            .step_off_mps = measures.step_off_sum / _f64(@max(measures.steady_frames, 1)),
             .away_cm = 100 * measures.away_sum / frames,
             .pulled = measures.pull_sum / frames,
             .turned_m = measures.turn_sum / frames,
@@ -319,11 +321,12 @@ const Judged = struct {
     }
 
     fn sayIn(judged: Judged, io: Io, label: []const u8) void {
-        say(io, "  {s:<8} first second {d:.1} %, then {d:.2} m/s off; pulled {d:.3}, turned {d:.3} m, " ++
-            "{d:.1} cm away; slides {d:.0} cm/s; low {d:.1} %, begun again {d:.0} in {d:.0} s", .{
+        say(io, "  {s:<8} first second {d:.1} %, then {d:.2} m/s off, {d:.2} over a step; pulled {d:.3}, turned " ++
+            "{d:.3} m, {d:.1} cm away; slides {d:.0} cm/s; low {d:.1} %, begun again {d:.0} in {d:.0} s", .{
             label,
             100 * judged.first_second,
             judged.speed_off_mps,
+            judged.step_off_mps,
             judged.pulled,
             judged.turned_m,
             judged.away_cm,

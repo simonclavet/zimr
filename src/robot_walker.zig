@@ -66,12 +66,16 @@ const VecDouble = zm.VecDouble;
 const vec = zm.vec;
 const vec_zero = zm.vec_zero;
 const splat = zm.splat;
+const rotate = zm.rotate;
+const smoothStep01 = zm.smoothStep01;
 const length3 = zm.length3;
 const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
 const _usize = zm._usize;
+const acosRad = zm.acosRad;
+const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const clampLength2 = zm.clampLength2;
 const lerp = zm.lerp;
@@ -161,6 +165,8 @@ pub const Settings = struct {
     /// The most it pulls while the capsule jumps, falls, or stands on something that is no land: as a share of his
     /// weight. There it lifts him too, whatever `help` says.
     most_share_off_the_land: f32 = 5,
+    /// AND WHERE HE IS ABOUT TO FALL, HE IS CAUGHT (`Catch`); null: he is not.
+    catches: ?Catch = null,
     /// How fast his leader's place comes to the capsule's: it closes this many times the gap in a second.
     draws_per_second: f32 = 14,
     /// HIS LEADER WAITS FOR HIM: before each decision he comes back by this share of the way to where the body is. So
@@ -206,6 +212,17 @@ pub const Settings = struct {
     /// `light_joints`. Nobody's joints change while he walks: he is begun again with the new ones, beside the capsule.
     drive: ?geno.Drive = light_joints,
 
+    /// A HAND THAT CATCHES HIM, and is not there while he stands: the further his hips lean from upright, the more of
+    /// it. From `from_rad` on the help grows, and at `whole_rad` it is at least this much.
+    pub const Catch = struct {
+        from_rad: f32 = 20 * tau / 360.0,
+        whole_rad: f32 = 45 * tau / 360.0,
+        turning_frequency: f32 = 5,
+        most_share: f32 = 2,
+        joints_share: f32 = 0.5,
+        lifts_share: f32 = 0.6,
+    };
+
     /// HELD FIRMLY, for a game whose player has to go just as the keys say: they alone lead the capsule, and he is
     /// drawn after it by up to four times his weight, without a free play, on the joints that his network learned with.
     pub const firm: Settings = .{
@@ -221,13 +238,14 @@ pub const Settings = struct {
     };
 
     /// HELD LIGHTLY, for a network that has practised so (`robot_walker_practice.Hold`): at most his own weight draws
-    /// him along, three quarters of the lead are his, and he is turned upright and his joints are helped by half as
-    /// much as he begins. For the speed that he then lacks his leader asks him.
+    /// him along, three quarters of the lead are his, his joints are helped by half as much as he begins, and what
+    /// turns him upright is a spring sixteen times as soft. For the speed that he then lacks his leader asks him, and
+    /// where he is about to fall he is caught.
     pub const light: Settings = .{
         .help = .{
             .most_share = 1,
             .joints_share = 0.25,
-            .turning_frequency = 2,
+            .turning_frequency = 1,
             .none_under = -10,
             .all_over = -9,
             .lifts_share = 0.2,
@@ -236,6 +254,7 @@ pub const Settings = struct {
         },
         .leads_share = 0.75,
         .asks_more_share = 1,
+        .catches = .{},
     };
 
     /// GIVES THE PULL A FREE PLAY, in one number (`track.Help.rest_metres`): so far his hips may swing beside their
@@ -1049,6 +1068,13 @@ pub const Walker = struct {
         if (help.most_share == 0) {
             return .{};
         }
+        if (walker.settings.catches) |hand| {
+            const share: f32 = smoothStep01((walker.leansRad() - hand.from_rad) / (hand.whole_rad - hand.from_rad));
+            inline for (.{ "turning_frequency", "most_share", "joints_share", "lifts_share" }) |name| {
+                const usual: f32 = @field(help, name);
+                @field(help, name) = lerp(usual, @max(usual, @field(hand, name)), share);
+            }
+        }
         var leash: track.Help.Leash = walker.settings.leash();
         leash.place = walker.capsuleIn(-if (walker.show) |show| show.owed_seconds else 0);
         leash.velocity = walker.capsule.velocity;
@@ -1270,6 +1296,14 @@ pub const Walker = struct {
     pub fn headHeight(walker: *const Walker) f32 {
         const show: *const ChunkShow = if (walker.show) |*show| show else return 0;
         return show.fleet.data[0].body_positions[show.rising.?.head_body][2] - show.fleet.levelUnder(0);
+    }
+
+    /// How far his hips lean from upright, whichever way.
+    pub fn leansRad(walker: *const Walker) f32 {
+        const show: *const ChunkShow = if (walker.show) |*show| show else return 0;
+        const fleet: *const track.Fleet = show.fleet;
+        const up: Vec = rotate(fleet.data[0].body_orientations[fleet.root], fleet.root_up);
+        return acosRad(clamp(up[2], -1, 1));
     }
 
     /// The way from where his hips would be over the capsule, as it stands, to where they are.
