@@ -21,6 +21,7 @@ const expectError = std.testing.expectError;
 const indexOf = std.mem.indexOf;
 const indexOfScalar = std.mem.indexOfScalar;
 const utf8ByteSequenceLength = std.unicode.utf8ByteSequenceLength;
+const utf8Decode = std.unicode.utf8Decode;
 const utf8ValidateSlice = std.unicode.utf8ValidateSlice;
 
 /// CLDR cardinal plural category for selecting grammatically natural count strings.
@@ -669,6 +670,178 @@ pub fn Catalog(comptime Entry: type, comptime entries: anytype) type {
 }
 
 // ===========================================================================
+// Unicode CJK Width & Kinsoku Line-Breaking Helpers
+// ===========================================================================
+
+const DecodedCp = struct {
+    cp: u21,
+    len: usize,
+};
+
+fn decodeCodepointAt(text: []const u8, idx: usize) DecodedCp {
+    if (idx >= text.len) {
+        return .{ .cp = 0, .len = 0 };
+    }
+    const seq_len: usize = utf8ByteSequenceLength(text[idx]) catch {
+        return .{ .cp = text[idx], .len = 1 };
+    };
+    if (idx + seq_len > text.len) {
+        return .{ .cp = text[idx], .len = 1 };
+    }
+    const cp: u21 = utf8Decode(text[idx .. idx + seq_len]) catch {
+        return .{ .cp = text[idx], .len = 1 };
+    };
+    return .{ .cp = cp, .len = seq_len };
+}
+
+/// True for East Asian wide / full-width codepoints (CJK ideographs, Hiragana, Katakana, Hangul, fullwidth forms).
+pub fn isWideCodepoint(cp: u21) bool {
+    return (cp >= 0x1100 and cp <= 0x115F) or
+        (cp >= 0x2E80 and cp <= 0x33FF) or
+        (cp >= 0x3400 and cp <= 0x4DBF) or
+        (cp >= 0x4E00 and cp <= 0x9FFF) or
+        (cp >= 0xAC00 and cp <= 0xD7AF) or
+        (cp >= 0xF900 and cp <= 0xFAFF) or
+        (cp >= 0xFE10 and cp <= 0xFE6F) or
+        (cp >= 0xFF01 and cp <= 0xFF60) or
+        (cp >= 0xFFE0 and cp <= 0xFFE6) or
+        (cp >= 0x20000 and cp <= 0x2FA1F);
+}
+
+/// True for punctuation / closing brackets / small Japanese kana forbidden from starting a wrapped line (kinsoku).
+pub fn isKinsokuNoStart(cp: u21) bool {
+    return switch (cp) {
+        ',',
+        '.',
+        ':',
+        ';',
+        '!',
+        '?',
+        ')',
+        ']',
+        '}',
+        0x3001,
+        0x3002,
+        0x3005,
+        0x3009,
+        0x300B,
+        0x300D,
+        0x300F,
+        0x3011,
+        0x3015,
+        0x3041,
+        0x3043,
+        0x3045,
+        0x3047,
+        0x3049,
+        0x3063,
+        0x3083,
+        0x3085,
+        0x3087,
+        0x308E,
+        0x30A1,
+        0x30A3,
+        0x30A5,
+        0x30A7,
+        0x30A9,
+        0x30C3,
+        0x30E3,
+        0x30E5,
+        0x30E7,
+        0x30EE,
+        0x30FB,
+        0x30FC,
+        0xFF01,
+        0xFF09,
+        0xFF0C,
+        0xFF0E,
+        0xFF1A,
+        0xFF1B,
+        0xFF1F,
+        0xFF3D,
+        0xFF5D,
+        => true,
+        else => false,
+    };
+}
+
+/// True for opening brackets forbidden from ending a wrapped line (kinsoku).
+pub fn isKinsokuNoEnd(cp: u21) bool {
+    return switch (cp) {
+        '(',
+        '[',
+        '{',
+        0x3008,
+        0x300A,
+        0x300C,
+        0x300E,
+        0x3010,
+        0x3014,
+        0xFF08,
+        0xFF3B,
+        0xFF5B,
+        => true,
+        else => false,
+    };
+}
+
+/// Byte index immediately after the next atomic wrap token starting at `start` (excluding `'\n'`).
+/// - Keeps Latin/Cyrillic/Greek/Vietnamese words unbroken up to whitespace or a wide CJK break point.
+/// - Allows breaking between CJK ideographs / kana / Hangul while gluing opening brackets (`isKinsokuNoEnd`) to the
+///   following glyph and closing punctuation (`isKinsokuNoStart`) to the preceding glyph.
+/// - Attaches trailing ASCII spaces so wrapped lines advance cleanly.
+pub fn nextWrapTokenEnd(text: []const u8, start: usize) usize {
+    if (start >= text.len or text[start] == '\n') {
+        return start;
+    }
+    var idx: usize = start;
+    if (text[idx] == ' ') {
+        while (idx < text.len and text[idx] == ' ') : (idx += 1) {}
+        return idx;
+    }
+
+    // Pull any opening brackets onto the same token as the character that follows them.
+    var saw_wide_open: bool = false;
+    while (idx < text.len and text[idx] != '\n' and text[idx] != ' ') {
+        const d: DecodedCp = decodeCodepointAt(text, idx);
+        if (!isKinsokuNoEnd(d.cp)) {
+            break;
+        }
+        if (isWideCodepoint(d.cp)) {
+            saw_wide_open = true;
+        }
+        idx += d.len;
+    }
+
+    if (idx < text.len and text[idx] != '\n' and text[idx] != ' ') {
+        const first: DecodedCp = decodeCodepointAt(text, idx);
+        if (isWideCodepoint(first.cp) or saw_wide_open) {
+            idx += first.len;
+        } else {
+            while (idx < text.len and text[idx] != '\n' and text[idx] != ' ') {
+                const d: DecodedCp = decodeCodepointAt(text, idx);
+                if (isWideCodepoint(d.cp)) {
+                    break;
+                }
+                idx += d.len;
+            }
+        }
+    }
+
+    // Glue any following line-start-forbidden punctuation (e.g. CJK comma/period/closing bracket) onto this token.
+    while (idx < text.len and text[idx] != '\n' and text[idx] != ' ') {
+        const d: DecodedCp = decodeCodepointAt(text, idx);
+        if (!isKinsokuNoStart(d.cp)) {
+            break;
+        }
+        idx += d.len;
+    }
+
+    while (idx < text.len and text[idx] == ' ') : (idx += 1) {}
+    return if (idx > start) idx else start + 1;
+}
+
+// ===========================================================================
 // Tests
 // ===========================================================================
 
@@ -807,4 +980,36 @@ test "i18n: pseudoLocalize expands ASCII text while leaving placeholders intact"
     try expect(utf8ValidateSlice(out));
     try expect(indexOf(u8, out, "{item}") != null);
     try expect(out.len > "Eat {item}".len);
+}
+
+test "i18n: nextWrapTokenEnd breaks CJK ideographs with kinsoku rules while keeping Latin words intact" {
+    try expect(!isWideCodepoint('A'));
+    try expect(isWideCodepoint(0x65E5)); // CJK ideograph
+    try expect(isWideCodepoint(0x3042)); // Hiragana
+    try expect(isWideCodepoint(0xD55C)); // Hangul
+    try expect(isKinsokuNoStart(0x3002)); // CJK period
+    try expect(isKinsokuNoEnd(0x300C)); // CJK opening quote
+
+    // Latin words remain grouped with trailing space.
+    const latin: []const u8 = "Hello world";
+    const e1: usize = nextWrapTokenEnd(latin, 0);
+    try expectEqualStrings("Hello ", latin[0..e1]);
+    const e2: usize = nextWrapTokenEnd(latin, e1);
+    try expectEqualStrings("world", latin[e1..e2]);
+
+    // CJK: opening quote glues to following char; closing quote/period glues to preceding char.
+    const jp: []const u8 = "\xe3\x80\x8c\xe8\xa8\xad\xe5\xae\x9a\xe3\x80\x8d\xe3\x80\x82";
+    const j1: usize = nextWrapTokenEnd(jp, 0);
+    try expectEqualStrings("\xe3\x80\x8c\xe8\xa8\xad", jp[0..j1]);
+    const j2: usize = nextWrapTokenEnd(jp, j1);
+    try expectEqualStrings("\xe5\xae\x9a\xe3\x80\x8d\xe3\x80\x82", jp[j1..j2]);
+
+    // Mixed control token + CJK breaks cleanly after the Latin token and between ideographs.
+    const mixed: []const u8 = "[E] \xe9\x87\x87\xe6\x91\x98";
+    const m1: usize = nextWrapTokenEnd(mixed, 0);
+    try expectEqualStrings("[E] ", mixed[0..m1]);
+    const m2: usize = nextWrapTokenEnd(mixed, m1);
+    try expectEqualStrings("\xe9\x87\x87", mixed[m1..m2]);
+    const m3: usize = nextWrapTokenEnd(mixed, m2);
+    try expectEqualStrings("\xe6\x91\x98", mixed[m2..m3]);
 }

@@ -133,6 +133,7 @@ test {
     refAllDecls(@import("gpu.zig"));
     refAllDecls(@import("gpu_iface.zig"));
     refAllDecls(@import("i18n.zig"));
+    refAllDecls(@import("system_font.zig"));
     refAllDecls(@import("image.zig"));
     refAllDecls(@import("canvas.zig").Canvas);
     refAllDecls(@import("kompute.zig"));

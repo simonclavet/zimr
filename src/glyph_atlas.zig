@@ -33,13 +33,25 @@ pub const page_max: u32 = 4;
 /// scaled or rotated draw) reads nothing, never its neighbour.
 pub const border: u32 = 1;
 
+/// Sentinel base `face_id` for OS/browser fallback glyphs: `platform_fallback_face_base + @intFromEnum(script)`.
+/// Never collides with real `FontFace.id` counters (1, 2, ...).
+pub const platform_fallback_face_base: u32 = 0xffff_ff00;
+
+pub fn fallbackFaceId(script: u8) u32 {
+    return platform_fallback_face_base + script;
+}
+
+pub fn isFallbackFaceId(face_id: u32) bool {
+    return face_id >= platform_fallback_face_base;
+}
+
 /// One cached glyph: a glyph of one face, rasterized at one size and one
 /// horizontal sub-pixel offset.
 pub const Key = struct {
-    /// `text2d.FontFace.id` - a counter, never reused.
+    /// `text2d.FontFace.id` - a counter, never reused (or `fallbackFaceId(script)` for OS/browser fallback glyphs).
     face_id: u32,
-    /// TTF glyph index inside the face (`@intFromEnum(truetype.GlyphIndex)`), so any Unicode glyph present in a
-    /// primary or fallback `FontFace` caches on demand without pre-baking every codepoint into `Font.glyphs`.
+    /// TTF glyph index inside the face (`@intFromEnum(truetype.GlyphIndex)`), or Unicode codepoint (`u21`) when
+    /// `isFallbackFaceId(face_id)` is true.
     slot: u32,
     /// Rasterized size in QUARTER device pixels.
     size_quarters: u32,

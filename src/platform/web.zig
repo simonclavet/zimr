@@ -149,6 +149,48 @@ pub fn preferredLanguage(buffer: []u8) []const u8 {
     return buffer[0..dom.preferred_language(buffer)];
 }
 
+const FallbackAdvanceSlot = struct {
+    key: u32 = 0,
+    advance_per_em: f32 = 0,
+};
+
+// lint:off module-var: fixed 8 KB O(1) cache of browser fallback glyph advance ratios (zero allocations)
+var fallback_advance_cache: [1024]FallbackAdvanceSlot = @splat(.{});
+
+/// Rasterize (or measure when `coverage.len == 0`) a fallback Unicode glyph via the browser's 2D canvas and OS fonts.
+pub fn rasterizeFallbackGlyph(
+    codepoint: u21,
+    size_px: f32,
+    script: contract.ScriptHint,
+    coverage: []u8,
+) ?contract.FallbackGlyph {
+    if (size_px <= 0.0) {
+        return null;
+    }
+    const cache_key: u32 = (@as(u32, @backingInt(script)) << 24) | @as(u32, codepoint);
+    const slot_idx: usize = @as(usize, cache_key *% 2654435761) >> 22;
+    if (coverage.len == 0 and fallback_advance_cache[slot_idx].key == cache_key) {
+        return .{ .advance_px = fallback_advance_cache[slot_idx].advance_per_em * size_px };
+    }
+    var metrics: [5]i32 = @splat(0);
+    if (!dom.rasterize_fallback_glyph(codepoint, size_px, @backingInt(script), &metrics, coverage)) {
+        return null;
+    }
+    const adv_q16: f32 = @floatFromInt(metrics[4]);
+    const advance_px: f32 = adv_q16 / 65536.0;
+    fallback_advance_cache[slot_idx] = .{
+        .key = cache_key,
+        .advance_per_em = advance_px / size_px,
+    };
+    return .{
+        .width = @intCast(@max(metrics[0], 0)),
+        .height = @intCast(@max(metrics[1], 0)),
+        .offset_x = metrics[2],
+        .offset_y = metrics[3],
+        .advance_px = advance_px,
+    };
+}
+
 /// `window.open`, in a new tab.
 pub fn openUrl(url: []const u8) void {
     dom.open_url(url);
@@ -391,6 +433,7 @@ comptime {
     _ = &openUrl;
     _ = &pageAddress;
     _ = &preferredLanguage;
+    _ = &rasterizeFallbackGlyph;
     _ = &loadValue;
     _ = &saveValue;
     _ = &removeValue;

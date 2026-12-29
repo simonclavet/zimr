@@ -64,6 +64,7 @@ const pow = zm.pow;
 const _i32 = zm._i32;
 const _i64 = zm._i64;
 const _u32 = zm._u32;
+const i18n = @import("i18n.zig");
 pub const FrameArena = @import("frame_arena.zig").FrameArena;
 /// Ceiling for the UI per-frame arena: well above one honest frame of draw
 /// payload, far below the wasm ~2GB wall. Trips FrameArena if the per-frame
@@ -10842,52 +10843,47 @@ fn textWrappedImpl(
         return;
     }
 
-    // Greedy word-wrap: scan tokens (whitespace-delimited), accumulate
-    // until the next token would overflow `max_width`, emit a line,
-    // restart. Falls back to mid-word splits for tokens longer than
-    // the line.
+    // Greedy word-wrap using `i18n.nextWrapTokenEnd`: keeps Latin/Cyrillic/Greek words
+    // whole while allowing breaks between CJK ideographs/kana/Hangul with kinsoku rules.
     var line_y: f32 = at[1];
     var line_start: usize = 0;
+    var line_end: usize = 0;
     var i: usize = 0;
-    var line_end: usize = 0; // last word boundary that fit
 
-    while (i < full.len) : (i += 1) {
-        // Find end of current word (or end of string).
-        if (full[i] == ' ' or full[i] == '\n' or i + 1 == full.len) {
-            // EXCLUSIVE end. A space or newline is not part of the word, so the slice stops AT it;
-            // at end-of-string there is no separator to exclude, so it stops one past.
-            const word_end: usize = if (full[i] == ' ' or full[i] == '\n') i else i + 1;
-            const candidate: []const u8 = full[line_start..word_end];
-            const candidate_w: f32 = measureTextS(ctx, candidate)[0];
-            if (candidate_w > max_width and line_end > line_start) {
-                // Emit the previous-good line, restart from after it.
+    while (i < full.len) {
+        if (full[i] == '\n') {
+            if (line_end > line_start) {
                 const slice: []u8 = full[line_start..line_end];
                 drawTextAtS(ctx, .{ at[0], line_y }, slice, Color.toWire(ctx.style.text));
                 line_y += ctx.style.font_size;
-                // Skip leading spaces
-                line_start = line_end;
-                // Skip the spaces that separated the wrapped word, so the next line starts on a glyph
-                // rather than inheriting the break's whitespace as leading indent.
-                while (line_start < full.len and full[line_start] == ' ') {
+            }
+            i += 1;
+            line_start = i;
+            line_end = i;
+            continue;
+        }
+        const token_end_raw: usize = i18n.nextWrapTokenEnd(full, i);
+        var word_end: usize = token_end_raw;
+        while (word_end > i and full[word_end - 1] == ' ') {
+            word_end -= 1;
+        }
+        if (word_end > i) {
+            const candidate: []const u8 = full[line_start..word_end];
+            const candidate_w: f32 = measureTextS(ctx, candidate)[0];
+            if (candidate_w > max_width and line_end > line_start) {
+                const slice: []u8 = full[line_start..line_end];
+                drawTextAtS(ctx, .{ at[0], line_y }, slice, Color.toWire(ctx.style.text));
+                line_y += ctx.style.font_size;
+                line_start = i;
+                while (line_start < word_end and full[line_start] == ' ') {
                     line_start += 1;
                 }
-                // The word that did not fit starts the new line. Leaving it out for the next word's turn to
-                // measure again would drop it when it is the last: no turn follows.
                 line_end = word_end;
             } else {
                 line_end = word_end;
             }
-            // Force a break on explicit \n.
-            if (i < full.len and full[i] == '\n') {
-                if (line_end > line_start) {
-                    const slice: []u8 = full[line_start..line_end];
-                    drawTextAtS(ctx, .{ at[0], line_y }, slice, Color.toWire(ctx.style.text));
-                    line_y += ctx.style.font_size;
-                }
-                line_start = i + 1;
-                line_end = line_start;
-            }
         }
+        i = token_end_raw;
     }
     // Trailing line.
     if (line_end > line_start) {
@@ -47255,10 +47251,9 @@ fn richTextWrappedImpl(ctx: *UiContext, content: []const u8, max_width: f32) voi
                 idx += 1;
                 continue;
             }
-            // Take one word + trailing spaces as a wrap unit.
+            // Take one Latin word or CJK kinsoku-grouped glyph (+ trailing spaces) as a wrap unit.
             const token_start: usize = idx;
-            while (idx < span.text.len and span.text[idx] != ' ' and span.text[idx] != '\n') : (idx += 1) {}
-            while (idx < span.text.len and span.text[idx] == ' ') : (idx += 1) {}
+            idx = i18n.nextWrapTokenEnd(span.text, idx);
             const token: []const u8 = span.text[token_start..idx];
             const token_w: f32 = measureTextS(ctx, token)[0];
             const overflows_line: bool = cur_x > at[0] and (cur_x - at[0] + token_w) > avail_w;

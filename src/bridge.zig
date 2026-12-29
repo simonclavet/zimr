@@ -2930,6 +2930,77 @@ const ZimrWgpu = struct {
         return n;
     }
 
+    // Rasterize (or measure when out_alpha_cap == 0) a fallback Unicode glyph via a lazily allocated 2D canvas
+    // using OS-native regional CJK font stacks. Writes [width, height, off_x, off_y, advance_q16] into out_metrics.
+    fn jsRasterizeFallbackGlyph(
+        codepoint: f64,
+        size_px: f64,
+        script_hint: f64,
+        out_metrics_ptr: f64,
+        out_alpha_ptr: f64,
+        out_alpha_cap: f64,
+    ) f64 {
+        const g_obj: Value = global();
+        var helper: Value = g_obj.get("__zimr_fb_glyph");
+        if (!helper.truthy()) {
+            const src: Value = str(
+                "var stacks=[" ++
+                    "'\"Noto Sans CJK SC\",\"PingFang SC\",\"Microsoft YaHei\"," ++
+                    "\"Hiragino Sans\",\"Malgun Gothic\",sans-serif'," ++
+                    "'\"PingFang SC\",\"Hiragino Sans GB\",\"Microsoft YaHei\"," ++
+                    "\"Noto Sans CJK SC\",\"WenQuanYi Zen Hei\",sans-serif'," ++
+                    "'\"PingFang TC\",\"Microsoft JhengHei\",\"Noto Sans CJK TC\",sans-serif'," ++
+                    "'\"PingFang HK\",\"Microsoft JhengHei\",\"Noto Sans CJK HK\",sans-serif'," ++
+                    "'\"Hiragino Sans\",\"Hiragino Kaku Gothic ProN\",\"Yu Gothic\"," ++
+                    "\"Meiryo\",\"Noto Sans CJK JP\",sans-serif'," ++
+                    "'\"Apple SD Gothic Neo\",\"Malgun Gothic\",\"Noto Sans CJK KR\",\"NanumGothic\",sans-serif'" ++
+                    "];" ++
+                    "var s=Math.max(1,sz);" ++
+                    "var ch=String.fromCodePoint(cp|0);" ++
+                    "var cv=globalThis.__zimr_fb_cv;" ++
+                    "if(!cv){cv=document.createElement('canvas');globalThis.__zimr_fb_cv=cv;}" ++
+                    "var dim=Math.min(256,Math.max(64,Math.ceil(s*2.5)));" ++
+                    "if(cv.width<dim||cv.height<dim){" ++
+                    "cv.width=Math.max(cv.width,dim);cv.height=Math.max(cv.height,dim);}" ++
+                    "var ctx=globalThis.__zimr_fb_ctx;" ++
+                    "if(!ctx){ctx=cv.getContext('2d',{willReadFrequently:true});globalThis.__zimr_fb_ctx=ctx;}" ++
+                    "if(!ctx)return 0;" ++
+                    "ctx.font=s+'px '+(stacks[sc|0]||stacks[0]);" ++
+                    "ctx.textBaseline='alphabetic';ctx.textAlign='left';ctx.fillStyle='#fff';" ++
+                    "var adv=ctx.measureText(ch).width;" ++
+                    "var dv=new DataView(met.buffer,met.byteOffset,20);" ++
+                    "if(alp.length===0){" ++
+                    "dv.setInt32(0,0,true);dv.setInt32(4,0,true);dv.setInt32(8,0,true);" ++
+                    "dv.setInt32(12,0,true);dv.setInt32(16,Math.round(adv*65536),true);return 1;}" ++
+                    "var cw=dim,chh=dim;" ++
+                    "ctx.clearRect(0,0,cw,chh);" ++
+                    "var ox=Math.floor(cw*0.25),oy=Math.floor(chh*0.72);" ++
+                    "ctx.fillText(ch,ox,oy);" ++
+                    "var data=ctx.getImageData(0,0,cw,chh).data;" ++
+                    "var x0=cw,y0=chh,x1=-1,y1=-1;" ++
+                    "for(var y=0;y<chh;y++){var row=y*cw;for(var x=0;x<cw;x++){" ++
+                    "if(data[(row+x)*4+3]>0){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;}}}" ++
+                    "if(x1<x0){" ++
+                    "dv.setInt32(0,0,true);dv.setInt32(4,0,true);dv.setInt32(8,0,true);" ++
+                    "dv.setInt32(12,0,true);dv.setInt32(16,Math.round(adv*65536),true);return 1;}" ++
+                    "var w=x1-x0+1,h=y1-y0+1;" ++
+                    "if(w*h>alp.length)return 0;" ++
+                    "var di=0;for(var yy=y0;yy<=y1;yy++){var rr=yy*cw;for(var xx=x0;xx<=x1;xx++){" ++
+                    "alp[di++]=data[(rr+xx)*4+3];}}" ++
+                    "dv.setInt32(0,w,true);dv.setInt32(4,h,true);dv.setInt32(8,x0-ox,true);" ++
+                    "dv.setInt32(12,y0-oy,true);dv.setInt32(16,Math.round(adv*65536),true);return 1;",
+            );
+            helper = g_obj.get("Function").new(.{
+                str("cp,sz,sc,met,alp"),
+                src,
+            });
+            g_obj.set("__zimr_fb_glyph", helper);
+        }
+        const met_view: Value = modBytes(out_metrics_ptr, 20);
+        const alp_view: Value = modBytes(out_alpha_ptr, out_alpha_cap);
+        return helper.call("call", .{ g_obj, codepoint, size_px, script_hint, met_view, alp_view }).to(f64);
+    }
+
     // Build the same-origin WebSocket URL for the current page: "wss://host" on
     // an https page, "ws://host" otherwise. Lets a page served by the signaling
     // server connect straight back to it with no hard-coded address and no
@@ -8739,6 +8810,7 @@ const ZimrBoot = struct {
                     dom.set("js_ws_origin_url", funcNum(&ZimrWgpu.jsWsOriginUrl));
                     dom.set("js_page_address", funcNum(&ZimrWgpu.jsPageAddress));
                     dom.set("js_preferred_language", funcNum(&ZimrWgpu.jsPreferredLanguage));
+                    dom.set("js_rasterize_fallback_glyph", funcNum(&ZimrWgpu.jsRasterizeFallbackGlyph));
                     dom.set("js_rtc_create", funcNum(&ZimrWgpu.jsRtcCreate));
                     dom.set("js_rtc_create_offer", funcNum(&ZimrWgpu.jsRtcCreateOffer));
                     dom.set("js_rtc_set_remote", funcNum(&ZimrWgpu.jsRtcSetRemote));

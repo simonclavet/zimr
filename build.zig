@@ -13167,6 +13167,8 @@ pub fn build(b: *std.Build) void {
             "src/frame_arena.zig",
             // `i18n.zig` - compile-time verified translation tables, named-placeholder formatting, plurals, locales.
             "src/i18n.zig",
+            // `system_font.zig` - native OS TTF/TTC/OTF CJK fallback loader and rasterizer.
+            "src/system_font.zig",
             // `zimrphysics.zig` - 3D rigid-body & CharacterVirtual physics, including Shape.voxel_grid & rebaseOrigin.
             "src/zimrphysics.zig",
             // `shallow_water.zig` - rivers, rapids and falls on a grid: water at rest, a dam that breaks, the eddy of a

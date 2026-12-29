@@ -163,6 +163,20 @@ pub fn preferredLanguage(buffer: []u8) []const u8 {
     return win32.userLocaleName(buffer);
 }
 
+/// Windows loads system TTF/TTC fonts directly in `system_font.zig`.
+pub fn rasterizeFallbackGlyph(
+    codepoint: u21,
+    size_px: f32,
+    script: contract.ScriptHint,
+    coverage: []u8,
+) ?contract.FallbackGlyph {
+    _ = codepoint;
+    _ = size_px;
+    _ = script;
+    _ = coverage;
+    return null;
+}
+
 /// Opens a web address in the default browser. Only `http:`, `https:` and `mailto:` addresses are opened: the
 /// shell's `open` would also start programs and open files, which a browser's `window.open` never does. An address
 /// longer than 2047 UTF-16 units, or not UTF-8, is left unopened too.

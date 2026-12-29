@@ -655,6 +655,20 @@ pub fn preferredLanguage(buffer: []u8) []const u8 {
     return buffer[0..0];
 }
 
+/// Linux loads system TTF/TTC/OTF fonts directly in `system_font.zig`.
+pub fn rasterizeFallbackGlyph(
+    codepoint: u21,
+    size_px: f32,
+    script: contract.ScriptHint,
+    coverage: []u8,
+) ?contract.FallbackGlyph {
+    _ = codepoint;
+    _ = size_px;
+    _ = script;
+    _ = coverage;
+    return null;
+}
+
 /// Opens an `http://`, `https://`, or `mailto:` address in the system browser via `xdg-open`.
 pub fn openUrl(url: []const u8) void {
     const schemes = [_][]const u8{ "http://", "https://", "mailto:" };

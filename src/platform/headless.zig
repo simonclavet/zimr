@@ -300,6 +300,20 @@ pub fn preferredLanguage(buffer: []u8) []const u8 {
     return buffer[0..0];
 }
 
+/// Native targets (including headless runs) load OS fonts directly via `system_font.zig`.
+pub fn rasterizeFallbackGlyph(
+    codepoint: u21,
+    size_px: f32,
+    script: contract.ScriptHint,
+    coverage: []u8,
+) ?contract.FallbackGlyph {
+    _ = codepoint;
+    _ = size_px;
+    _ = script;
+    _ = coverage;
+    return null;
+}
+
 /// No browser opens an address: it is logged, so a run's output shows the app asked.
 pub fn openUrl(url: []const u8) void {
     var line_bytes: [600]u8 = undefined;

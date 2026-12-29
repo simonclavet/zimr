@@ -102,6 +102,19 @@ pub fn preferredLanguage(buffer: []u8) []const u8 {
     @compileError("template platform: `preferredLanguage` is not written");
 }
 
+pub fn rasterizeFallbackGlyph(
+    codepoint: u21,
+    size_px: f32,
+    script: contract.ScriptHint,
+    coverage: []u8,
+) ?contract.FallbackGlyph {
+    _ = codepoint;
+    _ = size_px;
+    _ = script;
+    _ = coverage;
+    @compileError("template platform: `rasterizeFallbackGlyph` is not written");
+}
+
 pub fn openUrl(url: []const u8) void {
     _ = url;
     @compileError("template platform: `openUrl` is not written");

@@ -46,6 +46,9 @@ const allocator_mod = @import("runtime.zig").allocator;
 const truetype = @import("codecs.zig").truetype;
 const rectpack = @import("codecs.zig").rectpack;
 const glyph_atlas = @import("glyph_atlas.zig");
+const platform = @import("platform.zig");
+const system_font = @import("system_font.zig");
+pub const ScriptHint = platform.contract.ScriptHint;
 
 // Re-export the truetype + rectpack imports so tests and downstream
 // callers can reach them via `s.truetype` / `s.rectpack`
@@ -655,6 +658,8 @@ pub const FontFace = struct {
         face: *const FontFace,
         glyph_id: truetype.GlyphIndex,
         advance_units: i16,
+        /// True when no attached TTF face carried the codepoint (eligible for OS/browser CJK fallback).
+        is_fallback: bool = false,
     };
 
     /// Keys this face's glyphs in the shared atlas. A counter, never an address:
@@ -678,6 +683,8 @@ pub const FontFace = struct {
     fallback_advance_units: i16 = 0,
     /// Optional next face consulted when this face lacks a codepoint (owned; freed by `destroyFontFace`).
     fallback: ?*FontFace = null,
+    /// Regional script hint passed to the OS/browser CJK fallback rasterizer (Mainland SC, TW, HK, JP, KR).
+    script_hint: ScriptHint = .default,
 
     /// Font units -> pixels, for text `size` pixels tall.
     pub fn pixelsPerUnit(face: *const FontFace, size: f32) f32 {
@@ -685,7 +692,7 @@ pub const FontFace = struct {
     }
 
     /// Resolve `codepoint` against this face's fast-path slot table, then lazily through this face's `cmap`
-    /// and any attached fallback faces. Falls back to `'?'` when no face carries `codepoint`. Zero allocations.
+    /// and any attached fallback faces. Marks `is_fallback = true` when no embedded TTF face carries `codepoint`.
     pub fn resolveGlyph(
         face: *const FontFace,
         font: Font,
@@ -716,6 +723,7 @@ pub const FontFace = struct {
             .face = face,
             .glyph_id = face.fallback_glyph_id,
             .advance_units = face.fallback_advance_units,
+            .is_fallback = true,
         };
     }
 };
@@ -1627,6 +1635,29 @@ pub fn addFontFallback(
     tail.fallback = extra;
 }
 
+/// Set the regional script hint on `font` so OS/browser CJK fallback glyphs pick the right regional glyph form
+/// (Mainland SC, Taiwan TC, Hong Kong TC, Japanese, or Korean) for Han-unified codepoints.
+pub fn setFontScriptHint(font: Font, script: ScriptHint) void {
+    const root_face: *FontFace = fontFace(font) orelse return;
+    root_face.script_hint = script;
+}
+
+/// Pen advance in pixels for a codepoint missing from all embedded TTF faces, queried from the native OS fallback
+/// font (`system_font.zig`) or the browser platform fallback rasterizer (`platform.current`). Null when unsupported.
+fn fallbackAdvancePx(
+    codepoint: u21,
+    font_size: f32,
+    script: ScriptHint,
+) ?f32 {
+    if (system_font.resolveGlobal(codepoint, script)) |sys| {
+        return sys.advancePx(font_size);
+    }
+    if (platform.current.rasterizeFallbackGlyph(codepoint, font_size, script, &.{})) |fb| {
+        return fb.advance_px;
+    }
+    return null;
+}
+
 /// Largest size a glyph is rasterized at, in device px; bigger text is drawn
 /// from this, magnified.
 const glyph_max_px: f32 = 256;
@@ -1669,17 +1700,47 @@ pub fn cachedGlyph(
     const shift_x: f32 = _f32(key.phase) / 4.0;
     const scale: f32 = face.pixelsPerUnit(size_px);
     atlas.coverage.clearRetainingCapacity();
-    const raw_glyph_id: u16 = @intCast(key.slot);
-    const glyph_id: truetype.GlyphIndex = @fromBackingInt(@intCast(raw_glyph_id));
-    const bitmap: truetype.GlyphBitmap = face.tt.glyphBitmapSubpixel(
-        gpa,
-        &atlas.coverage,
-        glyph_id,
-        scale,
-        scale,
-        shift_x,
-        0,
-    ) catch return null;
+    const bitmap: truetype.GlyphBitmap = blk: {
+        if (glyph_atlas.isFallbackFaceId(key.face_id)) {
+            const raw_script: u8 = @intCast(key.face_id - glyph_atlas.platform_fallback_face_base);
+            const script: ScriptHint = @fromBackingInt(raw_script);
+            const cp: u21 = @intCast(key.slot);
+            if (system_font.rasterizeGlobal(gpa, &atlas.coverage, cp, size_px, script)) |sys_bmp| {
+                break :blk sys_bmp;
+            }
+            var max_side: u32 = @ceil(size_px * 2.5);
+            if (max_side < 64) {
+                max_side = 64;
+            }
+            if (max_side > 256) {
+                max_side = 256;
+            }
+            atlas.coverage.resize(gpa, @as(usize, max_side) * @as(usize, max_side)) catch return null;
+            const fb: platform.contract.FallbackGlyph = platform.current.rasterizeFallbackGlyph(
+                cp,
+                size_px,
+                script,
+                atlas.coverage.items,
+            ) orelse return null;
+            break :blk .{
+                .width = @intCast(fb.width),
+                .height = @intCast(fb.height),
+                .off_x = @intCast(fb.offset_x),
+                .off_y = @intCast(fb.offset_y),
+            };
+        }
+        const raw_glyph_id: u16 = @intCast(key.slot);
+        const glyph_id: truetype.GlyphIndex = @fromBackingInt(@intCast(raw_glyph_id));
+        break :blk face.tt.glyphBitmapSubpixel(
+            gpa,
+            &atlas.coverage,
+            glyph_id,
+            scale,
+            scale,
+            shift_x,
+            0,
+        ) catch return null;
+    };
     var entry: glyph_atlas.Entry = .{ .offset_x = bitmap.off_x, .offset_y = bitmap.off_y };
     const glyph_has_ink: bool = bitmap.width > 0 and bitmap.height > 0;
     if (glyph_has_ink) {
@@ -1868,6 +1929,11 @@ const GlyphRun = struct {
     fn advance(run: *const GlyphRun, codepoint: u21, slot: usize) f32 {
         if (run.face) |face| {
             const resolved: FontFace.ResolvedGlyph = face.resolveGlyph(run.font, codepoint, slot);
+            if (resolved.is_fallback) {
+                if (fallbackAdvancePx(codepoint, run.font_size, face.script_hint)) |adv| {
+                    return adv;
+                }
+            }
             return _f32(resolved.advance_units) * resolved.face.pixelsPerUnit(run.font_size);
         }
         const scale: f32 = run.font_size / _f32(run.font.baseSize);
@@ -1896,8 +1962,15 @@ const GlyphRun = struct {
             return;
         };
         const resolved: FontFace.ResolvedGlyph = root_face.resolveGlyph(run.font, codepoint, slot);
+        const use_platform_fallback: bool = resolved.is_fallback and
+            fallbackAdvancePx(codepoint, run.font_size, root_face.script_hint) != null;
         const face: *const FontFace = resolved.face;
-        var key: glyph_atlas.Key = .{
+        var key: glyph_atlas.Key = if (use_platform_fallback) .{
+            .face_id = glyph_atlas.fallbackFaceId(@backingInt(root_face.script_hint)),
+            .slot = codepoint,
+            .size_quarters = run.size_quarters,
+            .phase = 0,
+        } else .{
             .face_id = face.id,
             .slot = @backingInt(resolved.glyph_id),
             .size_quarters = run.size_quarters,
@@ -1930,7 +2003,7 @@ const GlyphRun = struct {
         const pen_device_x: f32 = map.xx * pen[0] + map.tx;
         const baseline_device_y: f32 = @round(map.yy * baseline_draw_y + map.ty);
         var origin_device_x: f32 = @round(pen_device_x);
-        if (run.uses_subpixel_phases) {
+        if (!use_platform_fallback and run.uses_subpixel_phases) {
             const whole_px: f32 = @floor(pen_device_x);
             const phase: u32 = @round((pen_device_x - whole_px) * 4.0);
             const rounds_up_to_next_px: bool = phase == 4;
@@ -2164,6 +2237,11 @@ fn scaledAdvance(
 ) f32 {
     if (face) |f| {
         const resolved: FontFace.ResolvedGlyph = f.resolveGlyph(font, codepoint, slot);
+        if (resolved.is_fallback) {
+            if (fallbackAdvancePx(codepoint, font_size, f.script_hint)) |adv| {
+                return adv;
+            }
+        }
         return _f32(resolved.advance_units) * resolved.face.pixelsPerUnit(font_size);
     }
     const scale: f32 = font_size / _f32(font.baseSize);

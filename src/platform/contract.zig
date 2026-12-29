@@ -251,6 +251,28 @@ pub const TextInputArea = struct {
     caret_x: f32,
 };
 
+/// Regional script hint for Han-unified CJK fallback glyphs (e.g. U+76F4, U+9AA8, U+9580, U+7DDA), so platforms pick
+/// the right regional glyph standard (Mainland SC, Taiwan TC, Hong Kong TC, Japanese, or Korean).
+pub const ScriptHint = enum(u8) {
+    default = 0,
+    zh_hans = 1,
+    zh_hant_tw = 2,
+    zh_hant_hk = 3,
+    ja = 4,
+    ko = 5,
+};
+
+/// Coverage bitmap dimensions and baseline-relative metrics for one platform-rasterized fallback glyph.
+pub const FallbackGlyph = struct {
+    width: u32 = 0,
+    height: u32 = 0,
+    /// Bitmap top-left relative to the pen on the baseline, in device pixels.
+    offset_x: i32 = 0,
+    offset_y: i32 = 0,
+    /// Pen advance in device pixels at the requested `size_px`.
+    advance_px: f32 = 0,
+};
+
 /// A WebSocket connection's state: connecting until its opening handshake ends, then open, and closed once the
 /// connection ends or fails to open - and for a handle that names no socket. The values are the browser module's.
 pub const SocketState = enum(i32) {
@@ -556,6 +578,16 @@ pub const requests = [_]Request{
     // The user's preferred UI language as a BCP-47 or POSIX tag (e.g. "fr-CA", "zh-TW", "en-US"), written into
     // `buffer`: empty when unknown or where it does not fit.
     .{ .name = "preferredLanguage", .signature = fn (buffer: []u8) []const u8 },
+    // Rasterize (or measure when `coverage.len == 0`) a glyph missing from loaded TTFs using OS/browser native fonts.
+    .{
+        .name = "rasterizeFallbackGlyph",
+        .signature = fn (
+            codepoint: u21,
+            size_px: f32,
+            script: ScriptHint,
+            coverage: []u8,
+        ) ?FallbackGlyph,
+    },
     // Saved values, kept across runs: the value under `key` read into `buffer` (null when there is none, or when it
     // does not fit), written, or removed.
     .{ .name = "loadValue", .signature = fn (key: []const u8, buffer: []u8) ?[]u8 },
