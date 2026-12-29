@@ -303,6 +303,15 @@ pub const Recipe = struct {
                 return "learner.supertrack.dynaflow.aux: torque, power and acceleration are weights, 0 (off) or above";
             }
         }
+        const asked_share: f32 = recipe.aux.root_velocity_asked;
+        const is_a_share: bool = asked_share >= 0 and asked_share <= 1;
+        if (!is_a_share) {
+            return "learner.supertrack.dynaflow.aux.root_velocity_asked: from 0 (his reference's velocity) to 1 " ++
+                "(the one his player asks for)";
+        }
+        if (asked_share > 0 and !recipe.draws.input_draw.enabled) {
+            return "learner.supertrack.dynaflow.aux.root_velocity_asked: with the input told (draws.input_draw)";
+        }
         if (recipe.aux.countsEffort() and recipe.objective == .kernels) {
             return "learner.supertrack.dynaflow.aux: torque, power and acceleration are the chunk's terms - not " ++
                 "under objective = .kernels, which counts none of them";
@@ -2414,6 +2423,22 @@ pub fn Run(comptime M: type) type {
             return progress;
         }
 
+        /// HOW MANY NUMBERS ABOUT THE GROUND THIS RUN's POLICY IS TOLD THAT THE FILE's WAS NOT: all of them, where the
+        /// file's was told what is asked and no more (`dynaflow.AfterSites.input`), and this one sees the ground too
+        /// (`InputDraw.sees_ground`). So a walker who learned on a floor can go on to the land.
+        pub fn groundUnseenBy(self: *const Self, bytes: []const u8) !usize {
+            const options: *const learner.Options = &self.chunk_learner.options;
+            const sees_ground: bool = options.draws.afterSites() == .input_on_ground;
+            if (!sees_ground) {
+                return 0;
+            }
+            var shape: [8]u32 = undefined;
+            try NetworkFile.readShape(bytes, learner.trained_block, &shape);
+            const told: ?dynaflow.AfterSites = dynaflow.afterSitesOf(shape[5], options.times_ahead);
+            const told_all: usize = dynaflow.AfterSites.input_on_ground.width();
+            return if (told == .input) told_all - dynaflow.AfterSites.input.width() else 0;
+        }
+
         /// START FROM A CHUNK POLICY's FILE (`encodePolicy`'s bytes, of this run or another;
         /// `robot_dynaflow_learner.ChunkPolicy.readFile`), commanding as the run's fleet does. Where the file says
         /// what its rows mean (`Meaning`): a file whose rows were made otherwise is refused
@@ -2424,6 +2449,8 @@ pub fn Run(comptime M: type) type {
         /// was, and what a step of the training does to one changes. Everything is read and checked before anything is
         /// written: a refused file leaves the run as it was. Memory: `gpa` holds the file's numbers while they are
         /// checked.
+        ///
+        /// ONE WHO KNEW NO GROUND BEGINS TO SEE IT (`groundUnseenBy`): his network gets the inputs for it.
         pub fn readPolicy(self: *Self, gpa: Allocator, bytes: []const u8) !void {
             const chunk_learner: *Learner = self.chunk_learner;
             const difference: ?[]const u8 = try self.meaningProblem(gpa, bytes);
@@ -2447,7 +2474,9 @@ pub fn Run(comptime M: type) type {
                     return error.PolicyMeaningNotFinite;
                 }
             }
-            try chunk_learner.policy.readFile(gpa, bytes, chunk_learner.fleet.options.command);
+            const unseen_ground: usize = try self.groundUnseenBy(bytes);
+            const command: track.CommandForm = chunk_learner.fleet.options.command;
+            try chunk_learner.policy.readFileToldMore(gpa, bytes, command, unseen_ground);
             if (file_octaves != own_octaves) {
                 const joint_numbers: usize = rbt.actionSize(self.model);
                 chunk_learner.policy.measureStiffnessesAnew(joint_numbers, file_octaves / own_octaves);

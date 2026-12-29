@@ -1489,6 +1489,97 @@ test "robot_dynaflow_learner: the chunk policy's file - read back to the bit; an
     try expect(reader.mirror[0] == trained_before and reader.average[3] == average_before);
 }
 
+test "robot_dynaflow_learner: rows that go through the layers together come out as each by itself, to the bit" {
+    // Two whole groups of `rows_at_once` rows and three more, through layers whose widths no four divides.
+    const gpa: Allocator = testing_allocator;
+    const input_width: u32 = 23;
+    const output_width: u32 = 7;
+    const rows: usize = 2 * learner.HostForward.rows_at_once + 3;
+    var forward: learner.HostForward = try .init(gpa, input_width, 18, output_width);
+    defer forward.deinit(gpa);
+    const weight_count: usize = forward.weightCount();
+    const numbers: []f32 = try gpa.alloc(f32, weight_count + rows * input_width);
+    defer gpa.free(numbers);
+    var prng: Random.DefaultPrng = .init(1228);
+    for (numbers) |*number| {
+        number.* = 0.3 * prng.random().floatNorm(f32);
+    }
+    const weights: []const f32 = numbers[0..weight_count];
+    const inputs: []const f32 = numbers[weight_count..];
+    var together: [rows * output_width]f32 = undefined;
+    forward.act(weights, inputs, &together);
+    for (0..rows) |row| {
+        var alone: [output_width]f32 = undefined;
+        forward.act(weights, inputs[row * input_width ..][0..input_width], &alone);
+        try expectEqualSlices(f32, &alone, together[row * output_width ..][0..output_width]);
+    }
+}
+
+test "robot_dynaflow_learner: a policy told more than the file's was begins as the file's, whatever it is told" {
+    // A small policy's file, read by one whose condition is three numbers longer (`readFileToldMore`). Rows of the
+    // file's kind, and the same rows with three numbers more at the condition's end, large ones: both policies choose
+    // the same from them, by the trained weights and by their average, on the host and on the kit. Asked for without
+    // saying that it is told more, the file is refused as ever.
+    const gpa: Allocator = testing_allocator;
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    const more: usize = 3;
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 2,
+        .feature_count = 20,
+        .condition_width = 7,
+        .action_width = 5,
+    };
+    var longer_layout: dynaflow.ChunkLayout = layout;
+    longer_layout.condition_width += more;
+    const rows: u32 = 8;
+    var blind_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var blind: Policy = try .init(gpa, &blind_pipe, layout, .{ .hidden = 16, .rows = rows });
+    defer blind.deinit();
+    var seeing_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var seeing: Policy = try .init(gpa, &seeing_pipe, longer_layout, .{ .hidden = 16, .rows = rows, .seed = 7 });
+    defer seeing.deinit();
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var prng: Random.DefaultPrng = .init(212);
+    const random: Random = prng.random();
+    for (blind.mirror, blind.average) |*trained, *averaged| {
+        trained.* = 0.3 * random.floatNorm(f32);
+        averaged.* = 0.3 * random.floatNorm(f32);
+    }
+    const bytes: []u8 = try blind.encodeFile(arena, .pose);
+    try expectError(error.BlockShapeDiffers, seeing.readFile(gpa, bytes, .pose));
+    try seeing.readFileToldMore(gpa, bytes, .pose, more);
+
+    const input_width: usize = layout.inputWidth();
+    const longer_width: usize = longer_layout.inputWidth();
+    const inputs: []f32 = try arena.alloc(f32, rows * input_width);
+    const longer_inputs: []f32 = try arena.alloc(f32, rows * longer_width);
+    for (inputs) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const told_until: usize = layout.stateAt();
+    for (0..rows) |row| {
+        const own: []const f32 = inputs[row * input_width ..][0..input_width];
+        const longer: []f32 = longer_inputs[row * longer_width ..][0..longer_width];
+        @memcpy(longer[0..told_until], own[0..told_until]);
+        for (longer[told_until..][0..more]) |*number| {
+            number.* = 100 * random.floatNorm(f32);
+        }
+        @memcpy(longer[told_until + more ..], own[told_until..]);
+    }
+    const chosen: []f32 = try arena.alloc(f32, rows * layout.outputWidth());
+    const chosen_seeing: []f32 = try arena.alloc(f32, chosen.len);
+    for ([2][]f32{ blind.mirror, blind.average }, [2][]f32{ seeing.mirror, seeing.average }) |own, taken| {
+        blind.act(own, inputs, chosen);
+        seeing.act(taken, longer_inputs, chosen_seeing);
+        try expectEqualSlices(f32, chosen, chosen_seeing);
+    }
+    blind.act(blind.mirror, inputs, chosen);
+    try seeing.network.forward(longer_inputs, chosen_seeing);
+    try expectEqualSlices(f32, chosen, chosen_seeing);
+}
+
 test "robot_dynaflow_learner: the chunk policy's average warmed up as N4a's - update n keeps (1 + n) / (10 + n)" {
     // DF3's small chunk policy, its average warmed up (`PolicySettings.average_warm_decay` at 0.995). One regression
     // step, averaged: the first update's keep is 2 / 11, so the average is 2/11 of the start and 9/11 of the trained
@@ -6484,6 +6575,56 @@ test "robot_dynaflow: his hips' velocity weighs against the reference's alone, b
     }
     for (costs, earned) |cost, earned_so| {
         try expectApproxEqAbs(cost, earned[0] - earned_so, 1.0e-5);
+    }
+}
+
+test "robot_dynaflow: his hips are pulled to the speed that his player asks for, by the share the weights say (4.36)" {
+    // Geno on the dance, asked for another velocity at every frame: at frame f, f / 100 m/s along the game's x and 2
+    // against its z, which are the robot's x and y. The term, weighed 1, is the square of what his hips are off, over
+    // the floor, the point that lies `share` of the way from his reference's velocity to the one asked where his
+    // reference stands. Asked to lie down, it is off his reference's, whatever the share.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var prng: Random.DefaultPrng = .init(4361);
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, prng.random())) orelse
+        return error.SkipZigTest;
+    defer blocks.deinit();
+    const fleet: *track.Fleet = blocks.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const clip: *const dance.Clip = &blocks.task.clip;
+    fleet.referenceAt(clip, 0);
+    var simulated: track.State = try .init(arena, m.body_count);
+    track.stateOf(m, &fleet.data[0], &simulated);
+    const hips: Vec = simulated.velocities[fleet.root];
+    const reference: Vec = fleet.reference.state.velocities[fleet.root];
+    const clock: rbt.ReferenceClock = fleet.clockOf(0);
+    const frame: u32 = clock.head.clipTime(@intCast(clip.frame_count - 1)).frame;
+    const asked: Vec = clock.placement.placeDirection(vec(0.01 * _f32(frame), 2, 0));
+    const position_slopes: []f32 = try arena.alloc(f32, m.dof_count);
+    const velocity_slopes: []f32 = try arena.alloc(f32, m.dof_count);
+    const inputs: []CharacterInput = try arena.alloc(CharacterInput, clip.frame_count);
+    for ([_]CharacterInput.Action{ .move, .lie_on_back }) |action| {
+        for (inputs, 0..) |*input, at_frame| {
+            input.* = .{ .velocity = vec(0.01 * _f32(at_frame), 0, -2), .action = action };
+        }
+        for ([_]f32{ 0, 0.25, 1 }) |share| {
+            const weights: dynaflow.AuxWeights = .{
+                .world_positions = 0,
+                .root_velocity = 1,
+                .root_velocity_asked = share,
+                .feet_slip = 0,
+                .choice_rate = 0,
+            };
+            var terms: dynaflow.ChunkTerms = try .init(arena, fleet, blocks.block_rule, .{}, weights, 4.5, 3);
+            terms.input_book = .{ .clips = &.{clip}, .inputs = &.{inputs} };
+            terms.startChunk(0);
+            _ = terms.measure().measure(0, position_slopes, velocity_slopes);
+            const share_here: f32 = if (action == .move) share else 0;
+            const gap: Vec = hips - (reference + (asked - reference) * splat(share_here));
+            const expected: f32 = gap[0] * gap[0] + gap[1] * gap[1];
+            try expectApproxEqAbs(expected, terms.parts[0].root_velocity, 1.0e-4);
+        }
     }
 }
 

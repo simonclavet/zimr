@@ -3348,6 +3348,7 @@ fn formatInfo(format: gpu_abi.TextureFormat) FormatInfo {
         .rgba32_float => .{ .format = .r32g32b32a32_sfloat, .texel_bytes = 16, .is_depth = false },
         .r8_unorm => .{ .format = .r8_unorm, .texel_bytes = 1, .is_depth = false },
         .rg8_unorm => .{ .format = .r8g8_unorm, .texel_bytes = 2, .is_depth = false },
+        .r16_float => .{ .format = .r16_sfloat, .texel_bytes = 2, .is_depth = false },
         .depth16_unorm => .{ .format = .d16_unorm, .texel_bytes = 2, .is_depth = true },
         .depth24_plus, .depth32_float => .{ .format = .d32_sfloat, .texel_bytes = 4, .is_depth = true },
     };

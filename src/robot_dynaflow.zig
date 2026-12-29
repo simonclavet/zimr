@@ -83,6 +83,7 @@ const quatFromAxisAngle = zm.quatFromAxisAngle;
 const Vec = zm.Vec;
 const Quat = zm.Quat;
 const dot3 = zm.dot3;
+const lerp = zm.lerp;
 const isFinite = zm.isFinite;
 const inf = zm.inf;
 const _f32 = zm._f32;
@@ -379,6 +380,11 @@ pub const AuxWeights = struct {
     /// gap of 6 m/s as it begins - pulls twelve times as hard as a drift of 0.5: he learned to brake harder than his
     /// feet can, and fell (robotgpu_plan.md, 4.20 and 4.22).
     root_velocity_bound: f32 = 0,
+    /// WHAT THAT TERM AIMS AT, from the reference's velocity, 0, to the one its player asks for, 1 (`InputBook`). A
+    /// reference who keeps its balance speeds up as its own feet let it, and whoever learns to go as it does goes no
+    /// faster: here he is pulled on toward what is asked, wherever his reference is on the way there. Asked for
+    /// something else than to move, to lie down or to dance, the reference's.
+    root_velocity_asked: f32 = 0,
     /// THE FEET's SLIP: each of the task's floor-touching bodies (`track.Task.contact_exempt`) that touches the floor
     /// - its lowest point under the judge's 12 mm (`track.QualityRule`) - its horizontal speed squared, (m/s)^2,
     /// summed over the feet. Whether a foot touches is read, never differentiated: the gradient is the speed's.
@@ -1242,6 +1248,26 @@ fn placedInput(input: CharacterInput, placement: rbt.ReferencePlacement) Charact
     return placed;
 }
 
+/// The input that played the frame where character `character`'s reference will be `steps_ahead` physics steps from
+/// now, turned with its reference.
+fn inputAhead(
+    fleet: *const track.Fleet,
+    character: usize,
+    steps_ahead: u32,
+    book: InputBook,
+) CharacterInput {
+    const clock: rbt.ReferenceClock = fleet.clockAhead(character, steps_ahead);
+    const clip_index: usize = fleet.clip_of[character];
+    const clip: *const dance.Clip = fleet.clips[clip_index];
+    const held_inputs: ?[]const CharacterInput = book.ofClip(clip_index, clip);
+    const is_held: bool = held_inputs != null;
+    assertf(is_held, @src(), "clip {d} has no inputs: none of the book's {d}", .{ clip_index, book.clips.len });
+    const inputs: []const CharacterInput = held_inputs.?;
+    const last_frame: u32 = @intCast(clip.frame_count - 1);
+    const frame: u32 = clock.head.clipTime(last_frame).frame;
+    return placedInput(inputs[frame], clock.placement);
+}
+
 /// THE INPUT CHARACTER `character`'s REFERENCE ANSWERS, for a chunk that begins now. Told no site, the input that plays
 /// the reference's next frame. Told some (`gives_sites`), the one that played the frame they show, `times_ahead`'s
 /// first - as at play, where motion matching runs that far ahead of the body that follows it. A reference turned about
@@ -1255,16 +1281,7 @@ pub fn referenceInput(
     gives_sites: bool,
 ) CharacterInput {
     const steps_ahead: u32 = if (gives_sites) times_ahead[0] * rule.decision_steps else 1;
-    const clock: rbt.ReferenceClock = fleet.clockAhead(character, steps_ahead);
-    const clip_index: usize = fleet.clip_of[character];
-    const clip: *const dance.Clip = fleet.clips[clip_index];
-    const held_inputs: ?[]const CharacterInput = book.ofClip(clip_index, clip);
-    const is_held: bool = held_inputs != null;
-    assertf(is_held, @src(), "clip {d} has no inputs: none of the book's {d}", .{ clip_index, book.clips.len });
-    const inputs: []const CharacterInput = held_inputs.?;
-    const last_frame: u32 = @intCast(clip.frame_count - 1);
-    const frame: u32 = clock.head.clipTime(last_frame).frame;
-    return placedInput(inputs[frame], clock.placement);
+    return inputAhead(fleet, character, steps_ahead, book);
 }
 
 /// THE PATH BEHIND CHARACTER `character`: where its own body was `path_times` decisions ago, wherever its reference
@@ -1866,6 +1883,8 @@ pub const ChunkTerms = struct {
     decisions: usize,
     /// Whether survival counts a decision at zero where beta - l is below it (this struct's head).
     floor_terms: bool = false,
+    /// What is asked at every frame of the references, for a hips' velocity aimed at it (`root_velocity_asked`).
+    input_book: InputBook = .{},
     /// THE OBJECTIVE BY REGIME (robotgpu_plan.md v8, D20; `robot_dynaflow_learner.Objective.by_regime`): each
     /// character's decisions scored by N4a's kernels - SuperMimic's tracking total in the place of beta - l - while its
     /// chunk's flow time is the tracking regime's; the learner sets it as each chunk begins. All false: the chunk's
@@ -2126,6 +2145,22 @@ pub const ChunkTerms = struct {
         }
     }
 
+    /// THE VELOCITY THAT CHARACTER `character`'s HIPS ARE PULLED TO at a decision's end, where its reference goes at
+    /// `reference_velocity` (`AuxWeights.root_velocity_asked`), in the robot's world.
+    fn aimedRootVelocity(
+        terms: *const ChunkTerms,
+        character: usize,
+        reference_velocity: Vec,
+    ) Vec {
+        const asked_share: f32 = terms.aux.root_velocity_asked;
+        if (asked_share == 0) {
+            return reference_velocity;
+        }
+        const input: CharacterInput = inputAhead(terms.fleet, character, 0, terms.input_book);
+        const asked_velocity: Vec = if (input.action == .move) toRobotWorld(input.velocity) else reference_velocity;
+        return lerp(reference_velocity, asked_velocity, asked_share);
+    }
+
     /// The measure the fleet's step calls at each character's decision's end (`track.StepRecording.tracking_measure`).
     pub fn measure(terms: *ChunkTerms) track.DecisionMeasure {
         const own_measure: track.DecisionMeasure = .{ .context = terms, .measureFn = measureOf };
@@ -2171,6 +2206,7 @@ pub const ChunkTerms = struct {
             const body_count: usize = terms.fleet.m.body_count;
             const root: usize = terms.fleet.root;
             const reference: track.State = terms.fleet.reference.state;
+            const aimed_velocity: Vec = terms.aimedRootVelocity(env, reference.velocities[root]);
             const aims_own_positions: bool = terms.aims_own_positions[env];
             const aimed_positions: []const Vec = if (aims_own_positions)
                 terms.aimedPositionsOf(env)[place * body_count ..][0..body_count]
@@ -2179,7 +2215,7 @@ pub const ChunkTerms = struct {
             const state_aux: StateAux = .{
                 .aimed_positions = aimed_positions,
                 .root = root,
-                .aimed_root_velocity = if (aims_own_positions) null else reference.velocities[root],
+                .aimed_root_velocity = if (aims_own_positions) null else aimed_velocity,
                 .feet = terms.fleet.contact_exempt,
                 .weights = terms.aux,
             };

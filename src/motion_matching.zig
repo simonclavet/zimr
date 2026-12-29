@@ -3480,6 +3480,9 @@ pub const DropChoices = struct {
     units: UnitChoice = .auto,
     up: UpChoice = .auto,
     preparation: TakePreparation = .{},
+    /// So many times as fast as it was captured, over 0: the same poses, so much closer together in time. Every speed
+    /// in it, and how often its feet land, so many times what they were; how far it goes, and its steps, as they were.
+    pace: f32 = 1,
 };
 
 /// A DROP READ AS A CHARACTER (`readDrop`): its take with its roles - what a page plays - and the same take prepared
@@ -3680,6 +3683,9 @@ pub fn readDrop(gpa: Allocator, bytes: []const u8, choices: DropChoices) !DropRe
         return .{ .unreadable = .of(@errorName(err), diagnostic.line) };
     };
     defer capture.deinit();
+    const goes_forward: bool = choices.pace > 0;
+    assertf(goes_forward, @src(), "readDrop: a take at {d} times its pace", .{choices.pace});
+    capture.data.frame_time /= choices.pace;
     const stance: ?CaptureStance = try stanceOfCapture(gpa, capture.data);
     const up_axis: codecs.bvh.UpAxis = upAxisOf(capture, choices.up, stance);
     const units_per_metre: f32 = unitsPerMetreOf(capture, choices.units, stance);
@@ -4172,6 +4178,9 @@ pub const BalanceSettings = struct {
     help_share_per_speed: f32 = 0.1,
     /// About how long it takes to go as it is asked, where its feet let it.
     answer_seconds: f32 = 0.2,
+    /// The most it is asked to speed up by, in m/s^2, of which it gets what its feet and the helping hand can give.
+    /// Null: as much as its virtual control (`ControllerSettings.max_acceleration`).
+    most_acceleration: ?f32 = null,
     /// A foot lands no further than this from under the centre of mass, over the floor - or as far as in the take.
     reach_metres: f32 = 0.5,
     /// The search plans from how fast the body goes, and not from the virtual control, which is ahead of it; and that
@@ -6239,7 +6248,8 @@ pub const Controller = struct {
         const wanted_change: Vec = (wanted_velocity - controller.centre_velocity) / splat(balance.answer_seconds);
         const wanted: Vec = rotateAboutYUp(takes.change, yaw) / splat(dt) + wanted_change;
         const help_share: f32 = balance.helpShare(wanted_velocity - controller.centre_velocity);
-        const push: Push = .toward(wanted, centre, takes.stiffness, corners, help_share, settings.max_acceleration);
+        const most_acceleration: f32 = balance.most_acceleration orelse settings.max_acceleration;
+        const push: Push = .toward(wanted, centre, takes.stiffness, corners, help_share, most_acceleration);
         controller.centre_push = push.acceleration;
         controller.help = push.help;
         // Over one foot alone it goes on falling away from that foot, the faster the further outside of its sole the
@@ -6274,7 +6284,7 @@ pub const Controller = struct {
         asked_velocity: Vec,
     ) Vec {
         const balance: BalanceSettings = controller.settings.balance;
-        const most_acceleration: f32 = controller.settings.max_acceleration;
+        const most_acceleration: f32 = balance.most_acceleration orelse controller.settings.max_acceleration;
         const cursor: Cursor = controller.cursors[controller.leading_cursor];
         const yaw: f32 = controller.anchor_yaw;
         const longest_step: f32 = 0.04;
@@ -8805,6 +8815,29 @@ test "a drop read in centimetres is its capture's take with its roles, prepared 
     defer prepared.deinit(gpa);
     try testExpectSamePreparedTake(prepared, character.prepared);
     try expectEqual(@as(f32, 100), character.units_per_metre);
+}
+
+test "a drop read at a pace is the same motion so much faster: its poses and its way as they were, its speeds more" {
+    const gpa: Allocator = testing_allocator;
+    const pace: f32 = 1.4;
+    const bytes: []const u8 = assets.walk_bvh.bytes();
+    var captured: DropReading = try readDrop(gpa, bytes, .{ .units = .centimetres });
+    defer captured.deinit(gpa);
+    var hurried: DropReading = try readDrop(gpa, bytes, .{ .units = .centimetres, .pace = pace });
+    defer hurried.deinit(gpa);
+    const as_captured: character_flow.Take = captured.character.roled.take;
+    const faster: character_flow.Take = hurried.character.roled.take;
+    try expectApproxEqAbs(as_captured.frame_seconds, pace * faster.frame_seconds, 1.0e-6);
+    try expectEqualSlices(Quat, as_captured.local_rotations, faster.local_rotations);
+    try expectEqualSlices(Vec, as_captured.local_positions, faster.local_positions);
+    // Smoothed over the same seconds, which are more of its frames, its speed is about so much higher.
+    var mean_speeds: [2]f32 = @splat(0);
+    for (&mean_speeds, [_]PreparedTake{ captured.character.prepared, hurried.character.prepared }) |*mean, prepared| {
+        for (prepared.motion.velocities) |velocity| {
+            mean.* += length3(velocity) / _f32(prepared.frame_count);
+        }
+    }
+    try expectApproxEqAbs(pace, mean_speeds[1] / mean_speeds[0], 0.02);
 }
 
 test "a drop's reading written as bytes and read back is itself, bit for bit: a character and each kind of refusal" {
@@ -12323,6 +12356,32 @@ test "a character that keeps its balance goes as its feet can push it, where one
     try expect(impossible[0] > 0.35 and impossible[1] < 0.15 and impossible[2] < 0.12);
     // with a hand he is nearly as fast as he is asked to be: 0.17 m/s off, 0.38 without
     try expect(speeds_off[1] < 0.5 and speeds_off[2] < 0.25);
+}
+
+test "a character that keeps its balance speeds up by as much as the balance says, or else as its virtual control" {
+    // Standing, asked to run at 4 m/s within 0.2 s: 20 m/s^2, held to the most. The helping hand, all of its weight
+    // here, gives what its feet cannot, so that it speeds up by just as much as it is asked to.
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testStarterDatabase(gpa, test_page_preparation);
+    defer database.deinit(gpa);
+    var heap: SearchHeap = try database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    const settings: ControllerSettings = .{};
+    const mosts = [_]?f32{ null, 2, 9 };
+    for (mosts) |most_acceleration| {
+        var controller: Controller = try .init(gpa, &database, .{
+            .steering = .{ .velocity_share = 1, .turning_share = 1 },
+            .balance = .{ .is_on = true, .help_share = 1, .most_acceleration = most_acceleration },
+        });
+        defer controller.deinit(gpa);
+        for (0..30) |_| {
+            controller.step(&database, &heap, .{}, dt);
+        }
+        controller.step(&database, &heap, .{ .velocity = vec(0, 0, 4) }, dt);
+        const expected: f32 = most_acceleration orelse settings.max_acceleration;
+        try expectApproxEqAbs(expected, length3(controller.centre_push), 1.0e-3);
+    }
 }
 
 test "the turning that the steering adds, by hand: the shorter way, no faster than an aim turns, and its share" {

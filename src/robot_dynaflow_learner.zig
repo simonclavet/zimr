@@ -90,24 +90,35 @@ pub const PolicyStep = struct {
 };
 
 /// THE CHUNK POLICY's FORWARD ON THE HOST, apart from the kit (robotgpu_plan.md 4.9, PH2): the layers' widths - the
-/// input's first, the two hidden, the head's last - and two rows of the widest, its scratch. What the judge's actor
+/// input's first, the two hidden, the head's last - and its scratch, two layers' numbers. What the judge's actor
 /// runs (`ChunkPolicy.act` hands it the policy's weights) and what a page runs with no kit at all: one forward, so that
 /// the two cannot drift. Each sum begins at its bias and adds its inputs in order, as the kit's dense kernel does
 /// (`zn_mlp.dense_fwd`), the hidden layers through `zm.tanh` - the kit's own tanh (`zn_mlp.activate`) - so the host's
 /// numbers are the kit's, to the bit.
+///
+/// SEVERAL ROWS GO THROUGH A LAYER TOGETHER (`rows_at_once`). A night's policy has 12 MB of weights, more than a core's
+/// own caches hold: read again for every row, by fourteen threads, they are what the threads wait for, and not the sums
+/// (Dec 28: 350 ms of a training round of 1.5 s). Together, four weight rows are fetched once and lie near for all of
+/// them:
+///
+///     four rows of the weights:  row 1's sums, row 2's sums, .. row 8's      then the next four
 pub const HostForward = struct {
+    /// How many rows go through a layer together, at most.
+    pub const rows_at_once: usize = 8;
+
     widths: [4]u32,
+    /// `rows_at_once` rows of the widest layer, twice.
     scratch: [2][]f32,
 
     /// Two hidden layers of `hidden` between `inputs` and `outputs`; its scratch from `gpa`.
     pub fn init(gpa: Allocator, inputs: u32, hidden: u32, outputs: u32) !HostForward {
         const widest: usize = @max(hidden, outputs);
-        const first_row: []f32 = try gpa.alloc(f32, widest);
-        errdefer gpa.free(first_row);
-        const second_row: []f32 = try gpa.alloc(f32, widest);
+        const first_layer: []f32 = try gpa.alloc(f32, rows_at_once * widest);
+        errdefer gpa.free(first_layer);
+        const second_layer: []f32 = try gpa.alloc(f32, rows_at_once * widest);
         const forward: HostForward = .{
             .widths = .{ inputs, hidden, hidden, outputs },
-            .scratch = .{ first_row, second_row },
+            .scratch = .{ first_layer, second_layer },
         };
         return forward;
     }
@@ -148,52 +159,72 @@ pub const HostForward = struct {
             out.len,
             rows,
         });
-        for (0..rows) |row| {
-            var layer_input: []const f32 = inputs[row * input_width ..][0..input_width];
-            var weights_at: usize = 0;
-            for (0..3) |layer| {
-                const in_width: usize = forward.widths[layer];
-                const out_width: usize = forward.widths[layer + 1];
-                const is_head: bool = layer == 2;
-                const layer_output: []f32 = if (is_head)
-                    out[row * output_width ..][0..output_width]
-                else
-                    forward.scratch[layer % 2][0..out_width];
-                const layer_weights: []const f32 = weights[weights_at..][0 .. in_width * out_width];
-                const biases: []const f32 = weights[weights_at + in_width * out_width ..][0..out_width];
-                // Every sum at once, four inputs at a time: each output still begins at its bias and adds its inputs
-                // in order - the kit's order, to the bit - while the weights are read four rows at a time, in the
-                // order they lie. (Column by column, each read strode a row of the weights: DF8's first run spent
-                // most of its round there. A row at a time, every sum was fetched and put back for each input.)
-                @memcpy(layer_output, biases);
-                const by_four: usize = in_width - in_width % 4;
-                var first: usize = 0;
-                while (first < by_four) : (first += 4) {
-                    const four: *const [4]f32 = layer_input[first..][0..4];
-                    const rows_at: usize = first * out_width;
-                    const row_0: []const f32 = layer_weights[rows_at..][0..out_width];
-                    const row_1: []const f32 = layer_weights[rows_at + out_width ..][0..out_width];
-                    const row_2: []const f32 = layer_weights[rows_at + 2 * out_width ..][0..out_width];
-                    const row_3: []const f32 = layer_weights[rows_at + 3 * out_width ..][0..out_width];
-                    for (layer_output, row_0, row_1, row_2, row_3) |*output, weight_0, weight_1, weight_2, weight_3| {
-                        const with_two: f32 = output.* + four[0] * weight_0 + four[1] * weight_1;
-                        output.* = with_two + four[2] * weight_2 + four[3] * weight_3;
-                    }
-                }
-                for (layer_input[by_four..], by_four..) |input, input_index| {
-                    const weights_row: []const f32 = layer_weights[input_index * out_width ..][0..out_width];
-                    for (layer_output, weights_row) |*output, weight| {
-                        output.* += input * weight;
-                    }
-                }
-                if (!is_head) {
-                    for (layer_output) |*output| {
-                        output.* = zm.tanh(output.*);
-                    }
-                }
-                weights_at += in_width * out_width + out_width;
-                layer_input = layer_output;
+        var first: usize = 0;
+        while (first < rows) : (first += rows_at_once) {
+            const end: usize = @min(first + rows_at_once, rows);
+            const together: []const f32 = inputs[first * input_width .. end * input_width];
+            forward.actTogether(weights, together, out[first * output_width .. end * output_width]);
+        }
+    }
+
+    /// `act` on `rows_at_once` rows or fewer.
+    fn actTogether(
+        forward: *const HostForward,
+        weights: []const f32,
+        inputs: []const f32,
+        out: []f32,
+    ) void {
+        const row_count: usize = inputs.len / forward.widths[0];
+        var layer_inputs: []const f32 = inputs;
+        var weights_at: usize = 0;
+        for (0..3) |layer| {
+            const in_width: usize = forward.widths[layer];
+            const out_width: usize = forward.widths[layer + 1];
+            const is_head: bool = layer == 2;
+            const layer_outputs: []f32 = if (is_head) out else forward.scratch[layer % 2][0 .. row_count * out_width];
+            const layer_weights: []const f32 = weights[weights_at..][0 .. in_width * out_width];
+            const biases: []const f32 = weights[weights_at + in_width * out_width ..][0..out_width];
+            for (0..row_count) |row| {
+                @memcpy(layer_outputs[row * out_width ..][0..out_width], biases);
             }
+            // Every sum at once, four inputs at a time: each output still begins at its bias and adds its inputs in
+            // order - the kit's order, to the bit - while the weights are read four rows at a time, in the order they
+            // lie. (Column by column, each read strode a row of the weights: DF8's first run spent most of its round
+            // there. A row at a time, every sum was fetched and put back for each input.)
+            const by_four: usize = in_width - in_width % 4;
+            var first: usize = 0;
+            while (first < by_four) : (first += 4) {
+                const four_rows: []const f32 = layer_weights[first * out_width ..][0 .. 4 * out_width];
+                const row_0: []const f32 = four_rows[0..out_width];
+                const row_1: []const f32 = four_rows[out_width..][0..out_width];
+                const row_2: []const f32 = four_rows[2 * out_width ..][0..out_width];
+                const row_3: []const f32 = four_rows[3 * out_width ..][0..out_width];
+                for (0..row_count) |row| {
+                    // Copied: a compiler that has to think of them as changed by the sums does those one by one.
+                    const four: [4]f32 = layer_inputs[row * in_width + first ..][0..4].*;
+                    const sums: []f32 = layer_outputs[row * out_width ..][0..out_width];
+                    for (sums, row_0, row_1, row_2, row_3) |*sum, weight_0, weight_1, weight_2, weight_3| {
+                        const with_two: f32 = sum.* + four[0] * weight_0 + four[1] * weight_1;
+                        sum.* = with_two + four[2] * weight_2 + four[3] * weight_3;
+                    }
+                }
+            }
+            for (by_four..in_width) |input_index| {
+                const weights_row: []const f32 = layer_weights[input_index * out_width ..][0..out_width];
+                for (0..row_count) |row| {
+                    const input: f32 = layer_inputs[row * in_width + input_index];
+                    for (layer_outputs[row * out_width ..][0..out_width], weights_row) |*sum, weight| {
+                        sum.* += input * weight;
+                    }
+                }
+            }
+            if (!is_head) {
+                for (layer_outputs) |*output| {
+                    output.* = zm.tanh(output.*);
+                }
+            }
+            weights_at += in_width * out_width + out_width;
+            layer_inputs = layer_outputs;
         }
     }
 };
@@ -458,20 +489,44 @@ pub fn ChunkPolicy(comptime M: type) type {
             bytes: []const u8,
             command: track.CommandForm,
         ) !void {
-            const shape: [8]u32 = policy.fileShape(command);
-            const trained: []f32 = try gpa.alloc(f32, policy.mirror.len);
-            defer gpa.free(trained);
-            const averaged: []f32 = try gpa.alloc(f32, policy.average.len);
-            defer gpa.free(averaged);
+            try policy.readFileToldMore(gpa, bytes, command, 0);
+        }
+
+        /// `readFile`, OF ONE WHO WAS TOLD LESS: the last `more` numbers of this policy's condition are ones that the
+        /// file's network has no inputs for. They come in with weights of 0, so that this policy begins by choosing
+        /// what the file's does, whatever those numbers say, and learns from there what they are good for.
+        pub fn readFileToldMore(
+            policy: *Self,
+            gpa: Allocator,
+            bytes: []const u8,
+            command: track.CommandForm,
+            more: usize,
+        ) !void {
+            var shape: [8]u32 = policy.fileShape(command);
+            // the row's width and, in it, the condition's (`fileShape`)
+            shape[0] -= @intCast(more);
+            shape[5] -= @intCast(more);
+            // The first layer comes first: for each input as many weights as it has hidden numbers.
+            const hidden: usize = policy.host.widths[1];
+            const new_from: usize = (policy.layout.stateAt() - more) * hidden;
+            const new_until: usize = policy.layout.stateAt() * hidden;
+            const stored_count: usize = policy.mirror.len - (new_until - new_from);
+            const numbers: []f32 = try gpa.alloc(f32, 2 * stored_count);
+            defer gpa.free(numbers);
+            const trained: []f32 = numbers[0..stored_count];
+            const averaged: []f32 = numbers[stored_count..];
             try NetworkFile.readBlock(bytes, trained_block, &shape, trained);
             try NetworkFile.readBlock(bytes, average_block, &shape, averaged);
             const usable: bool = robot_critic.allFinite(trained) and robot_critic.allFinite(averaged);
             if (!usable) {
                 return error.ChunkPolicyNotFinite;
             }
-            policy.network.setParameters(trained);
-            @memcpy(policy.mirror, trained);
-            @memcpy(policy.average, averaged);
+            for ([2][]f32{ policy.mirror, policy.average }, [2][]const f32{ trained, averaged }) |own, stored| {
+                @memcpy(own[0..new_from], stored[0..new_from]);
+                @memset(own[new_from..new_until], 0);
+                @memcpy(own[new_until..], stored[new_from..]);
+            }
+            policy.network.setParameters(policy.mirror);
             policy.average_is_warm = true;
         }
 
@@ -1703,6 +1758,7 @@ pub fn Learner(comptime M: type) type {
                 chunk_decisions,
             );
             terms.floor_terms = options.floor_terms;
+            terms.input_book = options.input_book;
             terms.kernels_count_joint_limit = options.differentiates_penalties;
             // What his body spends: the terms count it in each decision's T, the window walks it back. Scored by N4a's
             // kernels alone, no term is counted.
@@ -2629,7 +2685,7 @@ pub fn Learner(comptime M: type) type {
         /// in rows of its own (`RowScratch.forward`) - or one loop here without them. A row's numbers are the same
         /// whoever makes them.
         fn forwardChunks(self: *Self, first: usize, end: usize) void {
-            var queue: track.CharacterQueue = .{ .count = end - first };
+            var queue: track.CharacterQueue = .{ .count = end - first, .taken_at_once = HostForward.rows_at_once };
             const io: Io = self.fleet.physics_io orelse {
                 self.forwardChunksFrom(&queue, first, &self.row_scratches[0]);
                 return;
