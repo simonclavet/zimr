@@ -108,16 +108,20 @@ pub const Capsule = struct {
 /// HOW HE IS LED, AND HOW MUCH HE IS HELPED.
 pub const Settings = struct {
     /// THE HELPING FORCE on the land. It draws him wherever his leader's hips are, however low (`none_under`): nobody
-    /// lies down in a game, and up steep stairs a leader's hips are low over the land. HIS OWN LEGS CARRY HIM: of what
-    /// its spring asks for up and down he gets a fifth, which catches him where he sinks.
+    /// lies down in a game, and up steep stairs a leader's hips are low over the land. IT TAKES HIM ALONG AND HARDLY
+    /// LIFTS HIM: of what its spring asks for up and down he gets a fifth, which catches him where he sinks.
     ///
     /// Measured on Dec 28 at 3.78 and 6.16 m/s over level land, stairs and hills of cubes, 189 s of it, five times
     /// (this file's measuring test): 8 cm from the capsule on average, 50 at most, never lost, and pulled by 1.2 times
-    /// his weight. With all that the spring asks for it was 1.5 times, and he floated through a run, both feet off the
-    /// ground. With nothing up and down it was 1.1 times, but he stumbled on the stairs, and his pose was 18 cm from
-    /// his leader's in place of 14. While steps still held his toes (`robot_ground.Field.wall_grip`) and there was no
-    /// leash he was 12 cm away; at 3 times his weight he then lost the capsule twice in 189 s, and with none under
-    /// 0.45 m six times.
+    /// his weight. With all that the spring asks for it was 1.5 times. With nothing up and down it was 1.1 times, but
+    /// he stumbled on the stairs, and his pose was 18 cm from his leader's in place of 14. While steps still held his
+    /// toes (`robot_ground.Field.wall_grip`) and there was no leash he was 12 cm away; at 3 times his weight he then
+    /// lost the capsule twice in 189 s, and with none under 0.45 m six times.
+    ///
+    /// THE GROUND CARRIES HIM EITHER WAY: from step to step the force lifts him as much as it presses him, on level
+    /// land by up to 2.7 times his weight with all of its spring and by up to 0.9 with a fifth. And either way he
+    /// LANDS HARD: the ground bears 7 to 10 times his weight as a foot comes down, about three times what a runner's
+    /// does, and he is in the air for 57 steps of 100 at 3.78 m/s and for 63 at 6.16 (47 and 61 with all of it).
     help: track.Help = .{
         .most_share = 4,
         .joints_share = 0.5,
@@ -1314,7 +1318,7 @@ test "robot_walker: on the leash he keeps near a capsule that turns at a run, an
     }
 }
 
-test "robot_walker: over land his own legs carry him, and the force mostly takes him along" {
+test "robot_walker: over land the force takes him along, and hardly lifts him" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
     var pulls: [2]f64 = undefined;
