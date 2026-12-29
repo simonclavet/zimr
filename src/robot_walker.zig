@@ -199,10 +199,11 @@ pub const Settings = struct {
     /// goes as fast as the keys say, and he behind it as fast as he can keep up, which may be slower for good.
     ///
     /// But nobody asks him to go faster than `fastest_mps` for it. At a walk he can always do a little more; at a run
-    /// he does all he can already, and whoever asked for more then had no more of it and made him fall.
+    /// he does nearly all he can already, and whoever asks for much more makes him fall. With a hand to catch him
+    /// (`catches`) 8 is no risk; without one, 6 was already as much as he bore.
     asks_more_share: f32 = 0,
     asks_more_mps: f32 = 1.5,
-    fastest_mps: f32 = 6,
+    fastest_mps: f32 = 8,
     /// THE LEASH between the two (`robot_track.Help.Leash`): how long it is, in metres, how softly it brakes, and the
     /// most it pulls him by, as a share of his weight.
     leash_metres: f32 = 0.6,

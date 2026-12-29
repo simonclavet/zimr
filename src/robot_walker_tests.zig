@@ -419,9 +419,12 @@ test "robot_walker: who is slower than the keys say is asked for more, and then 
     defer walker.destroy();
     var lacks_mps: [2]f64 = @splat(0);
     for (&lacks_mps, [_]f32{ 0, 1 }) |*lacks, share| {
+        // Held lightly he goes ahead, aside and slanting, and looks ahead all the time. The more he is turned upright
+        // the slower he is: with four times the usual spring he lacks enough to tell what the asking does.
         walker.settings = .light;
+        walker.settings.help.turning_frequency *= 2;
+        walker.settings.catches = null;
         walker.settings.asks_more_share = share;
-        // Held lightly he goes ahead, aside and slanting, and looks ahead all the time.
         for ([_]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0.7, -0.7, 0) }) |way| {
             var game: SmallGame = gameWith(walker, .level);
             const walking: Asked = .{ .seconds = 1.5, .velocity = way * splat(walk_speed) };

@@ -171,8 +171,8 @@ const args_cli: cli.Config(Args) = .{
     .args = .{
         .@"--run" = .{ .description = "the run's folder: walker.zon is read there, or written with defaults" },
         .@"--measure" = .{
-            .description = "practise nothing: judge this player's file in each hold, course by course; \"game\" is " ++
-                "the game's own",
+            .description = "practise nothing: judge this player's file in each hold, course by course, or in those " ++
+                "of --run's recipe where that is given; \"game\" is the game's own",
         },
         .@"--threads" = .{ .description = "how many threads the walkers play on" },
         .@"--minutes" = .{
@@ -1035,12 +1035,14 @@ pub fn main(init: std.process.Init) !u8 {
     const io: Io = init.io;
     const arena: Allocator = init.arena.allocator();
     const arguments: Args = cli.args(&init, Args, args_cli);
+    const folder: []const u8 = arguments.@"--run";
     if (arguments.@"--measure".len > 0) {
         const network: []const u8 = try readNetwork(arena, io, ".", arguments.@"--measure") orelse return 1;
-        try measure(gpa, io, network, .{}, arguments.@"--threads");
+        const settings: Settings = if (folder.len == 0) .{} else try readSettings(gpa, arena, io, folder) orelse
+            return 1;
+        try measure(gpa, io, network, settings, arguments.@"--threads");
         return 0;
     }
-    const folder: []const u8 = arguments.@"--run";
     if (folder.len == 0) {
         say(io, "refused: --run names the run's folder", .{});
         return 1;

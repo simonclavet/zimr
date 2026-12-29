@@ -1,0 +1,56 @@
+// THE TWENTY-FOURTH NIGHT: he practises in the game itself, and learns by trial. README.md beside this file says why.
+.{
+    // The game's own, which learned from public takes: what comes of it may go into the game.
+    .network = "game",
+    // For whoever starts it by hand. run_night24.bat counts the minutes until half past seven.
+    .minutes = 480,
+    .pupils = 256,
+    // How far a round may change him, as the night begins and as it ends.
+    .last_layer = .{ .change = 3e-3 },
+    .last_change = 2e-4,
+    .judge_every_minutes = 20,
+    .keep_every_minutes = 60,
+    .lessons = .{
+        // Half of him in each of two holds. In the others he is only judged: as the game holds him today, and alone.
+        .holds = .{
+            .{
+                .name = "looser",
+                .most_share = 2,
+                .turning_hertz = 4,
+                .joints_share = 0.5,
+                .leads_share = 0.5,
+                .asks_more_share = 0,
+                .catches = null,
+            },
+            .{
+                .name = "lighter",
+                .share = 0.5,
+                .most_share = 1,
+                .turning_hertz = 1,
+                .joints_share = 0.25,
+                .leads_share = 0.75,
+                .asks_more_share = 1,
+                .catches = .{},
+            },
+            .{
+                .name = "own_legs",
+                .share = 0.5,
+                .most_share = 0.5,
+                .turning_hertz = 1,
+                .joints_share = 0.25,
+                .leads_share = 0.75,
+                .asks_more_share = 1,
+                .catches = .{},
+            },
+            .{
+                .name = "none",
+                .most_share = 0,
+                .turning_hertz = 1,
+                .joints_share = 0.25,
+                .leads_share = 1,
+                .asks_more_share = 0,
+                .catches = null,
+            },
+        },
+    },
+}

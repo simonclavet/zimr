@@ -2432,7 +2432,7 @@ THE WHOLE
      `Walker` that the game has, each behind a capsule of a small game with its keys, land, jumps and force, and each on
      the page's own physics in f32 on the processor. So what a round is worth is what the game's measure says, and
      nothing has to be carried over. In three holds: the game's ("Looser"), a lighter one, and none.
-  b  THE LAPTOP PLAYS 16,000 TO 18,500 DECISIONS A SECOND so, about 470 million in a night. Others need 150 to 200
+  b  THE LAPTOP PLAYS 16,000 TO 27,500 DECISIONS A SECOND so (s), 470 to 790 million in a night. Others need 150 to 200
      million for a walker from nothing; he walks already. The time of a round goes into the physics, not into learning.
   c  WHAT CHANCE TRIES (`Tries`): of 120,000 tenths of a second, how well each went said something about what chance had
      done to his legs and arms, alike for the whole tenth. What it had done to his spine, his head and his stiffnesses,
@@ -2518,6 +2518,15 @@ THE WHOLE
      second long, about 790 million in a night of eight hours. With at most his weight he goes 0.33 m/s otherwise than
      asked for 0.83 as he began, with half of it 0.61 for 1.64; five minutes brought most of it, and the other fifteen
      0.04 and 0.23. Without any force he became worse, from 24 % of the time low to 54: he never practises that.
+  t  WHERE HE IS NOT EXACT YET. Walking straight on over level land for five seconds he goes 3.79 m/s with a wobble of
+     0.06 where 3.78 is asked, after 37 minutes of practice in the cloud, held lightly and drawn by 0.19 of his weight;
+     the game's network, as the game holds him today, 3.66 with 0.29, and drawn by 0.35. So the 0.4 m/s of a judgement
+     are not the swing of his hips (averaged over a step they are 0.40 for 0.43), and not a steady lack: they come
+     within a second or so of a turn at the run, where he lacks 0.4 m/s ahead.
+     There his leader may ask for more than 6 m/s again now that a hand is there: up to 8, he is 0.38 off for 0.42, low
+     for 0.1 %, and his feet slide 63 cm/s for 53. A leader who keeps adding what is lacking until nothing is (an
+     integral, once or twice a second) makes it worse, 0.48 to 0.53: the body answers after half a second, and by then
+     the wish is another one.
 
 ## 5. The day
 
