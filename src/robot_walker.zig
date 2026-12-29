@@ -1506,13 +1506,44 @@ test "robot_walker: measured - level land, stairs and hills, at the game's walk 
     }
 }
 
-/// A WAY TO HOLD HIM: the most that the force pulls, a share of his weight, and who leads (`Settings.leads_share`).
-const Held = struct { label: []const u8, most_share: f32, leads_share: f32 };
+/// A WAY TO HOLD HIM: the most that the force pulls, a share of his weight, who leads (`Settings.leads_share`), the free
+/// play in its pull (`track.Help.rest_metres`), and how stiffly it turns him, in Hz.
+const Held = struct {
+    label: []const u8,
+    most_share: f32,
+    leads_share: f32,
+    has_free_play: bool = false,
+    turning_frequency: f32 = (track.Help{}).turning_frequency,
+
+    fn settings(held: Held, waits_share: f32) Settings {
+        var held_so: Settings = .{ .waits_share = waits_share, .leads_share = held.leads_share };
+        held_so.help.most_share = held.most_share;
+        held_so.help.turning_frequency = held.turning_frequency;
+        if (held.has_free_play) {
+            held_so.help.rest_metres = 0.05;
+            held_so.help.rest_speed = 0.8;
+        }
+        return held_so;
+    }
+};
+/// THE LAST ONE IS A TRIAL OF HIS BALANCE, for a turn that soft no longer holds him upright: how much of the time he is
+/// low tells how well he does it himself.
 const measured_ways = [_]Held{
     .{ .label = "as the game holds him, by at most 4 of his weight", .most_share = 4, .leads_share = 0 },
-    .{ .label = "by at most his weight", .most_share = 1, .leads_share = 0 },
     .{ .label = "by at most his weight, and the capsule goes where he goes", .most_share = 1, .leads_share = 1 },
-    .{ .label = "by at most half his weight, and it goes where he goes", .most_share = 0.5, .leads_share = 1 },
+    .{
+        .label = "with a free play, by at most 2 of his weight, half the lead his",
+        .most_share = 2,
+        .leads_share = 0.5,
+        .has_free_play = true,
+    },
+    .{
+        .label = "the same, turned softly, at 2 Hz",
+        .most_share = 2,
+        .leads_share = 0.5,
+        .has_free_play = true,
+        .turning_frequency = 2,
+    },
 };
 
 /// ONE NETWORK's ROWS, a mean of five plays each with hardly different waits: one throw of the dice says little, 0.03
@@ -1529,8 +1560,7 @@ fn measureNetwork(gpa: Allocator, name: []const u8, network: []const u8) !void {
         var by_way: [Course.way_count]Measures = @splat(.{});
         var sum: Measures = .{};
         for ([_]f32{ 0.58, 0.59, 0.6, 0.61, 0.62 }) |waits_share| {
-            walker.settings = .{ .waits_share = waits_share, .leads_share = held.leads_share };
-            walker.settings.help.most_share = held.most_share;
+            walker.settings = held.settings(waits_share);
             for (courses, &by_course) |course, *of_course| {
                 const all: Measures = try course.playAll(walker, &by_way);
                 of_course.add(all);
