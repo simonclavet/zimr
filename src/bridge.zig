@@ -2080,6 +2080,7 @@ const ZimrWgpu = struct {
         "undefined",       "rgba8unorm",   "rgba8unorm-srgb", "bgra8unorm",
         "bgra8unorm-srgb", "rgba16float",  "rgba32float",     "r8unorm",
         "rg8unorm",        "depth16unorm", "depth24plus",     "depth32float",
+        "r16float",
     };
 
     fn formatIndexOf(format: Value) u32 {
@@ -3139,6 +3140,213 @@ const ZimrWgpu = struct {
             _ = buf.call("set", .{ payload, @as(f64, 2) });
         }
         return total;
+    }
+
+    // ---- Video: offscreen <video> -> WebGPU copyExternalImageToTexture -----
+    // Each open player lives in the object table as a holder created once by
+    // `jsVideoOpenCommon`. Its per-frame operations (`state`, `dur`, `copy`,
+    // `setPaused`, `setMuted`, `setLoop`, `seek`, `close`) are methods on the
+    // holder so per-frame polling never constructs `new Function`. Pure JS
+    // closures never re-enter wasm. State codes match `video.State`:
+    //   0 idle | 1 loading | 2 playing | 3 paused | 4 ended | 5 failed.
+    fn jsVideoOpenCommon(
+        src: Value,
+        is_blob: f64,
+        looping: f64,
+        volume: f64,
+        muted: f64,
+    ) f64 {
+        const make: Value = global().get("Function").new(.{
+            str("src,isBlob,loop,vol,muted"),
+            str("var v=document.createElement('video');" ++
+                "v.playsInline=true;v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');" ++
+                "v.preload='auto';if(!isBlob){v.crossOrigin='anonymous';}" ++
+                "v.loop=!!loop;v.volume=Math.max(0,Math.min(1,vol));v.muted=!!muted;" ++
+                "var h={v:v,blobUrl:isBlob?src:'',alive:true,failed:false,userPaused:false," ++
+                "userMuted:!!muted,autoMuted:false,frameSeq:0,copiedSeq:-1,lastT:-1,forceCopy:true," ++
+                "hasVfc:typeof v.requestVideoFrameCallback==='function',unmute:null};" ++
+                "v.addEventListener('error',function(){if(h.alive){h.failed=true;}});" ++
+                "v.addEventListener('loadeddata',function(){if(h.alive){h.forceCopy=true;}});" ++
+                "v.addEventListener('seeked',function(){if(h.alive){h.forceCopy=true;}});" ++
+                "if(h.hasVfc){var onF=function(){if(!h.alive){return;}h.frameSeq++;" ++
+                "v.requestVideoFrameCallback(onF);};v.requestVideoFrameCallback(onF);}" ++
+                "var arm=function(){if(h.unmute){return;}h.unmute=function(){if(!h.alive){return;}" ++
+                "if(h.autoMuted&&!h.userMuted){h.v.muted=false;h.autoMuted=false;}" ++
+                "if(h.v.paused&&!h.userPaused&&!h.v.ended){try{h.v.play().catch(function(){});}catch(e){}}" ++
+                "if(!h.autoMuted){window.removeEventListener('pointerdown',h.unmute);" ++
+                "window.removeEventListener('keydown',h.unmute);h.unmute=null;}};" ++
+                "window.addEventListener('pointerdown',h.unmute);" ++
+                "window.addEventListener('keydown',h.unmute);};" ++
+                "h.state=function(){if(!h.alive){return 0;}if(h.failed||v.error){return 5;}" ++
+                "if(v.ended&&!v.loop){return 4;}if(h.userPaused){return 3;}" ++
+                "if(v.readyState>=2){return 2;}return 1;};" ++
+                "h.dur=function(){var d=v.duration;return (typeof d==='number'&&isFinite(d)&&d>0)?d:0;};" ++
+                "h.copy=function(q,tex,force){if(!h.alive){return -1;}" ++
+                "if(v.readyState<2||v.videoWidth<=0||v.videoHeight<=0){return 0;}" ++
+                "var ch=!!force||h.forceCopy||(h.hasVfc?(h.frameSeq!==h.copiedSeq):(v.currentTime!==h.lastT));" ++
+                "if(!ch){return 0;}" ++
+                "try{q.copyExternalImageToTexture({source:v},{texture:tex},[v.videoWidth,v.videoHeight]);" ++
+                "h.copiedSeq=h.frameSeq;h.lastT=v.currentTime;h.forceCopy=false;return 1;}" ++
+                "catch(e){return -1;}};" ++
+                "h.setPaused=function(p){if(!h.alive){return;}h.userPaused=!!p;" ++
+                "if(h.userPaused){v.pause();}else{if(h.autoMuted&&!h.userMuted){v.muted=false;h.autoMuted=false;}" ++
+                "try{v.play().catch(function(){});}catch(e){}}};" ++
+                "h.setMuted=function(m){if(!h.alive){return;}" ++
+                "h.userMuted=!!m;h.autoMuted=false;v.muted=h.userMuted;};" ++
+                "h.setLoop=function(lp){if(h.alive){v.loop=!!lp;}};" ++
+                "h.seek=function(t){if(!h.alive){return;}try{v.currentTime=Math.max(0,t);}catch(e){}" ++
+                "h.forceCopy=true;if(!h.userPaused){try{v.play().catch(function(){});}catch(e){}}};" ++
+                "h.close=function(){h.alive=false;if(h.unmute){window.removeEventListener('pointerdown',h.unmute);" ++
+                "window.removeEventListener('keydown',h.unmute);h.unmute=null;}" ++
+                "try{v.pause();v.removeAttribute('src');v.load();}catch(e){}" ++
+                "if(h.blobUrl){try{URL.revokeObjectURL(h.blobUrl);}catch(e){}h.blobUrl='';}};" ++
+                "v.src=src;" ++
+                "try{var pr=v.play();if(pr&&typeof pr.catch==='function'){pr.catch(function(){" ++
+                "if(!h.alive||h.userPaused){return;}if(!h.userMuted){h.autoMuted=true;v.muted=true;arm();" ++
+                "try{v.play().catch(function(){});}catch(e){}}});}}catch(e){}" ++
+                "return h;"),
+        });
+        const holder: Value = make.call("call", .{
+            global(),
+            src,
+            Value{ .h = js_num(is_blob) },
+            Value{ .h = js_num(looping) },
+            Value{ .h = js_num(volume) },
+            Value{ .h = js_num(muted) },
+        });
+        if (holder.isNull()) {
+            return 0;
+        }
+        return @floatFromInt(tblInsert(holder));
+    }
+
+    fn jsVideoOpenUrl(
+        url_ptr: f64,
+        url_len: f64,
+        looping: f64,
+        volume: f64,
+        muted: f64,
+    ) f64 {
+        return jsVideoOpenCommon(modString(url_ptr, url_len), 0, looping, volume, muted);
+    }
+
+    fn jsVideoOpenMem(
+        bytes_ptr: f64,
+        bytes_len: f64,
+        looping: f64,
+        volume: f64,
+        muted: f64,
+    ) f64 {
+        const make_url: Value = global().get("Function").new(.{
+            str("bytes"),
+            str("var copy=new Uint8Array(bytes.length);copy.set(bytes);" ++
+                "return URL.createObjectURL(new Blob([copy],{type:'video/webm'}));"),
+        });
+        const url: Value = make_url.call("call", .{ global(), modBytes(bytes_ptr, bytes_len) });
+        if (url.isNull()) {
+            return 0;
+        }
+        return jsVideoOpenCommon(url, 1, looping, volume, muted);
+    }
+
+    fn jsVideoState(handle: f64) f64 {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return 0;
+        }
+        return holder.call("state", .{}).to(f64);
+    }
+
+    fn jsVideoWidth(handle: f64) f64 {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return 0;
+        }
+        return holder.get("v").getNum("videoWidth");
+    }
+
+    fn jsVideoHeight(handle: f64) f64 {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return 0;
+        }
+        return holder.get("v").getNum("videoHeight");
+    }
+
+    fn jsVideoTimeS(handle: f64) f64 {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return 0;
+        }
+        const t: f64 = holder.get("v").getNum("currentTime");
+        return if (t >= 0) t else 0;
+    }
+
+    fn jsVideoDurationS(handle: f64) f64 {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return 0;
+        }
+        return holder.call("dur", .{}).to(f64);
+    }
+
+    fn jsVideoCopyToTexture(handle: f64, tex_handle: f64, force_copy: f64) f64 {
+        const holder: Value = tblGet(handle);
+        const tex: Value = tblGet(tex_handle);
+        if (holder.isNull() or tex.isNull()) {
+            return -1;
+        }
+        return holder.call("copy", .{ g.boot.gpu_queue, tex, Value{ .h = js_num(force_copy) } }).to(f64);
+    }
+
+    fn jsVideoSetPaused(handle: f64, paused: f64) void {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return;
+        }
+        holder.callVoid("setPaused", .{paused});
+    }
+
+    fn jsVideoSetVolume(handle: f64, volume: f64) void {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return;
+        }
+        const clamped: f64 = if (volume < 0) 0 else if (volume > 1) 1 else volume;
+        holder.get("v").set("volume", Value{ .h = js_num(clamped) });
+    }
+
+    fn jsVideoSetMuted(handle: f64, muted: f64) void {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return;
+        }
+        holder.callVoid("setMuted", .{muted});
+    }
+
+    fn jsVideoSetLoop(handle: f64, looping: f64) void {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return;
+        }
+        holder.callVoid("setLoop", .{looping});
+    }
+
+    fn jsVideoSeek(handle: f64, time_s: f64) void {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return;
+        }
+        holder.callVoid("seek", .{time_s});
+    }
+
+    fn jsVideoClose(handle: f64) void {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return;
+        }
+        holder.callVoid("close", .{});
+        tblRelease(handle);
     }
 
     /// The device pixel ratio: physical pixels per CSS pixel.
@@ -8538,6 +8746,21 @@ const ZimrBoot = struct {
                     dom.set("js_rtc_send", funcNum(&ZimrWgpu.jsRtcSend));
                     dom.set("js_rtc_poll", funcNum(&ZimrWgpu.jsRtcPoll));
                     dom.set("js_rtc_close", funcNum(&ZimrWgpu.jsRtcClose));
+                    // Video streaming player (<video> -> WebGPU copyExternalImageToTexture; see src/video.zig).
+                    dom.set("js_video_open_url", funcNum(&ZimrWgpu.jsVideoOpenUrl));
+                    dom.set("js_video_open_mem", funcNum(&ZimrWgpu.jsVideoOpenMem));
+                    dom.set("js_video_state", funcNum(&ZimrWgpu.jsVideoState));
+                    dom.set("js_video_width", funcNum(&ZimrWgpu.jsVideoWidth));
+                    dom.set("js_video_height", funcNum(&ZimrWgpu.jsVideoHeight));
+                    dom.set("js_video_time_s", funcNum(&ZimrWgpu.jsVideoTimeS));
+                    dom.set("js_video_duration_s", funcNum(&ZimrWgpu.jsVideoDurationS));
+                    dom.set("js_video_copy_to_texture", funcNum(&ZimrWgpu.jsVideoCopyToTexture));
+                    dom.set("js_video_set_paused", funcNum(&ZimrWgpu.jsVideoSetPaused));
+                    dom.set("js_video_set_volume", funcNum(&ZimrWgpu.jsVideoSetVolume));
+                    dom.set("js_video_set_muted", funcNum(&ZimrWgpu.jsVideoSetMuted));
+                    dom.set("js_video_set_loop", funcNum(&ZimrWgpu.jsVideoSetLoop));
+                    dom.set("js_video_seek", funcNum(&ZimrWgpu.jsVideoSeek));
+                    dom.set("js_video_close", funcNum(&ZimrWgpu.jsVideoClose));
                     // Text-input overlay host functions: a real <input> positioned
                     // over the wasm-drawn widget (ported from src/web/zimr.ts). These
                     // satisfy the imports editable-widget modules need AND make typing

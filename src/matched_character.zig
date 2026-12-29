@@ -125,6 +125,8 @@ pub const TakeUse = union(enum) {
 pub const MotionTake = struct {
     name: []const u8,
     use: TakeUse,
+    /// So many times as fast as it was captured: `Motions.init` reads it so (`motion_matching.DropChoices.pace`).
+    pace: f32 = 1,
 };
 
 /// A take's file, read: a BVH on Geno's skeleton, y up, in centimetres.
@@ -473,6 +475,7 @@ pub const Motions = struct {
                 .units = .centimetres,
                 .up = .y_up,
                 .preparation = preparation,
+                .pace = file.take.pace,
             });
             try motions.takeReading(gpa, &new_takes, take_index, file.take, &reading, watcher);
         }

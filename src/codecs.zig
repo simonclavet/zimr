@@ -2,11 +2,15 @@
 // src/codecs.zig - file-format decoders/encoders for assets we ship with.
 // Aggregates parsing libraries into one file with namespaced sub-structs:
 //     codecs.png         - PNG decoder + encoder (RGBA8)
+//     codecs.gif         - GIF decoder
+//     codecs.jpeg        - JPEG decoder
 //     codecs.truetype    - stb_truetype port (Andrew Kelley)
 //     codecs.rectpack    - bin packing for font atlases
 //     codecs.code_point  - UTF-8 decoder
-//     codecs.gltf        - glTF 2.0 parser
-//     codecs.audio       - WAV codec + format dispatch (audio-plan-v3)
+//     codecs.audio       - WAV + Ogg Vorbis codecs (audio-plan-v3)
+//     codecs.gltf        - glTF 2.0 parser (+ stl, xml, obj, fbx, bvh)
+//     codecs.vp8         - RFC 6386 VP8 video decoder (adapted from zigouat/media-codecs)
+//     codecs.webm        - streaming WebM/EBML container demuxer (VP8 + Vorbis)
 // Each section's contents are unchanged from before the merge. Callers
 // that did `const png = @import("codecs.zig").png` now use
 // `const png = @import("codecs.zig").png`.
@@ -34,6 +38,7 @@ const readInt = std.mem.readInt;
 const sortSlice = std.mem.sort;
 const parseInt = std.fmt.parseInt;
 const parseFloat = std.fmt.parseFloat;
+const Random = std.Random;
 const builtin = @import("builtin");
 const platform = @import("platform.zig");
 const zm = @import("zm");
@@ -42,6 +47,7 @@ const zn = @import("zn");
 /// The captures, characters, sounds and robot files the tests here read (`test_assets` in build.zig) - the tests'
 /// alone: a program that reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
 const assets = @import("assets");
+const assert = zm.assert;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const panicf = zm.panicf;
@@ -55,6 +61,7 @@ const pi = zm.pi;
 const atan2Rad = zm.atan2Rad;
 const asinRad = zm.asinRad;
 const maxInt = zm.maxInt;
+const minInt = zm.minInt;
 const quat_identity = zm.quat_identity;
 const sqrt = zm.sqrt;
 const subChecked = zm.subChecked;
@@ -64,6 +71,7 @@ const splat = zm.splat;
 const _i32 = zm._i32;
 const _i64 = zm._i64;
 const _u32 = zm._u32;
+const _u64 = zm._u64;
 const _u8 = zm._u8;
 const _usize = zm._usize;
 const pow = zm.pow;
@@ -10186,6 +10194,69 @@ pub const audio = struct {
             }
         };
 
+        /// Reads a stream's three headers from raw identification, comment, and setup packet slices (e.g. from a
+        /// WebM/Matroska `CodecPrivate` or an Ogg stream).
+        pub fn readHeadersFromPackets(
+            allocator: Allocator,
+            identification_bytes: []const u8,
+            comment_bytes: []const u8,
+            setup_bytes: []const u8,
+        ) SetupError!Headers {
+            var arena: ArenaAllocator = .init(allocator);
+            errdefer arena.deinit();
+            const arena_allocator: Allocator = arena.allocator();
+            const identification: Identification = try readIdentification(identification_bytes);
+            var vendor: []const u8 = &.{};
+            var comments: []const []const u8 = &.{};
+            try readComment(arena_allocator, comment_bytes, &vendor, &comments);
+            const setup: Setup = try readSetup(arena_allocator, setup_bytes, identification);
+            return .{
+                .arena = arena,
+                .identification = identification,
+                .vendor = vendor,
+                .comments = comments,
+                .setup = setup,
+            };
+        }
+
+        /// Splits a Matroska/WebM `A_VORBIS` `CodecPrivate` blob (Xiph-laced count `2`, two Xiph sizes, and three
+        /// Vorbis header packets) into its `[3][]const u8` slices: identification, comment, and setup.
+        pub fn parseWebmCodecPrivate(codec_private: []const u8) SetupError![3][]const u8 {
+            if (codec_private.len < 4 or codec_private[0] != 2) {
+                return error.MissingHeader;
+            }
+            var pos: usize = 1;
+            var header_sizes: [2]usize = .{ 0, 0 };
+            for (&header_sizes) |*size_out| {
+                var total: usize = 0;
+                while (true) {
+                    if (pos >= codec_private.len) {
+                        return error.MissingHeader;
+                    }
+                    const byte: u8 = codec_private[pos];
+                    pos += 1;
+                    total += byte;
+                    if (byte < 255) {
+                        break;
+                    }
+                }
+                size_out.* = total;
+            }
+            const first_end: usize = pos + header_sizes[0];
+            if (first_end > codec_private.len) {
+                return error.MissingHeader;
+            }
+            const second_end: usize = first_end + header_sizes[1];
+            if (second_end >= codec_private.len) {
+                return error.MissingHeader;
+            }
+            return .{
+                codec_private[pos..first_end],
+                codec_private[first_end..second_end],
+                codec_private[second_end..],
+            };
+        }
+
         /// Reads a stream's three headers from its first three packets.
         pub fn readHeaders(allocator: Allocator, reader: *ogg.PacketReader) SetupError!Headers {
             var arena: ArenaAllocator = .init(allocator);
@@ -10740,6 +10811,50 @@ pub const audio = struct {
                 errdefer reader.deinit();
                 var headers: Headers = try readHeaders(allocator, &reader);
                 errdefer headers.deinit();
+                const first_sound_offset: usize = reader.next_page_offset;
+                const marks: []const PageMark = try markPages(
+                    headers.arena.allocator(),
+                    bytes,
+                    first_sound_offset,
+                    reader.serial_number,
+                );
+                return initWithHeaders(&headers, reader, first_sound_offset, marks);
+            }
+
+            /// Initializes a packet-driven Vorbis decoder from raw identification, comment, and setup header packets
+            /// (without an Ogg container). Feed sound packets with `pushPacket` and read PCM with `drainFrames`.
+            pub fn initFromHeaderPackets(
+                allocator: Allocator,
+                identification_bytes: []const u8,
+                comment_bytes: []const u8,
+                setup_bytes: []const u8,
+            ) DecodeError!Decoder {
+                var headers: Headers = try readHeadersFromPackets(
+                    allocator,
+                    identification_bytes,
+                    comment_bytes,
+                    setup_bytes,
+                );
+                errdefer headers.deinit();
+                const reader: ogg.PacketReader = .init(allocator, &.{});
+                return initWithHeaders(&headers, reader, 0, &.{});
+            }
+
+            /// Initializes a packet-driven Vorbis decoder from a Matroska/WebM `A_VORBIS` `CodecPrivate` blob.
+            pub fn initFromWebmCodecPrivate(
+                allocator: Allocator,
+                codec_private: []const u8,
+            ) DecodeError!Decoder {
+                const header_packets: [3][]const u8 = try parseWebmCodecPrivate(codec_private);
+                return initFromHeaderPackets(allocator, header_packets[0], header_packets[1], header_packets[2]);
+            }
+
+            fn initWithHeaders(
+                headers: *Headers,
+                reader: ogg.PacketReader,
+                first_sound_page_offset: usize,
+                page_marks: []const PageMark,
+            ) DecodeError!Decoder {
                 const arena: Allocator = headers.arena.allocator();
                 const identification: Identification = headers.identification;
                 const channel_count: usize = identification.channels;
@@ -10764,7 +10879,7 @@ pub const audio = struct {
                 const long_slope: []f32 = try arena.alloc(f32, half_long);
                 fillWindowSlope(short_slope);
                 fillWindowSlope(long_slope);
-                // Every allocation made before `headers` is copied out below: the arena the allocator works in is
+                // Every allocation made before `headers.*` is copied out below: the arena the allocator works in is
                 // `headers`' own, and a copy taken earlier would not hold the blocks allocated after it.
                 const spectra: [][]f32 = try allocateChannels(f32, arena, channel_count, half_long);
                 const blocks: [][]f32 = try allocateChannels(f32, arena, channel_count, long_size);
@@ -10783,7 +10898,7 @@ pub const audio = struct {
                 const submap_spectra: [][]f32 = try arena.alloc([]f32, channel_count);
                 const submap_skipped: []bool = try arena.alloc(bool, channel_count);
                 return .{
-                    .headers = headers,
+                    .headers = headers.*,
                     .reader = reader,
                     .codebook_decoders = codebook_decoders,
                     .spectra = spectra,
@@ -10806,8 +10921,8 @@ pub const audio = struct {
                     .pending_start = 0,
                     .pending_end = 0,
                     .frames_given = 0,
-                    .first_sound_page_offset = reader.next_page_offset,
-                    .page_marks = try markPages(arena, bytes, reader.next_page_offset, reader.serial_number),
+                    .first_sound_page_offset = first_sound_page_offset,
+                    .page_marks = page_marks,
                 };
             }
 
@@ -10954,6 +11069,50 @@ pub const audio = struct {
                     frames_written += frame_count;
                 }
                 return frames_written;
+            }
+
+            /// Decodes one raw Vorbis sound packet (e.g. from a WebM `SimpleBlock`) into the decoder's pending buffer
+            /// without touching any Ogg container. Returns the number of PCM frames ready to read via `drainFrames`.
+            /// The very first packet primes the MDCT overlap and returns 0.
+            pub fn pushPacket(decoder: *Decoder, packet_bytes: []const u8) usize {
+                decoder.decodePacket(packet_bytes);
+                const ready: usize = decoder.pending_end - decoder.pending_start;
+                decoder.frames_given += ready;
+                return ready;
+            }
+
+            /// Copies up to `out.len / channelCount()` interleaved `f32` PCM frames already decoded by `pushPacket`
+            /// into `out`, returning the number of frames written. Never reads from an Ogg container.
+            pub fn drainFrames(decoder: *Decoder, out: []f32) usize {
+                const channel_count: usize = decoder.channelCount();
+                if (channel_count == 0) {
+                    return 0;
+                }
+                const frame_room: usize = out.len / channel_count;
+                const frames_ready: usize = decoder.pending_end - decoder.pending_start;
+                const frame_count: usize = @min(frames_ready, frame_room);
+                for (0..frame_count) |frame| {
+                    const out_frame: []f32 = out[frame * channel_count ..][0..channel_count];
+                    for (out_frame, decoder.blocks) |*sample, block| {
+                        sample.* = block[decoder.pending_start + frame];
+                    }
+                }
+                decoder.pending_start += frame_count;
+                return frame_count;
+            }
+
+            /// Number of decoded PCM frames waiting in the pending buffer to be read by `drainFrames`.
+            pub fn pendingFrameCount(decoder: *const Decoder) usize {
+                return decoder.pending_end - decoder.pending_start;
+            }
+
+            /// Resets the MDCT overlap and pending buffer for packet-driven streams (e.g. looping or seeking a WebM).
+            pub fn resetOverlap(decoder: *Decoder) void {
+                decoder.has_previous = false;
+                decoder.previous_right_length = 0;
+                decoder.pending_start = 0;
+                decoder.pending_end = 0;
+                decoder.frames_given = 0;
             }
 
             /// Trims the last packet's frames to the stream's end: its granule position, the stream's frame count. The
@@ -22431,6 +22590,6066 @@ test "bvh findRoles: a skeleton without a head is refused by that name, and a le
     joints[right_shin].parent = 0;
     try bvh_expect(bvh.findRoles(joints).not_in_chain == .right_shin);
 }
+
+// ============================================================================
+// SECTION - vp8 (pure-Zig RFC 6386 VP8 decoder, adapted from zigouat/media-codecs)
+// ============================================================================
+//
+// Adapted from https://github.com/zigouat/media-codecs (`src/vp8/`), folded into
+// one self-contained namespace in `src/codecs.zig` with zimr adaptations:
+//   - Zig 0.18 & `zimrlint` conformance
+//   - Zero-dimension keyframe guard & atomic rollback on corrupt frames
+//   - Overflow-safe wrapping MV arithmetic & `usize` plane offset math
+//   - Exact `Window` boundary check in `bool_codec.Decoder.refill`
+//   - Reusable `Decoder.above` storage (0-byte stack overhead), precomputed
+//     loop-filter limits LUT, and `Decoder.reset()` for zero-alloc looping/seeking
+//
+// Upstream MIT License (verbatim):
+//
+//   MIT License
+//
+//   Copyright (c) 2026 zig-streaming
+//
+//   Permission is hereby granted, free of charge, to any person obtaining a copy
+//   of this software and associated documentation files (the "Software"), to deal
+//   in the Software without restriction, including without limitation the rights
+//   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//   copies of the Software, and to permit persons to whom the Software is
+//   furnished to do so, subject to the following conditions:
+//
+//   The above copyright notice and this permission notice shall be included in all
+//   copies or substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//   SOFTWARE.
+
+pub const vp8 = struct {
+    const clamp = zm.clamp;
+
+    pub const ReferenceFrame = enum(u2) { intra, last, golden, altref };
+
+    pub const Probabilities = struct {
+        coeff_probs: [4][8][3][11]u8,
+        mv_probs: [2][19]u8,
+        intra_16x16_probs: [4]u8,
+        intra_chroma_probs: [3]u8,
+
+        pub const default: Probabilities = .{
+            .coeff_probs = tables.default_coeff_probs,
+            .mv_probs = tables.default_mv_probs,
+            .intra_16x16_probs = tables.ymode_probs,
+            .intra_chroma_probs = tables.uv_mode_probs,
+        };
+    };
+
+    pub const Macroblock = struct {
+        base: Base,
+        intra: Intra,
+        inter: Inter,
+
+        pub const Base = bitpack struct(u11) {
+            segment_id: u2,
+            skip: bool,
+            luma_mode: LumaMode,
+            reference_frame: ReferenceFrame,
+            mv_mode: MvMode,
+
+            pub fn isInter(base: Base) bool {
+                return base.reference_frame != .intra;
+            }
+
+            pub fn filterInnerEdges(base: Base) bool {
+                const split: bool = if (base.isInter()) base.mv_mode == .split else base.luma_mode == .b;
+                return split or !base.skip;
+            }
+
+            pub fn loopFilterLevel(base: Base, lf_levels: *const [4][4][4]u7) u7 {
+                const last_index: usize = if (base.isInter()) switch (base.mv_mode) {
+                    .zero => 1,
+                    .split => 3,
+                    else => 2,
+                } else @intFromBool(base.luma_mode != .b);
+
+                return lf_levels[base.segment_id][@backingInt(base.reference_frame)][last_index];
+            }
+
+            pub fn hasY2(base: Base) bool {
+                return switch (base.isInter()) {
+                    true => base.mv_mode != .split,
+                    false => base.luma_mode != .b,
+                };
+            }
+        };
+
+        pub const Intra = struct {
+            chroma_mode: ChromaMode,
+            sub_modes: [16]SubblockMode,
+        };
+
+        pub const Inter = struct {
+            // For split MBs, the last sub-MV.
+            mv: MotionVector,
+            // Only valid when mv_mode is split.
+            sub_mv: [16]MotionVector,
+
+            // MV of subblock k as neighbors see it: zero for intra MBs, the MB's MV unless split.
+            pub fn subblockMv(inter: *const Inter, base: Base, k: usize) MotionVector {
+                if (!base.isInter()) {
+                    return .zero;
+                }
+                return if (base.mv_mode == .split) inter.sub_mv[k] else inter.mv;
+            }
+
+            /// Returns UV planes motion vector.
+            pub fn uvMv(inter: *const Inter, mode: MvMode) [4]MotionVector {
+                if (mode != .split) {
+                    return @splat(.{ .row = inter.mv.row >> 1, .col = inter.mv.col >> 1 });
+                }
+
+                var result: [4]MotionVector = undefined;
+                for (0..4) |blk_id| {
+                    const p: usize = (blk_id / 2) * 8 + (blk_id % 2) * 2;
+                    var sum_x: i32 = 0;
+                    var sum_y: i32 = 0;
+
+                    for (&[_]usize{ p, p + 1, p + 4, p + 5 }) |i| {
+                        sum_x += inter.sub_mv[i].col;
+                        sum_y += inter.sub_mv[i].row;
+                    }
+
+                    result[blk_id] = .{
+                        .row = @intCast(if (sum_y >= 0) (sum_y + 4) >> 3 else -((-sum_y + 4) >> 3)),
+                        .col = @intCast(if (sum_x >= 0) (sum_x + 4) >> 3 else -((-sum_x + 4) >> 3)),
+                    };
+                }
+
+                return result;
+            }
+        };
+
+        pub const List = std.MultiArrayList(Macroblock);
+
+        pub const LumaMode = enum(u3) { dc, v, h, tm, b };
+        pub const ChromaMode = enum(u2) { dc, v, h, tm };
+        pub const SubblockMode = enum(u4) { dc, tm, ve, he, ld, rd, vr, vl, hd, hu };
+        pub const MvMode = enum(u3) { nearest, near, zero, new, split };
+        pub const SubMvMode = enum(u2) { left4x4, above4x4, zero4x4, new4x4 };
+        pub const MvPartition = enum(u3) {
+            top_bottom,
+            left_right,
+            quarters,
+            @"16",
+
+            pub fn count(self: MvPartition) u8 {
+                return switch (self) {
+                    .top_bottom => 2,
+                    .left_right => 2,
+                    .quarters => 4,
+                    .@"16" => 16,
+                };
+            }
+        };
+
+        /// Motion vector in 1/8-pixel units.
+        pub const MotionVector = bitpack struct(u32) {
+            row: i16,
+            col: i16,
+
+            pub const zero: MotionVector = .{ .row = 0, .col = 0 };
+
+            pub fn clampToFrame(
+                mv: *MotionVector,
+                x: u32,
+                y: u32,
+                w: u32,
+                h: u32,
+            ) void {
+                if (mv.* == zero) {
+                    return;
+                }
+
+                const left: i32 = @intCast(x);
+                const top: i32 = @intCast(y);
+                const right = _i32(w) - left;
+                const bottom = _i32(h) - top;
+                const lo_x = @max(-(left + 16) * 8, @as(i32, minInt(i16)));
+                const hi_x = @min(right * 8, @as(i32, maxInt(i16)));
+                const lo_y = @max(-(top + 16) * 8, @as(i32, minInt(i16)));
+                const hi_y = @min(bottom * 8, @as(i32, maxInt(i16)));
+                mv.col = @intCast(clamp(@as(i32, mv.col), lo_x, hi_x));
+                mv.row = @intCast(clamp(@as(i32, mv.row), lo_y, hi_y));
+            }
+
+            // libvpx's clamp_mv_to_umv_border: once the MB reads only border pixels (19 px past
+            // left/top, 18 px past right/bottom, counting the filter taps), pull it back to 16 px
+            // as a whole pixel; the prediction is the same and stays inside the padding.
+            // x, y: MB position, w, h: frame size, in luma pixels. Chroma MVs are compared doubled.
+            pub fn clampToBorder(
+                mv: *MotionVector,
+                x: u32,
+                y: u32,
+                w: u32,
+                h: u32,
+                comptime chroma: bool,
+            ) void {
+                mv.col = borderComponent(mv.col, x, w, @intFromBool(chroma));
+                mv.row = borderComponent(mv.row, y, h, @intFromBool(chroma));
+            }
+
+            pub fn negate(self: *const MotionVector) MotionVector {
+                return .{ .row = -%self.row, .col = -%self.col };
+            }
+
+            pub fn double(self: *const MotionVector) MotionVector {
+                return .{ .row = self.row *% 2, .col = self.col *% 2 };
+            }
+
+            pub fn decode(dec: *bool_codec.Decoder, probs: *const [2][19]u8) MotionVector {
+                return .{
+                    .row = decodeMvComponent(dec, &probs[0]),
+                    .col = decodeMvComponent(dec, &probs[1]),
+                };
+            }
+
+            fn decodeMvComponent(dec: *bool_codec.Decoder, probs: *const [19]u8) i16 {
+                var a: i16 = 0;
+                if (dec.readBoolBranchy(probs[0])) {
+                    for (&[_]u4{ 0, 1, 2, 9, 8, 7, 6, 5, 4 }) |j| {
+                        const prob: u8 = probs[@as(usize, 9) + j];
+                        a += @as(i16, @intFromBool(dec.readBoolBranchy(prob))) << j;
+                    }
+
+                    if (a <= 15 or dec.readBoolBranchy(probs[12])) {
+                        a += 8;
+                    }
+                } else {
+                    a = dec.readTreeComptime(&tables.small_mvtree, probs[2..], 0);
+                }
+
+                return if (a != 0 and dec.readBoolBranchy(probs[1])) -a else a;
+            }
+
+            fn borderComponent(v: i16, pos: u32, size: u32, comptime shift: u1) i16 {
+                const p: i32 = @intCast(pos);
+                const s: i32 = @intCast(size);
+                const luma = @as(i32, v) << shift;
+                if (luma < -(p + 19) * 8) {
+                    return @intCast(clamp((-(p + 16) * 8) >> shift, minInt(i16), maxInt(i16)));
+                }
+                if (luma > (s - p + 2) * 8) {
+                    return @intCast(clamp(((s - p) * 8) >> shift, minInt(i16), maxInt(i16)));
+                }
+                return v;
+            }
+        };
+
+        pub fn impliedSubblockMode(mode: LumaMode) SubblockMode {
+            return switch (mode) {
+                .dc => .dc,
+                .v => .ve,
+                .h => .he,
+                .tm => .tm,
+                .b => unreachable,
+            };
+        }
+    };
+
+    pub const bool_codec = struct {
+        /// Writes bools into a caller-provided buffer. Call `flush` once at the end.
+        pub const Encoder = struct {
+            /// Interval size, 128..255 between calls.
+            range: u8,
+            /// Interval start; its top byte is the next to be written.
+            low: u32,
+            /// Shifts left before the next byte is written.
+            bit_count: u8,
+            out: []u8,
+            out_pos: u32,
+
+            pub fn init(out: []u8) Encoder {
+                return .{
+                    .low = 0,
+                    .range = maxInt(u8),
+                    .bit_count = 24,
+                    .out = out,
+                    .out_pos = 0,
+                };
+            }
+
+            /// Writes `value`, where `prob` (1..255) is the probability that it is 0.
+            pub fn writeBool(self: *Encoder, value: u1, prob: u8) void {
+                const split: u8 = @intCast(1 + ((@as(u16, self.range - 1) * prob) >> 8));
+                switch (value) {
+                    0 => self.range = split,
+                    1 => {
+                        self.low += split;
+                        self.range -= split;
+                    },
+                }
+
+                while (self.range < 128) {
+                    if ((self.low & 0x80000000) != 0) {
+                        self.addCarry();
+                    }
+
+                    self.range <<= 1;
+                    self.low <<= 1;
+                    self.bit_count -= 1;
+                    if (self.bit_count == 0) {
+                        self.out[self.out_pos] = @intCast(self.low >> 24);
+                        self.low &= 0x00FFFFFF;
+                        self.bit_count = 8;
+                        self.out_pos += 1;
+                    }
+                }
+            }
+
+            /// Writes `value` MSB first at prob 128. RFC 6386 `L(n)` is `writeLiteral(u{n}, v)`.
+            pub fn writeLiteral(self: *Encoder, comptime T: type, value: T) void {
+                const n = comptime literalBits(T, .unsigned);
+                const v: u32 = value;
+                inline for (0..n) |k| {
+                    self.writeBool(@truncate(v >> (n - 1 - k)), 128);
+                }
+            }
+
+            /// Writes `flag` as one bool at prob 128.
+            pub fn writeFlag(self: *Encoder, flag: bool) void {
+                self.writeBool(@intFromBool(flag), 128);
+            }
+
+            /// Writes |value| then a sign bit (1 = negative). RFC 6386 `L(n)` + sign is
+            /// `writeSigned(i{n+1}, v)`. `minInt(T)` can't be encoded; it panics in safe builds.
+            pub fn writeSigned(self: *Encoder, comptime T: type, value: T) void {
+                const Magnitude = @Int(.unsigned, literalBits(T, .signed));
+                self.writeLiteral(Magnitude, @intCast(@abs(value)));
+                self.writeFlag(value < 0);
+            }
+
+            /// Writes the last 4 bytes and returns the whole stream. Call once.
+            pub fn flush(self: *Encoder) []const u8 {
+                const c = self.bit_count;
+                var v = self.low;
+                if ((v & (@as(u32, 1) << @intCast(32 - c))) != 0) {
+                    self.addCarry();
+                }
+
+                v <<= @intCast((c & 7) + 8 * (c >> 3));
+                writeInt(u32, self.out[self.out_pos..][0..4], v, .big);
+                self.out_pos += 4;
+                return self.out[0..self.out_pos];
+            }
+
+            /// Adds 1 to the bytes already written, carrying through 0xFF bytes.
+            fn addCarry(self: *Encoder) void {
+                var temp_pos: u32 = self.out_pos - 1;
+                while (self.out[temp_pos] == 0xFF) : (temp_pos -= 1) self.out[temp_pos] = 0;
+                self.out[temp_pos] += 1;
+            }
+
+            fn expectEncoding(v: TestVector) !void {
+                assert(v.bits.len == v.probs.len, @src());
+                var buf: [64]u8 = undefined;
+                var encoder = Encoder.init(&buf);
+                for (v.bits, v.probs) |bit, prob| {
+                    encoder.writeBool(bit, prob);
+                }
+                try expectEqualSlices(u8, v.bytes, encoder.flush());
+            }
+
+            test "known vector: empty stream" {
+                try expectEncoding(test_vectors.empty);
+            }
+
+            test "known vector: sparse ones, prob 192" {
+                try expectEncoding(test_vectors.sparse_ones_p192);
+            }
+
+            test "known vector: all ones, prob 128" {
+                try expectEncoding(test_vectors.all_ones_p128);
+            }
+
+            test "known vector: all zeros, prob 128" {
+                try expectEncoding(test_vectors.all_zeros_p128);
+            }
+
+            test "known vector: alternating bits, probs spanning 1..255" {
+                try expectEncoding(test_vectors.alternating_mixed_probs);
+            }
+
+            test "known vector: carry propagated during writeBool" {
+                try expectEncoding(test_vectors.carry_in_write);
+            }
+
+            test "known vector: carry propagated during flush" {
+                try expectEncoding(test_vectors.carry_in_flush);
+            }
+
+            test "known vector: header literals" {
+                try expectEncoding(test_vectors.header_literals);
+            }
+
+            test "literal writers produce the header_literals vector" {
+                var buf: [64]u8 = undefined;
+                var encoder = Encoder.init(&buf);
+                writeHeaderLiterals(&encoder);
+                try expectEqualSlices(u8, test_vectors.header_literals.bytes, encoder.flush());
+            }
+
+            // A carry rippling through 0xFF bytes is too rare to hit with a short stream
+            // (none found in millions of random reference-encoder runs), so exercise it directly.
+            test "addCarry ripples through 0xFF bytes" {
+                var buf = [_]u8{ 0x12, 0xff, 0xff, 0x00 };
+                var encoder = Encoder.init(&buf);
+                encoder.out_pos = 3;
+                encoder.addCarry();
+                try expectEqualSlices(u8, &.{ 0x13, 0x00, 0x00, 0x00 }, &buf);
+            }
+        };
+
+        /// Reads bools from a byte slice. Reading past the end sees zero bytes.
+        pub const Decoder = struct {
+            in: []const u8,
+            in_pos: usize,
+            /// Interval size, 128..255 between calls. u32 rather than u8 keeps
+            /// zero-extensions off the per-bool dependency chain.
+            range: u32,
+            /// Input bits, MSB-aligned; the top `bit_count + 8` bits are loaded.
+            value: Window,
+            // Loaded bits in `value` minus 8, so a refill is due when it goes negative:
+            // the subtraction in normalize sets that flag, no separate compare against 8.
+            bit_count: i8,
+
+            const Window = usize;
+            const window_bits = @bitSizeOf(Window);
+
+            pub fn init(input: []const u8) bool_codec.Decoder {
+                var dec = bool_codec.Decoder{
+                    .in = input,
+                    .in_pos = 0,
+                    .range = maxInt(u8),
+                    .value = 0,
+                    .bit_count = -8,
+                };
+                dec.refill();
+                return dec;
+            }
+
+            /// Reads a bool, where `prob` is the probability that it is 0.
+            pub fn readBool(dec: *bool_codec.Decoder, prob: u8) u1 {
+                if (dec.bit_count < 0) {
+                    @branchHint(.unlikely);
+                    dec.refill();
+                }
+
+                const split: u32 = 1 + (((dec.range - 1) * prob) >> 8);
+                const big_split = @as(Window, split) << @intCast(window_bits - 8);
+
+                const ret: u1 = blk: {
+                    if (dec.value >= big_split) {
+                        dec.range -= split;
+                        dec.value -= big_split;
+                        break :blk 1;
+                    } else {
+                        dec.range = split;
+                        break :blk 0;
+                    }
+                };
+
+                dec.normalizeRange();
+                return ret;
+            }
+
+            /// `readBool` for callers that branch on the bit: one subtraction decides it,
+            /// and each side updates and normalises only its own state.
+            pub inline fn readBoolBranchy(dec: *bool_codec.Decoder, prob: u8) bool {
+                if (dec.bit_count < 0) {
+                    @branchHint(.unlikely);
+                    dec.refill();
+                }
+                const split: u32 = 1 + (((dec.range - 1) * prob) >> 8);
+                const big_split = @as(Window, split) << @intCast(window_bits - 8);
+                const diff, const borrow = @subWithOverflow(dec.value, big_split);
+                if (borrow == 0) {
+                    dec.range -= split;
+                    dec.value = diff;
+                    dec.normalizeRange();
+                    return true;
+                }
+                dec.range = split;
+                dec.normalizeRange();
+                return false;
+            }
+
+            pub inline fn readHalf(dec: *bool_codec.Decoder) u1 {
+                if (dec.bit_count < 0) {
+                    @branchHint(.unlikely);
+                    dec.refill();
+                }
+                const split: u32 = (dec.range + 1) >> 1;
+                const big_split = @as(Window, split) << @intCast(window_bits - 8);
+                const ret: u1 = blk: {
+                    if (dec.value >= big_split) {
+                        dec.range -= split;
+                        dec.value -= big_split;
+                        break :blk 1;
+                    } else {
+                        dec.range = split;
+                        break :blk 0;
+                    }
+                };
+                dec.normalizeRange();
+                return ret;
+            }
+
+            /// Reads a `T` MSB first at prob 128. RFC 6386 `L(n)` is `readLiteral(u{n})`.
+            pub fn readLiteral(dec: *bool_codec.Decoder, comptime T: type) T {
+                const n = comptime literalBits(T, .unsigned);
+                var ret: u32 = 0;
+                inline for (0..n) |_| {
+                    ret = (ret << 1) | dec.readBool(128);
+                }
+                return @intCast(ret);
+            }
+
+            /// Reads one bool at prob 128 as a flag.
+            pub fn readFlag(dec: *bool_codec.Decoder) bool {
+                return dec.readBool(128) == 1;
+            }
+
+            /// Reads a magnitude then a sign bit (1 = negative). RFC 6386 `L(n)` + sign
+            /// is `readSigned(i{n+1})`, e.g. `y_dc_delta` (L(4) + sign) is `readSigned(i5)`.
+            pub fn readSigned(dec: *bool_codec.Decoder, comptime T: type) T {
+                const Magnitude = @Int(.unsigned, literalBits(T, .signed));
+                const magnitude: T = dec.readLiteral(Magnitude);
+                return if (dec.readFlag()) -magnitude else magnitude;
+            }
+
+            pub fn readTree(
+                dec: *bool_codec.Decoder,
+                tree: []const i8,
+                prob: []const u8,
+            ) u8 {
+                return dec.readTreeFrom(tree, prob, 0);
+            }
+
+            /// `readTreeFrom` with the tree walked at compile time, so every node is a direct branch.
+            pub inline fn readTreeComptime(
+                dec: *bool_codec.Decoder,
+                comptime tree: []const i8,
+                probs: []const u8,
+                comptime node: u8,
+            ) u8 {
+                if (!dec.readBoolBranchy(probs[node >> 1])) {
+                    const next: i8 = comptime tree[node];
+                    if (next <= 0) {
+                        return comptime @abs(next);
+                    }
+                    return dec.readTreeComptime(tree, probs, next);
+                } else {
+                    const next: i8 = comptime tree[node + 1];
+                    if (next <= 0) {
+                        return comptime @abs(next);
+                    }
+                    return dec.readTreeComptime(tree, probs, next);
+                }
+            }
+
+            pub fn readTreeFrom(
+                dec: *bool_codec.Decoder,
+                tree: []const i8,
+                probs: []const u8,
+                start: u8,
+            ) u8 {
+                var node: usize = start;
+                while (true) {
+                    const next: i8 = tree[node + dec.readBool(probs[node >> 1])];
+                    if (next <= 0) {
+                        return @abs(next);
+                    }
+                    node = @intCast(next);
+                }
+            }
+
+            // Normalise range back to 128..255. range is 1..255, so @clz on the u32
+            // always counts 24 zeros above the low byte; the rest is the shift.
+            inline fn normalizeRange(dec: *bool_codec.Decoder) void {
+                // Kept as u32: narrowing to u5/u6 makes LLVM mask it on every bool.
+                const shift: u32 = @as(u32, @clz(dec.range)) - 24;
+                dec.range <<= @intCast(shift);
+                dec.value <<= @intCast(shift);
+                dec.bit_count -= @intCast(shift);
+            }
+
+            /// Loads as many whole input bytes as fit below the loaded bits.
+            inline fn refill(dec: *bool_codec.Decoder) void {
+                const loaded: u8 = @intCast(dec.bit_count + 8);
+                const bytes: usize = (window_bits - loaded) / 8;
+                if (dec.in_pos + @sizeOf(Window) <= dec.in.len) {
+                    @branchHint(.likely);
+                    const chunk = readInt(Window, dec.in[dec.in_pos..][0..@sizeOf(Window)], .big);
+                    dec.value |= chunk >> @intCast(loaded);
+                } else {
+                    dec.value = refillTail(dec.in, dec.in_pos, loaded, dec.value);
+                }
+                dec.in_pos +|= bytes;
+                dec.bit_count += @intCast(bytes * 8);
+            }
+
+            // Cold tail of `refill`, kept out of line so it isn't unrolled at every inlined
+            // readBool. Takes values, not `*bool_codec.Decoder`, so the decoder can stay in registers.
+            noinline fn refillTail(
+                in: []const u8,
+                in_pos: usize,
+                bit_count: u8,
+                value: Window,
+            ) Window {
+                @branchHint(.cold);
+                var v = value;
+                const bytes: usize = (window_bits - bit_count) / 8;
+                for (0..bytes) |i| {
+                    const pos: usize = in_pos + i;
+                    const byte: Window = if (pos < in.len) in[pos] else 0;
+                    const shift_pos: usize = window_bits - 8 * (i + 1) - bit_count;
+                    v |= byte << @intCast(shift_pos);
+                }
+                return v;
+            }
+
+            fn expectDecoding(v: TestVector) !void {
+                assert(v.bits.len == v.probs.len, @src());
+                var decoder: bool_codec.Decoder = .init(v.bytes);
+                for (v.bits, v.probs) |bit, prob| {
+                    try std.testing.expectEqual(bit, decoder.readBool(prob));
+                }
+            }
+
+            test "known vectors decode to their input bits" {
+                const names: [8][]const u8 = .{
+                    "empty",                   "sparse_ones_p192", "all_ones_p128",  "all_zeros_p128",
+                    "alternating_mixed_probs", "carry_in_write",   "carry_in_flush", "header_literals",
+                };
+                inline for (names) |name| {
+                    try expectDecoding(@field(test_vectors, name));
+                }
+            }
+
+            test "round trip with random bits and probabilities" {
+                const max_bits: usize = 10_000;
+                var bits: [max_bits]u1 = undefined;
+                var probs: [max_bits]u8 = undefined;
+                // A bool costs at most 8 bits, plus the 4-byte flush.
+                var buf: [max_bits + 8]u8 = undefined;
+
+                var prng = Random.DefaultPrng.init(0x5650_3800);
+                const rnd: Random = prng.random();
+                for (0..200) |iter| {
+                    const n = rnd.uintAtMost(usize, max_bits);
+                    for (bits[0..n], probs[0..n]) |*bit, *prob| {
+                        prob.* = switch (iter % 4) {
+                            0 => rnd.intRangeAtMost(u8, 1, 255),
+                            1 => 1,
+                            2 => 255,
+                            // Bits drawn from the model's own distribution, as a real encoder would see.
+                            else => rnd.intRangeAtMost(u8, 1, 255),
+                        };
+                        bit.* = if (iter % 4 == 3) @intFromBool(rnd.int(u8) >= prob.*) else rnd.int(u1);
+                    }
+
+                    var encoder = Encoder.init(&buf);
+                    for (bits[0..n], probs[0..n]) |bit, prob| {
+                        encoder.writeBool(bit, prob);
+                    }
+                    const encoded: []const u8 = encoder.flush();
+
+                    var decoder: bool_codec.Decoder = .init(encoded);
+                    for (bits[0..n], probs[0..n]) |bit, prob| {
+                        try std.testing.expectEqual(bit, decoder.readBool(prob));
+                    }
+                }
+            }
+
+            test "reads past the end of input behave as zero bytes" {
+                const zeros: [64]u8 = @splat(0);
+                const truncated = [_]u8{ 0x12, 0x34, 0x56 };
+                const padded: [truncated.len + zeros.len]u8 = truncated ++ zeros;
+
+                const cases = [_][2][]const u8{
+                    .{ &.{}, &zeros },
+                    .{ &.{0xab}, &([_]u8{0xab} ++ zeros) },
+                    .{ &truncated, &padded },
+                };
+                for (cases) |case| {
+                    var short: bool_codec.Decoder = .init(case[0]);
+                    var full: bool_codec.Decoder = .init(case[1]);
+                    for (0..200) |i| {
+                        const prob: u8 = @intCast(1 + (i * 97) % 255);
+                        try std.testing.expectEqual(full.readBool(prob), short.readBool(prob));
+                    }
+                }
+            }
+
+            test "literal readers decode the header_literals vector" {
+                var dec: bool_codec.Decoder = .init(test_vectors.header_literals.bytes);
+                try std.testing.expectEqual(@as(u7, 90), dec.readLiteral(u7));
+                try std.testing.expectEqual(true, dec.readFlag());
+                try std.testing.expectEqual(@as(i5, 9), dec.readSigned(i5));
+                try std.testing.expectEqual(@as(i7, -37), dec.readSigned(i7));
+                try std.testing.expectEqual(@as(u8, 0xc3), dec.readLiteral(u8));
+                try std.testing.expectEqual(@as(i8, 0), dec.readSigned(i8));
+                try std.testing.expectEqual(false, dec.readFlag());
+            }
+
+            test "literal round trip for every width, interleaved with other bools" {
+                var buf: [4096]u8 = undefined;
+                var encoder = Encoder.init(&buf);
+                var prng = Random.DefaultPrng.init(0x4c49_5445);
+                const rnd: Random = prng.random();
+
+                // The same seed replays the same values and interleaved bools when reading.
+                const Pass = struct {
+                    fn values(comptime T: type, r: Random) [6]T {
+                        const max_val: comptime_int = maxInt(T);
+                        return .{ 0, 1 & max_val, max_val, max_val / 2, @truncate(0x5555_5555), r.int(T) };
+                    }
+                };
+
+                inline for (1..33) |n| {
+                    const T: type = @Int(.unsigned, n);
+                    for (Pass.values(T, rnd)) |v| {
+                        encoder.writeLiteral(T, v);
+                        // A bool at a non-128 probability between literals checks the
+                        // coder state carries over correctly.
+                        encoder.writeBool(rnd.int(u1), rnd.intRangeAtMost(u8, 1, 255));
+                    }
+                }
+                var dec: bool_codec.Decoder = .init(encoder.flush());
+
+                prng = Random.DefaultPrng.init(0x4c49_5445);
+                inline for (1..33) |n| {
+                    const T: type = @Int(.unsigned, n);
+                    for (Pass.values(T, rnd)) |v| {
+                        try std.testing.expectEqual(v, dec.readLiteral(T));
+                        const bit: u1 = rnd.int(u1);
+                        try std.testing.expectEqual(bit, dec.readBool(rnd.intRangeAtMost(u8, 1, 255)));
+                    }
+                }
+            }
+
+            test "signed literal round trip" {
+                // Magnitudes of 1, 4, 6, 7 and 31 bits: i5, i7 and i8 are the VP8 header deltas.
+                const signed_types: [5]type = .{ i2, i5, i7, i8, i32 };
+                const Pass = struct {
+                    fn values(comptime T: type) [7]T {
+                        const max_val: comptime_int = maxInt(T);
+                        return .{ 0, 1, -1, max_val, -max_val, @divTrunc(max_val, 3), -@divTrunc(max_val, 3) };
+                    }
+                };
+
+                var buf: [1024]u8 = undefined;
+                var encoder = Encoder.init(&buf);
+                inline for (signed_types) |T| {
+                    for (Pass.values(T)) |v| {
+                        encoder.writeSigned(T, v);
+                    }
+                }
+                var dec: bool_codec.Decoder = .init(encoder.flush());
+                inline for (signed_types) |T| {
+                    for (Pass.values(T)) |v| {
+                        try std.testing.expectEqual(v, dec.readSigned(T));
+                    }
+                }
+            }
+
+            test "signed literal with zero magnitude and sign bit set reads as 0" {
+                var buf: [16]u8 = undefined;
+                var encoder = Encoder.init(&buf);
+                encoder.writeLiteral(u4, 0);
+                encoder.writeFlag(true); // "-0": writeSigned never emits it, but a stream can.
+                var dec: bool_codec.Decoder = .init(encoder.flush());
+                try std.testing.expectEqual(@as(i5, 0), dec.readSigned(i5));
+            }
+        };
+
+        /// Magnitude bits of a literal of type `T`: all of an unsigned `T`, all but the
+        /// sign bit of a signed one. Rejects other types and widths outside 1..32.
+        fn literalBits(comptime T: type, comptime signedness: std.builtin.Signedness) u16 {
+            const info = @typeInfo(T);
+            if (info != .int or info.int.signedness != signedness) {
+                const article: []const u8 = if (signedness == .signed) "a " else "an ";
+                @compileError("expected " ++ article ++ @tagName(signedness) ++ " integer type, got " ++ @typeName(T));
+            }
+            const n: u16 = if (signedness == .signed) info.int.bits - 1 else info.int.bits;
+            if (n < 1 or n > 32) {
+                @compileError(@typeName(T) ++ " gives a literal outside 1..32 bits");
+            }
+            return n;
+        }
+
+        /// Writes the field sequence behind `test_vectors.header_literals`.
+        fn writeHeaderLiterals(encoder: *Encoder) void {
+            encoder.writeLiteral(u7, 90);
+            encoder.writeFlag(true);
+            encoder.writeSigned(i5, 9);
+            encoder.writeSigned(i7, -37);
+            encoder.writeLiteral(u8, 0xc3);
+            encoder.writeSigned(i8, 0);
+            encoder.writeFlag(false);
+        }
+
+        const TestVector = struct {
+            bits: []const u1,
+            probs: []const u8,
+            bytes: []const u8,
+        };
+
+        fn fill(comptime n: usize, value: anytype) [n]@TypeOf(value) {
+            return @splat(value);
+        }
+
+        // Known-answer vectors shared by the encoder and decoder tests. Expected bytes were
+        // generated with the reference bool encoder from RFC 6386 section 7.3
+        // (write_bool / flush_bool_encoder).
+        const test_vectors = struct {
+            pub const empty: TestVector = .{
+                .bits = &.{},
+                .probs = &.{},
+                .bytes = &.{ 0x00, 0x00, 0x00, 0x00 },
+            };
+
+            pub const sparse_ones_p192: TestVector = blk: {
+                const bits = [_]u1{
+                    0, 0, 0, 0, 1, 0, 1, 0, 1, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                };
+                const probs = fill(bits.len, @as(u8, 192));
+                break :blk .{ .bits = &bits, .probs = &probs, .bytes = &.{ 0x49, 0x61, 0x90, 0x00, 0x00 } };
+            };
+
+            pub const all_ones_p128: TestVector = blk: {
+                const bits = fill(16, @as(u1, 1));
+                const probs = fill(16, @as(u8, 128));
+                break :blk .{ .bits = &bits, .probs = &probs, .bytes = &.{ 0xfe, 0xff, 0x02, 0x00 } };
+            };
+
+            pub const all_zeros_p128: TestVector = blk: {
+                const bits = fill(16, @as(u1, 0));
+                const probs = fill(16, @as(u8, 128));
+                break :blk .{ .bits = &bits, .probs = &probs, .bytes = &.{ 0x00, 0x00, 0x00, 0x00 } };
+            };
+
+            pub const alternating_mixed_probs: TestVector = blk: {
+                var bits: [64]u1 = undefined;
+                var probs: [64]u8 = undefined;
+                for (0..64) |i| {
+                    bits[i] = @intCast(i & 1);
+                    probs[i] = @intCast(1 + (i * 37) % 255);
+                }
+                const final_bits = bits;
+                const final_probs = probs;
+                break :blk .{
+                    .bits = &final_bits,
+                    .probs = &final_probs,
+                    .bytes = &.{ 0x00, 0x51, 0xd8, 0x09, 0x03, 0x73, 0x49, 0xa8, 0x2a, 0x67, 0x2a, 0xc3, 0xc0 },
+                };
+            };
+
+            pub const carry_in_write: TestVector = .{
+                .bits = &.{ 0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1 },
+                .probs = &.{ 13, 85, 226, 136, 157, 51, 78, 235, 34, 200, 119, 138, 244, 30, 120, 70, 171, 241 },
+                .bytes = &.{ 0x04, 0x00, 0x00, 0xad, 0xce, 0x00 },
+            };
+
+            pub const carry_in_flush: TestVector = .{
+                .bits = &.{
+                    1, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 0, 1,
+                    1, 1, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 0,
+                },
+                .probs = &.{
+                    110, 173, 102, 39,  134, 231, 173, 95, 203, 1,  37,  7,   186, 57,  120, 166, 124,
+                    20,  155, 157, 248, 185, 84,  178, 90, 56,  48, 151, 243, 202, 234, 95,  167,
+                },
+                .bytes = &.{ 0xac, 0x00, 0x00, 0x01, 0x80 },
+            };
+
+            /// Header-style fields, each bit at prob 128, most significant bit first:
+            /// L(7)=90, flag 1, signed L(4)=+9, signed L(6)=-37, L(8)=0xc3,
+            /// signed L(7)=0, flag 0. Signed = magnitude then sign bit (1 = negative).
+            pub const header_literals: TestVector = blk: {
+                const bits = [_]u1{
+                    1, 0, 1, 1, 0, 1, 0, // 90
+                    1, // flag
+                    1, 0, 0, 1, 0, // +9
+                    1, 0, 0, 1, 0, 1, 1, // -37
+                    1, 1, 0, 0, 0, 0, 1, 1, // 0xc3
+                    0, 0, 0, 0, 0, 0, 0, 0, // 0 (sign 0)
+                    0, // flag
+                };
+                const probs = fill(bits.len, @as(u8, 128));
+                break :blk .{ .bits = &bits, .probs = &probs, .bytes = &.{ 0xb5, 0x29, 0x92, 0xb7, 0xa0, 0x00 } };
+            };
+        };
+    };
+
+    pub const Frame = struct {
+        pub const padding = 32;
+
+        buffer: []u8,
+        width: u16,
+        height: u16,
+        ref_count: u8,
+
+        pub const empty: Frame = .{
+            .buffer = &.{},
+            .width = 0,
+            .height = 0,
+            .ref_count = 0,
+        };
+
+        pub const View = struct {
+            planes: [3][]const u8,
+            strides: [3]u32,
+            width: u32,
+            height: u32,
+        };
+
+        pub fn ensureSize(
+            frame: *Frame,
+            allocator: Allocator,
+            width: u32,
+            height: u32,
+        ) !void {
+            assert(frame.ref_count == 0, @src());
+            const aligned_width = std.mem.alignForward(u32, width, 16);
+            const aligned_height = std.mem.alignForward(u32, height, 16);
+            if (frame.width == aligned_width and frame.height == aligned_height) {
+                return;
+            }
+
+            frame.deinit(allocator);
+            const luma_size: usize = @as(usize, aligned_width + padding * 2) * @as(usize, aligned_height + padding * 2);
+            frame.buffer = try allocator.alloc(u8, luma_size * 3 / 2);
+            frame.width = @intCast(aligned_width);
+            frame.height = @intCast(aligned_height);
+        }
+
+        pub fn deinit(frame: *Frame, allocator: Allocator) void {
+            allocator.free(frame.buffer);
+            frame.* = .empty;
+        }
+
+        pub fn ref(frame: *Frame) void {
+            frame.ref_count += 1;
+        }
+
+        pub fn unref(frame: *Frame) void {
+            assert(frame.ref_count > 0, @src());
+            frame.ref_count -= 1;
+        }
+
+        pub fn isFree(frame: *const Frame) bool {
+            return frame.ref_count == 0;
+        }
+
+        pub fn stride(frame: *const Frame) u32 {
+            return frame.width + padding * 2;
+        }
+
+        pub fn planes(frame: *const Frame) [3][]u8 {
+            const luma_size: usize = @as(usize, frame.stride()) * @as(usize, frame.height + padding * 2);
+            const chroma_size: usize = luma_size / 4;
+            return .{
+                frame.buffer[0..luma_size],
+                frame.buffer[luma_size..][0..chroma_size],
+                frame.buffer[luma_size + chroma_size ..][0..chroma_size],
+            };
+        }
+
+        pub fn visiblePlanes(frame: *const Frame) [3][]u8 {
+            const y_offset: usize = @as(usize, padding) * @as(usize, frame.stride()) + padding;
+            const uv_offset: usize = @as(usize, padding) * @as(usize, frame.stride()) / 4 + padding / 2;
+            const all: [3][]u8 = frame.planes();
+            return .{
+                all[0][y_offset..],
+                all[1][uv_offset..],
+                all[2][uv_offset..],
+            };
+        }
+
+        pub fn view(frame: *const Frame, display_width: u32, display_height: u32) View {
+            assert(display_width <= frame.width and display_height <= frame.height, @src());
+            const visible: [3][]u8 = frame.visiblePlanes();
+            const luma_stride: u32 = frame.stride();
+            return .{
+                .planes = .{ visible[0], visible[1], visible[2] },
+                .strides = .{ luma_stride, luma_stride / 2, luma_stride / 2 },
+                .width = display_width,
+                .height = display_height,
+            };
+        }
+
+        pub fn padLeftRight(frame: *Frame, start_row: u16, end_row: u16) void {
+            const s: u32 = frame.stride();
+            const p: [3][]u8 = frame.planes();
+
+            const offset: usize = @as(usize, start_row + padding) * @as(usize, s);
+            fillLeftRight(p[0], end_row - start_row, offset, s, padding);
+            fillLeftRight(p[1], (end_row - start_row) / 2, offset / 4, s / 2, padding / 2);
+            fillLeftRight(p[2], (end_row - start_row) / 2, offset / 4, s / 2, padding / 2);
+        }
+
+        pub fn padTopBottom(frame: *Frame) void {
+            const s: u32 = frame.stride();
+            const p: [3][]u8 = frame.planes();
+
+            fillTopBottom(p[0], frame.height, s, padding);
+            fillTopBottom(p[1], frame.height / 2, s / 2, padding / 2);
+            fillTopBottom(p[2], frame.height / 2, s / 2, padding / 2);
+        }
+
+        fn fillLeftRight(
+            plane: []u8,
+            height: u16,
+            offset: usize,
+            s: u32,
+            comptime pad_size: u8,
+        ) void {
+            var off = offset;
+            for (0..height) |_| {
+                plane[off..][0..pad_size].* = @splat(plane[off + pad_size]);
+                plane[off + s - pad_size ..][0..pad_size].* = @splat(plane[off + s - pad_size - 1]);
+                off += s;
+            }
+        }
+
+        fn fillTopBottom(plane: []u8, height: u16, s: u32, comptime pad_size: u8) void {
+            const stride_u: usize = s;
+            const top_row: []const u8 = plane[@as(usize, pad_size) * stride_u ..][0..stride_u];
+            const bottom_start: usize = (@as(usize, pad_size) + @as(usize, height) - 1) * stride_u;
+            const bottom_row: []const u8 = plane[bottom_start..][0..stride_u];
+
+            var top_offset: usize = 0;
+            var bottom_offset: usize = (@as(usize, pad_size) + @as(usize, height)) * stride_u;
+            for (0..pad_size) |_| {
+                @memcpy(plane[top_offset..][0..s], top_row);
+                @memcpy(plane[bottom_offset..][0..s], bottom_row);
+
+                top_offset += s;
+                bottom_offset += s;
+            }
+        }
+
+        test "ensureSize reuses the buffer when the size matches" {
+            var frame: Frame = .empty;
+            defer frame.deinit(testing_allocator);
+
+            try frame.ensureSize(testing_allocator, 33, 17);
+            try std.testing.expectEqual(48, frame.width);
+            try std.testing.expectEqual(32, frame.height);
+            const ptr = frame.buffer.ptr;
+
+            try frame.ensureSize(testing_allocator, 40, 20);
+            try std.testing.expectEqual(ptr, frame.buffer.ptr);
+
+            try frame.ensureSize(testing_allocator, 176, 144);
+            try std.testing.expectEqual((176 + 64) * (144 + 64) * 3 / 2, frame.buffer.len);
+        }
+
+        test "ref counting and plane layout" {
+            var frame: Frame = .empty;
+            defer frame.deinit(testing_allocator);
+            try frame.ensureSize(testing_allocator, 176, 144);
+
+            frame.ref();
+            frame.ref();
+            try std.testing.expect(!frame.isFree());
+            frame.unref();
+            frame.unref();
+            try std.testing.expect(frame.isFree());
+
+            const all: [3][]u8 = frame.planes();
+            try std.testing.expectEqual(frame.buffer.len, all[0].len + all[1].len + all[2].len);
+
+            const visible: [3][]u8 = frame.visiblePlanes();
+            try std.testing.expectEqual(frame.buffer.ptr + padding * frame.stride() + padding, visible[0].ptr);
+            try std.testing.expectEqual(all[1].ptr + padding / 2 * frame.stride() / 2 + padding / 2, visible[1].ptr);
+        }
+
+        test "view exposes visible pixels without taking a reference" {
+            var frame: Frame = .empty;
+            defer frame.deinit(testing_allocator);
+            try frame.ensureSize(testing_allocator, 33, 17);
+            frame.ref();
+
+            const v: View = frame.view(33, 17);
+            try std.testing.expectEqual(1, frame.ref_count);
+            try std.testing.expectEqual(33, v.width);
+            try std.testing.expectEqual(17, v.height);
+            try std.testing.expectEqual(.{ frame.stride(), frame.stride() / 2, frame.stride() / 2 }, v.strides);
+
+            const chroma_width: u32 = @divCeil(v.width, 2);
+            const chroma_height: u32 = @divCeil(v.height, 2);
+            try std.testing.expect(v.planes[1].len >= (chroma_height - 1) * v.strides[1] + chroma_width);
+            try std.testing.expect(v.planes[0].len >= (v.height - 1) * v.strides[0] + v.width);
+        }
+    };
+
+    pub const Decoder = struct {
+        const no_frame = maxInt(u3);
+        const FeatureData = CompressedFrame.Header.SegmentationUpdate.FeatureData;
+
+        allocator: Allocator,
+        frames: [4]Frame,
+        // Indexed by ReferenceFrame. Slot 0 (.intra) holds the last decoded frame so it stays
+        // valid for output until the next decode; `no_frame` marks an empty slot.
+        ref_frames: [4]u3,
+        probs: Probabilities,
+        lf_deltas: CompressedFrame.Header.LfAdjustments,
+        feature_data: FeatureData,
+        // Interframes don't carry dimensions; they reuse the last keyframe's.
+        width: CompressedFrame.Dimension,
+        height: CompressedFrame.Dimension,
+        macroblocks: Macroblock.List,
+        above: [][9]bool,
+        skip_loop_filter: bool = false,
+
+        pub const Error = error{
+            ParseError,
+            NoReferenceFrame,
+            ContainerTooSmall,
+            OutOfMemory,
+        };
+
+        pub const InitConfig = struct {
+            /// If true, the decoder will skip the loop filter stage.
+            skip_loop_filter: bool = false,
+        };
+
+        pub fn init(allocator: Allocator, init_config: InitConfig) Decoder {
+            return .{
+                .allocator = allocator,
+                .frames = @splat(.empty),
+                .ref_frames = @splat(no_frame),
+                .probs = .default,
+                .lf_deltas = .zero,
+                .feature_data = .init,
+                .width = undefined,
+                .height = undefined,
+                .macroblocks = .empty,
+                .above = &.{},
+                .skip_loop_filter = init_config.skip_loop_filter,
+            };
+        }
+
+        pub fn deinit(dec: *Decoder) void {
+            for (&dec.frames) |*frame| {
+                frame.deinit(dec.allocator);
+            }
+            dec.macroblocks.deinit(dec.allocator);
+            dec.allocator.free(dec.above);
+            dec.above = &.{};
+        }
+
+        /// Clears reference frame bindings and entropy state without freeing reusable
+        /// frame/macroblock buffers (useful for looping or seeking to a keyframe).
+        pub fn reset(dec: *Decoder) void {
+            dec.unrefFrame(.intra);
+            dec.unrefFrame(.last);
+            dec.unrefFrame(.golden);
+            dec.unrefFrame(.altref);
+            dec.probs = .default;
+            dec.lf_deltas = .zero;
+            dec.feature_data = .init;
+        }
+
+        pub fn decode(dec: *Decoder, input: []const u8) Error!?Frame.View {
+            var bool_dec: bool_codec.Decoder = undefined;
+
+            const old_probs = dec.probs;
+            const old_lf_deltas = dec.lf_deltas;
+            const old_feature_data = dec.feature_data;
+            const old_width = dec.width;
+            const old_height = dec.height;
+
+            errdefer {
+                dec.probs = old_probs;
+                dec.lf_deltas = old_lf_deltas;
+                dec.feature_data = old_feature_data;
+                dec.width = old_width;
+                dec.height = old_height;
+            }
+
+            var compressed_frame = try CompressedFrame.parse(
+                input,
+                &bool_dec,
+                &dec.probs,
+                &dec.lf_deltas,
+                &dec.feature_data,
+            );
+
+            // Validate partition bounds before mutating reference slots, macroblocks, or frame dimensions.
+            var max_partitions: [8][]const u8 = undefined;
+            const partitions: []const []const u8 = try compressed_frame.getPartitions(&max_partitions);
+
+            if (compressed_frame.isKeyframe()) {
+                const mbs_count: usize = compressed_frame.macroblockCount();
+                const mb_cols_new: usize = compressed_frame.mbCols();
+                if (dec.macroblocks.len != mbs_count) {
+                    var macroblocks: Macroblock.List = try .initCapacity(dec.allocator, mbs_count);
+                    macroblocks.len = mbs_count;
+                    dec.macroblocks.deinit(dec.allocator);
+                    dec.macroblocks = macroblocks;
+                }
+                if (dec.above.len != mb_cols_new) {
+                    const new_above = try dec.allocator.alloc([9]bool, mb_cols_new);
+                    dec.allocator.free(dec.above);
+                    dec.above = new_above;
+                }
+
+                dec.width = compressed_frame.width;
+                dec.height = compressed_frame.height;
+            } else {
+                // Only empty before the first keyframe; after it every reference slot is set.
+                if (dec.ref_frames[@backingInt(ReferenceFrame.last)] == no_frame) {
+                    return error.NoReferenceFrame;
+                }
+                compressed_frame.width = dec.width;
+                compressed_frame.height = dec.height;
+            }
+
+            dec.unrefFrame(.intra);
+            const allocated: AllocatedFrame = try dec.allocFrame(&compressed_frame);
+            const frame: *Frame = allocated.frame;
+            const frame_index: u2 = allocated.index;
+            errdefer frame.unref();
+
+            const mb_cols: usize = compressed_frame.mbCols();
+            const mb_rows: usize = compressed_frame.mbRows();
+            const macroblocks: Macroblock.List.Slice = dec.macroblocks.slice();
+            try compressed_frame.parseMacroblocks(&bool_dec, macroblocks, &dec.probs);
+            const bases: []Macroblock.Base = macroblocks.items(.base);
+
+            var factors: [4][6]u16 = undefined;
+            compressed_frame.buildQuantizationFactors(&factors, &dec.feature_data);
+
+            // Shared by all partitions: row r only reads what row r - 1 wrote.
+            @memset(dec.above[0..mb_cols], @splat(false));
+            var partition_decoders: [8]PartitionDecoder = undefined;
+            for (partitions, 0..) |data, i| {
+                partition_decoders[i] = PartitionDecoder.init(
+                    data,
+                    &factors,
+                    &dec.probs.coeff_probs,
+                    dec.above[0..mb_cols],
+                );
+            }
+
+            var lf_levels: [4][4][4]u7 = undefined;
+            var limits_lut: [64]CompressedFrame.LoopFilterLimits = undefined;
+            const apply_loop_filter: bool = !dec.skip_loop_filter and compressed_frame.header.loop_filter_level != 0;
+            if (apply_loop_filter) {
+                compressed_frame.buildLoopFilterLevels(&lf_levels, &dec.feature_data);
+                compressed_frame.buildLoopFilterLimitsLut(&limits_lut);
+            }
+
+            var planes: [3][]u8 = frame.visiblePlanes();
+            const slice: Macroblock.List.Slice = dec.macroblocks.slice();
+            const stride: u32 = frame.stride();
+            const pad_frame: bool = compressed_frame.updatesReference();
+            for (0..mb_rows + 1) |r| {
+                if (r != mb_rows) {
+                    for (0..mb_cols) |c| {
+                        const idx: usize = r * mb_cols + c;
+                        const base: Macroblock.Base = bases[idx];
+
+                        const ref_frame: ?*const Frame = if (base.isInter())
+                            &dec.frames[dec.ref_frames[@backingInt(bases[idx].reference_frame)]]
+                        else
+                            null;
+
+                        partition_decoders[r % partitions.len].decodeMacroblock(
+                            frame,
+                            ref_frame,
+                            slice,
+                            idx,
+                            @intCast(mb_cols),
+                            compressed_frame.tag.version,
+                        );
+                    }
+                }
+
+                if (apply_loop_filter and r > 0) {
+                    LoopFilter.filterRow(
+                        &planes,
+                        &compressed_frame,
+                        bases,
+                        &lf_levels,
+                        &limits_lut,
+                        @intCast(r - 1),
+                        stride,
+                    );
+                }
+
+                if (pad_frame and r > 1) {
+                    const row: u16 = @intCast((r - 2) * 16);
+                    frame.padLeftRight(row, row + 16);
+                }
+            }
+
+            if (pad_frame) {
+                frame.padLeftRight(@intCast((mb_rows - 1) * 16), @intCast(mb_rows * 16));
+                frame.padTopBottom();
+            }
+
+            if (!compressed_frame.header.refresh_entropy_probs) {
+                dec.probs = if (compressed_frame.tag.frame_type == .keyframe) .default else old_probs;
+            }
+
+            dec.refreshFrames(&compressed_frame, frame, frame_index);
+            return if (compressed_frame.tag.show_frame) frame.view(
+                compressed_frame.getWidth(),
+                compressed_frame.getHeight(),
+            ) else null;
+        }
+
+        const AllocatedFrame = struct {
+            frame: *Frame,
+            index: u2,
+        };
+
+        fn allocFrame(dec: *Decoder, compressed_frame: *const CompressedFrame) Error!AllocatedFrame {
+            for (&dec.frames, 0..) |*frame, idx| {
+                if (frame.isFree()) {
+                    try frame.ensureSize(dec.allocator, compressed_frame.getWidth(), compressed_frame.getHeight());
+                    frame.ref();
+                    return .{ .frame = frame, .index = @intCast(idx) };
+                }
+            }
+
+            // Should never happen, since the VP8 spec only allows 3 reference frames.
+            unreachable;
+        }
+
+        fn refreshFrames(
+            dec: *Decoder,
+            compressed_frame: *const CompressedFrame,
+            frame: *Frame,
+            frame_index: u2,
+        ) void {
+            if (compressed_frame.isKeyframe()) {
+                dec.unrefFrame(.last);
+                dec.unrefFrame(.golden);
+                dec.unrefFrame(.altref);
+
+                for (1..4) |i| {
+                    dec.ref_frames[i] = frame_index;
+                    frame.ref();
+                }
+            } else {
+                const interframe: CompressedFrame.Header.Interframe = compressed_frame.header.interframe.?;
+                switch (interframe.copy_buffer_to_alternate) {
+                    .last_frame => dec.copyFrame(.last, .altref),
+                    .golden_frame => dec.copyFrame(.golden, .altref),
+                    else => {},
+                }
+
+                switch (interframe.copy_buffer_to_golden) {
+                    .last_frame => dec.copyFrame(.last, .golden),
+                    .alternate_frame => dec.copyFrame(.altref, .golden),
+                    else => {},
+                }
+
+                if (interframe.refresh_golden_frame) {
+                    dec.replaceFrame(.golden, frame_index);
+                }
+                if (interframe.refresh_alternate_frame) {
+                    dec.replaceFrame(.altref, frame_index);
+                }
+                if (interframe.refresh_last) {
+                    dec.replaceFrame(.last, frame_index);
+                }
+            }
+
+            // Takes over allocFrame's reference; released at the start of the next decode.
+            dec.ref_frames[@backingInt(ReferenceFrame.intra)] = frame_index;
+        }
+
+        fn copyFrame(dec: *Decoder, ref1: ReferenceFrame, ref2: ReferenceFrame) void {
+            // Ref the source before releasing the destination, in case they share a buffer.
+            const src_index: u3 = dec.ref_frames[@backingInt(ref1)];
+            dec.frames[src_index].ref();
+            dec.unrefFrame(ref2);
+            dec.ref_frames[@backingInt(ref2)] = src_index;
+        }
+
+        fn replaceFrame(dec: *Decoder, ref: ReferenceFrame, frame_index: u2) void {
+            const index: u2 = @backingInt(ref);
+            dec.frames[dec.ref_frames[index]].unref();
+            dec.ref_frames[index] = frame_index;
+            dec.frames[frame_index].ref();
+        }
+
+        fn unrefFrame(dec: *Decoder, ref: ReferenceFrame) void {
+            const index: u2 = @backingInt(ref);
+            if (dec.ref_frames[index] == no_frame) {
+                return;
+            }
+            dec.frames[dec.ref_frames[index]].unref();
+            dec.ref_frames[index] = no_frame;
+        }
+    };
+
+    const helpers = struct {
+        const interleave_mask: [16]i32 = blk: {
+            var mask: [16]i32 = undefined;
+            for (0..8) |i| {
+                mask[2 * i] = i;
+                mask[2 * i + 1] = ~@as(i32, i);
+            }
+            break :blk mask;
+        };
+
+        const deinterleave_mask: [16]i32 = blk: {
+            var mask: [16]i32 = undefined;
+            for (0..8) |i| {
+                mask[i] = 2 * i;
+                mask[i + 8] = 2 * i + 1;
+            }
+            break :blk mask;
+        };
+
+        pub fn transposeBlock(
+            comptime len: u8,
+            comptime T: type,
+            rows: [len]@Vector(len, T),
+        ) [len]@Vector(len, T) {
+            const stages: u4 = comptime @ctz(len);
+            var vectors = rows;
+
+            inline for (0..stages) |stage| {
+                const step: u8 = len >> stage;
+                const dist: usize = 1 << (stage + 1);
+                const low_mask, const high_mask = comptime blk: {
+                    var low: [step]i32 = undefined;
+                    var high: [step]i32 = undefined;
+
+                    for (0..step / 2) |lane| {
+                        low[2 * lane] = lane;
+                        low[2 * lane + 1] = ~@as(i32, lane);
+                        high[2 * lane] = lane + step / 2;
+                        high[2 * lane + 1] = ~@as(i32, lane + step / 2);
+                    }
+                    break :blk .{ low, high };
+                };
+
+                const Lane = @Int(.unsigned, @bitSizeOf(T) * dist / 2);
+                inline for (0..step / 2) |i| {
+                    const offset: usize = i * dist;
+                    inline for (0..dist / 2) |j| {
+                        const first_index: usize = offset + j;
+                        const second_index: usize = offset + j + dist / 2;
+
+                        const a: @Vector(step, Lane) = @bitCast(vectors[first_index]);
+                        const b: @Vector(step, Lane) = @bitCast(vectors[second_index]);
+
+                        vectors[first_index] = @bitCast(@shuffle(Lane, a, b, low_mask));
+                        vectors[second_index] = @bitCast(@shuffle(Lane, a, b, high_mask));
+                    }
+                }
+            }
+
+            var result: [len]@Vector(len, T) = undefined;
+            inline for (0..len) |i| {
+                const index = @as(@Int(.unsigned, stages), i);
+                result[@bitReverse(index)] = vectors[index];
+            }
+            return result;
+        }
+
+        // 16 rows of 8 pixels as 8 columns of 16 lanes, lane i being row i: rows 0..7 come from
+        // `top` and rows 8..15 from `bottom`. Interleaving rows 2k and 2k + 1 makes each u16 lane
+        // a pair of rows, so an 8x8 u16 transpose leaves the columns in row order.
+        pub inline fn loadTransposed16x8(
+            top: []const u8,
+            top_offset: usize,
+            bottom: []const u8,
+            bottom_offset: usize,
+            stride: usize,
+        ) [8]@Vector(16, u8) {
+            var pairs: [8]@Vector(8, u16) = undefined;
+            for (0..4) |k| {
+                inline for (.{ .{ top, top_offset, 0 }, .{ bottom, bottom_offset, 4 } }) |half| {
+                    const plane, const start, const index = half;
+                    const even: @Vector(8, u8) = plane[start + 2 * k * stride ..][0..8].*;
+                    const odd: @Vector(8, u8) = plane[start + (2 * k + 1) * stride ..][0..8].*;
+                    pairs[index + k] = @bitCast(@shuffle(u8, even, odd, interleave_mask));
+                }
+            }
+            return @bitCast(transposeBlock(8, u16, pairs));
+        }
+
+        pub inline fn storeTransposed16x8(
+            top: []u8,
+            top_offset: usize,
+            bottom: []u8,
+            bottom_offset: usize,
+            stride: usize,
+            columns: [8]@Vector(16, u8),
+        ) void {
+            const pairs = transposeBlock(8, u16, @bitCast(columns));
+            for (0..4) |k| {
+                inline for (.{ .{ top, top_offset, 0 }, .{ bottom, bottom_offset, 4 } }) |half| {
+                    const plane, const start, const index = half;
+                    const bytes: @Vector(16, u8) = @bitCast(pairs[index + k]);
+                    const rows = @shuffle(u8, bytes, undefined, deinterleave_mask);
+                    plane[start + 2 * k * stride ..][0..8].* = std.simd.extract(rows, 0, 8);
+                    plane[start + (2 * k + 1) * stride ..][0..8].* = std.simd.extract(rows, 8, 8);
+                }
+            }
+        }
+
+        pub inline fn idct(block_vec: [4]@Vector(4, i16), only_dc: bool) [4]@Vector(4, i16) {
+            if (only_dc) {
+                const dc: i32 = block_vec[0][0];
+                return @splat(@splat(@truncate((dc + 4) >> 3)));
+            }
+
+            var stage_vec = transposeBlock(4, i16, idctStage(block_vec, false));
+            stage_vec = idctStage(stage_vec, true);
+            return transposeBlock(4, i16, stage_vec);
+        }
+
+        pub inline fn iwht(block_vec: [4]@Vector(4, i16)) [4]@Vector(4, i16) {
+            var stage_vec = transposeBlock(4, i16, iwhtStage(block_vec, false));
+            stage_vec = iwhtStage(stage_vec, true);
+            return transposeBlock(4, i16, stage_vec);
+        }
+
+        fn idctStage(block_vec: [4]@Vector(4, i16), comptime horz: bool) [4]@Vector(4, i16) {
+            const con1: @Vector(4, i16) = @splat(-30068);
+            const con2: @Vector(4, i16) = @splat(20091);
+
+            const a: @Vector(4, i16) = block_vec[0] +% block_vec[2];
+            const b: @Vector(4, i16) = block_vec[0] -% block_vec[2];
+
+            // In the RFC:
+            // c = (x1 * 35468 >> 16) - (x3 + (x3 * 20091 >> 16));
+            // Since at the end we'll truncate to i16, let's do the math in i16
+            // c will become (x1 * (65536 - 35468) >> 16) - (x3 + (x3 * 20091 >> 16));
+            // c = (x1 + (x1 * -30068 >> 16)) - (x3 + (x3 * 20091 >> 16)); since x1 * 65536 >> 16 = x1
+            // Same thing with d.
+            // LLVM will translate to pmulhw
+            const c1: @Vector(4, i16) = @truncate((@as(@Vector(4, i32), block_vec[1]) * con1) >> @splat(16));
+            const c2: @Vector(4, i16) = @truncate((@as(@Vector(4, i32), block_vec[3]) * con2) >> @splat(16));
+            const c: @Vector(4, i16) = block_vec[1] +% c1 -% (block_vec[3] +% c2);
+
+            const d1: @Vector(4, i16) = @truncate((@as(@Vector(4, i32), block_vec[1]) * con2) >> @splat(16));
+            const d2: @Vector(4, i16) = @truncate((@as(@Vector(4, i32), block_vec[3]) * con1) >> @splat(16));
+            const d: @Vector(4, i16) = block_vec[1] +% d1 +% (block_vec[3] +% d2);
+
+            var result: [4]@Vector(4, i16) = undefined;
+            if (horz) {
+                const round_bias: @Vector(4, i16) = @splat(4);
+                result[0] = (a +% d +% round_bias) >> @splat(3);
+                result[1] = (b +% c +% round_bias) >> @splat(3);
+                result[2] = (b -% c +% round_bias) >> @splat(3);
+                result[3] = (a -% d +% round_bias) >> @splat(3);
+            } else {
+                result[0] = a +% d;
+                result[1] = b +% c;
+                result[2] = b -% c;
+                result[3] = a -% d;
+            }
+            return result;
+        }
+
+        fn iwhtStage(block_vec: [4]@Vector(4, i16), comptime horz: bool) [4]@Vector(4, i16) {
+            const a: @Vector(4, i16) = block_vec[0] +% block_vec[3];
+            const b: @Vector(4, i16) = block_vec[1] +% block_vec[2];
+            const c: @Vector(4, i16) = block_vec[1] -% block_vec[2];
+            const d: @Vector(4, i16) = block_vec[0] -% block_vec[3];
+
+            var result: [4]@Vector(4, i16) = undefined;
+            if (horz) {
+                const round_bias: @Vector(4, i16) = @splat(3);
+                result[0] = (a +% b +% round_bias) >> @splat(3);
+                result[1] = (c +% d +% round_bias) >> @splat(3);
+                result[2] = (a -% b +% round_bias) >> @splat(3);
+                result[3] = (d -% c +% round_bias) >> @splat(3);
+            } else {
+                result[0] = a +% b;
+                result[1] = c +% d;
+                result[2] = a -% b;
+                result[3] = d -% c;
+            }
+            return result;
+        }
+
+        test "transpose matches a naive transpose on 4, 8 and 16 rows" {
+            inline for ([_]u8{ 4, 8, 16 }) |len| {
+                var rows: [len]@Vector(len, u8) = undefined;
+                for (&rows, 0..) |*row, r| {
+                    var bytes: [len]u8 = undefined;
+                    for (&bytes, 0..) |*byte, c| {
+                        byte.* = @intCast(r * len + c);
+                    }
+                    row.* = bytes;
+                }
+
+                const columns = transposeBlock(len, u8, rows);
+
+                for (columns, 0..) |column, c| {
+                    const bytes: [len]u8 = column;
+                    for (bytes, 0..) |byte, r| {
+                        try std.testing.expectEqual(_u8(r * len + c), byte);
+                    }
+                }
+            }
+        }
+    };
+
+    const prediction = struct {
+        pub fn predictBlock(
+            comptime block_size: u8,
+            mb_mode: Macroblock.ChromaMode,
+            plane: []u8,
+            stride: u32,
+            row: u32,
+            col: u32,
+        ) void {
+            const x: u32 = col * block_size;
+            const y: u32 = row * block_size;
+            var offset = @as(usize, y) * stride + x;
+
+            const mode: Macroblock.ChromaMode = switch (mb_mode) {
+                .tm => if (row == 0) .h else if (col == 0) .v else .tm,
+                else => |m| m,
+            };
+
+            switch (mode) {
+                .v => {
+                    // Vertical prediction: copy the pixels from the top row of the block above
+                    const above: [block_size]u8 = if (row == 0)
+                        @splat(127)
+                    else
+                        plane[offset - stride ..][0..block_size].*;
+                    for (0..block_size) |_| {
+                        plane[offset..][0..block_size].* = above;
+                        offset += stride;
+                    }
+                },
+                .h => {
+                    // Horizontal prediction: copy the pixels from the left column of the block to the left
+                    for (0..block_size) |_| {
+                        const left_pixel: u8 = if (col == 0) 129 else plane[offset - 1];
+                        plane[offset..][0..block_size].* = @splat(left_pixel);
+                        offset += stride;
+                    }
+                },
+                .dc => {
+                    const dc_value: u8 = dCValue(block_size, plane, stride, x, y);
+                    for (0..block_size) |_| {
+                        plane[offset..][0..block_size].* = @splat(dc_value);
+                        offset += stride;
+                    }
+                },
+                .tm => {
+                    const min_pix: @Vector(block_size, i16) = @splat(0);
+                    const max_pix: @Vector(block_size, i16) = @splat(255);
+
+                    const p: @Vector(block_size, i16) = @splat(plane[offset - stride - 1]);
+                    const above = @as(@Vector(block_size, i16), plane[offset - stride ..][0..block_size].*) - p;
+
+                    for (0..block_size) |_| {
+                        const left: @Vector(block_size, i16) = @splat(plane[offset - 1]);
+                        plane[offset..][0..block_size].* = @as(
+                            @Vector(block_size, u8),
+                            @intCast(clamp(above + left, min_pix, max_pix)),
+                        );
+                        offset += stride;
+                    }
+                },
+            }
+        }
+
+        // `edge` is the whole edge, bottom-left to above-right, padded with the last pixel at both ends:
+        // 0: L3, 1-4: L3 L2 L1 L0, 5: corner, 6-13: A0..A7, 14-15: A7.
+        pub fn predictIntraSubblock(
+            mode: Macroblock.SubblockMode,
+            pixels: [4]*[4]u8,
+            edge: @Vector(16, u8),
+        ) void {
+            const min_pix: @Vector(4, i16) = @splat(0);
+            const max_pix: @Vector(4, i16) = @splat(255);
+
+            switch (mode) {
+                .dc => {
+                    // Left and above, without the corner.
+                    const sides = @shuffle(u8, edge, undefined, [8]i32{ 1, 2, 3, 4, 6, 7, 8, 9 });
+                    const v: u16 = (@reduce(.Add, @as(@Vector(8, u16), sides)) + 4) >> 3;
+                    for (0..4) |r| {
+                        pixels[r].* = @splat(@intCast(v));
+                    }
+                },
+                .tm => {
+                    const above: @Vector(4, i16) = std.simd.extract(edge, 6, 4);
+                    const vec_above = above - @as(@Vector(4, i16), @splat(edge[5]));
+                    inline for (0..4) |r| {
+                        const vec_left: @Vector(4, i16) = @splat(edge[4 - r]);
+                        pixels[r].* = @as(
+                            @Vector(4, u8),
+                            @intCast(clamp(vec_above + vec_left, min_pix, max_pix)),
+                        );
+                    }
+                },
+                // Only the directional modes need the edge averages.
+                else => predictDirectional(mode, pixels, edge),
+            }
+        }
+
+        inline fn predictDirectional(
+            mode: Macroblock.SubblockMode,
+            pixels: [4]*[4]u8,
+            edge: @Vector(16, u8),
+        ) void {
+            const e0: @Vector(16, u16) = edge;
+            const e1: @Vector(16, u16) = std.simd.shiftElementsLeft(edge, 1, edge[15]);
+            const e2: @Vector(16, u16) = std.simd.shiftElementsLeft(edge, 2, edge[15]);
+
+            // a2[i] = avg2(edge[i], edge[i+1]), a3[i] = avg3(edge[i], edge[i+1], edge[i+2]).
+            // Every directional mode reads its pixels from these two vectors.
+            const a2: @Vector(16, u8) = @intCast((e0 + e1 + @as(@Vector(16, u16), @splat(1))) >> @splat(1));
+            const a3: @Vector(16, u8) = @intCast((e0 + e1 + e1 + e2 + @as(@Vector(16, u16), @splat(2))) >> @splat(2));
+
+            switch (mode) {
+                .dc, .tm => unreachable,
+                .ve => {
+                    const row: @Vector(4, u8) = std.simd.extract(a3, 5, 4);
+                    for (pixels) |p| {
+                        p.* = row;
+                    }
+                },
+                .he => inline for (0..4) |r| {
+                    pixels[r].* = @splat(a3[3 - r]);
+                },
+                .ld => inline for (0..4) |r| {
+                    pixels[r].* = std.simd.extract(a3, 6 + r, 4);
+                },
+                .rd => inline for (0..4) |r| {
+                    pixels[r].* = std.simd.extract(a3, 4 - r, 4);
+                },
+                .vr => {
+                    pixels[0].* = std.simd.extract(a2, 5, 4);
+                    pixels[1].* = std.simd.extract(a3, 4, 4);
+                    pixels[2].* = .{ a3[3], a2[5], a2[6], a2[7] };
+                    pixels[3].* = .{ a3[2], a3[4], a3[5], a3[6] };
+                },
+                .vl => {
+                    pixels[0].* = std.simd.extract(a2, 6, 4);
+                    pixels[1].* = std.simd.extract(a3, 6, 4);
+                    pixels[2].* = .{ a2[7], a2[8], a2[9], a3[10] };
+                    pixels[3].* = .{ a3[7], a3[8], a3[9], a3[11] };
+                },
+                .hd => {
+                    pixels[3].* = .{ a2[1], a3[1], a2[2], a3[2] };
+                    pixels[2].* = .{ a2[2], a3[2], a2[3], a3[3] };
+                    pixels[1].* = .{ a2[3], a3[3], a2[4], a3[4] };
+                    pixels[0].* = .{ a2[4], a3[4], a3[5], a3[6] };
+                },
+                .hu => {
+                    pixels[0].* = .{ a2[3], a3[2], a2[2], a3[1] };
+                    pixels[1].* = .{ a2[2], a3[1], a2[1], a3[0] };
+                    pixels[2].* = .{ a2[1], a3[0], edge[0], edge[0] };
+                    pixels[3].* = @splat(edge[0]);
+                },
+            }
+        }
+
+        fn dCValue(
+            comptime block_size: u8,
+            pixels: []const u8,
+            stride: u32,
+            x: u32,
+            y: u32,
+        ) u8 {
+            const base_shift: u5 = comptime @ctz(block_size) - 1;
+            var sum: u32 = 0;
+            var shift = base_shift;
+            var offset = @as(usize, y) * stride + x;
+
+            if (y > 0) {
+                const block_vec: @Vector(block_size, u16) = pixels[offset - stride ..][0..block_size].*;
+                sum += @reduce(.Add, block_vec);
+                shift += 1;
+            }
+
+            if (x > 0) {
+                for (0..block_size) |_| {
+                    sum += pixels[offset - 1];
+                    offset += stride;
+                }
+                shift += 1;
+            }
+
+            if (shift == base_shift) {
+                return 128;
+            }
+            return @intCast((sum + (@as(u32, 1) << (shift - 1))) >> shift);
+        }
+    };
+
+    const tables = struct {
+        const Token = CompressedFrame.Token;
+        const LumaMode = Macroblock.LumaMode;
+        const MvMode = Macroblock.MvMode;
+        const SubMvMode = Macroblock.SubMvMode;
+        const MvPartition = Macroblock.MvPartition;
+
+        pub const coeff_update_probs: [4][8][3][11]u8 = .{
+            .{
+                .{
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 176, 246, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 223, 241, 252, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 249, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 244, 252, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 234, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 246, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 239, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 254, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 248, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 251, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 251, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 254, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 254, 253, 255, 254, 255, 255, 255, 255, 255, 255 },
+                    .{ 250, 255, 254, 255, 254, 255, 255, 255, 255, 255, 255 },
+                    .{ 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+            },
+            .{
+                .{
+                    .{ 217, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 225, 252, 241, 253, 255, 255, 254, 255, 255, 255, 255 },
+                    .{ 234, 250, 241, 250, 253, 255, 253, 254, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 223, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 238, 253, 254, 254, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 248, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 249, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 247, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 252, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 250, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+            },
+            .{
+                .{
+                    .{ 186, 251, 250, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 234, 251, 244, 254, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 251, 251, 243, 253, 254, 255, 254, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 236, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 251, 253, 253, 254, 254, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 254, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+            },
+            .{
+                .{
+                    .{ 248, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 250, 254, 252, 254, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 248, 254, 249, 253, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 246, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 252, 254, 251, 254, 254, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 254, 252, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 248, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 253, 255, 254, 254, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 251, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 245, 251, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 253, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 251, 253, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 252, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 252, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 249, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 250, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+                .{
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                    .{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+                },
+            },
+        };
+
+        pub const default_coeff_probs: [4][8][3][11]u8 = .{
+            .{
+                .{
+                    .{ 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128 },
+                },
+                .{
+                    .{ 253, 136, 254, 255, 228, 219, 128, 128, 128, 128, 128 },
+                    .{ 189, 129, 242, 255, 227, 213, 255, 219, 128, 128, 128 },
+                    .{ 106, 126, 227, 252, 214, 209, 255, 255, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 98, 248, 255, 236, 226, 255, 255, 128, 128, 128 },
+                    .{ 181, 133, 238, 254, 221, 234, 255, 154, 128, 128, 128 },
+                    .{ 78, 134, 202, 247, 198, 180, 255, 219, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 185, 249, 255, 243, 255, 128, 128, 128, 128, 128 },
+                    .{ 184, 150, 247, 255, 236, 224, 128, 128, 128, 128, 128 },
+                    .{ 77, 110, 216, 255, 236, 230, 128, 128, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 101, 251, 255, 241, 255, 128, 128, 128, 128, 128 },
+                    .{ 170, 139, 241, 252, 236, 209, 255, 255, 128, 128, 128 },
+                    .{ 37, 116, 196, 243, 228, 255, 255, 255, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 204, 254, 255, 245, 255, 128, 128, 128, 128, 128 },
+                    .{ 207, 160, 250, 255, 238, 128, 128, 128, 128, 128, 128 },
+                    .{ 102, 103, 231, 255, 211, 171, 128, 128, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 152, 252, 255, 240, 255, 128, 128, 128, 128, 128 },
+                    .{ 177, 135, 243, 255, 234, 225, 128, 128, 128, 128, 128 },
+                    .{ 80, 129, 211, 255, 194, 224, 128, 128, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 246, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 255, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128 },
+                },
+            },
+            .{
+                .{
+                    .{ 198, 35, 237, 223, 193, 187, 162, 160, 145, 155, 62 },
+                    .{ 131, 45, 198, 221, 172, 176, 220, 157, 252, 221, 1 },
+                    .{ 68, 47, 146, 208, 149, 167, 221, 162, 255, 223, 128 },
+                },
+                .{
+                    .{ 1, 149, 241, 255, 221, 224, 255, 255, 128, 128, 128 },
+                    .{ 184, 141, 234, 253, 222, 220, 255, 199, 128, 128, 128 },
+                    .{ 81, 99, 181, 242, 176, 190, 249, 202, 255, 255, 128 },
+                },
+                .{
+                    .{ 1, 129, 232, 253, 214, 197, 242, 196, 255, 255, 128 },
+                    .{ 99, 121, 210, 250, 201, 198, 255, 202, 128, 128, 128 },
+                    .{ 23, 91, 163, 242, 170, 187, 247, 210, 255, 255, 128 },
+                },
+                .{
+                    .{ 1, 200, 246, 255, 234, 255, 128, 128, 128, 128, 128 },
+                    .{ 109, 178, 241, 255, 231, 245, 255, 255, 128, 128, 128 },
+                    .{ 44, 130, 201, 253, 205, 192, 255, 255, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 132, 239, 251, 219, 209, 255, 165, 128, 128, 128 },
+                    .{ 94, 136, 225, 251, 218, 190, 255, 255, 128, 128, 128 },
+                    .{ 22, 100, 174, 245, 186, 161, 255, 199, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 182, 249, 255, 232, 235, 128, 128, 128, 128, 128 },
+                    .{ 124, 143, 241, 255, 227, 234, 128, 128, 128, 128, 128 },
+                    .{ 35, 77, 181, 251, 193, 211, 255, 205, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 157, 247, 255, 236, 231, 255, 255, 128, 128, 128 },
+                    .{ 121, 141, 235, 255, 225, 227, 255, 255, 128, 128, 128 },
+                    .{ 45, 99, 188, 251, 195, 217, 255, 224, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 1, 251, 255, 213, 255, 128, 128, 128, 128, 128 },
+                    .{ 203, 1, 248, 255, 255, 128, 128, 128, 128, 128, 128 },
+                    .{ 137, 1, 177, 255, 224, 255, 128, 128, 128, 128, 128 },
+                },
+            },
+            .{
+                .{
+                    .{ 253, 9, 248, 251, 207, 208, 255, 192, 128, 128, 128 },
+                    .{ 175, 13, 224, 243, 193, 185, 249, 198, 255, 255, 128 },
+                    .{ 73, 17, 171, 221, 161, 179, 236, 167, 255, 234, 128 },
+                },
+                .{
+                    .{ 1, 95, 247, 253, 212, 183, 255, 255, 128, 128, 128 },
+                    .{ 239, 90, 244, 250, 211, 209, 255, 255, 128, 128, 128 },
+                    .{ 155, 77, 195, 248, 188, 195, 255, 255, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 24, 239, 251, 218, 219, 255, 205, 128, 128, 128 },
+                    .{ 201, 51, 219, 255, 196, 186, 128, 128, 128, 128, 128 },
+                    .{ 69, 46, 190, 239, 201, 218, 255, 228, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 191, 251, 255, 255, 128, 128, 128, 128, 128, 128 },
+                    .{ 223, 165, 249, 255, 213, 255, 128, 128, 128, 128, 128 },
+                    .{ 141, 124, 248, 255, 255, 128, 128, 128, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 16, 248, 255, 255, 128, 128, 128, 128, 128, 128 },
+                    .{ 190, 36, 230, 255, 236, 255, 128, 128, 128, 128, 128 },
+                    .{ 149, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 226, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 247, 192, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 240, 128, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 134, 252, 255, 255, 128, 128, 128, 128, 128, 128 },
+                    .{ 213, 62, 250, 255, 255, 128, 128, 128, 128, 128, 128 },
+                    .{ 55, 93, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                },
+                .{
+                    .{ 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128 },
+                },
+            },
+            .{
+                .{
+                    .{ 202, 24, 213, 235, 186, 191, 220, 160, 240, 175, 255 },
+                    .{ 126, 38, 182, 232, 169, 184, 228, 174, 255, 187, 128 },
+                    .{ 61, 46, 138, 219, 151, 178, 240, 170, 255, 216, 128 },
+                },
+                .{
+                    .{ 1, 112, 230, 250, 199, 191, 247, 159, 255, 255, 128 },
+                    .{ 166, 109, 228, 252, 211, 215, 255, 174, 128, 128, 128 },
+                    .{ 39, 77, 162, 232, 172, 180, 245, 178, 255, 255, 128 },
+                },
+                .{
+                    .{ 1, 52, 220, 246, 198, 199, 249, 220, 255, 255, 128 },
+                    .{ 124, 74, 191, 243, 183, 193, 250, 221, 255, 255, 128 },
+                    .{ 24, 71, 130, 219, 154, 170, 243, 182, 255, 255, 128 },
+                },
+                .{
+                    .{ 1, 182, 225, 249, 219, 240, 255, 224, 128, 128, 128 },
+                    .{ 149, 150, 226, 252, 216, 205, 255, 171, 128, 128, 128 },
+                    .{ 28, 108, 170, 242, 183, 194, 254, 223, 255, 255, 128 },
+                },
+                .{
+                    .{ 1, 81, 230, 252, 204, 203, 255, 192, 128, 128, 128 },
+                    .{ 123, 102, 209, 247, 188, 196, 255, 233, 128, 128, 128 },
+                    .{ 20, 95, 153, 243, 164, 173, 255, 203, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 222, 248, 255, 216, 213, 128, 128, 128, 128, 128 },
+                    .{ 168, 175, 246, 252, 235, 205, 255, 255, 128, 128, 128 },
+                    .{ 47, 116, 215, 255, 211, 212, 255, 255, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 121, 236, 253, 212, 214, 255, 255, 128, 128, 128 },
+                    .{ 141, 84, 213, 252, 201, 202, 255, 219, 128, 128, 128 },
+                    .{ 42, 80, 160, 240, 162, 185, 255, 205, 128, 128, 128 },
+                },
+                .{
+                    .{ 1, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 244, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                    .{ 238, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128 },
+                },
+            },
+        };
+
+        pub const mv_update_probs: [2][19]u8 = .{
+            .{ 237, 246, 253, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 250, 250, 252, 254, 254 },
+            .{ 231, 243, 245, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 251, 251, 254, 254, 254 },
+        };
+
+        pub const default_mv_probs: [2][19]u8 = .{
+            .{ 162, 128, 225, 146, 172, 147, 214, 39, 156, 128, 129, 132, 75, 145, 178, 206, 239, 254, 254 },
+            .{ 164, 128, 204, 170, 119, 235, 140, 230, 228, 128, 130, 130, 74, 148, 180, 203, 236, 254, 254 },
+        };
+
+        pub const kf_bmode_probs: [10][10][9]u8 = .{
+            .{
+                .{ 231, 120, 48, 89, 115, 113, 120, 152, 112 },
+                .{ 152, 179, 64, 126, 170, 118, 46, 70, 95 },
+                .{ 175, 69, 143, 80, 85, 82, 72, 155, 103 },
+                .{ 56, 58, 10, 171, 218, 189, 17, 13, 152 },
+                .{ 144, 71, 10, 38, 171, 213, 144, 34, 26 },
+                .{ 114, 26, 17, 163, 44, 195, 21, 10, 173 },
+                .{ 121, 24, 80, 195, 26, 62, 44, 64, 85 },
+                .{ 170, 46, 55, 19, 136, 160, 33, 206, 71 },
+                .{ 63, 20, 8, 114, 114, 208, 12, 9, 226 },
+                .{ 81, 40, 11, 96, 182, 84, 29, 16, 36 },
+            },
+            .{
+                .{ 134, 183, 89, 137, 98, 101, 106, 165, 148 },
+                .{ 72, 187, 100, 130, 157, 111, 32, 75, 80 },
+                .{ 66, 102, 167, 99, 74, 62, 40, 234, 128 },
+                .{ 41, 53, 9, 178, 241, 141, 26, 8, 107 },
+                .{ 104, 79, 12, 27, 217, 255, 87, 17, 7 },
+                .{ 74, 43, 26, 146, 73, 166, 49, 23, 157 },
+                .{ 65, 38, 105, 160, 51, 52, 31, 115, 128 },
+                .{ 87, 68, 71, 44, 114, 51, 15, 186, 23 },
+                .{ 47, 41, 14, 110, 182, 183, 21, 17, 194 },
+                .{ 66, 45, 25, 102, 197, 189, 23, 18, 22 },
+            },
+            .{
+                .{ 88, 88, 147, 150, 42, 46, 45, 196, 205 },
+                .{ 43, 97, 183, 117, 85, 38, 35, 179, 61 },
+                .{ 39, 53, 200, 87, 26, 21, 43, 232, 171 },
+                .{ 56, 34, 51, 104, 114, 102, 29, 93, 77 },
+                .{ 107, 54, 32, 26, 51, 1, 81, 43, 31 },
+                .{ 39, 28, 85, 171, 58, 165, 90, 98, 64 },
+                .{ 34, 22, 116, 206, 23, 34, 43, 166, 73 },
+                .{ 68, 25, 106, 22, 64, 171, 36, 225, 114 },
+                .{ 34, 19, 21, 102, 132, 188, 16, 76, 124 },
+                .{ 62, 18, 78, 95, 85, 57, 50, 48, 51 },
+            },
+            .{
+                .{ 193, 101, 35, 159, 215, 111, 89, 46, 111 },
+                .{ 60, 148, 31, 172, 219, 228, 21, 18, 111 },
+                .{ 112, 113, 77, 85, 179, 255, 38, 120, 114 },
+                .{ 40, 42, 1, 196, 245, 209, 10, 25, 109 },
+                .{ 100, 80, 8, 43, 154, 1, 51, 26, 71 },
+                .{ 88, 43, 29, 140, 166, 213, 37, 43, 154 },
+                .{ 61, 63, 30, 155, 67, 45, 68, 1, 209 },
+                .{ 142, 78, 78, 16, 255, 128, 34, 197, 171 },
+                .{ 41, 40, 5, 102, 211, 183, 4, 1, 221 },
+                .{ 51, 50, 17, 168, 209, 192, 23, 25, 82 },
+            },
+            .{
+                .{ 125, 98, 42, 88, 104, 85, 117, 175, 82 },
+                .{ 95, 84, 53, 89, 128, 100, 113, 101, 45 },
+                .{ 75, 79, 123, 47, 51, 128, 81, 171, 1 },
+                .{ 57, 17, 5, 71, 102, 57, 53, 41, 49 },
+                .{ 115, 21, 2, 10, 102, 255, 166, 23, 6 },
+                .{ 38, 33, 13, 121, 57, 73, 26, 1, 85 },
+                .{ 41, 10, 67, 138, 77, 110, 90, 47, 114 },
+                .{ 101, 29, 16, 10, 85, 128, 101, 196, 26 },
+                .{ 57, 18, 10, 102, 102, 213, 34, 20, 43 },
+                .{ 117, 20, 15, 36, 163, 128, 68, 1, 26 },
+            },
+            .{
+                .{ 138, 31, 36, 171, 27, 166, 38, 44, 229 },
+                .{ 67, 87, 58, 169, 82, 115, 26, 59, 179 },
+                .{ 63, 59, 90, 180, 59, 166, 93, 73, 154 },
+                .{ 40, 40, 21, 116, 143, 209, 34, 39, 175 },
+                .{ 57, 46, 22, 24, 128, 1, 54, 17, 37 },
+                .{ 47, 15, 16, 183, 34, 223, 49, 45, 183 },
+                .{ 46, 17, 33, 183, 6, 98, 15, 32, 183 },
+                .{ 65, 32, 73, 115, 28, 128, 23, 128, 205 },
+                .{ 40, 3, 9, 115, 51, 192, 18, 6, 223 },
+                .{ 87, 37, 9, 115, 59, 77, 64, 21, 47 },
+            },
+            .{
+                .{ 104, 55, 44, 218, 9, 54, 53, 130, 226 },
+                .{ 64, 90, 70, 205, 40, 41, 23, 26, 57 },
+                .{ 54, 57, 112, 184, 5, 41, 38, 166, 213 },
+                .{ 30, 34, 26, 133, 152, 116, 10, 32, 134 },
+                .{ 75, 32, 12, 51, 192, 255, 160, 43, 51 },
+                .{ 39, 19, 53, 221, 26, 114, 32, 73, 255 },
+                .{ 31, 9, 65, 234, 2, 15, 1, 118, 73 },
+                .{ 88, 31, 35, 67, 102, 85, 55, 186, 85 },
+                .{ 56, 21, 23, 111, 59, 205, 45, 37, 192 },
+                .{ 55, 38, 70, 124, 73, 102, 1, 34, 98 },
+            },
+            .{
+                .{ 102, 61, 71, 37, 34, 53, 31, 243, 192 },
+                .{ 69, 60, 71, 38, 73, 119, 28, 222, 37 },
+                .{ 68, 45, 128, 34, 1, 47, 11, 245, 171 },
+                .{ 62, 17, 19, 70, 146, 85, 55, 62, 70 },
+                .{ 75, 15, 9, 9, 64, 255, 184, 119, 16 },
+                .{ 37, 43, 37, 154, 100, 163, 85, 160, 1 },
+                .{ 63, 9, 92, 136, 28, 64, 32, 201, 85 },
+                .{ 86, 6, 28, 5, 64, 255, 25, 248, 1 },
+                .{ 56, 8, 17, 132, 137, 255, 55, 116, 128 },
+                .{ 58, 15, 20, 82, 135, 57, 26, 121, 40 },
+            },
+            .{
+                .{ 164, 50, 31, 137, 154, 133, 25, 35, 218 },
+                .{ 51, 103, 44, 131, 131, 123, 31, 6, 158 },
+                .{ 86, 40, 64, 135, 148, 224, 45, 183, 128 },
+                .{ 22, 26, 17, 131, 240, 154, 14, 1, 209 },
+                .{ 83, 12, 13, 54, 192, 255, 68, 47, 28 },
+                .{ 45, 16, 21, 91, 64, 222, 7, 1, 197 },
+                .{ 56, 21, 39, 155, 60, 138, 23, 102, 213 },
+                .{ 85, 26, 85, 85, 128, 128, 32, 146, 171 },
+                .{ 18, 11, 7, 63, 144, 171, 4, 4, 246 },
+                .{ 35, 27, 10, 146, 174, 171, 12, 26, 128 },
+            },
+            .{
+                .{ 190, 80, 35, 99, 180, 80, 126, 54, 45 },
+                .{ 85, 126, 47, 87, 176, 51, 41, 20, 32 },
+                .{ 101, 75, 128, 139, 118, 146, 116, 128, 85 },
+                .{ 56, 41, 15, 176, 236, 85, 37, 9, 62 },
+                .{ 146, 36, 19, 30, 171, 255, 97, 27, 20 },
+                .{ 71, 30, 17, 119, 118, 255, 17, 18, 138 },
+                .{ 101, 38, 60, 138, 55, 70, 43, 26, 142 },
+                .{ 138, 45, 61, 62, 219, 1, 81, 188, 64 },
+                .{ 32, 41, 20, 117, 151, 142, 20, 21, 163 },
+                .{ 112, 19, 12, 61, 195, 128, 48, 4, 24 },
+            },
+        };
+
+        pub const mb_segment_tree = [_]i8{ 2, 4, 0, -1, -2, -3 };
+
+        pub const kf_ymode_tree = [_]i8{ -4, 2, 4, 6, 0, -1, -2, -3 };
+        pub const kf_ymode_probs = [_]u8{ 145, 156, 163, 128 };
+
+        pub const ymode_tree = [_]i8{
+            leaf(LumaMode.dc), 2,
+            4,                 6,
+            leaf(LumaMode.v),  leaf(LumaMode.h),
+            leaf(LumaMode.tm), leaf(LumaMode.b),
+        };
+        pub const ymode_probs = [_]u8{ 112, 86, 140, 37 };
+
+        pub const uv_mode_tree = [_]i8{ 0, 2, -1, 4, -2, -3 };
+        pub const kf_uv_mode_probs = [_]u8{ 142, 114, 183 };
+        pub const uv_mode_probs = [_]u8{ 162, 101, 204 };
+
+        pub const bmode_tree = [_]i8{ 0, 2, -1, 4, -2, 6, 8, 12, -3, 10, -5, -6, -4, 14, -7, 16, -8, -9 };
+        pub const bmode_probs = [_]u8{ 120, 90, 79, 133, 87, 85, 80, 111, 151 };
+
+        pub const mv_ref_tree = [_]i8{
+            leaf(MvMode.zero),    2,
+            leaf(MvMode.nearest), 4,
+            leaf(MvMode.near),    6,
+            leaf(MvMode.new),     leaf(MvMode.split),
+        };
+
+        pub const sub_mv_ref_tree = [_]i8{
+            leaf(SubMvMode.left4x4),  2,
+            leaf(SubMvMode.above4x4), 4,
+            leaf(SubMvMode.zero4x4),  leaf(SubMvMode.new4x4),
+        };
+
+        pub const sub_mv_ref_prob = [_][3]u8{
+            .{ 147, 136, 18 },
+            .{ 106, 145, 1 },
+            .{ 179, 121, 1 },
+            .{ 223, 1, 34 },
+            .{ 208, 1, 1 },
+        };
+
+        pub const mv_partition_tree = [_]i8{
+            leaf(MvPartition.@"16"),      2,
+            leaf(MvPartition.quarters),   4,
+            leaf(MvPartition.top_bottom), leaf(MvPartition.left_right),
+        };
+        pub const mv_partition_probs = [_]u8{ 110, 111, 150 };
+
+        pub const coeff_tree = [_]i8{
+            leaf(Token.eob),      2,
+            leaf(Token.dct_0),    4,
+            leaf(Token.dct_1),    6,
+            8,                    12,
+            leaf(Token.dct_2),    10,
+            leaf(Token.dct_3),    leaf(Token.dct_4),
+            14,                   16,
+            leaf(Token.dct_cat1), leaf(Token.dct_cat2),
+            18,                   20,
+            leaf(Token.dct_cat3), leaf(Token.dct_cat4),
+            leaf(Token.dct_cat5), leaf(Token.dct_cat6),
+        };
+
+        pub const coeff_bands = [_]u8{ 0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7 };
+
+        pub const zigzag = [_]u8{ 0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15 };
+
+        pub const pcat_probs = [6][]const u8{
+            &.{159},
+            &.{ 165, 145 },
+            &.{ 173, 148, 140 },
+            &.{ 176, 155, 140, 135 },
+            &.{ 180, 157, 141, 134, 130 },
+            &.{ 254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129 },
+        };
+
+        pub const dct_cat_base = [_]u8{ 5, 7, 11, 19, 35, 67 };
+
+        pub const dc_qlookup = [128]u16{
+            4,   5,   6,   7,   8,   9,   10,  10,  11,  12,  13,  14,  15,  16,  17,  17,
+            18,  19,  20,  20,  21,  21,  22,  22,  23,  23,  24,  25,  25,  26,  27,  28,
+            29,  30,  31,  32,  33,  34,  35,  36,  37,  37,  38,  39,  40,  41,  42,  43,
+            44,  45,  46,  46,  47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  57,  58,
+            59,  60,  61,  62,  63,  64,  65,  66,  67,  68,  69,  70,  71,  72,  73,  74,
+            75,  76,  76,  77,  78,  79,  80,  81,  82,  83,  84,  85,  86,  87,  88,  89,
+            91,  93,  95,  96,  98,  100, 101, 102, 104, 106, 108, 110, 112, 114, 116, 118,
+            122, 124, 126, 128, 130, 132, 134, 136, 138, 140, 143, 145, 148, 151, 154, 157,
+        };
+
+        pub const ac_qlookup = [128]u16{
+            4,   5,   6,   7,   8,   9,   10,  11,  12,  13,  14,  15,  16,  17,  18,  19,
+            20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,  33,  34,  35,
+            36,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,  48,  49,  50,  51,
+            52,  53,  54,  55,  56,  57,  58,  60,  62,  64,  66,  68,  70,  72,  74,  76,
+            78,  80,  82,  84,  86,  88,  90,  92,  94,  96,  98,  100, 102, 104, 106, 108,
+            110, 112, 114, 116, 119, 122, 125, 128, 131, 134, 137, 140, 143, 146, 149, 152,
+            155, 158, 161, 164, 167, 170, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209,
+            213, 217, 221, 225, 229, 234, 239, 245, 249, 254, 259, 264, 269, 274, 279, 284,
+        };
+
+        pub const mode_contexts_probs = [_][4]u8{
+            .{ 7, 1, 1, 143 },
+            .{ 14, 18, 14, 107 },
+            .{ 135, 64, 57, 68 },
+            .{ 60, 56, 128, 65 },
+            .{ 159, 134, 128, 34 },
+            .{ 234, 188, 128, 28 },
+        };
+
+        pub const small_mvtree = [_]i8{ 2, 8, 4, 6, 0, -1, -2, -3, 10, 12, -4, -5, -6, -7 };
+
+        pub const bilinear_filters = [_][6]i16{
+            .{ 0, 0, 128, 0, 0, 0 },
+            .{ 0, 0, 112, 16, 0, 0 },
+            .{ 0, 0, 96, 32, 0, 0 },
+            .{ 0, 0, 80, 48, 0, 0 },
+            .{ 0, 0, 64, 64, 0, 0 },
+            .{ 0, 0, 48, 80, 0, 0 },
+            .{ 0, 0, 32, 96, 0, 0 },
+            .{ 0, 0, 16, 112, 0, 0 },
+        };
+
+        pub const filters = [_][6]i16{
+            .{ 0, 0, 128, 0, 0, 0 },
+            .{ 0, -6, 123, 12, -1, 0 },
+            .{ 2, -11, 108, 36, -8, 1 },
+            .{ 0, -9, 93, 50, -6, 0 },
+            .{ 3, -16, 77, 77, -16, 3 },
+            .{ 0, -6, 50, 93, -9, 0 },
+            .{ 1, -8, 36, 108, -11, 2 },
+            .{ 0, -1, 12, 123, -6, 0 },
+        };
+
+        pub const filters_order = [_][6]usize{
+            .{ 0, 1, 2, 3, 4, 5 },
+            .{ 0, 5, 4, 1, 3, 2 },
+            .{ 0, 5, 4, 1, 3, 2 },
+            .{ 0, 5, 4, 1, 3, 2 },
+            .{ 0, 5, 1, 4, 2, 3 },
+            .{ 0, 5, 1, 4, 2, 3 },
+            .{ 0, 5, 1, 4, 2, 3 },
+            .{ 0, 5, 1, 4, 2, 3 },
+        };
+
+        fn leaf(v: anytype) i8 {
+            const value: i8 = @bitCast(@as(u8, @backingInt(v)));
+            return -value;
+        }
+    };
+
+    const CompressedFrame = struct {
+        const BoolDecoder = bool_codec.Decoder;
+        pub const FrameType = enum(u1) { keyframe, interframe };
+
+        pub const Token = enum(u8) {
+            dct_0,
+            dct_1,
+            dct_2,
+            dct_3,
+            dct_4,
+            dct_cat1,
+            dct_cat2,
+            dct_cat3,
+            dct_cat4,
+            dct_cat5,
+            dct_cat6,
+            eob,
+
+            pub inline fn dctValue(token: Token, dec: *BoolDecoder) i32 {
+                const value: i32 = switch (token) {
+                    .dct_0, .dct_1, .dct_2, .dct_3, .dct_4 => @backingInt(token),
+                    .dct_cat1, .dct_cat2, .dct_cat3, .dct_cat4, .dct_cat5, .dct_cat6 => blk: {
+                        @branchHint(.unlikely);
+                        const index = @backingInt(token) - @backingInt(Token.dct_cat1);
+                        var extra: i32 = 0;
+                        for (tables.pcat_probs[index]) |p| {
+                            extra = (extra << 1) | dec.readBool(p);
+                        }
+                        break :blk extra + tables.dct_cat_base[index];
+                    },
+                    .eob => unreachable,
+                };
+                return if (value != 0 and dec.readHalf() == 1) -value else value;
+            }
+
+            pub fn contextIndex(token: Token) u8 {
+                return switch (token) {
+                    .dct_0 => 0,
+                    .dct_1 => 1,
+                    else => 2,
+                };
+            }
+        };
+
+        pub const Tag = bitpack struct(u24) {
+            frame_type: FrameType,
+            version: u3,
+            show_frame: bool,
+            first_partition_size: u19,
+        };
+
+        pub const Dimension = bitpack struct(u16) {
+            value: u14,
+            scale: u2,
+
+            fn parse(value: u16) Dimension {
+                return Dimension{
+                    .value = @intCast(value & 0x3FFF),
+                    .scale = @intCast((value >> 14) & 0x3),
+                };
+            }
+        };
+
+        pub const Header = struct {
+            color_space: u1,
+            clamping_type: u1,
+            segmentation_update: ?SegmentationUpdate,
+            filter_type: enum(u1) { normal, simple },
+            loop_filter_level: u6,
+            sharpness_level: u3,
+            lf_adjustments: ?LfAdjustments,
+            log2_nbr_of_dct_partitions: u2,
+            quant_indices: QuantIndices,
+            refresh_entropy_probs: bool,
+            interframe: ?Interframe,
+            prob_skip_false: ?u8,
+            interframe_probs: ?InterframeProbs,
+
+            pub const InterframeProbs = struct {
+                prob_intra: u8,
+                prob_last: u8,
+                prob_gf: u8,
+
+                fn parse(dec: *BoolDecoder, probs: *Probabilities) InterframeProbs {
+                    const inter_probs: InterframeProbs = .{
+                        .prob_intra = dec.readLiteral(u8),
+                        .prob_last = dec.readLiteral(u8),
+                        .prob_gf = dec.readLiteral(u8),
+                    };
+                    if (dec.readFlag()) {
+                        for (&probs.intra_16x16_probs) |*p| {
+                            p.* = dec.readLiteral(u8);
+                        }
+                    }
+                    if (dec.readFlag()) {
+                        for (&probs.intra_chroma_probs) |*p| {
+                            p.* = dec.readLiteral(u8);
+                        }
+                    }
+                    for (&probs.mv_probs, &tables.mv_update_probs) |*component, *update_probs| {
+                        for (component, update_probs) |*p, update_prob| {
+                            if (dec.readBool(update_prob) == 1) {
+                                const x: u7 = dec.readLiteral(u7);
+                                p.* = if (x != 0) @as(u8, x) << 1 else 1;
+                            }
+                        }
+                    }
+                    return inter_probs;
+                }
+            };
+
+            pub const Interframe = bitpack struct(u9) {
+                refresh_golden_frame: bool,
+                refresh_alternate_frame: bool,
+                copy_buffer_to_golden: GoldenCopy,
+                copy_buffer_to_alternate: AlternateCopy,
+                sign_bias_golden: bool,
+                sign_bias_alternate: bool,
+                refresh_last: bool,
+
+                pub const GoldenCopy = enum(u2) { none, last_frame, alternate_frame, not_present };
+                pub const AlternateCopy = enum(u2) { none, last_frame, golden_frame, not_present };
+            };
+
+            pub const LfAdjustments = struct {
+                ref_frame_deltas: [4]i7,
+                mb_mode_deltas: [4]i7,
+
+                pub const zero: LfAdjustments = .{
+                    .ref_frame_deltas = @splat(0),
+                    .mb_mode_deltas = @splat(0),
+                };
+
+                // Deltas without an update keep their value from earlier frames.
+                fn parse(dec: *BoolDecoder, deltas: *LfAdjustments) LfAdjustments {
+                    if (dec.readFlag()) {
+                        for (&deltas.ref_frame_deltas) |*d| {
+                            if (dec.readFlag()) {
+                                d.* = dec.readSigned(i7);
+                            }
+                        }
+                        for (&deltas.mb_mode_deltas) |*d| {
+                            if (dec.readFlag()) {
+                                d.* = dec.readSigned(i7);
+                            }
+                        }
+                    }
+                    return deltas.*;
+                }
+            };
+
+            pub const SegmentationUpdate = struct {
+                tree_probs: ?[3]u8,
+                feature_data: ?FeatureData,
+
+                pub const FeatureMode = enum(u1) { delta, absolute };
+
+                pub const FeatureData = struct {
+                    mode: FeatureMode,
+                    quantizer: [4]i8,
+                    loop_filter: [4]i7,
+
+                    pub const init = FeatureData{
+                        .mode = .delta,
+                        .quantizer = @splat(0),
+                        .loop_filter = @splat(0),
+                    };
+                };
+
+                fn parse(dec: *BoolDecoder) SegmentationUpdate {
+                    const update_map: bool = dec.readFlag();
+                    const update_data: bool = dec.readFlag();
+
+                    var update: SegmentationUpdate = .{ .tree_probs = null, .feature_data = null };
+
+                    if (update_data) {
+                        var data: FeatureData = .{
+                            .mode = @fromBackingInt(@intCast(dec.readLiteral(u1))),
+                            .quantizer = @splat(0),
+                            .loop_filter = @splat(0),
+                        };
+                        for (&data.quantizer) |*q| {
+                            if (dec.readFlag()) {
+                                q.* = dec.readSigned(i8);
+                            }
+                        }
+                        for (&data.loop_filter) |*lf| {
+                            if (dec.readFlag()) {
+                                lf.* = dec.readSigned(i7);
+                            }
+                        }
+                        update.feature_data = data;
+                    }
+
+                    if (update_map) {
+                        var probs: [3]u8 = @splat(255);
+                        for (&probs) |*p| {
+                            if (dec.readFlag()) {
+                                p.* = dec.readLiteral(u8);
+                            }
+                        }
+                        update.tree_probs = probs;
+                    }
+
+                    return update;
+                }
+            };
+
+            pub const QuantIndices = bitpack struct(u32) {
+                y_ac_qi: u7,
+                y_dc_delta: i5,
+                y2_dc_delta: i5,
+                y2_ac_delta: i5,
+                uv_dc_delta: i5,
+                uv_ac_delta: i5,
+
+                fn parse(dec: *BoolDecoder) QuantIndices {
+                    return .{
+                        .y_ac_qi = dec.readLiteral(u7),
+                        .y_dc_delta = readDelta(dec),
+                        .y2_dc_delta = readDelta(dec),
+                        .y2_ac_delta = readDelta(dec),
+                        .uv_dc_delta = readDelta(dec),
+                        .uv_ac_delta = readDelta(dec),
+                    };
+                }
+
+                fn readDelta(dec: *BoolDecoder) i5 {
+                    return if (dec.readFlag()) dec.readSigned(i5) else 0;
+                }
+            };
+
+            pub fn parse(
+                dec: *BoolDecoder,
+                frame_type: FrameType,
+                probs: *Probabilities,
+                lf_deltas: *LfAdjustments,
+                fd: *SegmentationUpdate.FeatureData,
+            ) Header {
+                var header: Header = undefined;
+                if (frame_type == .keyframe) {
+                    header.color_space = dec.readLiteral(u1);
+                    header.clamping_type = dec.readLiteral(u1);
+                } else {
+                    header.color_space = 0;
+                    header.clamping_type = 0;
+                }
+                header.segmentation_update = if (dec.readFlag()) SegmentationUpdate.parse(dec) else null;
+                if (header.segmentation_update) |seg| {
+                    if (seg.feature_data) |feature| {
+                        fd.* = feature;
+                    }
+                }
+
+                header.filter_type = @fromBackingInt(dec.readLiteral(u1));
+                header.loop_filter_level = dec.readLiteral(u6);
+                header.sharpness_level = dec.readLiteral(u3);
+                header.lf_adjustments = if (dec.readFlag()) LfAdjustments.parse(dec, lf_deltas) else null;
+                header.log2_nbr_of_dct_partitions = dec.readLiteral(u2);
+                header.quant_indices = QuantIndices.parse(dec);
+
+                if (frame_type == .keyframe) {
+                    header.refresh_entropy_probs = dec.readFlag();
+                    header.interframe = null;
+                } else {
+                    var inter: Interframe = undefined;
+                    inter.refresh_golden_frame = dec.readFlag();
+                    inter.refresh_alternate_frame = dec.readFlag();
+                    inter.copy_buffer_to_golden = if (!inter.refresh_golden_frame)
+                        @fromBackingInt(dec.readLiteral(u2))
+                    else
+                        .not_present;
+                    inter.copy_buffer_to_alternate = if (!inter.refresh_alternate_frame)
+                        @fromBackingInt(dec.readLiteral(u2))
+                    else
+                        .not_present;
+                    inter.sign_bias_golden = dec.readFlag();
+                    inter.sign_bias_alternate = dec.readFlag();
+                    header.refresh_entropy_probs = dec.readFlag();
+                    inter.refresh_last = dec.readFlag();
+                    header.interframe = inter;
+                }
+
+                updateCoeffProbs(dec, &probs.coeff_probs);
+                header.prob_skip_false = if (dec.readFlag()) dec.readLiteral(u8) else null;
+                header.interframe_probs = if (frame_type == .interframe) InterframeProbs.parse(dec, probs) else null;
+                return header;
+            }
+
+            fn updateCoeffProbs(dec: *BoolDecoder, coeff_probs: *[4][8][3][11]u8) void {
+                for (coeff_probs, &tables.coeff_update_probs) |*block, *update_block| {
+                    for (block, update_block) |*band, *update_band| {
+                        for (band, update_band) |*ctx, *update_ctx| {
+                            for (ctx, update_ctx) |*p, update_prob| {
+                                if (dec.readBool(update_prob) == 1) {
+                                    p.* = dec.readLiteral(u8);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        pub const LoopFilterLimits = struct {
+            mbedge_limit: u8,
+            sub_bedge_limit: u8,
+            interior_limit: u8,
+            hev_thresh: u8,
+        };
+
+        tag: Tag,
+        width: Dimension,
+        height: Dimension,
+        header: Header,
+        partitions: []const u8,
+
+        pub fn parse(
+            buffer: []const u8,
+            dec: *BoolDecoder,
+            probs: *Probabilities,
+            lf_deltas: *Header.LfAdjustments,
+            feature_data: *Header.SegmentationUpdate.FeatureData,
+        ) error{ParseError}!CompressedFrame {
+            if (buffer.len < 3) {
+                return error.ParseError;
+            }
+            var frame: CompressedFrame = undefined;
+            frame.tag = @fromBackingInt(readInt(u24, buffer[0..3], .little));
+            if (frame.tag.frame_type == .keyframe) {
+                if (buffer.len < 10) {
+                    return error.ParseError;
+                }
+                if (buffer[3] != 0x9D or buffer[4] != 0x01 or buffer[5] != 0x2A) {
+                    return error.ParseError;
+                }
+                frame.width = Dimension.parse(readInt(u16, buffer[6..8], .little));
+                frame.height = Dimension.parse(readInt(u16, buffer[8..10], .little));
+                if (frame.width.value == 0 or frame.height.value == 0) {
+                    return error.ParseError;
+                }
+                probs.* = .default;
+                lf_deltas.* = .zero;
+                feature_data.* = .init;
+            }
+
+            const offset: usize = if (frame.tag.frame_type == .keyframe) 10 else 3;
+            const first_end: usize = offset + frame.tag.first_partition_size;
+            if (first_end > buffer.len) {
+                return error.ParseError;
+            }
+
+            dec.* = BoolDecoder.init(buffer[offset..first_end]);
+            frame.header = Header.parse(
+                dec,
+                frame.tag.frame_type,
+                probs,
+                lf_deltas,
+                feature_data,
+            );
+
+            const sizes_len = 3 * ((@as(usize, 1) << frame.header.log2_nbr_of_dct_partitions) - 1);
+            if (first_end + sizes_len > buffer.len) {
+                return error.ParseError;
+            }
+            frame.partitions = buffer[first_end..];
+            return frame;
+        }
+
+        pub fn getPartitions(
+            frame: *const CompressedFrame,
+            partitions: *[8][]const u8,
+        ) error{ParseError}![]const []const u8 {
+            const count = @as(usize, 1) << frame.header.log2_nbr_of_dct_partitions;
+            var data: []const u8 = frame.partitions[(count - 1) * 3 ..];
+
+            for (partitions[0 .. count - 1], 0..) |*partition, i| {
+                const size: u24 = readInt(u24, frame.partitions[i * 3 ..][0..3], .little);
+                if (size > data.len) {
+                    return error.ParseError;
+                }
+                partition.* = data[0..size];
+                data = data[size..];
+            }
+            partitions[count - 1] = data;
+
+            return partitions[0..count];
+        }
+
+        pub fn mbCols(frame: *const CompressedFrame) usize {
+            return @divCeil(@as(usize, frame.width.value), 16);
+        }
+
+        pub fn mbRows(frame: *const CompressedFrame) usize {
+            return @divCeil(@as(usize, frame.height.value), 16);
+        }
+
+        pub fn macroblockCount(frame: *const CompressedFrame) usize {
+            return frame.mbCols() * frame.mbRows();
+        }
+
+        pub fn parseMacroblocks(
+            frame: *const CompressedFrame,
+            dec: *BoolDecoder,
+            macroblocks: Macroblock.List.Slice,
+            probs: *const Probabilities,
+        ) error{ContainerTooSmall}!void {
+            const count: usize = frame.macroblockCount();
+            if (macroblocks.len < count) {
+                return error.ContainerTooSmall;
+            }
+
+            const cols: usize = frame.mbCols();
+            const map_probs: ?[3]u8 = if (frame.header.segmentation_update) |seg| seg.tree_probs else null;
+            const is_keyframe: bool = frame.tag.frame_type == .keyframe;
+
+            const bases: []Macroblock.Base = macroblocks.items(.base)[0..count];
+            const intras: []Macroblock.Intra = macroblocks.items(.intra)[0..count];
+            const inters: []Macroblock.Inter = macroblocks.items(.inter)[0..count];
+
+            const sign_biases: [4]bool = if (frame.header.interframe) |inter| .{
+                false,
+                false,
+                inter.sign_bias_golden,
+                inter.sign_bias_alternate,
+            } else @splat(false);
+
+            for (bases, intras, 0..) |*base, *intra, i| {
+                const row: usize = i / cols;
+                const col: usize = i % cols;
+
+                if (map_probs) |seg_probs| {
+                    base.segment_id = @intCast(dec.readTree(&tables.mb_segment_tree, &seg_probs));
+                } else if (is_keyframe) {
+                    base.segment_id = 0;
+                }
+
+                base.skip = if (frame.header.prob_skip_false) |p| dec.readBoolBranchy(p) else false;
+                const is_inter: bool = !is_keyframe and dec.readBoolBranchy(frame.header.interframe_probs.?.prob_intra);
+                if (is_inter) {
+                    const inter_probs: Header.InterframeProbs = frame.header.interframe_probs.?;
+                    base.reference_frame = if (!dec.readBoolBranchy(inter_probs.prob_last))
+                        .last
+                    else if (!dec.readBoolBranchy(inter_probs.prob_gf))
+                        .golden
+                    else
+                        .altref;
+
+                    frame.parseMotionVectors(dec, bases, inters, i, probs, sign_biases);
+                } else {
+                    base.reference_frame = .intra;
+
+                    const luma_value: u8 = switch (frame.tag.frame_type) {
+                        .keyframe => dec.readTree(&tables.kf_ymode_tree, &tables.kf_ymode_probs),
+                        .interframe => dec.readTree(&tables.ymode_tree, &probs.intra_16x16_probs),
+                    };
+                    base.luma_mode = @fromBackingInt(@intCast(luma_value));
+
+                    if (is_keyframe and base.luma_mode == .b) {
+                        for (&intra.sub_modes, 0..) |*sub, j| {
+                            const above: Macroblock.SubblockMode = if (j >= 4)
+                                intra.sub_modes[j - 4]
+                            else if (row > 0)
+                                intras[i - cols].sub_modes[j + 12]
+                            else
+                                .dc;
+                            const left: Macroblock.SubblockMode = if (j % 4 != 0)
+                                intra.sub_modes[j - 1]
+                            else if (col > 0)
+                                intras[i - 1].sub_modes[j + 3]
+                            else
+                                .dc;
+                            const sub_probs: *const [9]u8 =
+                                &tables.kf_bmode_probs[@backingInt(above)][@backingInt(left)];
+                            sub.* = @fromBackingInt(@intCast(dec.readTree(&tables.bmode_tree, sub_probs)));
+                        }
+                    } else if (base.luma_mode == .b) {
+                        for (&intra.sub_modes) |*sub| {
+                            sub.* = @fromBackingInt(@intCast(dec.readTree(&tables.bmode_tree, &tables.bmode_probs)));
+                        }
+                    } else {
+                        intra.sub_modes = @splat(Macroblock.impliedSubblockMode(base.luma_mode));
+                    }
+
+                    if (is_keyframe) {
+                        intra.chroma_mode = @fromBackingInt(
+                            @intCast(dec.readTree(&tables.uv_mode_tree, &tables.kf_uv_mode_probs)),
+                        );
+                    } else {
+                        intra.chroma_mode = @fromBackingInt(
+                            @intCast(dec.readTree(&tables.uv_mode_tree, &probs.intra_chroma_probs)),
+                        );
+                    }
+                }
+            }
+        }
+
+        pub fn getWidth(frame: *const CompressedFrame) u16 {
+            return frame.width.value;
+        }
+
+        pub fn getHeight(frame: *const CompressedFrame) u16 {
+            return frame.height.value;
+        }
+
+        pub fn isKeyframe(frame: *const CompressedFrame) bool {
+            return frame.tag.frame_type == .keyframe;
+        }
+
+        /// Builds quantization factors for each segment and block type (Y_DC, Y_AC, Y2_DC, Y2_AC, UV_DC, UV_AC) based
+        /// on the frame's quantization indices and segmentation settings.
+        pub fn buildQuantizationFactors(
+            frame: *const CompressedFrame,
+            factors: *[4][6]u16,
+            fd: *const Header.SegmentationUpdate.FeatureData,
+        ) void {
+            const quant_indices = frame.header.quant_indices;
+
+            for (0..4) |seg_id| {
+                for (0..6) |block_type| {
+                    var value: i8 = quant_indices.y_ac_qi;
+                    // Stored data only applies while segmentation is on.
+                    if (frame.header.segmentation_update != null) switch (fd.mode) {
+                        .delta => value +|= fd.quantizer[seg_id],
+                        .absolute => value = fd.quantizer[seg_id],
+                    };
+                    value = @max(value, 0);
+
+                    value +|= switch (block_type) {
+                        0 => quant_indices.y_dc_delta,
+                        1 => 0,
+                        2 => quant_indices.y2_dc_delta,
+                        3 => quant_indices.y2_ac_delta,
+                        4 => quant_indices.uv_dc_delta,
+                        5 => quant_indices.uv_ac_delta,
+                        else => unreachable,
+                    };
+
+                    const index: u7 = @intCast(@max(value, 0));
+                    factors[seg_id][block_type] = switch (block_type) {
+                        0 => tables.dc_qlookup[index],
+                        1 => tables.ac_qlookup[index],
+                        2 => tables.dc_qlookup[index] * 2,
+                        3 => @max(tables.ac_qlookup[index] * 155 / 100, 8),
+                        4 => @min(tables.dc_qlookup[index], 132),
+                        5 => tables.ac_qlookup[index],
+                        else => unreachable,
+                    };
+                }
+            }
+        }
+
+        pub fn loopFilterLimits(frame: *const CompressedFrame, lf_level: u7) LoopFilterLimits {
+            const interior_limit: u8 = frame.interiorLimit(lf_level);
+            const mbedge_limit = (@as(u8, lf_level) + 2) * 2 + interior_limit;
+            const sub_bedge_limit = @as(u8, lf_level) * 2 + interior_limit;
+            const hev_thresh: u8 = blk: {
+                if (frame.tag.frame_type == .keyframe) {
+                    break :blk if (lf_level >= 40) 2 else if (lf_level >= 15) 1 else 0;
+                }
+                break :blk if (lf_level >= 40) 3 else if (lf_level >= 20) 2 else if (lf_level >= 15) 1 else 0;
+            };
+
+            return LoopFilterLimits{
+                .mbedge_limit = mbedge_limit,
+                .sub_bedge_limit = sub_bedge_limit,
+                .interior_limit = interior_limit,
+                .hev_thresh = hev_thresh,
+            };
+        }
+
+        pub fn buildLoopFilterLimitsLut(frame: *const CompressedFrame, out_limits: *[64]LoopFilterLimits) void {
+            for (0..64) |lvl| {
+                out_limits[lvl] = frame.loopFilterLimits(@intCast(lvl));
+            }
+        }
+
+        pub fn interiorLimit(frame: *const CompressedFrame, level: u7) u8 {
+            const sharpness = frame.header.sharpness_level;
+            var limit: u8 = level;
+            if (sharpness > 0) {
+                limit >>= if (sharpness > 4) 2 else 1;
+                limit = @min(limit, 9 - @as(u8, sharpness));
+            }
+            return @max(limit, 1);
+        }
+
+        pub fn buildLoopFilterLevels(
+            frame: *const CompressedFrame,
+            levels: *[4][4][4]u7,
+            fd: *const Header.SegmentationUpdate.FeatureData,
+        ) void {
+            for (levels, 0..) |*seg_levels, seg_id| {
+                var level: i16 = frame.header.loop_filter_level;
+                // Stored data only applies while segmentation is on.
+                if (frame.header.segmentation_update != null) switch (fd.mode) {
+                    .delta => level += fd.loop_filter[seg_id],
+                    .absolute => level = fd.loop_filter[seg_id],
+                };
+                level = clamp(level, 0, 63);
+
+                const lf_adjust: Header.LfAdjustments = frame.header.lf_adjustments orelse {
+                    seg_levels.* = @splat(@splat(@intCast(level)));
+                    continue;
+                };
+
+                for (seg_levels, lf_adjust.ref_frame_deltas, 0..) |*ref_levels, ref_delta, ref_frame| {
+                    var mode_deltas = lf_adjust.mb_mode_deltas;
+                    if (ref_frame == 0) {
+                        mode_deltas[1] = 0;
+                    }
+
+                    for (ref_levels, mode_deltas) |*mode_level, mode_delta| {
+                        mode_level.* = @intCast(clamp(level + ref_delta + mode_delta, 0, 63));
+                    }
+                }
+            }
+        }
+
+        pub fn updatesReference(frame: *const CompressedFrame) bool {
+            if (frame.header.interframe) |inter| {
+                return inter.refresh_last or inter.refresh_golden_frame or inter.refresh_alternate_frame;
+            }
+            return true;
+        }
+
+        fn parseMotionVectors(
+            frame: *const CompressedFrame,
+            dec: *BoolDecoder,
+            bases: []Macroblock.Base,
+            inters: []Macroblock.Inter,
+            i: usize,
+            probs: *const Probabilities,
+            sign_biases: [4]bool,
+        ) void {
+            const cols: usize = frame.mbCols();
+            const row: usize = i / cols;
+            const col: usize = i % cols;
+
+            const candidates: MvCandidates = frame.findMvs(bases, inters, i, sign_biases);
+            const scores: [4]u8 = candidates.scores;
+            const mvs: [3]Macroblock.MotionVector = candidates.mvs;
+            const mode_probs: [4]u8 = .{
+                tables.mode_contexts_probs[scores[0]][0],
+                tables.mode_contexts_probs[scores[1]][1],
+                tables.mode_contexts_probs[scores[2]][2],
+                tables.mode_contexts_probs[scores[3]][3],
+            };
+            bases[i].mv_mode = @fromBackingInt(@intCast(dec.readTreeComptime(&tables.mv_ref_tree, &mode_probs, 0)));
+            const inter: *Macroblock.Inter = &inters[i];
+            switch (bases[i].mv_mode) {
+                .zero => inter.mv = Macroblock.MotionVector.zero,
+                .nearest => inter.mv = mvs[0],
+                .near => inter.mv = mvs[1],
+                .new => {
+                    inter.mv = Macroblock.MotionVector.decode(dec, &probs.mv_probs);
+                    inter.mv = inter.mv.double();
+                    inter.mv.row +%= mvs[2].row;
+                    inter.mv.col +%= mvs[2].col;
+                },
+                .split => {
+                    // Only parsing needs the split type; prediction reads the 16 sub-MVs.
+                    const split_mode: Macroblock.MvPartition = @fromBackingInt(
+                        @intCast(dec.readTree(&tables.mv_partition_tree, &tables.mv_partition_probs)),
+                    );
+                    for (0..split_mode.count()) |j| {
+                        const k: usize = switch (split_mode) {
+                            .top_bottom => j * 8,
+                            .left_right => j * 2,
+                            .quarters => (j / 2) * 8 + (j % 2) * 2,
+                            .@"16" => j,
+                        };
+
+                        const above_mv: Macroblock.MotionVector = if (k >= 4)
+                            inter.sub_mv[k - 4]
+                        else if (row > 0)
+                            inters[i - cols].subblockMv(bases[i - cols], k + 12)
+                        else
+                            Macroblock.MotionVector.zero;
+
+                        const left_mv: Macroblock.MotionVector = if (k % 4 != 0)
+                            inter.sub_mv[k - 1]
+                        else if (col > 0)
+                            inters[i - 1].subblockMv(bases[i - 1], k + 3)
+                        else
+                            Macroblock.MotionVector.zero;
+
+                        const ctx: u8 = subMvContext(left_mv, above_mv);
+                        const sub_mv_mode: Macroblock.SubMvMode = @fromBackingInt(@intCast(dec.readTree(
+                            &tables.sub_mv_ref_tree,
+                            &tables.sub_mv_ref_prob[ctx],
+                        )));
+
+                        const sub_mv: Macroblock.MotionVector = switch (sub_mv_mode) {
+                            .above4x4 => above_mv,
+                            .left4x4 => left_mv,
+                            .zero4x4 => Macroblock.MotionVector.zero,
+                            .new4x4 => blk: {
+                                var mv = Macroblock.MotionVector.decode(dec, &probs.mv_probs);
+                                mv = mv.double();
+                                mv.row +%= mvs[2].row;
+                                mv.col +%= mvs[2].col;
+                                break :blk mv;
+                            },
+                        };
+
+                        switch (split_mode) {
+                            .top_bottom => inter.sub_mv[k..][0..8].* = @splat(sub_mv),
+                            .left_right => for (0..4) |r| {
+                                inter.sub_mv[r * 4 + k ..][0..2].* = @splat(sub_mv);
+                            },
+                            .quarters => for (&[_]usize{ k, k + 1, k + 4, k + 5 }) |l| {
+                                inter.sub_mv[l] = sub_mv;
+                            },
+                            .@"16" => inter.sub_mv[k] = sub_mv,
+                        }
+                    }
+
+                    inter.mv = inter.sub_mv[15];
+                },
+            }
+        }
+
+        const MvCandidates = struct {
+            scores: [4]u8,
+            mvs: [3]Macroblock.MotionVector,
+        };
+
+        fn findMvs(
+            frame: *const CompressedFrame,
+            bases: []const Macroblock.Base,
+            inters: []const Macroblock.Inter,
+            i: usize,
+            sign_biases: [4]bool,
+        ) MvCandidates {
+            const cols: usize = frame.mbCols();
+            const col: usize = i % cols;
+            const row: usize = i / cols;
+
+            const x: u32 = @intCast(col * 16);
+            const y: u32 = @intCast(row * 16);
+            const w: u32 = @intCast(cols * 16);
+            const h: u32 = @intCast(frame.mbRows() * 16);
+
+            var num_candidates: usize = 0;
+            var scores: [4]u8 = @splat(0);
+            var mvs: [4]Macroblock.MotionVector = @splat(.zero);
+            var split_score: u8 = 0;
+
+            const base: Macroblock.Base = bases[i];
+            // Slot 0 stays empty so idx lines up with the candidate scores.
+            const peers: [4]?usize = .{
+                null,
+                if (row > 0) i - cols else null,
+                if (col > 0) i - 1 else null,
+                if (row > 0 and col > 0) i - cols - 1 else null,
+            };
+
+            for (peers, 0..) |peer, idx| {
+                const peer_index: usize = peer orelse continue;
+                const peer_base: Macroblock.Base = bases[peer_index];
+                if (!peer_base.isInter()) {
+                    continue;
+                }
+                const peer_mv = inters[peer_index].mv;
+
+                const same_sign: bool =
+                    sign_biases[@backingInt(base.reference_frame)] ==
+                    sign_biases[@backingInt(peer_base.reference_frame)];
+                const mv2: Macroblock.MotionVector = if (same_sign) peer_mv else peer_mv.negate();
+
+                const score: u8 = if (idx == 3) 1 else 2;
+                if (peer_mv == Macroblock.MotionVector.zero) {
+                    scores[0] += score;
+                } else {
+                    if (num_candidates == 0 or mv2 != mvs[num_candidates]) {
+                        num_candidates += 1;
+                    }
+                    mvs[num_candidates] = mv2;
+                    scores[num_candidates] += score;
+                }
+
+                if (peer_base.mv_mode == .split) {
+                    split_score += score;
+                }
+            }
+
+            if (num_candidates == 3 and mvs[3] == mvs[1]) {
+                scores[1] += 1;
+            }
+            scores[3] = split_score;
+
+            if (scores[2] > scores[1]) {
+                swap(u8, &scores[1], &scores[2]);
+                swap(Macroblock.MotionVector, &mvs[1], &mvs[2]);
+            }
+
+            mvs[1].clampToFrame(x, y, w, h);
+            mvs[2].clampToFrame(x, y, w, h);
+            const best_mv: Macroblock.MotionVector =
+                if (scores[1] >= scores[0]) mvs[1] else Macroblock.MotionVector.zero;
+
+            return .{ .scores = scores, .mvs = [_]Macroblock.MotionVector{ mvs[1], mvs[2], best_mv } };
+        }
+
+        fn subMvContext(left_mv: Macroblock.MotionVector, above_mv: Macroblock.MotionVector) u8 {
+            const left_is_zero = left_mv == Macroblock.MotionVector.zero;
+            const above_is_zero = above_mv == Macroblock.MotionVector.zero;
+            const left_eq_above: bool = left_mv == above_mv;
+
+            return if (left_eq_above and left_is_zero)
+                4
+            else if (left_eq_above)
+                3
+            else if (above_is_zero)
+                2
+            else if (left_is_zero)
+                1
+            else
+                0;
+        }
+    };
+
+    const PartitionDecoder = struct {
+        const min_pix_value: @Vector(4, i16) = @splat(0);
+        const max_pix_value: @Vector(4, i16) = @splat(255);
+
+        const BlockType = enum(u8) {
+            y,
+            y2,
+            u,
+            v,
+
+            fn index(bt: BlockType, has_y2: bool) u8 {
+                return switch (bt) {
+                    .y2 => 1,
+                    .u, .v => 2,
+                    .y => if (has_y2) 0 else 3,
+                };
+            }
+        };
+
+        bool_dec: bool_codec.Decoder,
+        /// Quantization factors
+        /// Entries (DC followed by AC): 0-1 Y, 2-3 Y2, 4-5 UV.
+        factors: *const [4][6]u16,
+        coeff: *const [4][8][3][11]u8,
+        // Entries 0-3 luma, 4-5 U, 6-7 V, 8 Y2.
+        above: [][9]bool,
+        left: [9]bool,
+
+        const above_bit = [24]u3{ 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7 };
+        const left_bit = [24]u3{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7 };
+
+        pub fn init(
+            data: []const u8,
+            factors: *const [4][6]u16,
+            coeff: *const [4][8][3][11]u8,
+            above: [][9]bool,
+        ) PartitionDecoder {
+            return .{
+                .bool_dec = bool_codec.Decoder.init(data),
+                .factors = factors,
+                .coeff = coeff,
+                .above = above,
+                .left = @splat(false),
+            };
+        }
+
+        pub fn decodeMacroblock(
+            pd: *PartitionDecoder,
+            frame: *Frame,
+            ref_frame: ?*const Frame,
+            slice: Macroblock.List.Slice,
+            index: usize,
+            mb_cols: u32,
+            version: u3,
+        ) void {
+            const base: Macroblock.Base = slice.items(.base)[index];
+            if (base.isInter()) {
+                decodeInterMacroblock(pd, frame, ref_frame.?, slice, index, mb_cols, version);
+            } else {
+                decodeIntraMacroblock(pd, frame, slice, index, mb_cols);
+            }
+        }
+
+        pub fn decodeIntraMacroblock(
+            pd: *PartitionDecoder,
+            frame: *Frame,
+            slice: Macroblock.List.Slice,
+            index: usize,
+            mb_cols: u32,
+        ) void {
+            const row: u32 = @intCast(index / mb_cols);
+            const col: u32 = @intCast(index % mb_cols);
+            const stride: u32 = frame.stride();
+            const planes: [3][]u8 = frame.visiblePlanes();
+
+            const base: *Macroblock.Base = &slice.items(.base)[index];
+            const intra: *Macroblock.Intra = &slice.items(.intra)[index];
+
+            const has_y2: bool = base.hasY2();
+            const factors: *const [6]u16 = &pd.factors[base.segment_id];
+
+            const skip = base.skip;
+            const y2: [16]i16 = decodeY2(pd, base, col, skip, has_y2, factors);
+
+            const y_plane: []u8 = planes[0];
+            const y_mb: u32 = row * 16;
+            const x_mb: u32 = col * 16;
+
+            switch (base.luma_mode) {
+                .b => {
+                    const offset = @as(usize, y_mb) * stride + x_mb;
+                    const above_right: [4]u8 = if (row == 0)
+                        @splat(127)
+                    else if (col == mb_cols - 1)
+                        @splat(y_plane[offset - stride + 15])
+                    else
+                        y_plane[offset - stride + 16 ..][0..4].*;
+
+                    for (intra.sub_modes, 0..) |mode, blk| {
+                        const y_blk: u32 = @intCast(y_mb + blk / 4 * 4);
+                        const x_blk: u32 = @intCast(x_mb + (blk % 4) * 4);
+                        var sub_offset = @as(usize, y_blk) * stride + x_blk;
+
+                        var corner: u8 = 127;
+                        var above_px: [8]u8 = @splat(127);
+                        if (y_blk != 0) {
+                            const above_offset: usize = sub_offset - stride;
+                            corner = if (x_blk != 0) y_plane[above_offset - 1] else 129;
+                            above_px[0..4].* = y_plane[above_offset..][0..4].*;
+                            above_px[4..8].* = if (blk % 4 == 3) above_right else y_plane[above_offset + 4 ..][0..4].*;
+                        }
+
+                        var left_px: [4]u8 = @splat(129);
+                        var subblock: [4]*[4]u8 = undefined;
+                        for (0..4) |r| {
+                            subblock[r] = y_plane[sub_offset..][0..4];
+                            if (x_blk != 0) {
+                                left_px[r] = y_plane[sub_offset - 1];
+                            }
+                            sub_offset += stride;
+                        }
+
+                        // Built here from the loads, so the predictor gets one vector instead of rebuilding it.
+                        const edge: @Vector(16, u8) =
+                            [_]u8{ left_px[3], left_px[3], left_px[2], left_px[1], left_px[0], corner } ++
+                            above_px ++ [_]u8{ above_px[7], above_px[7] };
+                        prediction.predictIntraSubblock(mode, subblock, edge);
+                        if (!skip) {
+                            pd.addResidual(
+                                base,
+                                blk,
+                                0,
+                                0,
+                                &pd.coeff[BlockType.index(.y, false)],
+                                factors[0..2].*,
+                                y_plane,
+                                stride,
+                                x_blk,
+                                y_blk,
+                            );
+                        }
+                    }
+                },
+                else => |mode| {
+                    prediction.predictBlock(
+                        16,
+                        @fromBackingInt(@intCast(@backingInt(mode))),
+                        y_plane,
+                        stride,
+                        row,
+                        col,
+                    );
+
+                    if (!skip) {
+                        for (0..16) |blk| {
+                            const x: u32 = @intCast(x_mb + (blk % 4) * 4);
+                            const y: u32 = @intCast(y_mb + (blk / 4) * 4);
+                            pd.addResidual(
+                                base,
+                                blk,
+                                1,
+                                y2[blk],
+                                &pd.coeff[BlockType.index(.y, true)],
+                                factors[0..2].*,
+                                y_plane,
+                                stride,
+                                x,
+                                y,
+                            );
+                        }
+                    }
+                },
+            }
+
+            const uv_stride: u32 = stride / 2;
+            prediction.predictBlock(8, intra.chroma_mode, planes[1], uv_stride, row, col);
+            prediction.predictBlock(8, intra.chroma_mode, planes[2], uv_stride, row, col);
+
+            if (!skip) {
+                for (16..24) |blk| {
+                    const x: u32 = @intCast(col * 8 + (blk % 2) * 4);
+                    const y: u32 = @intCast(row * 8 + ((blk % 4) / 2) * 4);
+                    pd.addResidual(
+                        base,
+                        blk,
+                        0,
+                        0,
+                        &pd.coeff[BlockType.index(.u, has_y2)],
+                        factors[4..6].*,
+                        planes[1 + (blk - 16) / 4],
+                        uv_stride,
+                        x,
+                        y,
+                    );
+                }
+            }
+        }
+
+        pub fn decodeInterMacroblock(
+            pd: *PartitionDecoder,
+            frame: *Frame,
+            reference_frame: *const Frame,
+            slice: Macroblock.List.Slice,
+            index: usize,
+            mb_cols: u32,
+            version: u3,
+        ) void {
+            const row: u32 = @intCast(index / mb_cols);
+            const col: u32 = @intCast(index % mb_cols);
+            const stride: u32 = frame.stride();
+            const planes: [3][]u8 = frame.visiblePlanes();
+            const ref_planes: [3][]u8 = reference_frame.planes();
+
+            const base: *Macroblock.Base = &slice.items(.base)[index];
+            const inter: *Macroblock.Inter = &slice.items(.inter)[index];
+
+            const has_y2: bool = base.hasY2();
+            const factors: *const [6]u16 = &pd.factors[base.segment_id];
+
+            const skip = base.skip;
+            const y2: [16]i16 = decodeY2(pd, base, col, skip, has_y2, factors);
+
+            const y_plane: []u8 = planes[0];
+            const x_mb: u32 = col * 16;
+            const y_mb: u32 = row * 16;
+
+            switch (base.mv_mode) {
+                .split => {
+                    var mvs = inter.sub_mv;
+                    const mv_q1_eq: bool = mvs[0] == mvs[1] and mvs[0] == mvs[4] and mvs[0] == mvs[5];
+                    const mv_q2_eq: bool = mvs[2] == mvs[3] and mvs[2] == mvs[6] and mvs[2] == mvs[7];
+                    const mv_q3_eq: bool = mvs[8] == mvs[9] and mvs[8] == mvs[12] and mvs[8] == mvs[13];
+                    const mv_q4_eq: bool = mvs[10] == mvs[11] and mvs[10] == mvs[14] and mvs[10] == mvs[15];
+
+                    for (&[_]bool{ mv_q1_eq, mv_q2_eq, mv_q3_eq, mv_q4_eq }, 0..) |eq, quarter| {
+                        const blk_id: usize = (quarter / 2) * 8 + (quarter % 2) * 2;
+
+                        if (eq) {
+                            const mv: *Macroblock.MotionVector = &mvs[blk_id];
+                            mv.clampToBorder(x_mb, y_mb, reference_frame.width, reference_frame.height, false);
+
+                            const x: u32 = @intCast(x_mb + (quarter % 2) * 8);
+                            const y: u32 = @intCast(y_mb + (quarter / 2) * 8);
+                            const ref_x: u32 = @bitCast(@as(i32, @bitCast(x)) + (mv.col >> 3) + Frame.padding);
+                            const ref_y: u32 = @bitCast(@as(i32, @bitCast(y)) + (mv.row >> 3) + Frame.padding);
+
+                            tapFilter(
+                                1,
+                                8,
+                                planes[0..1],
+                                y * stride + x,
+                                ref_planes[0..1],
+                                ref_y * stride + ref_x,
+                                stride,
+                                @intCast(mv.col & 7),
+                                @intCast(mv.row & 7),
+                                version == 0 or version > 3,
+                            );
+                        } else {
+                            for (&[_]usize{ blk_id, blk_id + 1, blk_id + 4, blk_id + 5 }) |id| {
+                                var mv: Macroblock.MotionVector = mvs[id];
+                                mv.clampToBorder(x_mb, y_mb, reference_frame.width, reference_frame.height, false);
+
+                                const x: u32 = @intCast(x_mb + (id % 4) * 4);
+                                const y: u32 = @intCast(y_mb + (id / 4) * 4);
+                                const ref_x: u32 = @bitCast(@as(i32, @bitCast(x)) + (mv.col >> 3) + Frame.padding);
+                                const ref_y: u32 = @bitCast(@as(i32, @bitCast(y)) + (mv.row >> 3) + Frame.padding);
+
+                                tapFilter(
+                                    1,
+                                    4,
+                                    planes[0..1],
+                                    y * stride + x,
+                                    ref_planes[0..1],
+                                    ref_y * stride + ref_x,
+                                    stride,
+                                    @intCast(mv.col & 7),
+                                    @intCast(mv.row & 7),
+                                    version == 0 or version > 3,
+                                );
+                            }
+                        }
+                    }
+                },
+                else => {
+                    var mv: Macroblock.MotionVector = inter.mv;
+                    mv.clampToBorder(x_mb, y_mb, reference_frame.width, reference_frame.height, false);
+
+                    const ref_x: u32 = @bitCast(@as(i32, @bitCast(x_mb)) + (mv.col >> 3) + Frame.padding);
+                    const ref_y: u32 = @bitCast(@as(i32, @bitCast(y_mb)) + (mv.row >> 3) + Frame.padding);
+
+                    const x_fraction: u3 = @intCast(mv.col & 7);
+                    const y_fraction: u3 = @intCast(mv.row & 7);
+
+                    tapFilter(
+                        1,
+                        16,
+                        planes[0..1],
+                        y_mb * stride + x_mb,
+                        ref_planes[0..1],
+                        ref_y * stride + ref_x,
+                        stride,
+                        x_fraction,
+                        y_fraction,
+                        version == 0 or version > 3,
+                    );
+                },
+            }
+
+            if (!skip) {
+                for (0..16) |blk| {
+                    const x: u32 = @intCast(x_mb + (blk % 4) * 4);
+                    const y: u32 = @intCast(y_mb + (blk / 4) * 4);
+                    pd.addResidual(
+                        base,
+                        blk,
+                        @intFromBool(has_y2),
+                        y2[blk],
+                        &pd.coeff[BlockType.index(.y, has_y2)],
+                        factors[0..2].*,
+                        y_plane,
+                        stride,
+                        x,
+                        y,
+                    );
+                }
+            }
+
+            const uv_stride: u32 = stride / 2;
+            const uv_x: u32 = x_mb / 2;
+            const uv_y: u32 = y_mb / 2;
+            var mvs: [4]Macroblock.MotionVector = inter.uvMv(base.mv_mode);
+            const per_block_filter: bool =
+                base.mv_mode == .split and !(mvs[0] == mvs[1] and mvs[0] == mvs[2] and mvs[0] == mvs[3]);
+            if (per_block_filter) {
+                for (&mvs, 0..) |*mv, blk_id| {
+                    const offset_x: usize = (blk_id % 2) * 4;
+                    const offset_y: usize = (blk_id / 2) * 4;
+
+                    const x: u32 = @intCast(uv_x + offset_x);
+                    const y: u32 = @intCast(uv_y + offset_y);
+                    mv.clampToBorder(x_mb, y_mb, reference_frame.width, reference_frame.height, true);
+                    if (version == 3) {
+                        mv.col = mv.col & ~@as(i16, 7);
+                        mv.row = mv.row & ~@as(i16, 7);
+                    }
+
+                    const ref_x: u32 = @bitCast(@as(i32, @bitCast(x)) + (mv.col >> 3) + Frame.padding / 2);
+                    const ref_y: u32 = @bitCast(@as(i32, @bitCast(y)) + (mv.row >> 3) + Frame.padding / 2);
+
+                    tapFilter(
+                        2,
+                        4,
+                        planes[1..3],
+                        y * uv_stride + x,
+                        ref_planes[1..3],
+                        ref_y * uv_stride + ref_x,
+                        uv_stride,
+                        @intCast(mv.col & 7),
+                        @intCast(mv.row & 7),
+                        version == 0 or version > 3,
+                    );
+                }
+            } else {
+                const mv: *Macroblock.MotionVector = &mvs[0];
+                mv.clampToBorder(x_mb, y_mb, reference_frame.width, reference_frame.height, true);
+                if (version == 3) {
+                    mv.col = mv.col & ~@as(i16, 7);
+                    mv.row = mv.row & ~@as(i16, 7);
+                }
+
+                const ref_x: u32 = @bitCast(@as(i32, @bitCast(uv_x)) + (mv.col >> 3) + Frame.padding / 2);
+                const ref_y: u32 = @bitCast(@as(i32, @bitCast(uv_y)) + (mv.row >> 3) + Frame.padding / 2);
+
+                tapFilter(
+                    2,
+                    8,
+                    planes[1..3],
+                    uv_y * uv_stride + uv_x,
+                    ref_planes[1..3],
+                    ref_y * uv_stride + ref_x,
+                    uv_stride,
+                    @intCast(mv.col & 7),
+                    @intCast(mv.row & 7),
+                    version == 0 or version > 3,
+                );
+            }
+
+            if (!skip) {
+                for (16..24) |blk| {
+                    const x: u32 = @intCast(col * 8 + (blk % 2) * 4);
+                    const y: u32 = @intCast(row * 8 + ((blk % 4) / 2) * 4);
+                    pd.addResidual(
+                        base,
+                        blk,
+                        0,
+                        0,
+                        &pd.coeff[BlockType.index(.u, has_y2)],
+                        factors[4..6].*,
+                        planes[1 + (blk - 16) / 4],
+                        uv_stride,
+                        x,
+                        y,
+                    );
+                }
+            }
+        }
+
+        // Also resets the non-zero contexts of skipped macroblocks, and sets base.skip until a
+        // block has coefficients. skip, has_y2 and factors are the caller's, so they're computed once.
+        inline fn decodeY2(
+            pd: *PartitionDecoder,
+            base: *Macroblock.Base,
+            col: u32,
+            skip: bool,
+            has_y2: bool,
+            factors: *const [6]u16,
+        ) [16]i16 {
+            if (col == 0) {
+                @branchHint(.unlikely);
+                pd.left = @splat(false);
+            }
+
+            const above: *[9]bool = &pd.above[col];
+            base.skip = true;
+
+            if (skip) {
+                above[0..8].* = @splat(false);
+                pd.left[0..8].* = @splat(false);
+                if (has_y2) {
+                    above[8] = false;
+                    pd.left[8] = false;
+                }
+            }
+
+            var y2: [16]i16 = @splat(0);
+            if (!skip and has_y2) {
+                const ctx: u2 = @as(u2, @intFromBool(above[8])) + @intFromBool(pd.left[8]);
+                const tokens: Tokens = decodeBlockTokens(
+                    &pd.bool_dec,
+                    &pd.coeff[BlockType.index(.y2, true)],
+                    ctx,
+                    0,
+                    factors[2..4].*,
+                );
+                const end = tokens.end;
+                above[8] = end > 0;
+                pd.left[8] = end > 0;
+                if (end > 0) {
+                    base.skip = false;
+                }
+                y2 = @bitCast(helpers.iwht(@bitCast(tokens.coeffs)));
+            }
+
+            return y2;
+        }
+
+        // Decodes one block's tokens, inverse transforms them and adds the residual to the prediction.
+        inline fn addResidual(
+            pd: *PartitionDecoder,
+            base: *Macroblock.Base,
+            blk: usize,
+            start: u8,
+            dc: i16,
+            probs: *const [8][3][11]u8,
+            factors: [2]u16,
+            plane: []u8,
+            stride: u32,
+            x: u32,
+            y: u32,
+        ) void {
+            const a: u3 = above_bit[blk];
+            const l: u3 = left_bit[blk];
+            const above: *[9]bool = &pd.above[(x >> if (blk < 16) 4 else 3)];
+            const ctx: u2 = @as(u2, @intFromBool(above[a])) + @intFromBool(pd.left[l]);
+
+            const tokens: Tokens = decodeBlockTokens(&pd.bool_dec, probs, ctx, start, factors);
+            const end = tokens.end;
+            var out = tokens.coeffs;
+            above[a] = end > start;
+            pd.left[l] = end > start;
+            if (end > start) {
+                base.skip = false;
+            }
+
+            if (start == 1) {
+                out[0] = dc;
+            }
+            if (end == 0 or (end <= 1 and out[0] == 0)) {
+                return;
+            }
+
+            var offset = @as(usize, y) * stride + x;
+            const residuals: [4]@Vector(4, i16) = helpers.idct(@bitCast(out), end <= 1);
+            inline for (0..4) |r| {
+                const row: *[4]u8 = plane[offset..][0..4];
+                row.* = @as(
+                    @Vector(4, u8),
+                    @intCast(clamp(residuals[r] + row.*, min_pix_value, max_pix_value)),
+                );
+                offset += stride;
+            }
+        }
+
+        const Tokens = struct { coeffs: @Vector(16, i16), end: u8 };
+
+        inline fn decodeBlockTokens(
+            bd: *bool_codec.Decoder,
+            probs: *const [8][3][11]u8,
+            ctx: u2,
+            start: u8,
+            factors: [2]u16,
+        ) Tokens {
+            if (!bd.readBoolBranchy(probs[tables.coeff_bands[start]][ctx][0])) {
+                return .{ .coeffs = @splat(0), .end = start };
+            }
+            return decodeTokensAfterFirst(bd, probs, ctx, start, factors);
+        }
+
+        noinline fn decodeTokensAfterFirst(
+            bd_ptr: *bool_codec.Decoder,
+            probs: *const [8][3][11]u8,
+            ctx: u2,
+            start: u8,
+            factors: [2]u16,
+        ) Tokens {
+            var local: bool_codec.Decoder = bd_ptr.*;
+            defer bd_ptr.* = local;
+            const bd: *bool_codec.Decoder = &local;
+            var out: [16]i16 = @splat(0);
+
+            var i: u8 = start;
+            var p: *const [11]u8 = &probs[tables.coeff_bands[i]][ctx];
+            while (true) {
+                while (!bd.readBoolBranchy(p[1])) {
+                    i += 1;
+                    if (i == 16) {
+                        @branchHint(.unlikely);
+                        return .{ .coeffs = out, .end = 16 };
+                    }
+                    p = &probs[tables.coeff_bands[i]][0];
+                }
+
+                const token: CompressedFrame.Token = @fromBackingInt(bd.readTreeComptime(&tables.coeff_tree, p, 4));
+                out[tables.zigzag[i]] = @truncate(token.dctValue(bd) * factors[@intFromBool(i != 0)]);
+                const token_ctx: u8 = token.contextIndex();
+                i += 1;
+                if (i == 16) {
+                    return .{ .coeffs = out, .end = 16 };
+                }
+
+                p = &probs[tables.coeff_bands[i]][token_ctx];
+                if (!bd.readBoolBranchy(p[0])) {
+                    return .{ .coeffs = out, .end = i };
+                }
+            }
+        }
+
+        fn tapFilter(
+            comptime count: u8,
+            comptime block_size: u8,
+            planes: *const [count][]u8,
+            x: u32,
+            ref_planes: *const [count][]u8,
+            ref_x: u32,
+            stride: u32,
+            x_fraction: u3,
+            y_fraction: u3,
+            bicubic: bool,
+        ) void {
+            @setEvalBranchQuota(5000);
+
+            var ref_offset: u32 = ref_x - 2 * stride - 2;
+
+            if (x_fraction == 0 and y_fraction == 0) {
+                ref_offset += 2 * stride + 2;
+                for (0..block_size) |r| {
+                    for (0..count) |p| {
+                        planes[p][x + r * stride ..][0..block_size].* = ref_planes[p][ref_offset..][0..block_size].*;
+                    }
+                    ref_offset += stride;
+                }
+                return;
+            }
+
+            const FilterOptions = bitpack struct(u4) { fraction: u3, bicubic: bool };
+
+            var result: [block_size + 5]@Vector(block_size * count, u8) = undefined;
+            if (x_fraction != 0) {
+                const start_idx: u8 = if (y_fraction == 0) 2 else 0;
+                const end_idx: u8 = if (y_fraction == 0) block_size + 2 else block_size + 5;
+                ref_offset += start_idx * stride;
+
+                switch (FilterOptions{ .fraction = x_fraction, .bicubic = bicubic }) {
+                    FilterOptions{ .fraction = 0, .bicubic = false } => unreachable,
+                    FilterOptions{ .fraction = 0, .bicubic = true } => unreachable,
+                    inline else => |case| for (start_idx..end_idx) |i| {
+                        var vecs: [6]@Vector(block_size * count, i16) = undefined;
+                        switch (count) {
+                            1 => for (0..6) |j| {
+                                vecs[j] = ref_planes[0][ref_offset + j ..][0..block_size].*;
+                            },
+                            2 => {
+                                const u: [16]u8 = ref_planes[0][ref_offset..][0..16].*;
+                                const v: [16]u8 = ref_planes[1][ref_offset..][0..16].*;
+                                const masks: [6][block_size * 2]i32 = comptime filterUVMasks(block_size);
+                                inline for (0..6) |j| {
+                                    vecs[j] = @shuffle(u8, u, v, masks[j]);
+                                }
+                            },
+                            else => @compileError("count must be 1 or 2"),
+                        }
+
+                        const res: @Vector(block_size * count, u8) = applyFilter(
+                            block_size * count,
+                            vecs,
+                            case.fraction,
+                            case.bicubic,
+                        );
+                        if (y_fraction == 0) {
+                            inline for (0..count) |p| {
+                                planes[p][x + (i - 2) * stride ..][0..block_size].* = std.simd.extract(
+                                    res,
+                                    block_size * p,
+                                    block_size,
+                                );
+                            }
+                        } else {
+                            result[i] = res;
+                        }
+                        ref_offset += stride;
+                    },
+                }
+            }
+
+            // Without a vertical fraction, the horizontal pass already wrote the block.
+            if (y_fraction == 0) {
+                return;
+            }
+
+            // Loads the rows from the reference planes into result.
+            var offset: u32 = ref_offset + 2;
+            if (x_fraction == 0) {
+                for (0..block_size + 5) |i| {
+                    switch (count) {
+                        1 => result[i] = ref_planes[0][offset..][0..block_size].*,
+                        2 => result[i] = std.simd.join(
+                            ref_planes[0][offset..][0..block_size].*,
+                            ref_planes[1][offset..][0..block_size].*,
+                        ),
+                        else => @compileError("count must be 1 or 2"),
+                    }
+                    offset += stride;
+                }
+            }
+
+            offset = x;
+            switch (FilterOptions{ .fraction = y_fraction, .bicubic = bicubic }) {
+                FilterOptions{ .fraction = 0, .bicubic = false } => unreachable,
+                FilterOptions{ .fraction = 0, .bicubic = true } => unreachable,
+                inline else => |case| for (0..block_size) |r| {
+                    var vecs: [6]@Vector(block_size * count, i16) = undefined;
+                    inline for (0..6) |j| {
+                        vecs[j] = result[r + j];
+                    }
+                    const res: @Vector(block_size * count, u8) = applyFilter(
+                        block_size * count,
+                        vecs,
+                        case.fraction,
+                        case.bicubic,
+                    );
+                    inline for (0..count) |p| {
+                        planes[p][offset..][0..block_size].* = std.simd.extract(res, block_size * p, block_size);
+                    }
+                    offset += stride;
+                },
+            }
+        }
+
+        fn filterUVMasks(comptime block_size: u8) [6][block_size * 2]i32 {
+            var masks: [6][block_size * 2]i32 = undefined;
+            for (0..6) |i| {
+                const c: @Vector(block_size, i32) = @splat(i);
+
+                masks[i][0..block_size].* = std.simd.iota(i32, block_size) + c;
+                masks[i][block_size..][0..block_size].* = ~std.simd.iota(i32, block_size) - c;
+            }
+
+            return masks;
+        }
+
+        fn applyFilter(
+            comptime block_size: u8,
+            vecs: [6]@Vector(block_size, i16),
+            comptime fraction: u3,
+            comptime bicubic: bool,
+        ) @Vector(block_size, u8) {
+            const min_pix: @Vector(block_size, i16) = @splat(0);
+            const max_pix: @Vector(block_size, i16) = @splat(255);
+
+            const filter: [6]i16 = if (bicubic) tables.filters[fraction] else tables.bilinear_filters[fraction];
+            const indices: [6]usize = if (bicubic) tables.filters_order[fraction] else [_]usize{ 0, 1, 2, 3, 4, 5 };
+            var sum: @Vector(block_size, i16) = @splat(64);
+            inline for (indices) |index| {
+                sum +|= vecs[index] * @as(@Vector(block_size, i16), @splat(filter[index]));
+            }
+            sum >>= @splat(7);
+            return @intCast(clamp(sum, min_pix, max_pix));
+        }
+    };
+
+    const LoopFilter = struct {
+        const Limits = CompressedFrame.LoopFilterLimits;
+
+        const VecU8 = @Vector(16, u8);
+
+        pub fn filterRow(
+            planes: *[3][]u8,
+            frame: *const CompressedFrame,
+            bases: []const Macroblock.Base,
+            lf_levels: *const [4][4][4]u7,
+            limits_lut: *const [64]Limits,
+            row: u32,
+            stride: u32,
+        ) void {
+            switch (frame.header.filter_type) {
+                .simple => runSimpleFilter(planes[0], frame, bases, lf_levels, limits_lut, row, stride),
+                .normal => runNormalFilter(planes, frame, bases, lf_levels, limits_lut, row, stride),
+            }
+        }
+
+        fn runSimpleFilter(
+            plane: []u8,
+            frame: *const CompressedFrame,
+            bases: []const Macroblock.Base,
+            lf_levels: *const [4][4][4]u7,
+            limits_lut: *const [64]Limits,
+            r: u32,
+            stride: u32,
+        ) void {
+            const mb_cols: usize = frame.mbCols();
+
+            for (0..mb_cols) |c| {
+                const base: Macroblock.Base = bases[r * mb_cols + c];
+                const x_mb: usize = c * 16;
+                const y_mb: u32 = r * 16;
+
+                const lf_level: u7 = base.loopFilterLevel(lf_levels);
+                if (lf_level == 0) {
+                    continue;
+                }
+
+                const limits: Limits = limits_lut[lf_level];
+                const filter_inner_edges: bool = base.filterInnerEdges();
+                const mb_offset: usize = y_mb * stride + x_mb;
+
+                switch (c != 0) {
+                    inline else => |has_left_edge| {
+                        simpleEdgeVertical(
+                            plane,
+                            mb_offset,
+                            stride,
+                            has_left_edge,
+                            filter_inner_edges,
+                            limits,
+                        );
+                    },
+                }
+
+                if (r != 0) {
+                    simpleEdgeHorizontal(plane, mb_offset, stride, limits.mbedge_limit);
+                }
+
+                if (filter_inner_edges) {
+                    for ([_]usize{ 4, 8, 12 }) |y| {
+                        simpleEdgeHorizontal(plane, mb_offset + y * stride, stride, limits.sub_bedge_limit);
+                    }
+                }
+            }
+        }
+
+        fn runNormalFilter(
+            planes: *[3][]u8,
+            frame: *const CompressedFrame,
+            bases: []const Macroblock.Base,
+            lf_levels: *const [4][4][4]u7,
+            limits_lut: *const [64]Limits,
+            r: u32,
+            stride: u32,
+        ) void {
+            const mb_cols: usize = frame.mbCols();
+            const uv_stride: u32 = stride / 2;
+
+            for (0..mb_cols) |c| {
+                const base: Macroblock.Base = bases[r * mb_cols + c];
+                const x_mb: usize = c * 16;
+                const y_mb: u32 = r * 16;
+
+                const lf_level: u7 = base.loopFilterLevel(lf_levels);
+                if (lf_level == 0) {
+                    continue;
+                }
+
+                const limits: Limits = limits_lut[lf_level];
+                const filter_inner_edges: bool = base.filterInnerEdges();
+                const mb_offset: usize = y_mb * stride + x_mb;
+                const uv_offset: usize = (r * 8 * uv_stride) + (c * 8);
+
+                switch (c != 0) {
+                    inline else => |has_left_edge| {
+                        normalVerticalEdge(
+                            planes[0],
+                            mb_offset,
+                            stride,
+                            limits,
+                            has_left_edge,
+                            filter_inner_edges,
+                        );
+
+                        normalVerticalEdgeUV(
+                            planes[1..3],
+                            uv_offset,
+                            uv_stride,
+                            limits,
+                            has_left_edge,
+                            filter_inner_edges,
+                        );
+                    },
+                }
+
+                if (r != 0) {
+                    normalHorizontalEdge(16, planes[0], mb_offset, stride, limits);
+                    normalHorizontalEdge(8, planes[1], uv_offset, uv_stride, limits);
+                    normalHorizontalEdge(8, planes[2], uv_offset, uv_stride, limits);
+                }
+
+                if (filter_inner_edges) {
+                    for ([_]usize{ 4, 8, 12 }) |y| {
+                        normalSubBlockHorizontalEdge(16, planes[0], mb_offset + y * stride, stride, limits);
+                    }
+
+                    const uv_inner: usize = uv_offset + 4 * uv_stride;
+                    normalSubBlockHorizontalEdge(8, planes[1], uv_inner, uv_stride, limits);
+                    normalSubBlockHorizontalEdge(8, planes[2], uv_inner, uv_stride, limits);
+                }
+            }
+        }
+
+        // The vertical edge filter is applied to the macroblock edge and the three subblock edges of the Y plane.
+        // Each edge process 16 rows of 8 pixels (4 to the left of the edge, 4 to the right)
+        fn normalVerticalEdge(
+            plane: []u8,
+            offset: usize,
+            stride: usize,
+            limits: Limits,
+            comptime has_left_edge: bool,
+            filter_inner_edges: bool,
+        ) void {
+            if (!has_left_edge and !filter_inner_edges) {
+                return;
+            }
+
+            // The macroblock edge reads and writes columns -4..3.
+            var edge: [8]VecU8 = undefined;
+            if (has_left_edge) {
+                edge = helpers.loadTransposed16x8(plane, offset - 4, plane, offset - 4 + 8 * stride, stride);
+                filterMB(16, &edge, limits.interior_limit, limits.mbedge_limit, limits.hev_thresh);
+            }
+
+            if (!filter_inner_edges) {
+                helpers.storeTransposed16x8(plane, offset - 4, plane, offset - 4 + 8 * stride, stride, edge);
+                return;
+            }
+
+            // The subblock edges read columns 0..15 after the macroblock edge. Everything is
+            // loaded before anything is stored, so no store is reloaded.
+            var rows: [16]VecU8 = undefined;
+            for (0..16) |i| {
+                rows[i] = plane[offset + i * stride ..][0..16].*;
+            }
+            var columns = helpers.transposeBlock(16, u8, rows);
+            if (has_left_edge) {
+                columns[0..4].* = edge[4..8].*;
+            }
+
+            inline for ([_]usize{ 4, 8, 12 }) |x| {
+                filterSubBlock(
+                    16,
+                    columns[x - 4 ..][0..8],
+                    limits.interior_limit,
+                    limits.sub_bedge_limit,
+                    limits.hev_thresh,
+                );
+            }
+
+            // Columns 0..3 of the edge are stored again by the block rows below.
+            if (has_left_edge) {
+                helpers.storeTransposed16x8(plane, offset - 4, plane, offset - 4 + 8 * stride, stride, edge);
+            }
+            rows = helpers.transposeBlock(16, u8, columns);
+            for (0..16) |i| {
+                plane[offset + i * stride ..][0..16].* = rows[i];
+            }
+        }
+
+        fn normalVerticalEdgeUV(
+            planes: [][]u8,
+            offset: usize,
+            stride: usize,
+            limits: Limits,
+            comptime has_left_edge: bool,
+            filter_inner_edges: bool,
+        ) void {
+            if (!has_left_edge and !filter_inner_edges) {
+                return;
+            }
+
+            // Lanes 0..7 are U rows and lanes 8..15 V rows.
+            if (has_left_edge and filter_inner_edges) {
+                // Columns -8..7 hold the macroblock edge (-4..3) and the subblock edge (0..7).
+                var rows: [16]VecU8 = undefined;
+                for (0..8) |i| {
+                    rows[i] = planes[0][offset + i * stride - 8 ..][0..16].*;
+                    rows[i + 8] = planes[1][offset + i * stride - 8 ..][0..16].*;
+                }
+                var columns = helpers.transposeBlock(16, u8, rows);
+                filterMB(16, columns[4..12], limits.interior_limit, limits.mbedge_limit, limits.hev_thresh);
+                filterSubBlock(16, columns[8..16], limits.interior_limit, limits.sub_bedge_limit, limits.hev_thresh);
+                rows = helpers.transposeBlock(16, u8, columns);
+                for (0..8) |i| {
+                    planes[0][offset + i * stride - 8 ..][0..16].* = rows[i];
+                    planes[1][offset + i * stride - 8 ..][0..16].* = rows[i + 8];
+                }
+                return;
+            }
+
+            // One edge: the macroblock edge on columns -4..3, or the subblock edge on 0..7.
+            const first: usize = if (has_left_edge) offset - 4 else offset;
+            var columns: [8]VecU8 = helpers.loadTransposed16x8(planes[0], first, planes[1], first, stride);
+            if (has_left_edge) {
+                filterMB(16, &columns, limits.interior_limit, limits.mbedge_limit, limits.hev_thresh);
+            } else {
+                filterSubBlock(16, &columns, limits.interior_limit, limits.sub_bedge_limit, limits.hev_thresh);
+            }
+            helpers.storeTransposed16x8(planes[0], first, planes[1], first, stride, columns);
+        }
+
+        inline fn normalHorizontalEdge(
+            comptime len: u8,
+            plane: []u8,
+            offset: usize,
+            stride: usize,
+            limits: Limits,
+        ) void {
+            const top: usize = offset - 4 * stride;
+            var rows: [8]VecN(len) = undefined;
+            for (&rows, 0..) |*row, k| {
+                row.* = plane[top + k * stride ..][0..len].*;
+            }
+
+            filterMB(len, &rows, limits.interior_limit, limits.mbedge_limit, limits.hev_thresh);
+
+            for (rows[1..7], 1..) |row, k| {
+                plane[top + k * stride ..][0..len].* = row;
+            }
+        }
+
+        fn normalSubBlockHorizontalEdge(
+            comptime len: u8,
+            plane: []u8,
+            offset: usize,
+            stride: usize,
+            limits: Limits,
+        ) void {
+            const top: usize = offset - 4 * stride;
+            var rows: [8]VecN(len) = undefined;
+            for (&rows, 0..) |*row, k| {
+                row.* = plane[top + k * stride ..][0..len].*;
+            }
+
+            filterSubBlock(len, &rows, limits.interior_limit, limits.sub_bedge_limit, limits.hev_thresh);
+
+            for (rows[2..6], 2..) |row, k| {
+                plane[top + k * stride ..][0..len].* = row;
+            }
+        }
+
+        fn simpleEdgeVertical(
+            plane: []u8,
+            mb_offset: usize,
+            stride: u32,
+            comptime has_left_edge: bool,
+            filter_inner_edges: bool,
+            limits: Limits,
+        ) void {
+            // Column x of the macroblock ends up in transposed[x + first_column].
+            const first_column: usize = if (has_left_edge) 2 else 0;
+            const start: usize = mb_offset - first_column;
+
+            var pixels: [16]VecU8 = undefined;
+            for (0..16) |i| {
+                pixels[i] = plane[start + i * stride ..][0..16].*;
+            }
+
+            var transposed = helpers.transposeBlock(16, u8, pixels);
+            if (has_left_edge) {
+                simpleSegment(transposed[0..4], limits.mbedge_limit);
+            }
+            if (filter_inner_edges) {
+                inline for ([_]usize{ 4, 8, 12 }) |x| {
+                    simpleSegment(transposed[x - 2 + first_column ..][0..4], limits.sub_bedge_limit);
+                }
+            }
+            pixels = helpers.transposeBlock(16, u8, transposed);
+
+            for (0..16) |i| {
+                plane[start + i * stride ..][0..16].* = pixels[i];
+            }
+        }
+
+        fn simpleEdgeHorizontal(
+            plane: []u8,
+            mb_offset: usize,
+            stride: u32,
+            limit: u8,
+        ) void {
+            var pixels: [4]VecU8 = undefined;
+            const offset: usize = mb_offset - 2 * stride;
+            for (0..4) |i| {
+                pixels[i] = plane[offset + i * stride ..][0..16].*;
+            }
+            simpleSegment(&pixels, limit);
+            plane[offset + stride ..][0..16].* = pixels[1];
+            plane[offset + 2 * stride ..][0..16].* = pixels[2];
+        }
+
+        fn simpleSegment(pixels: *[4]VecU8, edge_limit: u8) void {
+            const abs1: VecU8 = absDiff(pixels[1], pixels[2]);
+            const abs2: VecU8 = absDiff(pixels[0], pixels[3]);
+
+            const edge_diff: VecU8 = abs1 +| abs1 +| (abs2 >> @splat(1));
+            const mask = edge_diff <= @as(VecU8, @splat(edge_limit));
+
+            var updated: [4]VecU8 = pixels.*;
+            _ = commonAdjust(16, &updated, @splat(true));
+            pixels[1] = @select(u8, mask, updated[1], pixels[1]);
+            pixels[2] = @select(u8, mask, updated[2], pixels[2]);
+        }
+
+        fn filterMB(
+            comptime len: u8,
+            pixels: *[8]VecN(len),
+            int_limit: u8,
+            edge_limit: u8,
+            hev_thresh: u8,
+        ) void {
+            const VecI8 = @Vector(len, i8);
+            const VecI16 = @Vector(len, i16);
+            const xor_shift: VecN(len) = @splat(0x80);
+            const zero: VecI8 = @splat(0);
+            const three: VecI8 = @splat(3);
+            const four: VecI8 = @splat(4);
+            const round_bias: VecI16 = @splat(63);
+
+            const mask: @Vector(len, bool) = filterYes(len, pixels, int_limit, edge_limit);
+            const hv: @Vector(len, bool) = hev(len, pixels[2..6], hev_thresh);
+
+            // p2, p1, p0, q0, q1, q2 as signed values.
+            var s: [6]VecI8 = undefined;
+            for (&s, pixels[1..7]) |*value, pixel| {
+                value.* = @bitCast(pixel ^ xor_shift);
+            }
+
+            // w = c(c(p1 - q1) + 3 * (q0 - p0)). Adding the same step with saturation clamps
+            // like the single c() at the end, and a saturated step only matters once it does.
+            const diff: VecI8 = s[3] -| s[2];
+            var w: VecI8 = s[1] -| s[4];
+            inline for (0..3) |_| {
+                w +|= diff;
+            }
+            w = @select(i8, mask, w, zero);
+
+            // High edge variance: only p0 and q0 move, as in common_adjust. In other lanes
+            // w_hev is 0, so (0 + 4) >> 3 and (0 + 3) >> 3 leave them unchanged.
+            const w_hev = @select(i8, hv, w, zero);
+            s[3] -|= (w_hev +| four) >> @splat(3);
+            s[2] +|= (w_hev +| three) >> @splat(3);
+
+            // Otherwise p2..q2 move by 27, 18 and 9 times w / 128. In hev lanes w_wide is 0
+            // and 63 >> 7 is 0.
+            const w_wide: VecI16 = @select(i8, hv, zero, w);
+            inline for ([_]i16{ 27, 18, 9 }, 0..) |weight, k| {
+                const scale: VecI16 = @splat(weight);
+                const a: VecI8 = @intCast((w_wide * scale + round_bias) >> @splat(7));
+                s[3 + k] -|= a;
+                s[2 - k] +|= a;
+            }
+
+            for (pixels[1..7], s) |*pixel, value| {
+                pixel.* = @as(VecN(len), @bitCast(value)) ^ xor_shift;
+            }
+        }
+
+        fn filterSubBlock(
+            comptime len: u8,
+            pixels: *[8]VecN(len),
+            int_limit: u8,
+            edge_limit: u8,
+            hev_thresh: u8,
+        ) void {
+            const xor_shift: VecN(len) = @splat(0x80);
+            const one: @Vector(len, i8) = @splat(1);
+
+            var new_pixels: [4]VecN(len) = pixels[2..6].*;
+            const p1: @Vector(len, i8) = @bitCast(new_pixels[0] ^ xor_shift);
+            const q1: @Vector(len, i8) = @bitCast(new_pixels[3] ^ xor_shift);
+
+            const mask: @Vector(len, bool) = filterYes(len, pixels, int_limit, edge_limit);
+
+            const hv: @Vector(len, bool) = hev(len, pixels[2..6], hev_thresh);
+            const a: @Vector(len, i8) = (commonAdjust(len, &new_pixels, hv) + one) >> @splat(1);
+            new_pixels[0] = @select(u8, hv, new_pixels[0], @as(VecN(len), @bitCast(p1 +| a)) ^ xor_shift);
+            new_pixels[3] = @select(u8, hv, new_pixels[3], @as(VecN(len), @bitCast(q1 -| a)) ^ xor_shift);
+
+            for (pixels[2..6], new_pixels) |*pixel, new_pixel| {
+                pixel.* = @select(u8, mask, new_pixel, pixel.*);
+            }
+        }
+
+        fn commonAdjust(
+            comptime len: u8,
+            pixels: *[4]VecN(len),
+            use_outer_taps: @Vector(len, bool),
+        ) @Vector(len, i8) {
+            const xor_shift: VecN(len) = @splat(0x80);
+            const three: @Vector(len, i8) = @splat(3);
+            const four: @Vector(len, i8) = @splat(4);
+
+            var s: [4]@Vector(len, i8) = undefined;
+            for (0..4) |i| {
+                s[i] = @bitCast(pixels[i] ^ xor_shift);
+            }
+
+            var sum = @select(i8, use_outer_taps, s[0] -| s[3], @as(@Vector(len, i8), @splat(0)));
+            const diff: @Vector(len, i8) = s[2] -| s[1];
+            sum +|= diff;
+            sum +|= diff;
+            sum +|= diff;
+
+            const b: @Vector(len, i8) = (sum +| three) >> @splat(3);
+            const a: @Vector(len, i8) = (sum +| four) >> @splat(3);
+
+            pixels[2] = @as(VecN(len), @bitCast(s[2] -| a)) ^ xor_shift;
+            pixels[1] = @as(VecN(len), @bitCast(s[1] +| b)) ^ xor_shift;
+
+            return a;
+        }
+
+        fn filterYes(
+            comptime len: u8,
+            pixels: *const [8]VecN(len),
+            int_limit: u8,
+            edge_limit: u8,
+        ) @Vector(len, bool) {
+            const edge: VecN(len) = @splat(edge_limit);
+            const interior: VecN(len) = @splat(int_limit);
+
+            const abs_p0q0: VecN(len) = absDiff(pixels[3], pixels[4]);
+            const abs_p1q1: VecN(len) = absDiff(pixels[2], pixels[5]);
+            const sum: VecN(len) = (abs_p0q0 +| abs_p0q0) +| (abs_p1q1 >> @splat(1));
+
+            var max_diff: VecN(len) = @splat(0);
+            inline for ([_]u8{ 0, 1, 2, 4, 5, 6 }) |i| {
+                max_diff = @max(max_diff, absDiff(pixels[i], pixels[i + 1]));
+            }
+            return (sum <= edge) & (max_diff <= interior);
+        }
+
+        fn hev(
+            comptime len: u8,
+            pixels: *const [4]VecN(len),
+            threshold: u8,
+        ) @Vector(len, bool) {
+            const thresh: VecN(len) = @splat(threshold);
+            return @max(absDiff(pixels[0], pixels[1]), absDiff(pixels[2], pixels[3])) > thresh;
+        }
+
+        fn VecN(comptime len: u8) type {
+            return @Vector(len, u8);
+        }
+
+        inline fn absDiff(a: anytype, b: @TypeOf(a)) @TypeOf(a) {
+            return @max(a, b) - @min(a, b);
+        }
+
+        const simple_edge_limit = 100;
+
+        // Rows are p1, p0, q0, q1; each column is one segment.
+        const simple_edge_input = [4][16]u8{
+            .{ 100, 0, 128, 110, 100, 100, 0, 245, 192, 63, 150, 255, 0, 100, 100, 100 },
+            .{ 100, 0, 128, 110, 100, 100, 0, 245, 128, 130, 100, 250, 5, 100, 100, 102 },
+            .{ 110, 200, 128, 100, 140, 140, 10, 255, 130, 128, 120, 255, 0, 101, 102, 100 },
+            .{ 110, 200, 128, 100, 140, 142, 10, 255, 64, 192, 30, 100, 155, 100, 100, 100 },
+        };
+
+        // Lanes:
+        //  0 small step          1 large edge (skipped)   2 flat              3 falling step
+        //  4 mask == limit       5 mask == limit + 1      6 dark step         7 bright step
+        //  8 p1 - q1 saturates   9 p1 - q1 saturates (-)  10 filter clamps    11 p0 saturates at 255
+        //  12 p0 saturates at 0  13 rounds to no change   14 rounds up        15 rounds down
+        const simple_edge_expected = [4][16]u8{
+            simple_edge_input[0],
+            .{ 102, 0, 128, 107, 110, 100, 2, 247, 143, 114, 115, 255, 0, 100, 101, 101 },
+            .{ 107, 200, 128, 102, 130, 140, 7, 252, 115, 144, 105, 240, 16, 101, 101, 101 },
+            simple_edge_input[3],
+        };
+
+        const normal_int_limit = 30;
+        const normal_edge_limit = 180;
+        const normal_hev_thresh = 4;
+
+        // Rows are p3, p2, p1, p0, q0, q1, q2, q3; each column is one segment.
+        const normal_edge_input = [8][16]u8{
+            .{ 100, 90, 0, 40, 80, 50, 100, 100, 100, 100, 230, 0, 60, 110, 100, 100 },
+            .{ 100, 90, 0, 80, 80, 50, 100, 100, 100, 100, 235, 0, 60, 110, 100, 100 },
+            .{ 100, 90, 0, 80, 80, 50, 100, 100, 100, 100, 240, 2, 60, 110, 60, 100 },
+            .{ 100, 100, 0, 80, 80, 50, 100, 100, 104, 105, 245, 4, 60, 110, 60, 100 },
+            .{ 110, 110, 80, 90, 90, 50, 170, 170, 112, 112, 255, 12, 132, 100, 62, 101 },
+            .{ 110, 110, 80, 90, 90, 50, 180, 182, 116, 117, 255, 12, 132, 100, 62, 101 },
+            .{ 110, 110, 80, 90, 90, 50, 180, 182, 116, 117, 255, 12, 132, 100, 62, 101 },
+            .{ 110, 110, 80, 90, 130, 50, 180, 182, 116, 117, 255, 12, 132, 100, 62, 101 },
+        };
+
+        // Lanes:
+        //  0 small step             1 high edge variance      2 edge above limit      3 |p3 - p2| above interior limit
+        //  4 |q3 - q2| above limit  5 flat                    6 edge == limit (hev)   7 edge == limit + 1
+        //  8 hev == threshold       9 hev == threshold + 1    10 bright, saturates    11 dark step
+        //  12 w clamps (MB)         13 falling step           14 |p2 - p1| above      15 rounds to no change
+        const normal_mb_expected = [8][16]u8{
+            normal_edge_input[0],
+            .{ 101, 90, 0, 80, 80, 50, 100, 100, 101, 100, 235, 1, 69, 109, 100, 100 },
+            .{ 103, 90, 0, 80, 80, 50, 100, 100, 101, 100, 240, 4, 78, 107, 60, 100 },
+            .{ 104, 101, 0, 80, 80, 50, 115, 100, 106, 105, 247, 7, 87, 106, 60, 100 },
+            .{ 106, 109, 80, 90, 90, 50, 155, 170, 110, 111, 253, 9, 105, 104, 62, 101 },
+            .{ 107, 110, 80, 90, 90, 50, 180, 182, 115, 117, 255, 10, 114, 103, 62, 101 },
+            .{ 109, 110, 80, 90, 90, 50, 180, 182, 115, 117, 255, 11, 123, 101, 62, 101 },
+            normal_edge_input[7],
+        };
+
+        const normal_subblock_expected = [8][16]u8{
+            normal_edge_input[0],
+            normal_edge_input[1],
+            .{ 102, 90, 0, 80, 80, 50, 100, 100, 102, 100, 240, 4, 68, 108, 60, 100 },
+            .{ 104, 101, 0, 80, 80, 50, 115, 100, 107, 105, 247, 7, 75, 106, 60, 100 },
+            .{ 106, 109, 80, 90, 90, 50, 155, 170, 109, 111, 253, 9, 117, 104, 62, 101 },
+            .{ 108, 110, 80, 90, 90, 50, 180, 182, 114, 117, 255, 10, 124, 102, 62, 101 },
+            normal_edge_input[6],
+            normal_edge_input[7],
+        };
+
+        test "subblock filter on 16 lanes" {
+            var pixels: [8]VecU8 = @bitCast(normal_edge_input);
+            filterSubBlock(16, &pixels, normal_int_limit, normal_edge_limit, normal_hev_thresh);
+
+            for (normal_subblock_expected, pixels) |expected, actual| {
+                try std.testing.expectEqual(@as(VecU8, expected), actual);
+            }
+        }
+
+        test "macroblock filter on 16 lanes" {
+            var pixels: [8]VecU8 = @bitCast(normal_edge_input);
+            filterMB(16, &pixels, normal_int_limit, normal_edge_limit, normal_hev_thresh);
+
+            for (normal_mb_expected, pixels) |expected, actual| {
+                try std.testing.expectEqual(@as(VecU8, expected), actual);
+            }
+        }
+
+        test "simple segment simd filters 16 segments" {
+            var pixels: [4]VecU8 = @bitCast(simple_edge_input);
+            simpleSegment(&pixels, simple_edge_limit);
+
+            for (simple_edge_expected, pixels) |expected, actual| {
+                try std.testing.expectEqual(@as(VecU8, expected), actual);
+            }
+        }
+    };
+
+    test "vp8 rejects empty, truncated, bad-magic, and zero-dimension inputs without panicking" {
+        var dec = Decoder.init(testing_allocator, .{});
+        defer dec.deinit();
+
+        try expectError(error.ParseError, dec.decode(&.{}));
+        try expectError(error.ParseError, dec.decode(&.{ 0x00, 0x01 }));
+        // Interframe before any keyframe.
+        try expectError(error.NoReferenceFrame, dec.decode(&.{ 0x11, 0x00, 0x00, 0x00 }));
+        // Keyframe with wrong start code.
+        try expectError(error.ParseError, dec.decode(&.{ 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 16, 0, 16, 0 }));
+        // Keyframe with valid start code (0x9d 0x01 0x2a) but width == 0 or height == 0.
+        try expectError(error.ParseError, dec.decode(&.{ 0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0, 0, 16, 0 }));
+        try expectError(error.ParseError, dec.decode(&.{ 0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 16, 0, 0, 0 }));
+        // Keyframe claiming huge first partition beyond buffer length.
+        try expectError(error.ParseError, dec.decode(&.{ 0xf0, 0xff, 0xff, 0x9d, 0x01, 0x2a, 16, 0, 16, 0 }));
+
+        // Deterministic fuzz: random corrupt packets must never panic or leak.
+        var prng = Random.DefaultPrng.init(0x7670_3866);
+        const rnd: Random = prng.random();
+        var buf: [256]u8 = undefined;
+        for (0..200) |iter| {
+            const len = rnd.uintAtMost(usize, buf.len);
+            rnd.bytes(buf[0..len]);
+            if (iter % 3 == 0 and len >= 10) {
+                // Force keyframe tag + valid start code + small valid dimensions to reach deeper parser paths.
+                buf[0] &= 0xfe;
+                buf[3] = 0x9d;
+                buf[4] = 0x01;
+                buf[5] = 0x2a;
+                buf[6] = 16;
+                buf[7] = 0;
+                buf[8] = 16;
+                buf[9] = 0;
+            }
+            if (dec.decode(buf[0..len])) |_| {} else |_| {}
+        }
+        dec.reset();
+    }
+
+    test {
+        refAllDecls(@This());
+        refAllDecls(bool_codec);
+        refAllDecls(Frame);
+        refAllDecls(helpers);
+        refAllDecls(LoopFilter);
+    }
+};
+
+// ============================================================================
+// SECTION - webm (pure-Zig streaming EBML/WebM demuxer + muxer for VP8 + Vorbis)
+// ============================================================================
+//
+// Reads `.webm` (and VP8/Vorbis `.mkv`) incrementally from either an `Io.File`
+// (64 KiB read-ahead chunks, bounded memory) or an in-memory byte slice.
+// Supports unknown-size streaming Segments/Clusters, SimpleBlock & BlockGroup,
+// and all Matroska lacing modes (none, Xiph, fixed-size, EBML signed deltas).
+// `Muxer.encode` builds spec-compliant `.webm` containers in pure Zig for tests
+// and tooling.
+
+pub const webm = struct {
+    pub const Error = error{
+        InvalidHeader,
+        UnsupportedDocType,
+        InvalidVint,
+        TruncatedStream,
+        InvalidLacing,
+        BlockTooLarge,
+        NoPlayableTracks,
+        IoError,
+        OutOfMemory,
+    };
+
+    pub const TrackKind = enum(u8) { video, audio };
+
+    pub const VideoTrack = struct {
+        track_number: u64 = 0,
+        width: u32 = 0,
+        height: u32 = 0,
+        display_width: u32 = 0,
+        display_height: u32 = 0,
+        default_duration_ns: u64 = 0,
+    };
+
+    pub const AudioTrack = struct {
+        track_number: u64 = 0,
+        sample_rate: f64 = 0.0,
+        channels: u32 = 0,
+        codec_private: []u8 = &.{},
+        codec_delay_ns: u64 = 0,
+    };
+
+    pub const Packet = struct {
+        kind: TrackKind,
+        pts_ns: u64,
+        is_keyframe: bool,
+        /// Slice into the reader's reusable packet buffer (valid until the next `nextPacket` or `deinit`).
+        bytes: []const u8,
+    };
+
+    // EBML / Matroska / WebM element IDs (with VINT marker bits intact).
+    const id_ebml: u32 = 0x1A45DFA3;
+    const id_doc_type: u32 = 0x4282;
+    const id_doc_type_version: u32 = 0x4287;
+    const id_doc_type_read_version: u32 = 0x4285;
+    const id_segment: u32 = 0x18538067;
+    const id_seek_head: u32 = 0x114D9B74;
+    const id_info: u32 = 0x1549A966;
+    const id_timestamp_scale: u32 = 0x2AD7B1;
+    const id_duration: u32 = 0x4489;
+    const id_tracks: u32 = 0x1654AE6B;
+    const id_track_entry: u32 = 0xAE;
+    const id_track_number: u32 = 0xD7;
+    const id_track_type: u32 = 0x83;
+    const id_default_duration: u32 = 0x23E383;
+    const id_codec_id: u32 = 0x86;
+    const id_codec_private: u32 = 0x63A2;
+    const id_codec_delay: u32 = 0x56AA;
+    const id_video: u32 = 0xE0;
+    const id_pixel_width: u32 = 0xB0;
+    const id_pixel_height: u32 = 0xBA;
+    const id_display_width: u32 = 0x54B0;
+    const id_display_height: u32 = 0x54BA;
+    const id_audio: u32 = 0xE1;
+    const id_sampling_frequency: u32 = 0xB5;
+    const id_channels: u32 = 0x9F;
+    const id_cluster: u32 = 0x1F43B675;
+    const id_cluster_timestamp: u32 = 0xE7;
+    const id_simple_block: u32 = 0xA3;
+    const id_block_group: u32 = 0xA0;
+    const id_block: u32 = 0xA1;
+    const id_reference_block: u32 = 0xFB;
+    const id_cues: u32 = 0x1C53BB6B;
+    const id_tags: u32 = 0x1254C367;
+    const id_chapters: u32 = 0x1043A770;
+    const id_attachments: u32 = 0x1941A469;
+
+    const max_block_bytes: usize = 16 * 1024 * 1024;
+    const max_header_bytes: usize = 2 * 1024 * 1024;
+    const file_chunk_bytes: usize = 64 * 1024;
+
+    const VintValue = struct {
+        value: u64,
+        byte_len: u4,
+        is_unknown: bool,
+    };
+
+    const ElementHeader = struct {
+        id: u32,
+        size: ?u64,
+        data_offset: u64,
+    };
+
+    const LaceSpan = struct {
+        offset: usize,
+        len: usize,
+    };
+
+    const Source = union(enum) {
+        memory: struct {
+            bytes: []const u8,
+            pos: usize,
+        },
+        file: struct {
+            io: Io,
+            handle: Io.File,
+            buf: []u8,
+            buf_pos: usize,
+            buf_len: usize,
+            file_offset: u64,
+            total_size: u64,
+        },
+
+        fn position(self: *const Source) u64 {
+            return switch (self.*) {
+                .memory => |m| _u64(m.pos),
+                .file => |f| f.file_offset - _u64(f.buf_len - f.buf_pos),
+            };
+        }
+
+        fn isEof(self: *Source) Error!bool {
+            switch (self.*) {
+                .memory => |m| return m.pos >= m.bytes.len,
+                .file => |*f| {
+                    if (f.buf_pos < f.buf_len) {
+                        return false;
+                    }
+                    if (f.file_offset >= f.total_size) {
+                        return true;
+                    }
+                    try refillFile(f);
+                    return f.buf_len == 0;
+                },
+            }
+        }
+
+        fn seekTo(self: *Source, offset: u64) Error!void {
+            switch (self.*) {
+                .memory => |*m| {
+                    if (offset > _u64(m.bytes.len)) {
+                        return error.TruncatedStream;
+                    }
+                    m.pos = @intCast(offset);
+                },
+                .file => |*f| {
+                    if (offset > f.total_size) {
+                        return error.TruncatedStream;
+                    }
+                    const buf_start: u64 = f.file_offset - _u64(f.buf_len);
+                    if (offset >= buf_start and offset <= f.file_offset) {
+                        f.buf_pos = @intCast(offset - buf_start);
+                    } else {
+                        f.file_offset = offset;
+                        f.buf_pos = 0;
+                        f.buf_len = 0;
+                    }
+                },
+            }
+        }
+
+        fn readByte(self: *Source) Error!u8 {
+            switch (self.*) {
+                .memory => |*m| {
+                    if (m.pos >= m.bytes.len) {
+                        return error.TruncatedStream;
+                    }
+                    const b: u8 = m.bytes[m.pos];
+                    m.pos += 1;
+                    return b;
+                },
+                .file => |*f| {
+                    if (f.buf_pos >= f.buf_len) {
+                        try refillFile(f);
+                        if (f.buf_len == 0) {
+                            return error.TruncatedStream;
+                        }
+                    }
+                    const b: u8 = f.buf[f.buf_pos];
+                    f.buf_pos += 1;
+                    return b;
+                },
+            }
+        }
+
+        fn readExact(self: *Source, dst: []u8) Error!void {
+            switch (self.*) {
+                .memory => |*m| {
+                    if (m.pos + dst.len > m.bytes.len) {
+                        return error.TruncatedStream;
+                    }
+                    @memcpy(dst, m.bytes[m.pos..][0..dst.len]);
+                    m.pos += dst.len;
+                },
+                .file => |*f| {
+                    var written: usize = 0;
+                    while (written < dst.len) {
+                        const avail: usize = f.buf_len - f.buf_pos;
+                        if (avail > 0) {
+                            const take: usize = @min(avail, dst.len - written);
+                            @memcpy(dst[written..][0..take], f.buf[f.buf_pos..][0..take]);
+                            f.buf_pos += take;
+                            written += take;
+                            continue;
+                        }
+                        // Large read directly from file without double-copying through the 64 KiB buffer.
+                        const remaining: usize = dst.len - written;
+                        if (remaining >= f.buf.len) {
+                            const got: usize = f.handle.readPositional(
+                                f.io,
+                                &.{dst[written..]},
+                                f.file_offset,
+                            ) catch return error.IoError;
+                            if (got == 0) {
+                                return error.TruncatedStream;
+                            }
+                            f.file_offset += _u64(got);
+                            written += got;
+                            continue;
+                        }
+                        try refillFile(f);
+                        if (f.buf_len == 0) {
+                            return error.TruncatedStream;
+                        }
+                    }
+                },
+            }
+        }
+
+        fn skip(self: *Source, count: u64) Error!void {
+            switch (self.*) {
+                .memory => |*m| {
+                    const remaining: u64 = _u64(m.bytes.len - m.pos);
+                    if (count > remaining) {
+                        return error.TruncatedStream;
+                    }
+                    m.pos += @intCast(count);
+                },
+                .file => |*f| {
+                    const avail: u64 = _u64(f.buf_len - f.buf_pos);
+                    if (count <= avail) {
+                        f.buf_pos += @intCast(count);
+                        return;
+                    }
+                    const target: u64 = self.position() + count;
+                    if (target > f.total_size) {
+                        return error.TruncatedStream;
+                    }
+                    f.file_offset = target;
+                    f.buf_pos = 0;
+                    f.buf_len = 0;
+                },
+            }
+        }
+
+        fn refillFile(f: anytype) Error!void {
+            f.buf_pos = 0;
+            f.buf_len = 0;
+            if (f.file_offset >= f.total_size) {
+                return;
+            }
+            const got: usize = f.handle.readPositional(
+                f.io,
+                &.{f.buf},
+                f.file_offset,
+            ) catch return error.IoError;
+            f.buf_len = got;
+            f.file_offset += _u64(got);
+        }
+
+        fn readVint(self: *Source, comptime keep_marker: bool) Error!VintValue {
+            const first: u8 = try self.readByte();
+            if (first == 0) {
+                return error.InvalidVint;
+            }
+            const leading_zeros: u4 = @clz(first);
+            const byte_len: u4 = leading_zeros + 1;
+            if (keep_marker and byte_len > 4) {
+                return error.InvalidVint;
+            }
+            var val: u64 = if (keep_marker)
+                first
+            else
+                first & ((@as(u8, 1) << @intCast(7 - leading_zeros)) - 1);
+            var idx: u4 = 1;
+            while (idx < byte_len) : (idx += 1) {
+                const next_byte: u8 = try self.readByte();
+                val = (val << 8) | next_byte;
+            }
+            const is_unknown: bool = if (keep_marker)
+                false
+            else blk: {
+                const data_bits: u6 = @as(u6, byte_len) * 7;
+                const all_ones: u64 = (@as(u64, 1) << data_bits) - 1;
+                break :blk val == all_ones;
+            };
+            return .{ .value = val, .byte_len = byte_len, .is_unknown = is_unknown };
+        }
+
+        fn readElementHeader(self: *Source) Error!ElementHeader {
+            const id_vint: VintValue = try self.readVint(true);
+            const size_vint: VintValue = try self.readVint(false);
+            return .{
+                .id = @intCast(id_vint.value),
+                .size = if (size_vint.is_unknown) null else size_vint.value,
+                .data_offset = self.position(),
+            };
+        }
+
+        fn readUint(self: *Source, size: u64) Error!u64 {
+            if (size == 0) {
+                return 0;
+            }
+            if (size > 8) {
+                return error.InvalidHeader;
+            }
+            var buf: [8]u8 = @splat(0);
+            const count: usize = @intCast(size);
+            try self.readExact(buf[8 - count ..]);
+            return readInt(u64, &buf, .big);
+        }
+
+        fn readFloat(self: *Source, size: u64) Error!f64 {
+            if (size == 4) {
+                var buf: [4]u8 = undefined;
+                try self.readExact(&buf);
+                const bits: u32 = readInt(u32, &buf, .big);
+                const fval: f32 = @bitCast(bits);
+                return @floatCast(fval);
+            }
+            if (size == 8) {
+                var buf: [8]u8 = undefined;
+                try self.readExact(&buf);
+                const bits: u64 = readInt(u64, &buf, .big);
+                return @bitCast(bits);
+            }
+            if (size == 0) {
+                return 0.0;
+            }
+            return error.InvalidHeader;
+        }
+    };
+
+    fn isTopLevelSegmentChild(id: u32) bool {
+        return switch (id) {
+            id_seek_head, id_info, id_tracks, id_cluster, id_cues, id_tags, id_chapters, id_attachments => true,
+            else => false,
+        };
+    }
+
+    /// Reads a VINT from an in-memory block buffer (data value, marker stripped).
+    fn readSliceVint(slice: []const u8, pos: *usize) Error!VintValue {
+        if (pos.* >= slice.len) {
+            return error.TruncatedStream;
+        }
+        const first: u8 = slice[pos.*];
+        if (first == 0) {
+            return error.InvalidVint;
+        }
+        const leading_zeros: u4 = @clz(first);
+        const byte_len: u4 = leading_zeros + 1;
+        if (pos.* + byte_len > slice.len) {
+            return error.TruncatedStream;
+        }
+        var val: u64 = first & ((@as(u8, 1) << @intCast(7 - leading_zeros)) - 1);
+        pos.* += 1;
+        var idx: u4 = 1;
+        while (idx < byte_len) : (idx += 1) {
+            val = (val << 8) | slice[pos.*];
+            pos.* += 1;
+        }
+        const data_bits: u6 = @as(u6, byte_len) * 7;
+        const all_ones: u64 = (@as(u64, 1) << data_bits) - 1;
+        return .{ .value = val, .byte_len = byte_len, .is_unknown = val == all_ones };
+    }
+
+    /// Streaming WebM demuxer. Reads headers up to the first Cluster on `init*`, then yields one
+    /// VP8 or Vorbis packet per `nextPacket()` call in bounded memory.
+    pub const Reader = struct {
+        gpa: Allocator,
+        source: Source,
+        segment_end: ?u64 = null,
+        timestamp_scale_ns: u64 = 1_000_000,
+        duration_ticks: f64 = 0.0,
+        video_track: ?VideoTrack = null,
+        audio_track: ?AudioTrack = null,
+        first_cluster_offset: ?u64 = null,
+
+        in_cluster: bool = false,
+        cluster_end: ?u64 = null,
+        cluster_timestamp: u64 = 0,
+        pending_header: ?ElementHeader = null,
+
+        block_buf: ArrayList(u8) = .empty,
+        lace_spans: ArrayList(LaceSpan) = .empty,
+        lace_index: usize = 0,
+        lace_kind: TrackKind = .video,
+        lace_pts_ns: u64 = 0,
+        lace_is_keyframe: bool = false,
+
+        pub fn initMemory(gpa: Allocator, bytes: []const u8) Error!Reader {
+            var reader: Reader = .{
+                .gpa = gpa,
+                .source = .{ .memory = .{ .bytes = bytes, .pos = 0 } },
+            };
+            errdefer reader.deinit();
+            try reader.parseHeaders();
+            return reader;
+        }
+
+        /// Opens a streaming reader over `file`, buffering reads in 64 KiB chunks. Caller keeps `file`
+        /// open for the lifetime of `Reader` and closes it after `deinit`.
+        pub fn initFile(gpa: Allocator, io: Io, file: Io.File) Error!Reader {
+            const total_size: u64 = file.length(io) catch return error.IoError;
+            const chunk_buf: []u8 = try gpa.alloc(u8, file_chunk_bytes);
+            var reader: Reader = .{
+                .gpa = gpa,
+                .source = .{
+                    .file = .{
+                        .io = io,
+                        .handle = file,
+                        .buf = chunk_buf,
+                        .buf_pos = 0,
+                        .buf_len = 0,
+                        .file_offset = 0,
+                        .total_size = total_size,
+                    },
+                },
+            };
+            errdefer reader.deinit();
+            try reader.parseHeaders();
+            return reader;
+        }
+
+        pub fn deinit(self: *Reader) void {
+            if (self.audio_track) |track| {
+                self.gpa.free(track.codec_private);
+            }
+            self.block_buf.deinit(self.gpa);
+            self.lace_spans.deinit(self.gpa);
+            switch (self.source) {
+                .file => |f| self.gpa.free(f.buf),
+                .memory => {},
+            }
+            self.* = .{
+                .gpa = self.gpa,
+                .source = .{ .memory = .{ .bytes = &.{}, .pos = 0 } },
+            };
+        }
+
+        pub fn durationSeconds(self: *const Reader) f64 {
+            if (self.duration_ticks <= 0.0) {
+                return 0.0;
+            }
+            return self.duration_ticks * _f64(self.timestamp_scale_ns) * 1.0e-9;
+        }
+
+        /// Seeks back to the first Cluster in O(1) without re-parsing EBML/Track headers.
+        pub fn rewind(self: *Reader) Error!void {
+            self.in_cluster = false;
+            self.cluster_end = null;
+            self.cluster_timestamp = 0;
+            self.pending_header = null;
+            self.lace_spans.clearRetainingCapacity();
+            self.lace_index = 0;
+            if (self.first_cluster_offset) |offset| {
+                try self.source.seekTo(offset);
+            }
+        }
+
+        /// Reads and returns the next video (VP8) or audio (Vorbis) packet, or `null` at EOF.
+        pub fn nextPacket(self: *Reader) Error!?Packet {
+            if (self.lace_index < self.lace_spans.items.len) {
+                const span: LaceSpan = self.lace_spans.items[self.lace_index];
+                self.lace_index += 1;
+                return .{
+                    .kind = self.lace_kind,
+                    .pts_ns = self.lace_pts_ns,
+                    .is_keyframe = self.lace_is_keyframe and self.lace_index == 1,
+                    .bytes = self.block_buf.items[span.offset..][0..span.len],
+                };
+            }
+
+            while (true) {
+                if (self.in_cluster) {
+                    if (self.cluster_end) |end| {
+                        if (self.source.position() >= end) {
+                            self.in_cluster = false;
+                            self.cluster_end = null;
+                            continue;
+                        }
+                    }
+                }
+                if (self.segment_end) |seg_end| {
+                    if (self.source.position() >= seg_end and self.pending_header == null) {
+                        return null;
+                    }
+                }
+
+                const hdr: ElementHeader = if (self.pending_header) |pending| blk: {
+                    self.pending_header = null;
+                    break :blk pending;
+                } else blk: {
+                    if (try self.source.isEof()) {
+                        return null;
+                    }
+                    break :blk self.source.readElementHeader() catch |err| switch (err) {
+                        error.TruncatedStream => return null,
+                        else => return err,
+                    };
+                };
+
+                if (!self.in_cluster) {
+                    if (hdr.id == id_cluster) {
+                        self.in_cluster = true;
+                        self.cluster_end = if (hdr.size) |sz| hdr.data_offset + sz else null;
+                        self.cluster_timestamp = 0;
+                        continue;
+                    }
+                    if (hdr.size) |sz| {
+                        self.source.skip(sz) catch return null;
+                        continue;
+                    }
+                    return null;
+                }
+
+                // Inside a Cluster. If the Cluster has unknown size, a top-level Segment element ends it.
+                if (self.cluster_end == null and isTopLevelSegmentChild(hdr.id)) {
+                    self.in_cluster = false;
+                    self.pending_header = hdr;
+                    continue;
+                }
+
+                if (hdr.id == id_cluster_timestamp) {
+                    const sz: u64 = hdr.size orelse return error.InvalidHeader;
+                    self.cluster_timestamp = try self.source.readUint(sz);
+                    continue;
+                }
+
+                if (hdr.id == id_simple_block) {
+                    const sz: u64 = hdr.size orelse return error.InvalidHeader;
+                    if (try self.readBlockPayload(sz, true, false)) {
+                        const span: LaceSpan = self.lace_spans.items[0];
+                        self.lace_index = 1;
+                        return .{
+                            .kind = self.lace_kind,
+                            .pts_ns = self.lace_pts_ns,
+                            .is_keyframe = self.lace_is_keyframe,
+                            .bytes = self.block_buf.items[span.offset..][0..span.len],
+                        };
+                    }
+                    continue;
+                }
+
+                if (hdr.id == id_block_group) {
+                    const group_sz: u64 = hdr.size orelse return error.InvalidHeader;
+                    const group_end: u64 = hdr.data_offset + group_sz;
+                    var has_block: bool = false;
+                    var has_reference: bool = false;
+                    var block_len: usize = 0;
+
+                    while (self.source.position() < group_end) {
+                        const sub: ElementHeader = try self.source.readElementHeader();
+                        const sub_sz: u64 = sub.size orelse return error.InvalidHeader;
+                        if (sub.id == id_block) {
+                            if (sub_sz > max_block_bytes) {
+                                return error.BlockTooLarge;
+                            }
+                            block_len = @intCast(sub_sz);
+                            try self.block_buf.resize(self.gpa, block_len);
+                            try self.source.readExact(self.block_buf.items);
+                            has_block = true;
+                        } else if (sub.id == id_reference_block) {
+                            has_reference = true;
+                            try self.source.skip(sub_sz);
+                        } else {
+                            try self.source.skip(sub_sz);
+                        }
+                    }
+
+                    if (has_block) {
+                        if (try self.parseBufferedBlock(false, !has_reference)) {
+                            const span: LaceSpan = self.lace_spans.items[0];
+                            self.lace_index = 1;
+                            return .{
+                                .kind = self.lace_kind,
+                                .pts_ns = self.lace_pts_ns,
+                                .is_keyframe = self.lace_is_keyframe,
+                                .bytes = self.block_buf.items[span.offset..][0..span.len],
+                            };
+                        }
+                    }
+                    continue;
+                }
+
+                // Unknown or unneeded element inside Cluster (e.g. Position, PrevSize): skip it.
+                if (hdr.size) |sz| {
+                    try self.source.skip(sz);
+                } else {
+                    return null;
+                }
+            }
+        }
+
+        fn parseHeaders(self: *Reader) Error!void {
+            const ebml_hdr: ElementHeader = try self.source.readElementHeader();
+            if (ebml_hdr.id != id_ebml) {
+                return error.InvalidHeader;
+            }
+            const ebml_size: u64 = ebml_hdr.size orelse return error.InvalidHeader;
+            if (ebml_size > max_header_bytes) {
+                return error.InvalidHeader;
+            }
+            const ebml_end: u64 = ebml_hdr.data_offset + ebml_size;
+            var doc_type_ok: bool = true;
+            while (self.source.position() < ebml_end) {
+                const sub: ElementHeader = try self.source.readElementHeader();
+                const sz: u64 = sub.size orelse return error.InvalidHeader;
+                if (sub.id == id_doc_type) {
+                    if (sz > 32) {
+                        return error.UnsupportedDocType;
+                    }
+                    var doc_buf: [32]u8 = undefined;
+                    const len: usize = @intCast(sz);
+                    try self.source.readExact(doc_buf[0..len]);
+                    const doc: []const u8 = doc_buf[0..len];
+                    doc_type_ok = eql(u8, doc, "webm") or eql(u8, doc, "matroska");
+                } else {
+                    try self.source.skip(sz);
+                }
+            }
+            if (!doc_type_ok) {
+                return error.UnsupportedDocType;
+            }
+
+            // Locate the Segment element (skip any leading Void/CRC elements if present).
+            var found_segment: bool = false;
+            while (!(try self.source.isEof())) {
+                const top: ElementHeader = try self.source.readElementHeader();
+                if (top.id == id_segment) {
+                    self.segment_end = if (top.size) |sz| top.data_offset + sz else null;
+                    found_segment = true;
+                    break;
+                }
+                const skip_sz: u64 = top.size orelse return error.InvalidHeader;
+                try self.source.skip(skip_sz);
+            }
+            if (!found_segment) {
+                return error.InvalidHeader;
+            }
+
+            // Read Segment children until the first Cluster starts.
+            while (!(try self.source.isEof())) {
+                if (self.segment_end) |seg_end| {
+                    if (self.source.position() >= seg_end) {
+                        break;
+                    }
+                }
+                const elem_start: u64 = self.source.position();
+                const elem: ElementHeader = try self.source.readElementHeader();
+                if (elem.id == id_cluster) {
+                    self.first_cluster_offset = elem_start;
+                    try self.source.seekTo(elem_start);
+                    break;
+                }
+                if (elem.id == id_info) {
+                    const sz: u64 = elem.size orelse return error.InvalidHeader;
+                    try self.parseInfo(elem.data_offset + sz);
+                } else if (elem.id == id_tracks) {
+                    const sz: u64 = elem.size orelse return error.InvalidHeader;
+                    try self.parseTracks(elem.data_offset + sz);
+                } else {
+                    const sz: u64 = elem.size orelse break;
+                    try self.source.skip(sz);
+                }
+            }
+
+            if (self.video_track == null and self.audio_track == null) {
+                return error.NoPlayableTracks;
+            }
+        }
+
+        fn parseInfo(self: *Reader, end_offset: u64) Error!void {
+            while (self.source.position() < end_offset) {
+                const sub: ElementHeader = try self.source.readElementHeader();
+                const sz: u64 = sub.size orelse return error.InvalidHeader;
+                if (sub.id == id_timestamp_scale) {
+                    const scale: u64 = try self.source.readUint(sz);
+                    if (scale > 0) {
+                        self.timestamp_scale_ns = scale;
+                    }
+                } else if (sub.id == id_duration) {
+                    self.duration_ticks = try self.source.readFloat(sz);
+                } else {
+                    try self.source.skip(sz);
+                }
+            }
+        }
+
+        fn parseTracks(self: *Reader, end_offset: u64) Error!void {
+            while (self.source.position() < end_offset) {
+                const sub: ElementHeader = try self.source.readElementHeader();
+                const sz: u64 = sub.size orelse return error.InvalidHeader;
+                if (sub.id == id_track_entry) {
+                    try self.parseTrackEntry(sub.data_offset + sz);
+                } else {
+                    try self.source.skip(sz);
+                }
+            }
+        }
+
+        fn parseTrackEntry(self: *Reader, end_offset: u64) Error!void {
+            var track_number: u64 = 0;
+            var track_type: u64 = 0;
+            var default_duration_ns: u64 = 0;
+            var codec_delay_ns: u64 = 0;
+            var codec_id_buf: [64]u8 = undefined;
+            var codec_id_len: usize = 0;
+            var codec_private: []u8 = &.{};
+            errdefer self.gpa.free(codec_private);
+
+            var pixel_width: u32 = 0;
+            var pixel_height: u32 = 0;
+            var display_width: u32 = 0;
+            var display_height: u32 = 0;
+            var sample_rate: f64 = 0.0;
+            var channels: u32 = 0;
+
+            while (self.source.position() < end_offset) {
+                const sub: ElementHeader = try self.source.readElementHeader();
+                const sz: u64 = sub.size orelse return error.InvalidHeader;
+                switch (sub.id) {
+                    id_track_number => track_number = try self.source.readUint(sz),
+                    id_track_type => track_type = try self.source.readUint(sz),
+                    id_default_duration => default_duration_ns = try self.source.readUint(sz),
+                    id_codec_delay => codec_delay_ns = try self.source.readUint(sz),
+                    id_codec_id => {
+                        const len: usize = @intCast(@min(sz, codec_id_buf.len));
+                        try self.source.readExact(codec_id_buf[0..len]);
+                        codec_id_len = len;
+                        if (sz > len) {
+                            try self.source.skip(sz - _u64(len));
+                        }
+                    },
+                    id_codec_private => {
+                        if (sz > max_header_bytes) {
+                            return error.InvalidHeader;
+                        }
+                        self.gpa.free(codec_private);
+                        codec_private = try self.gpa.alloc(u8, @intCast(sz));
+                        try self.source.readExact(codec_private);
+                    },
+                    id_video => {
+                        const video_end: u64 = sub.data_offset + sz;
+                        while (self.source.position() < video_end) {
+                            const vsub: ElementHeader = try self.source.readElementHeader();
+                            const vsz: u64 = vsub.size orelse return error.InvalidHeader;
+                            switch (vsub.id) {
+                                id_pixel_width => pixel_width = @intCast(try self.source.readUint(vsz)),
+                                id_pixel_height => pixel_height = @intCast(try self.source.readUint(vsz)),
+                                id_display_width => display_width = @intCast(try self.source.readUint(vsz)),
+                                id_display_height => display_height = @intCast(try self.source.readUint(vsz)),
+                                else => try self.source.skip(vsz),
+                            }
+                        }
+                    },
+                    id_audio => {
+                        const audio_end: u64 = sub.data_offset + sz;
+                        while (self.source.position() < audio_end) {
+                            const asub: ElementHeader = try self.source.readElementHeader();
+                            const asz: u64 = asub.size orelse return error.InvalidHeader;
+                            switch (asub.id) {
+                                id_sampling_frequency => sample_rate = try self.source.readFloat(asz),
+                                id_channels => channels = @intCast(try self.source.readUint(asz)),
+                                else => try self.source.skip(asz),
+                            }
+                        }
+                    },
+                    else => try self.source.skip(sz),
+                }
+            }
+
+            const codec_id: []const u8 = codec_id_buf[0..codec_id_len];
+            if (track_type == 1 and eql(u8, codec_id, "V_VP8") and self.video_track == null) {
+                self.video_track = .{
+                    .track_number = track_number,
+                    .width = pixel_width,
+                    .height = pixel_height,
+                    .display_width = if (display_width > 0) display_width else pixel_width,
+                    .display_height = if (display_height > 0) display_height else pixel_height,
+                    .default_duration_ns = default_duration_ns,
+                };
+                self.gpa.free(codec_private);
+            } else if (track_type == 2 and eql(u8, codec_id, "A_VORBIS") and self.audio_track == null) {
+                self.audio_track = .{
+                    .track_number = track_number,
+                    .sample_rate = if (sample_rate > 0.0) sample_rate else 8000.0,
+                    .channels = if (channels > 0) channels else 1,
+                    .codec_private = codec_private,
+                    .codec_delay_ns = codec_delay_ns,
+                };
+            } else {
+                self.gpa.free(codec_private);
+            }
+        }
+
+        fn readBlockPayload(
+            self: *Reader,
+            block_size: u64,
+            is_simple_block: bool,
+            block_group_keyframe: bool,
+        ) Error!bool {
+            if (block_size > max_block_bytes) {
+                return error.BlockTooLarge;
+            }
+            const len: usize = @intCast(block_size);
+            try self.block_buf.resize(self.gpa, len);
+            try self.source.readExact(self.block_buf.items);
+            return self.parseBufferedBlock(is_simple_block, block_group_keyframe);
+        }
+
+        fn parseBufferedBlock(
+            self: *Reader,
+            is_simple_block: bool,
+            block_group_keyframe: bool,
+        ) Error!bool {
+            const data: []const u8 = self.block_buf.items;
+            var pos: usize = 0;
+            const track_vint: VintValue = try readSliceVint(data, &pos);
+            if (pos + 3 > data.len) {
+                return error.TruncatedStream;
+            }
+            const rel_ts: i16 = readInt(i16, data[pos..][0..2], .big);
+            pos += 2;
+            const flags: u8 = data[pos];
+            pos += 1;
+
+            const kind: TrackKind = blk: {
+                if (self.video_track) |vt| {
+                    if (track_vint.value == vt.track_number) {
+                        break :blk .video;
+                    }
+                }
+                if (self.audio_track) |at| {
+                    if (track_vint.value == at.track_number) {
+                        break :blk .audio;
+                    }
+                }
+                return false;
+            };
+
+            const abs_ticks_signed: i128 = @as(i128, self.cluster_timestamp) + @as(i128, rel_ts);
+            const abs_ticks: u64 = if (abs_ticks_signed > 0) @intCast(abs_ticks_signed) else 0;
+            const pts_ns: u64 = abs_ticks *| self.timestamp_scale_ns;
+            const is_keyframe: bool = if (is_simple_block)
+                (flags & 0x80) != 0
+            else
+                block_group_keyframe;
+
+            const lacing: u2 = @intCast((flags >> 1) & 0x03);
+            self.lace_spans.clearRetainingCapacity();
+            self.lace_index = 0;
+            self.lace_kind = kind;
+            self.lace_pts_ns = pts_ns;
+            self.lace_is_keyframe = is_keyframe;
+
+            switch (lacing) {
+                0 => {
+                    try self.lace_spans.append(self.gpa, .{ .offset = pos, .len = data.len - pos });
+                },
+                1 => {
+                    // Xiph lacing.
+                    if (pos >= data.len) {
+                        return error.InvalidLacing;
+                    }
+                    const frame_count: usize = @as(usize, data[pos]) + 1;
+                    pos += 1;
+                    var lengths: ArrayList(usize) = .empty;
+                    defer lengths.deinit(self.gpa);
+                    try lengths.ensureTotalCapacity(self.gpa, frame_count);
+                    var sum_sizes: usize = 0;
+                    for (0..frame_count - 1) |_| {
+                        var fsize: usize = 0;
+                        while (true) {
+                            if (pos >= data.len) {
+                                return error.InvalidLacing;
+                            }
+                            const b: u8 = data[pos];
+                            pos += 1;
+                            fsize += b;
+                            if (b < 255) {
+                                break;
+                            }
+                        }
+                        lengths.appendAssumeCapacity(fsize);
+                        sum_sizes += fsize;
+                    }
+                    if (pos + sum_sizes > data.len) {
+                        return error.InvalidLacing;
+                    }
+                    lengths.appendAssumeCapacity(data.len - pos - sum_sizes);
+                    var cur: usize = pos;
+                    for (lengths.items) |flen| {
+                        try self.lace_spans.append(self.gpa, .{ .offset = cur, .len = flen });
+                        cur += flen;
+                    }
+                },
+                2 => {
+                    // Fixed-size lacing.
+                    if (pos >= data.len) {
+                        return error.InvalidLacing;
+                    }
+                    const frame_count: usize = @as(usize, data[pos]) + 1;
+                    pos += 1;
+                    const payload_len: usize = data.len - pos;
+                    if (payload_len % frame_count != 0) {
+                        return error.InvalidLacing;
+                    }
+                    const each_len: usize = payload_len / frame_count;
+                    for (0..frame_count) |idx| {
+                        try self.lace_spans.append(self.gpa, .{
+                            .offset = pos + idx * each_len,
+                            .len = each_len,
+                        });
+                    }
+                },
+                3 => {
+                    // EBML lacing (first size unsigned VINT, middle sizes signed VINT deltas, last = remainder).
+                    if (pos >= data.len) {
+                        return error.InvalidLacing;
+                    }
+                    const frame_count: usize = @as(usize, data[pos]) + 1;
+                    pos += 1;
+                    var lengths: ArrayList(usize) = .empty;
+                    defer lengths.deinit(self.gpa);
+                    try lengths.ensureTotalCapacity(self.gpa, frame_count);
+
+                    const first_vint: VintValue = try readSliceVint(data, &pos);
+                    var cur_size: i64 = @intCast(first_vint.value);
+                    if (cur_size < 0) {
+                        return error.InvalidLacing;
+                    }
+                    lengths.appendAssumeCapacity(@intCast(cur_size));
+                    var sum_sizes: usize = @intCast(cur_size);
+
+                    if (frame_count > 2) {
+                        for (0..frame_count - 2) |_| {
+                            const delta_vint: VintValue = try readSliceVint(data, &pos);
+                            const shift_bits: u6 = @as(u6, delta_vint.byte_len) * 7 - 1;
+                            const bias: i64 = (@as(i64, 1) << shift_bits) - 1;
+                            const delta: i64 = _i64(delta_vint.value) - bias;
+                            cur_size += delta;
+                            if (cur_size < 0) {
+                                return error.InvalidLacing;
+                            }
+                            const flen: usize = @intCast(cur_size);
+                            lengths.appendAssumeCapacity(flen);
+                            sum_sizes += flen;
+                        }
+                    }
+                    if (pos + sum_sizes > data.len) {
+                        return error.InvalidLacing;
+                    }
+                    if (frame_count > 1) {
+                        lengths.appendAssumeCapacity(data.len - pos - sum_sizes);
+                    }
+                    var cur: usize = pos;
+                    for (lengths.items) |flen| {
+                        try self.lace_spans.append(self.gpa, .{ .offset = cur, .len = flen });
+                        cur += flen;
+                    }
+                },
+            }
+
+            return self.lace_spans.items.len > 0;
+        }
+    };
+
+    /// Pure-Zig WebM muxer for building spec-compliant VP8 + Vorbis `.webm` streams (used for unit
+    /// tests and generating clean self-contained test fixtures without external tools).
+    pub const Muxer = struct {
+        pub const VideoFrame = struct {
+            pts_ms: u64,
+            is_keyframe: bool,
+            bytes: []const u8,
+        };
+
+        pub const AudioFrame = struct {
+            pts_ms: u64,
+            bytes: []const u8,
+        };
+
+        pub const AudioConfig = struct {
+            sample_rate: u32,
+            channels: u32,
+            vorbis_headers: [3][]const u8,
+            frames: []const AudioFrame,
+        };
+
+        pub const Desc = struct {
+            width: u32,
+            height: u32,
+            duration_ms: u64,
+            video_frames: []const VideoFrame,
+            audio: ?AudioConfig = null,
+        };
+
+        pub fn encode(gpa: Allocator, desc: Desc) Allocator.Error![]u8 {
+            var out: ArrayList(u8) = .empty;
+            errdefer out.deinit(gpa);
+
+            // 1. EBML header ("webm" v2).
+            var ebml_body: ArrayList(u8) = .empty;
+            defer ebml_body.deinit(gpa);
+            try writeBytesElem(gpa, &ebml_body, id_doc_type, "webm");
+            try writeUintElem(gpa, &ebml_body, id_doc_type_version, 2);
+            try writeUintElem(gpa, &ebml_body, id_doc_type_read_version, 2);
+            try writeMasterElem(gpa, &out, id_ebml, ebml_body.items);
+
+            // 2. Segment body: Info + Tracks + Clusters.
+            var seg_body: ArrayList(u8) = .empty;
+            defer seg_body.deinit(gpa);
+
+            // Info (TimecodeScale = 1_000_000 ns = 1 ms).
+            var info_body: ArrayList(u8) = .empty;
+            defer info_body.deinit(gpa);
+            try writeUintElem(gpa, &info_body, id_timestamp_scale, 1_000_000);
+            if (desc.duration_ms > 0) {
+                try writeFloat64Elem(gpa, &info_body, id_duration, _f64(desc.duration_ms));
+            }
+            try writeMasterElem(gpa, &seg_body, id_info, info_body.items);
+
+            // Tracks.
+            var tracks_body: ArrayList(u8) = .empty;
+            defer tracks_body.deinit(gpa);
+            if (desc.video_frames.len > 0) {
+                var video_sub: ArrayList(u8) = .empty;
+                defer video_sub.deinit(gpa);
+                try writeUintElem(gpa, &video_sub, id_pixel_width, desc.width);
+                try writeUintElem(gpa, &video_sub, id_pixel_height, desc.height);
+
+                var trk: ArrayList(u8) = .empty;
+                defer trk.deinit(gpa);
+                try writeUintElem(gpa, &trk, id_track_number, 1);
+                try writeUintElem(gpa, &trk, id_track_type, 1);
+                try writeBytesElem(gpa, &trk, id_codec_id, "V_VP8");
+                try writeMasterElem(gpa, &trk, id_video, video_sub.items);
+                try writeMasterElem(gpa, &tracks_body, id_track_entry, trk.items);
+            }
+            if (desc.audio) |aud| {
+                var audio_sub: ArrayList(u8) = .empty;
+                defer audio_sub.deinit(gpa);
+                try writeFloat64Elem(gpa, &audio_sub, id_sampling_frequency, _f64(aud.sample_rate));
+                try writeUintElem(gpa, &audio_sub, id_channels, aud.channels);
+
+                var codec_priv: ArrayList(u8) = .empty;
+                defer codec_priv.deinit(gpa);
+                try codec_priv.append(gpa, 2);
+                try writeXiphSize(gpa, &codec_priv, aud.vorbis_headers[0].len);
+                try writeXiphSize(gpa, &codec_priv, aud.vorbis_headers[1].len);
+                try codec_priv.appendSlice(gpa, aud.vorbis_headers[0]);
+                try codec_priv.appendSlice(gpa, aud.vorbis_headers[1]);
+                try codec_priv.appendSlice(gpa, aud.vorbis_headers[2]);
+
+                var trk: ArrayList(u8) = .empty;
+                defer trk.deinit(gpa);
+                try writeUintElem(gpa, &trk, id_track_number, 2);
+                try writeUintElem(gpa, &trk, id_track_type, 2);
+                try writeBytesElem(gpa, &trk, id_codec_id, "A_VORBIS");
+                try writeBytesElem(gpa, &trk, id_codec_private, codec_priv.items);
+                try writeMasterElem(gpa, &trk, id_audio, audio_sub.items);
+                try writeMasterElem(gpa, &tracks_body, id_track_entry, trk.items);
+            }
+            try writeMasterElem(gpa, &seg_body, id_tracks, tracks_body.items);
+
+            // Interleave video & audio frames in timestamp order across Clusters.
+            var v_idx: usize = 0;
+            var a_idx: usize = 0;
+            const audio_frames: []const AudioFrame = if (desc.audio) |aud| aud.frames else &.{};
+
+            var cluster_body: ArrayList(u8) = .empty;
+            defer cluster_body.deinit(gpa);
+            var has_cluster: bool = false;
+            var cluster_ts: u64 = 0;
+
+            while (v_idx < desc.video_frames.len or a_idx < audio_frames.len) {
+                const take_video: bool = if (v_idx < desc.video_frames.len and a_idx < audio_frames.len)
+                    desc.video_frames[v_idx].pts_ms <= audio_frames[a_idx].pts_ms
+                else
+                    v_idx < desc.video_frames.len;
+
+                const pkt_pts: u64 = if (take_video)
+                    desc.video_frames[v_idx].pts_ms
+                else
+                    audio_frames[a_idx].pts_ms;
+                const pkt_track: u8 = if (take_video) 1 else 2;
+                const pkt_key: bool = if (take_video) desc.video_frames[v_idx].is_keyframe else true;
+                const pkt_bytes: []const u8 = if (take_video)
+                    desc.video_frames[v_idx].bytes
+                else
+                    audio_frames[a_idx].bytes;
+
+                if (take_video) {
+                    v_idx += 1;
+                } else {
+                    a_idx += 1;
+                }
+
+                const need_new_cluster: bool = !has_cluster or
+                    pkt_pts < cluster_ts or
+                    (pkt_pts - cluster_ts > 30_000) or
+                    (take_video and pkt_key and cluster_body.items.len > 0);
+                if (need_new_cluster) {
+                    if (has_cluster) {
+                        try writeMasterElem(gpa, &seg_body, id_cluster, cluster_body.items);
+                        cluster_body.clearRetainingCapacity();
+                    }
+                    cluster_ts = pkt_pts;
+                    has_cluster = true;
+                    try writeUintElem(gpa, &cluster_body, id_cluster_timestamp, cluster_ts);
+                }
+
+                const rel_ts: i16 = @intCast(pkt_pts - cluster_ts);
+                const block_len: usize = 4 + pkt_bytes.len;
+                try writeId(gpa, &cluster_body, id_simple_block);
+                try writeSizeVint(gpa, &cluster_body, _u64(block_len));
+                try cluster_body.append(gpa, 0x80 | pkt_track);
+                var ts_bytes: [2]u8 = undefined;
+                writeInt(i16, &ts_bytes, rel_ts, .big);
+                try cluster_body.appendSlice(gpa, &ts_bytes);
+                try cluster_body.append(gpa, if (pkt_key) 0x80 else 0x00);
+                try cluster_body.appendSlice(gpa, pkt_bytes);
+            }
+            if (has_cluster) {
+                try writeMasterElem(gpa, &seg_body, id_cluster, cluster_body.items);
+            }
+
+            try writeMasterElem(gpa, &out, id_segment, seg_body.items);
+            return out.toOwnedSlice(gpa);
+        }
+
+        fn writeXiphSize(
+            gpa: Allocator,
+            out: *ArrayList(u8),
+            size: usize,
+        ) Allocator.Error!void {
+            var rem: usize = size;
+            while (rem >= 255) {
+                try out.append(gpa, 255);
+                rem -= 255;
+            }
+            try out.append(gpa, @intCast(rem));
+        }
+
+        fn writeId(gpa: Allocator, out: *ArrayList(u8), id: u32) Allocator.Error!void {
+            if (id <= 0xFF) {
+                try out.append(gpa, @intCast(id));
+            } else if (id <= 0xFFFF) {
+                var b: [2]u8 = undefined;
+                writeInt(u16, &b, @intCast(id), .big);
+                try out.appendSlice(gpa, &b);
+            } else if (id <= 0xFFFFFF) {
+                try out.append(gpa, @intCast((id >> 16) & 0xFF));
+                try out.append(gpa, @intCast((id >> 8) & 0xFF));
+                try out.append(gpa, @intCast(id & 0xFF));
+            } else {
+                var b: [4]u8 = undefined;
+                writeInt(u32, &b, id, .big);
+                try out.appendSlice(gpa, &b);
+            }
+        }
+
+        fn writeSizeVint(
+            gpa: Allocator,
+            out: *ArrayList(u8),
+            size: u64,
+        ) Allocator.Error!void {
+            if (size < 0x7F) {
+                try out.append(gpa, @intCast(0x80 | size));
+            } else if (size < 0x3FFF) {
+                var b: [2]u8 = undefined;
+                writeInt(u16, &b, @intCast(0x4000 | size), .big);
+                try out.appendSlice(gpa, &b);
+            } else if (size < 0x1FFFFF) {
+                const v: u32 = @intCast(0x200000 | size);
+                try out.append(gpa, @intCast((v >> 16) & 0xFF));
+                try out.append(gpa, @intCast((v >> 8) & 0xFF));
+                try out.append(gpa, @intCast(v & 0xFF));
+            } else if (size < 0x0FFFFFFF) {
+                var b: [4]u8 = undefined;
+                writeInt(u32, &b, @intCast(0x10000000 | size), .big);
+                try out.appendSlice(gpa, &b);
+            } else {
+                var b: [8]u8 = undefined;
+                writeInt(u64, &b, (@as(u64, 1) << 56) | size, .big);
+                try out.appendSlice(gpa, &b);
+            }
+        }
+
+        fn writeMasterElem(
+            gpa: Allocator,
+            out: *ArrayList(u8),
+            id: u32,
+            payload: []const u8,
+        ) Allocator.Error!void {
+            try writeId(gpa, out, id);
+            try writeSizeVint(gpa, out, _u64(payload.len));
+            try out.appendSlice(gpa, payload);
+        }
+
+        fn writeBytesElem(
+            gpa: Allocator,
+            out: *ArrayList(u8),
+            id: u32,
+            bytes: []const u8,
+        ) Allocator.Error!void {
+            try writeMasterElem(gpa, out, id, bytes);
+        }
+
+        fn writeUintElem(
+            gpa: Allocator,
+            out: *ArrayList(u8),
+            id: u32,
+            val: u64,
+        ) Allocator.Error!void {
+            var buf: [8]u8 = undefined;
+            writeInt(u64, &buf, val, .big);
+            var start: usize = 0;
+            while (start < 7 and buf[start] == 0) {
+                start += 1;
+            }
+            try writeMasterElem(gpa, out, id, buf[start..]);
+        }
+
+        fn writeFloat64Elem(
+            gpa: Allocator,
+            out: *ArrayList(u8),
+            id: u32,
+            val: f64,
+        ) Allocator.Error!void {
+            var buf: [8]u8 = undefined;
+            writeInt(u64, &buf, @bitCast(val), .big);
+            try writeMasterElem(gpa, out, id, &buf);
+        }
+    };
+
+    test "webm Muxer -> Reader -> vorbis raw-packet round trip matches Ogg Vorbis decode" {
+        const gpa: Allocator = testing_allocator;
+        const ogg_bytes: []const u8 = assets.vorbis_stereo_48000_high.bytes();
+
+        // Reference PCM decoded via the existing Ogg Vorbis decoder.
+        var ref_dec: audio.vorbis.Decoder = try .init(gpa, ogg_bytes);
+        defer ref_dec.deinit();
+        var ref_pcm: [4096]f32 = undefined;
+        const ref_frames: usize = try ref_dec.readFrames(&ref_pcm);
+        assert(ref_frames > 100, @src());
+
+        // Extract raw header + audio packets from the Ogg file and mux into a WebM alongside synthetic VP8 payloads.
+        var ogg_reader: audio.ogg.PacketReader = .init(gpa, ogg_bytes);
+        defer ogg_reader.deinit();
+        const hdr_id: []u8 = try gpa.dupe(u8, (try ogg_reader.next()).?.bytes);
+        defer gpa.free(hdr_id);
+        const hdr_comment: []u8 = try gpa.dupe(u8, (try ogg_reader.next()).?.bytes);
+        defer gpa.free(hdr_comment);
+        const hdr_setup: []u8 = try gpa.dupe(u8, (try ogg_reader.next()).?.bytes);
+        defer gpa.free(hdr_setup);
+
+        var aud_pkts: ArrayList(Muxer.AudioFrame) = .empty;
+        defer {
+            for (aud_pkts.items) |pkt| {
+                gpa.free(pkt.bytes);
+            }
+            aud_pkts.deinit(gpa);
+        }
+        var pkt_idx: usize = 0;
+        while (pkt_idx < 12) : (pkt_idx += 1) {
+            const next_pkt: audio.ogg.Packet = (try ogg_reader.next()) orelse break;
+            const copy: []u8 = try gpa.dupe(u8, next_pkt.bytes);
+            try aud_pkts.append(gpa, .{ .pts_ms = _u64(pkt_idx) * 20, .bytes = copy });
+        }
+
+        const vid_frames: [2]Muxer.VideoFrame = .{
+            .{ .pts_ms = 0, .is_keyframe = true, .bytes = &.{ 0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 16, 0, 16, 0 } },
+            .{ .pts_ms = 33, .is_keyframe = false, .bytes = &.{ 0x11, 0x00, 0x00 } },
+        };
+        const webm_bytes: []u8 = try Muxer.encode(gpa, .{
+            .width = 16,
+            .height = 16,
+            .duration_ms = 240,
+            .video_frames = &vid_frames,
+            .audio = .{
+                .sample_rate = ref_dec.sampleRate(),
+                .channels = @intCast(ref_dec.channelCount()),
+                .vorbis_headers = .{ hdr_id, hdr_comment, hdr_setup },
+                .frames = aud_pkts.items,
+            },
+        });
+        defer gpa.free(webm_bytes);
+
+        var reader: Reader = try .initMemory(gpa, webm_bytes);
+        defer reader.deinit();
+        try expectEqual(@as(u32, 16), reader.video_track.?.width);
+        try expectEqual(@as(u32, 16), reader.video_track.?.height);
+        try expectEqual(@as(u32, 2), reader.audio_track.?.channels);
+        try expectApproxEqAbs(@as(f64, 0.24), reader.durationSeconds(), 1.0e-6);
+
+        var pkt_dec: audio.vorbis.Decoder = try .initFromWebmCodecPrivate(
+            gpa,
+            reader.audio_track.?.codec_private,
+        );
+        defer pkt_dec.deinit();
+
+        var webm_pcm: ArrayList(f32) = .empty;
+        defer webm_pcm.deinit(gpa);
+        var video_seen: usize = 0;
+        var audio_seen: usize = 0;
+        var scratch_pcm: [4096]f32 = undefined;
+
+        while (try reader.nextPacket()) |pkt| {
+            if (pkt.kind == .video) {
+                video_seen += 1;
+            } else {
+                audio_seen += 1;
+                _ = pkt_dec.pushPacket(pkt.bytes);
+                while (pkt_dec.pendingFrameCount() > 0) {
+                    const got: usize = pkt_dec.drainFrames(&scratch_pcm);
+                    try webm_pcm.appendSlice(gpa, scratch_pcm[0 .. got * pkt_dec.channelCount()]);
+                }
+            }
+        }
+        try expectEqual(@as(usize, 2), video_seen);
+        try expectEqual(aud_pkts.items.len, audio_seen);
+
+        // Compare overlapping PCM samples bit-for-bit against the Ogg Vorbis reference decoder!
+        const compare_samples: usize = @min(ref_frames * ref_dec.channelCount(), webm_pcm.items.len);
+        assert(compare_samples >= 256, @src());
+        try expectEqualSlices(f32, ref_pcm[0..compare_samples], webm_pcm.items[0..compare_samples]);
+
+        // Verify rewind replays the exact same packet count.
+        try reader.rewind();
+        var replayed_video: usize = 0;
+        var replayed_audio: usize = 0;
+        while (try reader.nextPacket()) |pkt| {
+            if (pkt.kind == .video) {
+                replayed_video += 1;
+            } else {
+                replayed_audio += 1;
+            }
+        }
+        try expectEqual(video_seen, replayed_video);
+        try expectEqual(audio_seen, replayed_audio);
+    }
+
+    test "webm Reader unlaces Xiph, fixed-size, and EBML laced SimpleBlocks" {
+        const gpa: Allocator = testing_allocator;
+
+        // Build minimal valid EBML + Segment + Tracks (track 1 = V_VP8) + Cluster with 3 laced SimpleBlocks.
+        var base: ArrayList(u8) = .empty;
+        defer base.deinit(gpa);
+
+        const minimal_vid: [1]Muxer.VideoFrame = .{
+            .{ .pts_ms = 0, .is_keyframe = true, .bytes = &.{0xAA} },
+        };
+        const seed: []u8 = try Muxer.encode(gpa, .{
+            .width = 16,
+            .height = 16,
+            .duration_ms = 100,
+            .video_frames = &minimal_vid,
+        });
+        defer gpa.free(seed);
+
+        // Construct a single reader buffer with Xiph (flags 0x02), Fixed (0x04), and EBML (0x06) lacing directly.
+        var reader: Reader = try .initMemory(gpa, seed);
+        defer reader.deinit();
+
+        // 1. Xiph lacing: 3 frames of lengths 2, 3, 2 ("ab", "cde", "fg").
+        const xiph_block: []const u8 = &.{ 0x81, 0x00, 0x01, 0x02, 2, 2, 3, 'a', 'b', 'c', 'd', 'e', 'f', 'g' };
+        try reader.block_buf.resize(gpa, xiph_block.len);
+        @memcpy(reader.block_buf.items, xiph_block);
+        assert(try reader.parseBufferedBlock(true, false), @src());
+        try expectEqual(@as(usize, 3), reader.lace_spans.items.len);
+        try expectEqualStrings("ab", (try reader.nextPacket()).?.bytes);
+        try expectEqualStrings("cde", (try reader.nextPacket()).?.bytes);
+        try expectEqualStrings("fg", (try reader.nextPacket()).?.bytes);
+
+        // 2. Fixed lacing: 3 frames of 2 bytes each ("12", "34", "56").
+        const fixed_block: []const u8 = &.{ 0x81, 0x00, 0x02, 0x04, 2, '1', '2', '3', '4', '5', '6' };
+        try reader.block_buf.resize(gpa, fixed_block.len);
+        @memcpy(reader.block_buf.items, fixed_block);
+        assert(try reader.parseBufferedBlock(true, false), @src());
+        try expectEqual(@as(usize, 3), reader.lace_spans.items.len);
+        try expectEqualStrings("12", (try reader.nextPacket()).?.bytes);
+        try expectEqualStrings("34", (try reader.nextPacket()).?.bytes);
+        try expectEqualStrings("56", (try reader.nextPacket()).?.bytes);
+
+        // 3. EBML lacing: 3 frames of lengths 3, 1 (delta -2 -> raw 63 - 2 = 61 -> VINT 0xBD), 2 ("xyz", "!", "ok").
+        const ebml_block: []const u8 = &.{ 0x81, 0x00, 0x03, 0x06, 2, 0x83, 0xBD, 'x', 'y', 'z', '!', 'o', 'k' };
+        try reader.block_buf.resize(gpa, ebml_block.len);
+        @memcpy(reader.block_buf.items, ebml_block);
+        assert(try reader.parseBufferedBlock(true, false), @src());
+        try expectEqual(@as(usize, 3), reader.lace_spans.items.len);
+        try expectEqualStrings("xyz", (try reader.nextPacket()).?.bytes);
+        try expectEqualStrings("!", (try reader.nextPacket()).?.bytes);
+        try expectEqualStrings("ok", (try reader.nextPacket()).?.bytes);
+    }
+
+    test "webm Reader rejects corrupt and truncated streams without panicking or leaking" {
+        const gpa: Allocator = testing_allocator;
+        try expectError(error.TruncatedStream, Reader.initMemory(gpa, &.{}));
+        try expectError(error.InvalidHeader, Reader.initMemory(gpa, &.{ 0x80, 0x80 }));
+
+        var prng: Random.DefaultPrng = .init(0x7765_626d);
+        const rnd: Random = prng.random();
+        var buf: [256]u8 = undefined;
+        for (0..200) |iter| {
+            const len: usize = rnd.uintAtMost(usize, buf.len);
+            rnd.bytes(buf[0..len]);
+            if (iter % 4 == 0 and len >= 16) {
+                // Seed valid EBML header magic to exercise deeper parser branches.
+                buf[0] = 0x1A;
+                buf[1] = 0x45;
+                buf[2] = 0xDF;
+                buf[3] = 0xA3;
+            }
+            if (Reader.initMemory(gpa, buf[0..len])) |r_ok| {
+                var r: Reader = r_ok;
+                defer r.deinit();
+                for (0..16) |_| {
+                    if (r.nextPacket()) |maybe_pkt| {
+                        if (maybe_pkt == null) {
+                            break;
+                        }
+                    } else |_| {
+                        break;
+                    }
+                }
+            } else |_| {}
+        }
+    }
+
+    test {
+        refAllDecls(@This());
+    }
+};
 
 // EVERY NAMESPACE's TESTS IN THIS FILE's OWN BINARY (`zig build test-codecs`). A namespace's tests run only where
 // something refers to it, and until Dec 9 nothing here did: `png`, `gif`, `jpeg`, `rectpack`, `code_point` and `obj`

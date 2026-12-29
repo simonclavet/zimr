@@ -240,6 +240,7 @@ pub const Format = enum(i32) {
     b8g8r8a8_unorm = 44,
     b8g8r8a8_srgb = 50,
     a2b10g10r10_unorm_pack32 = 64,
+    r16_sfloat = 76,
     r16g16b16a16_sfloat = 97,
     r32_uint = 98,
     r32_sfloat = 100,

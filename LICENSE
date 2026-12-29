@@ -1,8 +1,8 @@
 
 The license is ZLIB. I have no personal preference between MIT and ZLIB. 
 But I use some libraries that are ZLIB, and it might be viral, so ZLIB it is.
-So if you use zimr, thank raysan5, ocornut, jrouwe, erincatto, andrewrk, games-by-mason, and all 
-others who wrote the original code that was ported into zimr.
+So if you use zimr, thank raysan5, ocornut, jrouwe, erincatto, andrewrk, games-by-mason, zigouat,
+and all others who wrote the original code that was ported into zimr.
 
 zimr — pure-Zig port of all c++ libraries I like.
 
@@ -842,6 +842,52 @@ Upstream copyright and Apache 2.0 notice:
     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
     See the License for the specific language governing permissions and
     limitations under the License.
+
+
+## media-codecs — zigouat (`zig-streaming`)
+
+- **Upstream:** https://github.com/zigouat/media-codecs
+- **License:** MIT
+- **Author:** zigouat (`zig-streaming`) and contributors
+
+`codecs.vp8` in `src/codecs.zig` is adapted from `zigouat/media-codecs` (`src/vp8/`),
+a pure-Zig RFC 6386 VP8 video decoder with zero C dependencies.  The 10 upstream
+modules (`bool_codec`, `frame`, `helpers`, `prediction`, `tables`, `compressed_frame`,
+`partition_decoder`, `loop_filter`, `decoder`, `vp8`) are consolidated into one
+self-contained `pub const vp8 = struct { ... }` block inside `src/codecs.zig`, adapted
+to zimr's Zig 0.18 toolchain and `zimrlint` style, with hardened corrupt-bitstream
+guards (zero-dimension rejection, atomic rollback on failed frames, overflow-safe MV
+arithmetic, `usize` plane math, exact `refill` bounds), precomputed loop-filter limits,
+reusable decoder `above` storage, and `Decoder.reset()`.
+
+`assets/video/sample.webm` (used by `examples/video_player`) is muxed via `codecs.webm.Muxer`
+from `zigouat/media-codecs`'s MIT-licensed `v3.ivf` VP8 test sequence combined with zimr's
+own synthetic Vorbis reference clip (`tools/vorbis_reference/corpus/stereo_48000_high.ogg`).
+
+The MIT license text is reproduced inline above `codecs.vp8` in `src/codecs.zig` and
+verbatim below:
+
+    MIT License
+
+    Copyright (c) 2026 zig-streaming
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
 
 
 ## Also in zimr

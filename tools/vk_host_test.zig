@@ -15511,6 +15511,49 @@ test "a texture clears without a validation error" {
     try opened.expectNoNewValidationErrors();
 }
 
+test "an r16_float render target clears and reads back exact f16 texels" {
+    const timer: TestTimer = .start("r16_float target");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const side: u32 = 4;
+    const row_pitch: u32 = 256;
+    const texture: wgpu.TextureHandle = wgpu.createTexture(opened.device, .{
+        .width = side,
+        .height = side,
+        .format = .r16_float,
+        .usage = .{ .render_attachment = true, .copy_src = true, .texture_binding = true },
+        .label = "r16f target",
+    });
+    defer wgpu.destroyTexture(texture);
+    const view: wgpu.TextureViewHandle = wgpu.createTextureView(texture);
+    defer wgpu.destroyTextureView(view);
+    const buffer: wgpu.BufferHandle = wgpu.createBuffer(opened.device, .{
+        .size = side * row_pitch,
+        .usage = .{ .copy_dst = true, .copy_src = true },
+        .label = "r16f readback",
+    });
+    defer wgpu.destroyBuffer(buffer);
+    const encoder: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(opened.device);
+    const pass: wgpu.RenderPassEncoderHandle = wgpu.render_pass.begin(.{
+        .encoder = encoder,
+        .color_view = view,
+        .clear = .{ .r = 0.5, .g = 0.0, .b = 0.0, .a = 1.0 },
+    });
+    wgpu.render_pass.end(pass);
+    wgpu.copyTextureToBuffer(encoder, texture, buffer, row_pitch, side, side);
+    wgpu.queueSubmit(opened.queue, wgpu.finishCommandEncoder(encoder));
+    var bytes: [side * row_pitch]u8 = @splat(0);
+    try expect(readBufferInto(opened.device, opened.queue, buffer, &bytes));
+    const expected_half = [_]u8{ 0x00, 0x38 }; // IEEE-754 binary16 0.5 little-endian
+    for (0..side) |row| {
+        for (0..side) |col| {
+            const at: usize = row * row_pitch + col * 2;
+            try expect(eql(u8, bytes[at..][0..2], &expected_half));
+        }
+    }
+    try opened.expectNoNewValidationErrors();
+}
+
 test "two render targets clear in one pass without a validation error" {
     const timer: TestTimer = .start("clear two targets");
     defer timer.report();
