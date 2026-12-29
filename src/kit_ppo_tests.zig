@@ -17,6 +17,7 @@ const _f32 = zm._f32;
 const _f64 = zm._f64;
 const clamp = zm.clamp;
 const expect = std.testing.expect;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
@@ -33,6 +34,31 @@ fn smallShape(most_rows: u32, batch_rows: u32) kit_ppo.Shape {
         .most_answers = most_rows,
         .batch_rows = batch_rows,
     };
+}
+
+/// The same with a choice for two decisions of three numbers each, chance alike in both.
+fn heldShape(most_rows: u32, batch_rows: u32) kit_ppo.Shape {
+    var shape: kit_ppo.Shape = smallShape(most_rows, batch_rows);
+    shape.choice_width = 6;
+    shape.decisions = 2;
+    return shape;
+}
+
+/// `means` changed by chance into `choices`: number for number, alike in every decision.
+fn changeByChance(
+    random: Random,
+    means: []const f32,
+    spreads: []const f32,
+    choices: []f32,
+) void {
+    @memcpy(choices, means);
+    for (spreads, 0..) |spread, number| {
+        const drawn: f32 = spread * random.floatNorm(f32);
+        var at: usize = number;
+        while (at < choices.len) : (at += spreads.len) {
+            choices[at] += drawn;
+        }
+    }
 }
 
 /// The policy's weights as they begin: small numbers, W then b for each layer.
@@ -66,56 +92,60 @@ fn clippedLoss(
 ) f32 {
     const shape: kit_ppo.Shape = learner.shape;
     var scratch: [64]f32 = undefined;
-    var means: [3]f32 = undefined;
+    var all_means: [6]f32 = undefined;
+    const means: []f32 = all_means[0..shape.choice_width];
     var sum: f64 = 0;
     for (answers.log_probabilities, answers.advantages, 0..) |log_probability, advantage, row| {
         const inputs: []const f32 = rows[row * shape.rowWidth() ..][shape.told_width..shape.rowWidth()];
-        learner.policy.forwardHost(weights, inputs, &scratch, &means);
+        learner.policy.forwardHost(weights, inputs, &scratch, means);
         const choices: []const f32 = answers.choices[row * shape.choice_width ..][0..shape.choice_width];
-        const ratio: f32 = @exp(kit_ppo.logProbability(&means, spreads, choices) - log_probability);
+        const ratio: f32 = @exp(kit_ppo.logProbability(means, spreads, choices) - log_probability);
         sum -= @min(ratio * advantage, clamp(ratio, 1 - clip, 1 + clip) * advantage);
     }
     return @floatCast(sum / _f64(answers.advantages.len));
 }
 
-test "kit_ppo: the policy's gradient is the clipped loss's slope at every weight, the critic's its error's" {
+/// The gradients of a learner of `shape`, on rows drawn by chance, against the slopes of `clippedLoss` and of the
+/// critic's error.
+fn checkSlopes(shape: kit_ppo.Shape, spreads: []const f32) !void {
     const gpa: Allocator = testing_allocator;
     var generator: Random.DefaultPrng = .init(7);
     const random: Random = generator.random();
     const row_count: u32 = 32;
-    const shape: kit_ppo.Shape = smallShape(row_count, row_count);
+    const width: usize = shape.choice_width;
     const weights: []f32 = try drawWeights(random, shape, gpa);
     defer gpa.free(weights);
     var host: Host = .initCpu();
     const learner: *Learner = try .init(gpa, &host, shape, weights, 1e-3, 3);
     defer learner.deinit();
-    const spreads = [3]f32{ 0.5, 0.3, 0.8 };
-    learner.setSpreads(&spreads);
+    learner.setSpreads(spreads);
 
     var rows: [row_count * 7]f32 = undefined;
     for (&rows) |*number| {
         number.* = random.floatNorm(f32);
     }
     // What was done is what another policy would have done, so that some of it is past the clip and some is not.
-    var choices: [row_count * 3]f32 = undefined;
+    var all_choices: [row_count * 6]f32 = undefined;
+    const choices: []f32 = all_choices[0 .. row_count * width];
     var log_probabilities: [row_count]f32 = undefined;
     var advantages: [row_count]f32 = undefined;
     var returns: [row_count]f32 = undefined;
     var scratch: [64]f32 = undefined;
     for (&log_probabilities, &advantages, &returns, 0..) |*log_probability, *advantage, *came, row| {
-        var means: [3]f32 = undefined;
-        learner.policy.forwardHost(weights, rows[row * 7 ..][2..7], &scratch, &means);
-        const chosen: []f32 = choices[row * 3 ..][0..3];
-        for (chosen, &means, spreads) |*choice, *mean, spread| {
-            choice.* = mean.* + spread * random.floatNorm(f32);
+        var all_means: [6]f32 = undefined;
+        const means: []f32 = all_means[0..width];
+        learner.policy.forwardHost(weights, rows[row * 7 ..][2..7], &scratch, means);
+        const chosen: []f32 = choices[row * width ..][0..width];
+        changeByChance(random, means, spreads, chosen);
+        for (means) |*mean| {
             mean.* += 0.1 * random.floatNorm(f32);
         }
-        log_probability.* = kit_ppo.logProbability(&means, &spreads, chosen);
+        log_probability.* = kit_ppo.logProbability(means, spreads, chosen);
         advantage.* = random.floatNorm(f32);
         came.* = random.floatNorm(f32);
     }
     const answers: kit_ppo.Answers = .{
-        .choices = &choices,
+        .choices = choices,
         .log_probabilities = &log_probabilities,
         .advantages = &advantages,
         .returns = &returns,
@@ -141,9 +171,9 @@ test "kit_ppo: the policy's gradient is the clipped loss's slope at every weight
     for (weights, gradients[0..weights.len]) |*weight, gradient| {
         const was: f32 = weight.*;
         weight.* = was + step;
-        const above: f32 = clippedLoss(learner, weights, &rows, answers, &spreads, settings.clip);
+        const above: f32 = clippedLoss(learner, weights, &rows, answers, spreads, settings.clip);
         weight.* = was - step;
-        const below: f32 = clippedLoss(learner, weights, &rows, answers, &spreads, settings.clip);
+        const below: f32 = clippedLoss(learner, weights, &rows, answers, spreads, settings.clip);
         weight.* = was;
         const slope: f32 = (above - below) / (2 * step);
         largest = @max(largest, @abs(gradient));
@@ -162,6 +192,13 @@ test "kit_ppo: the policy's gradient is the clipped loss's slope at every weight
     }
     const last_bias: usize = learner.critic.paramsEnd() - 1;
     try expect(@abs(gradients[last_bias] - 2 * error_sum / _f32(values.len)) < 1e-4);
+}
+
+test "kit_ppo: the policy's gradient is the clipped loss's slope at every weight, the critic's its error's" {
+    const row_count: u32 = 32;
+    try checkSlopes(smallShape(row_count, row_count), &.{ 0.5, 0.3, 0.8 });
+    // Chance alike in both of a choice's decisions, and none in the middle number.
+    try checkSlopes(heldShape(row_count, row_count), &.{ 0.5, 0, 0.8 });
 }
 
 test "kit_ppo: a policy that only hears how well it went finds what is wanted, and the critic what to expect" {
@@ -326,4 +363,63 @@ test "kit_ppo: two batches agree on the way to go where it was better, and not w
     });
     try expect(agreements[0] > 0.7);
     try expect(@abs(agreements[1]) < 0.3);
+}
+
+test "kit_ppo: where the last layer learns alone, what chance leaves alone stays to the bit" {
+    const gpa: Allocator = testing_allocator;
+    var generator: Random.DefaultPrng = .init(31);
+    const random: Random = generator.random();
+    const row_count: u32 = 128;
+    const unanswered_count: u32 = 64;
+    var shape: kit_ppo.Shape = heldShape(row_count + unanswered_count, 64);
+    shape.last_layer_learns_alone = true;
+    const width: usize = shape.choice_width;
+    const weights: []f32 = try drawWeights(random, shape, gpa);
+    defer gpa.free(weights);
+    var host: Host = .initCpu();
+    const learner: *Learner = try .init(gpa, &host, shape, weights, 1e-2, 3);
+    defer learner.deinit();
+    const spreads = [3]f32{ 0.3, 0, 0.3 };
+    learner.setSpreads(&spreads);
+    var rows: [(row_count + unanswered_count) * 7]f32 = undefined;
+    for (&rows) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    var choices: [row_count * 6]f32 = undefined;
+    var log_probabilities: [row_count]f32 = undefined;
+    var advantages: [row_count]f32 = undefined;
+    var scratch: [64]f32 = undefined;
+    for (&log_probabilities, &advantages, 0..) |*log_probability, *advantage, row| {
+        var means: [6]f32 = undefined;
+        learner.policy.forwardHost(weights, rows[row * 7 ..][2..7], &scratch, &means);
+        const chosen: []f32 = choices[row * width ..][0..width];
+        changeByChance(random, &means, &spreads, chosen);
+        log_probability.* = kit_ppo.logProbability(&means, &spreads, chosen);
+        // More of the first number is better, and less of the last.
+        advantage.* = (chosen[0] - means[0] - chosen[2] + means[2]) / spreads[0];
+    }
+    learner.load(&rows);
+    const settings: kit_ppo.Settings = .{ .epochs = 8, .most_change = 1, .most_rate = 1e-2 };
+    const studied: kit_ppo.Studied = try learner.study(.{
+        .choices = &choices,
+        .log_probabilities = &log_probabilities,
+        .advantages = &advantages,
+        .returns = &advantages,
+    }, settings);
+    try expect(studied.change > 0.01);
+    const learned: []f32 = try gpa.alloc(f32, weights.len);
+    defer gpa.free(learned);
+    try learner.policyInto(learned);
+    for (row_count..row_count + unanswered_count) |row| {
+        var before: [6]f32 = undefined;
+        var after: [6]f32 = undefined;
+        learner.policy.forwardHost(weights, rows[row * 7 ..][2..7], &scratch, &before);
+        learner.policy.forwardHost(learned, rows[row * 7 ..][2..7], &scratch, &after);
+        try expect(after[0] > before[0] and after[2] < before[2]);
+        try expectEqual(before[1], after[1]);
+        try expectEqual(before[4], after[4]);
+        // Both decisions went the same way by the same amount.
+        try expectApproxEqAbs(after[0] - before[0], after[3] - before[3], 1e-6);
+        try expectApproxEqAbs(after[2] - before[2], after[5] - before[5], 1e-6);
+    }
 }

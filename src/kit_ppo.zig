@@ -20,7 +20,7 @@
 //!
 //!                      rows ----> policy ----> means     each mean moved toward what was done, by how much better
 //!                                                        it went - and no further once that is `clip` likelier than
-//!                                                        it was when it was done (`zn_mlp.ppo_mean_grad`)
+//!                                                        it was when it was done (`zn_mlp.ppo_held_mean_grad`)
 //!                      rows ----> critic ----> value     moved toward what came
 //!
 //!     policyInto   the policy's weights                                       to the host, for the next round
@@ -32,7 +32,13 @@
 //! row's own chance by heart, `Studied.change_learned`.)
 //!
 //! THE CHANCE's SPREAD IS GIVEN, and nobody learns it: it says how boldly he tries things out, and whoever trains him
-//! chooses that (`setSpreads`).
+//! chooses that (`setSpreads`). FEW CHANCES TEACH MORE THAN MANY. How a round went says a little about each number that
+//! chance changed, and chance in one is noise to all the others. So a choice for several decisions has the same chance
+//! in all of them (`Shape.decisions`), and a number with no spread is left out: nothing is learned about it.
+//!
+//! THE CRITIC's WORD IS ITS AVERAGE's. It learns from every batch, and a little of each batch stays in what it says;
+//! what goes better than it said would then be better or worse by that. `valuesInto` asks a copy of it that follows it
+//! slowly (`Settings.critic_follows`).
 
 const std = @import("std");
 const zm = @import("zm");
@@ -58,8 +64,13 @@ pub const Shape = struct {
     told_width: u32,
     policy_width: u32,
     policy_hidden: []const u32,
-    /// How many numbers it chooses.
+    /// How many numbers it chooses, and for how many decisions: one decision's numbers after another's. Chance changes
+    /// a number by the same amount in all of them.
     choice_width: u32,
+    decisions: u32 = 1,
+    /// ONLY ITS LAST LAYER LEARNS: what the others make of a row stays, and so does each number that chance leaves
+    /// alone, to the bit.
+    last_layer_learns_alone: bool = false,
     critic_hidden: []const u32 = &.{ 512, 512 },
     /// The most rows of a round, and the most of them that were answered: the others only say where it went on from.
     most_rows: u32,
@@ -70,6 +81,11 @@ pub const Shape = struct {
     pub fn rowWidth(shape: Shape) u32 {
         return shape.told_width + shape.policy_width;
     }
+
+    /// How many spreads there are: a number's own, the same in each decision.
+    pub fn spreadCount(shape: Shape) u32 {
+        return shape.choice_width / shape.decisions;
+    }
 };
 
 /// HOW A ROUND IS LEARNED FROM.
@@ -79,6 +95,8 @@ pub const Settings = struct {
     /// How much likelier or less likely a choice may become before nothing pushes it further.
     clip: f32 = 0.2,
     critic_rate: f32 = 5e-4,
+    /// How much of the way to the critic its average goes after each batch.
+    critic_follows: f32 = 0.01,
     /// The longest that a batch's gradient may be, for each network.
     gradient_clip: f32 = 1,
     /// HOW MUCH THE POLICY MAY CHANGE IN A ROUND, on rows that it did not learn from: how much less likely, on average,
@@ -114,35 +132,63 @@ pub const Answers = struct {
 };
 
 const half_log_tau: f32 = 0.5 * @log(@as(f32, tau));
+/// What the card is told for a number without a spread (`zn_mlp`'s `no_chance` is above it).
+const log_of_no_spread: f32 = -60;
 
-/// How likely `choices` are, as a logarithm, where chance changes each of `means` by its own of `spreads`.
+/// By how much number `number` of `count` is more in `b` than in `a`, on average over the decisions.
+fn heldDifference(
+    a: []const f32,
+    b: []const f32,
+    count: usize,
+    number: usize,
+) f32 {
+    var sum: f32 = 0;
+    var at: usize = number;
+    while (at < a.len) : (at += count) {
+        sum += b[at] - a[at];
+    }
+    return sum / _f32(a.len / count);
+}
+
+/// HOW LIKELY `choices` ARE, as a logarithm, where chance changes each number of `means` by its own of `spreads`, alike
+/// in every decision (`Shape.decisions`): of what it did to a number, the mean over them. A number without a spread is
+/// no question of chance.
 pub fn logProbability(
     means: []const f32,
     spreads: []const f32,
     choices: []const f32,
 ) f32 {
     var log_probability: f32 = 0;
-    for (means, spreads, choices) |mean, spread, choice| {
-        const off: f32 = (choice - mean) / spread;
-        log_probability -= 0.5 * off * off + @log(spread) + half_log_tau;
+    for (spreads, 0..) |spread, number| {
+        if (spread > 0) {
+            const off: f32 = heldDifference(means, choices, spreads.len, number) / spread;
+            log_probability -= 0.5 * off * off + @log(spread) + half_log_tau;
+        }
     }
     return log_probability;
 }
 
-/// How far a policy that says `now` is from one that said `before`, for the same rows, where chance changes each number
-/// by its own of `spreads`: `Settings.most_change`, exactly.
+/// How far a policy that says `now` is from one that said `before`, for the same rows of `width` numbers each, where
+/// chance changes each number by its own of `spreads`: `Settings.most_change`, exactly.
 pub fn changeBetween(
     before: []const f32,
     now: []const f32,
+    width: usize,
     spreads: []const f32,
 ) f32 {
     var squares: f64 = 0;
-    for (before, now, 0..) |was, is, index| {
-        const off: f32 = (is - was) / spreads[index % spreads.len];
-        squares += _f64(off * off);
+    const rows: usize = before.len / width;
+    for (0..rows) |row| {
+        const was: []const f32 = before[row * width ..][0..width];
+        const is: []const f32 = now[row * width ..][0..width];
+        for (spreads, 0..) |spread, number| {
+            if (spread > 0) {
+                const off: f32 = heldDifference(was, is, spreads.len, number) / spread;
+                squares += _f64(off * off);
+            }
+        }
     }
-    const rows: f64 = _f64(before.len / spreads.len);
-    return _f32(0.5 * squares / rows);
+    return _f32(0.5 * squares / _f64(rows));
 }
 
 pub fn KitPpo(comptime M: type) type {
@@ -158,8 +204,14 @@ pub fn KitPpo(comptime M: type) type {
         layout: KitLayout,
         policy: Network,
         critic: Network,
+        /// The critic's average (this file's head).
+        steady_critic: Network,
         policy_pass: Network.Application,
+        /// The policy's last layer, where that alone learns (`Shape.last_layer_learns_alone`).
+        last_layer: Network,
+        last_layer_pass: Network.Application,
         critic_pass: Network.Application,
+        steady_critic_pass: Network.Application,
         policy_adam: ClippedAdam,
         critic_adam: ClippedAdam,
         /// The logarithm of the chance's spread on each number, beside the parameters: no optimiser reaches it.
@@ -225,7 +277,10 @@ pub fn KitPpo(comptime M: type) type {
             );
             const critic: Network =
                 try .initDense(arena, &layout, shape.rowWidth(), own_shape.critic_hidden, 1, .tanh);
-            const log_spreads_at: u32 = layout.reserveParams(shape.choice_width);
+            const steady_critic: Network =
+                try .initDense(arena, &layout, shape.rowWidth(), own_shape.critic_hidden, 1, .tanh);
+            const last_layer: Network = .{ .layers = policy.layers[policy.layers.len - 1 ..] };
+            const log_spreads_at: u32 = layout.reserveParams(shape.spreadCount());
             const at: Regions = .{
                 .rows = layout.reserveActs(shape.most_rows * shape.rowWidth()),
                 .values = layout.reserveActs(shape.most_rows),
@@ -242,12 +297,17 @@ pub fn KitPpo(comptime M: type) type {
                 .critic_gradient = layout.reserveDacts(shape.batch_rows),
             };
             const policy_pass: Network.Application = try policy.fitApplication(arena, &layout, shape.batch_rows);
+            const last_layer_pass: Network.Application =
+                try last_layer.fitApplication(arena, &layout, shape.batch_rows);
             const critic_pass: Network.Application = try critic.fitApplication(arena, &layout, shape.batch_rows);
-            const policy_adam: ClippedAdam = .reserve(&layout, policy.paramsStart(), paramCount(policy));
+            const steady_critic_pass: Network.Application =
+                try steady_critic.forwardOnlyApplication(arena, &layout, shape.batch_rows);
+            const learns: Network = if (shape.last_layer_learns_alone) last_layer else policy;
+            const policy_adam: ClippedAdam = .reserve(&layout, learns.paramsStart(), paramCount(learns));
             const critic_adam: ClippedAdam = .reserve(&layout, critic.paramsStart(), paramCount(critic));
             try layout.checkFitsKit(M);
             pipe.element_count = layout.largestBuffer();
-            const spreads: []f32 = try arena.alloc(f32, shape.choice_width);
+            const spreads: []f32 = try arena.alloc(f32, shape.spreadCount());
             const order: []f32 = try arena.alloc(f32, shape.most_answers);
             const means: []f32 = try arena.alloc(f32, shape.batch_rows * shape.choice_width);
             const means_before: []f32 = try arena.alloc(f32, means.len);
@@ -259,8 +319,12 @@ pub fn KitPpo(comptime M: type) type {
                 .layout = layout,
                 .policy = policy,
                 .critic = critic,
+                .steady_critic = steady_critic,
                 .policy_pass = policy_pass,
+                .last_layer = last_layer,
+                .last_layer_pass = last_layer_pass,
                 .critic_pass = critic_pass,
+                .steady_critic_pass = steady_critic_pass,
                 .policy_adam = policy_adam,
                 .critic_adam = critic_adam,
                 .log_spreads_at = log_spreads_at,
@@ -298,6 +362,11 @@ pub fn KitPpo(comptime M: type) type {
             self.pipe.uploadAt(.adam_m, 0, host_params);
             self.pipe.uploadAt(.adam_v, 0, host_params);
             self.critic.writePytorchParams(self.random.random(), host_params);
+            const critic_count: usize = paramCount(self.critic);
+            @memcpy(
+                host_params[self.steady_critic.paramsStart()..][0..critic_count],
+                host_params[self.critic.paramsStart()..][0..critic_count],
+            );
             @memcpy(host_params[self.policy.paramsStart()..][0..policy_count], policy_weights);
             self.pipe.uploadAt(.params, 0, host_params);
         }
@@ -332,12 +401,12 @@ pub fn KitPpo(comptime M: type) type {
             return paramCount(self.policy);
         }
 
-        /// How far chance changes each number that is chosen, from now on.
+        /// How far chance changes each number of a decision, from now on: 0 leaves it alone.
         pub fn setSpreads(self: *Self, spreads: []const f32) void {
             @memcpy(self.spreads, spreads);
             const log_spreads: []f32 = self.means[0..spreads.len];
             for (log_spreads, spreads) |*log_spread, spread| {
-                log_spread.* = @log(spread);
+                log_spread.* = if (spread > 0) @log(spread) else log_of_no_spread;
             }
             self.pipe.uploadAt(.params, self.log_spreads_at, log_spreads);
         }
@@ -352,7 +421,7 @@ pub fn KitPpo(comptime M: type) type {
             self.pipe.uploadAt(.acts, self.at.rows, rows);
         }
 
-        /// What the critic expects of each of the loaded rows, as many as `out` holds.
+        /// What the critic's average expects of each of the loaded rows, as many as `out` holds.
         pub fn valuesInto(self: *Self, out: []f32) !void {
             const batch: u32 = self.shape.batch_rows;
             const count: u32 = _u32(out.len);
@@ -360,13 +429,14 @@ pub fn KitPpo(comptime M: type) type {
             var first: u32 = 0;
             while (first < count) : (first += batch) {
                 const rows: u32 = @min(batch, count - first);
-                self.critic_pass.forwardRows(self.pipe, rows, self.at.rows + first * self.shape.rowWidth(), 0);
+                const rows_at: u32 = self.at.rows + first * self.shape.rowWidth();
+                self.steady_critic_pass.forwardRows(self.pipe, rows, rows_at, 0);
                 kit_mlp.copyColumns(
                     M,
                     self.pipe,
                     rows,
                     1,
-                    .packedRows(self.critic_pass.outputsOffset(), 1),
+                    .packedRows(self.steady_critic_pass.outputsOffset(), 1),
                     .packedRows(self.at.values + first, 1),
                 );
             }
@@ -431,6 +501,7 @@ pub fn KitPpo(comptime M: type) type {
                         .learning_rate = settings.critic_rate,
                         .gradient_clip = settings.gradient_clip,
                     }, self.critic_updates);
+                    self.averageCritic(settings.critic_follows);
                     self.pipe.submitRecording();
                 }
                 if (!policy_learns) {
@@ -438,7 +509,7 @@ pub fn KitPpo(comptime M: type) type {
                 }
                 studied.epochs += 1;
                 try self.meansInto(unanswered_at, says_now);
-                studied.change = changeBetween(said_before, says_now, self.spreads);
+                studied.change = changeBetween(said_before, says_now, self.shape.choice_width, self.spreads);
                 policy_learns = self.steerRate(studied.change, settings);
                 studied.policy_rate = self.policy_rate;
             }
@@ -447,6 +518,18 @@ pub fn KitPpo(comptime M: type) type {
                 try self.measureLearned(answers, order[(batches - 1) * batch ..][0..batch], settings, &studied);
             }
             return studied;
+        }
+
+        /// The critic's average goes `follows` of the way to it.
+        fn averageCritic(self: *Self, follows: f32) void {
+            const count: u32 = paramCount(self.critic);
+            self.pipe.params = .{
+                .count = count,
+                .w_off = self.steady_critic.paramsStart(),
+                .v_off = self.critic.paramsStart(),
+                .tau = follows,
+            };
+            self.pipe.run("polyak", count);
         }
 
         /// What the policy would do for the loaded rows from `rows_at` on, as many as `out` holds, at most a batch.
@@ -498,19 +581,16 @@ pub fn KitPpo(comptime M: type) type {
             }
         }
 
-        /// The policy's means for the gathered batch.
-        fn policyForward(self: *Self) void {
-            const inputs_at: u32 = self.at.batch_rows + self.shape.told_width;
-            self.policy_pass.forward(self.pipe, inputs_at, self.shape.rowWidth());
-        }
-
-        /// The gathered batch's gradient at each of the policy's weights (`study`).
+        /// The gathered batch's gradient at each of the policy's weights that learn (`study`).
         pub fn policyGradient(self: *Self, settings: Settings) void {
             const batch: u32 = self.shape.batch_rows;
-            self.policyForward();
+            const inputs_at: u32 = self.at.batch_rows + self.shape.told_width;
+            const stride: u32 = self.shape.rowWidth();
+            self.policy_pass.forward(self.pipe, inputs_at, stride);
             self.pipe.params = .{
                 .rows = batch,
                 .out_dim = self.shape.choice_width,
+                .count = self.shape.decisions,
                 .x_off = self.at.batch_choices,
                 .y_off = self.policy_pass.outputsOffset(),
                 .t_off = self.at.batch_likely,
@@ -518,10 +598,15 @@ pub fn KitPpo(comptime M: type) type {
                 .dy_off = self.at.policy_gradient,
                 .clip = settings.clip,
             };
-            self.pipe.run("ppo_mean_grad", batch * self.shape.choice_width);
-            const inputs_at: u32 = self.at.batch_rows + self.shape.told_width;
-            const stride: u32 = self.shape.rowWidth();
-            self.policy_pass.backward(self.pipe, batch, inputs_at, stride, self.at.policy_gradient, .overwrite);
+            self.pipe.run("ppo_held_mean_grad", batch * self.shape.choice_width);
+            const gradient_at: u32 = self.at.policy_gradient;
+            if (self.shape.last_layer_learns_alone) {
+                const below: usize = self.policy_pass.layer_regions.len - 2;
+                const read_at: u32 = self.policy_pass.layer_regions[below].outputs;
+                self.last_layer_pass.backward(self.pipe, batch, read_at, 0, gradient_at, .overwrite);
+            } else {
+                self.policy_pass.backward(self.pipe, batch, inputs_at, stride, gradient_at, .overwrite);
+            }
         }
 
         /// The gathered batch's gradient at each of the critic's weights: of the mean squared error of what it expects.
@@ -579,7 +664,7 @@ pub fn KitPpo(comptime M: type) type {
             const order: []f32 = self.order[0..count];
             self.random.random().shuffle(f32, order);
             self.pipe.uploadAt(.acts, self.at.order, order);
-            const weight_count: usize = self.policyCount();
+            const weight_count: usize = self.policy_adam.params_count;
             const slopes: []f32 = try self.gpa.alloc(f32, 2 * weight_count);
             defer self.gpa.free(slopes);
             for ([2][]f32{ slopes[0..weight_count], slopes[weight_count..] }, 0..) |out, index| {
@@ -588,7 +673,7 @@ pub fn KitPpo(comptime M: type) type {
                 self.policyGradient(settings);
                 self.pipe.submitRecording();
                 var request: Pipe.RangeRequest(.grads) =
-                    try self.pipe.requestRange(self.gpa, .grads, self.policy.paramsStart(), _u32(weight_count));
+                    try self.pipe.requestRange(self.gpa, .grads, self.policy_adam.params_start, _u32(weight_count));
                 request.wait(out);
             }
             var product: f64 = 0;

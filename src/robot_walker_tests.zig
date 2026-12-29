@@ -607,12 +607,28 @@ test "robot_walker_practice: a round is the same whoever plays it, and goes on w
     const means: []f32 = try gpa.alloc(f32, table.choice_width);
     defer gpa.free(means);
     alone.desks[0].forward.act(alone.weights(), table.rowOf(1, 5)[told_width..], means);
-    var likely: f32 = 0;
-    for (table.choicesOf(1, 5), means) |choice, mean| {
-        const off: f32 = (choice - mean) / 0.1;
-        likely -= 0.5 * off * off + @log(@as(f32, 0.1)) + 0.5 * @log(@as(f32, tau));
-    }
     try expectEqual(layout.outputWidth(), table.choice_width);
+    const numbers: usize = layout.action_width;
+    const choices: []const f32 = table.choicesOf(1, 5);
+    var likely: f32 = 0;
+    var tried: usize = 0;
+    for (0..numbers) |number| {
+        const off: f32 = choices[number] - means[number];
+        for (1..layout.decisions) |decision| {
+            const at: usize = decision * numbers + number;
+            try expectApproxEqAbs(off, choices[at] - means[at], 1e-5);
+        }
+        // Chance leaves the spine, the neck and the head alone, which are the first joints, and the stiffnesses, which
+        // come last.
+        const is_a_limb: bool = number >= 21 and number < 69;
+        try expectEqual(is_a_limb, off != 0);
+        if (is_a_limb) {
+            tried += 1;
+            likely -= 0.5 * (off / 0.1) * (off / 0.1) + @log(@as(f32, 0.1)) + 0.5 * @log(@as(f32, tau));
+        }
+    }
+    // Two legs and two arms of four joints each, three numbers a joint.
+    try expectEqual(@as(usize, 48), tried);
     try expectApproxEqAbs(likely, table.log_probabilities[table.pupils + 5], 0.02);
 }
 
