@@ -1661,6 +1661,7 @@ const TrainerArgs = struct {
     @"--g2-captures": []const u8 = "",
     @"--player": []const u8 = "",
     @"--judge-course": bool = false,
+    @"--judge-leader": bool = false,
     @"--course-characters": u32 = 0,
     @"--course-motions": []const u8 = "",
     @"--course-ways": []const u8 = "",
@@ -1768,9 +1769,14 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
                 "course alone (robot_course) and ON THE PROCESSOR ALONE: no device, no learner, the same numbers; " ++
                 "nothing trained, the run's folder left as it was",
         },
+        .@"--judge-leader" = .{
+            .description = "read how a run's leader goes by itself (task.stream), nobody behind it, on the " ++
+                "processor alone: motion matching as the recipe has it, behind each of --course-sticks. Whoever " ++
+                "follows it goes hardly better, so an idea about it is tried here in seconds, before any training",
+        },
         .@"--course-characters" = .{
-            .description = "with --judge-course: how many characters each of its players has; 0, as many as the " ++
-                "recipe's course (task.stream.course_characters)",
+            .description = "with --judge-course or --judge-leader: how many characters each of its players has; " ++
+                "0, as many as the recipe's course (task.stream.course_characters)",
         },
         .@"--course-motions" = .{
             .description = "with a judgement by the course (--judge-course, or --judge-saved on a DynaFlow+ run " ++
@@ -2918,7 +2924,7 @@ const RunStream = struct {
     ) !void {
         const started_ms: f64 = wgpu.nowMs();
         const recipe: robot_stream.Recipe = run.task.stream;
-        var stage: robot_stream.GenoMotions = try readMotions(gpa, io, body, recipe.folder, recipe.balance);
+        var stage: robot_stream.GenoMotions = try readMotions(gpa, io, body, recipe);
         errdefer stage.deinit();
         var imaginer: ?Imaginer = try readImaginer(gpa, io, recipe.imaginer);
         errdefer if (imaginer) |*read| {
@@ -3049,33 +3055,36 @@ const RunStream = struct {
         return .{ .side_bits = land.hills.side_bits, .heights = run_stream.land_heights };
     }
 
-    /// THE TAKES OF `folder` AS GENO's MOTIONS: what motion matching plays for a stream, and for the course. A take
-    /// that cannot be read is said and refused (`error.RunRefused`).
+    /// THE TAKES OF `recipe` AS GENO's MOTIONS: what motion matching plays for its stream, and for the course, at its
+    /// pace and keeping its balance as the recipe says. A take that cannot be read is said and refused
+    /// (`error.RunRefused`).
     fn readMotions(
         gpa: Allocator,
         io: Io,
         body: *const GenoBody,
-        folder: []const u8,
-        balance: z.motion_matching.BalanceSettings,
+        recipe: robot_stream.Recipe,
     ) !robot_stream.GenoMotions {
         // The takes' bytes, needed until the motions are made of them.
         var takes_arena: ArenaAllocator = .init(gpa);
         defer takes_arena.deinit();
         var why: []const u8 = "";
-        const files: []const z.matched_character.TakeFile =
-            robot_stream.readTakeFolder(takes_arena.allocator(), io, folder, &why) catch |err| {
+        const files: []z.matched_character.TakeFile =
+            robot_stream.readTakeFolder(takes_arena.allocator(), io, recipe.folder, &why) catch |err| {
                 if (err != error.TakesNotRead) {
                     return err;
                 }
                 say(io, "geno_trainer: refused: task.stream.folder: {s}", .{why});
                 return error.RunRefused;
             };
+        for (files) |*file| {
+            file.take.pace *= recipe.pace;
+        }
         var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
         defer bind.deinit(gpa);
         var stage: robot_stream.GenoMotions = try .init(gpa, &body.imported, bind, files);
         errdefer stage.deinit();
-        if (balance.is_on) {
-            try stage.keepBalance(balance);
+        if (recipe.balance.is_on) {
+            try stage.keepBalance(recipe.balance);
         }
         return stage;
     }
@@ -17026,6 +17035,66 @@ fn writeDynaFlowPlayer(
     return .finished;
 }
 
+/// HOW A RUN's LEADER GOES BY ITSELF (`--judge-leader`; `robot_course.Reading.ofLeaderAlone`): the motion matching of
+/// its stream, as its recipe has it, behind each player that `sticks` names, `characters` of them, or as many as the
+/// recipe's course has where that is 0. No policy, no physics, no device; the folder is left as it was.
+fn judgeLeader(
+    gpa: Allocator,
+    io: Io,
+    run: lab.GenoRun,
+    sticks: []const u8,
+    characters: u32,
+    machine_share: f32,
+) !Exit {
+    const stream: robot_stream.Recipe = run.task.stream;
+    const settings: lab.SuperTrackLearner = switch (run.learner) {
+        .supertrack => |supertrack_settings| supertrack_settings,
+        .ppo, .efficient_tdmpc => .{},
+    };
+    const character_count: u32 = if (characters > 0) characters else stream.course_characters;
+    const has_a_leader: bool = stream.isOn() and character_count > 0;
+    if (!has_a_leader) {
+        say(io, "geno_trainer: refused: --judge-leader reads the leader of a run on a stream (task.stream)", .{});
+        return .refused;
+    }
+    var body: GenoBody = undefined;
+    try body.init(gpa);
+    defer body.deinit();
+    var motions: robot_stream.GenoMotions = try RunStream.readMotions(gpa, io, &body, stream);
+    defer motions.deinit();
+    const bodies: robot_course.GaitBodies = try .find(&body.imported.model, body.imported.names);
+    for (std.enums.values(robot_course.Stick)) |stick| {
+        if (!RunCourse.areMeant(sticks, @tagName(stick))) {
+            continue;
+        }
+        var minutes: robot_course.Minutes = try .init(gpa, &motions, stick, .{
+            .characters = character_count,
+            .chunk_frames = settings.dynaflow.chunk_decisions * settings.decide_every,
+            .threads = physicsThreads(settings.physics_threads, machine_share),
+            .io = io,
+        });
+        defer minutes.deinit();
+        const reading: robot_course.Reading = try .ofLeaderAlone(gpa, bodies, &minutes, settings.decide_every);
+        const gait: robot_course.Gait = reading.gait;
+        say(io, "geno_trainer: motion matching itself, behind {s}: {d:.0}% of the way asked in the first second and " ++
+            "{d:.0}% after; {d:.0}% of the speed asked, facing {d:.0} degrees off; steps of {d:.2} m (median); toes " ++
+            "sliding at {d:.0} cm/s; helped with {d:.1}% of its weight; moves as no body could in {d:.0}% of the " ++
+            "moments, with the heels and the help counted in {d:.0}%", .{
+            stick.text(),
+            100 * gait.at_first.share(),
+            100 * gait.going.share(),
+            100 * reading.speedShare(),
+            reading.turnedAwayDegrees(),
+            gait.step_lengths.median(),
+            100 * gait.slideSpeed(),
+            100 * reading.helped_share_seconds / reading.seconds_watched,
+            100 * gait.impossibleShare(),
+            100 * gait.impossibleShareLeft(),
+        });
+    }
+    return .finished;
+}
+
 /// THE SAVED POLICY JUDGED BY THE COURSE ON THE PROCESSOR ALONE (`--judge-course`): the one `--judge-saved` reads
 /// (`savedPolicyPath`), of a DynaFlow+ run that reads the input, as that run's judge has it, to the bit
 /// (`robot_course.Judged.ofPlayer`). No device is opened and no learner made, so that an idea about how he is led is
@@ -17077,7 +17146,7 @@ fn judgeOnProcessor(
     var body: GenoBody = undefined;
     try body.init(gpa);
     defer body.deinit();
-    var motions: robot_stream.GenoMotions = try RunStream.readMotions(gpa, io, &body, stream.folder, stream.balance);
+    var motions: robot_stream.GenoMotions = try RunStream.readMotions(gpa, io, &body, stream);
     defer motions.deinit();
     var imaginer: ?Imaginer = try RunStream.readImaginer(gpa, io, stream.imaginer);
     defer if (imaginer) |*read| {
@@ -19373,6 +19442,19 @@ pub fn main(init: std.process.Init) !u8 {
         return Exit.refused.code();
     RunCourse.refuseUnknown(io, robot_course.Stick, course_watch.sticks, "--course-sticks") catch
         return Exit.refused.code();
+    // How the run's leader goes by itself, no device.
+    if (arguments.@"--judge-leader") {
+        const sticks: []const u8 = course_watch.sticks;
+        const characters: u32 = arguments.@"--course-characters";
+        const read: Exit = judgeLeader(gpa, io, run, sticks, characters, share) catch |err| failed: {
+            if (err == error.RunRefused) {
+                break :failed .refused;
+            }
+            say(io, "geno_trainer: --judge-leader failed: {s}", .{@errorName(err)});
+            break :failed .failed;
+        };
+        return read.code();
+    }
     // The run's policy judged by its course, no device.
     if (arguments.@"--judge-course") {
         const saved: SavedDynaFlowPolicy = .{

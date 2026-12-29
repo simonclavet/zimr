@@ -6487,6 +6487,56 @@ test "robot_dynaflow: his hips' velocity weighs against the reference's alone, b
     }
 }
 
+test "robot_dynaflow: his hips are pulled to the speed that his player asks for, by the share the weights say (4.36)" {
+    // Geno on the dance, asked for another velocity at every frame: at frame f, f / 100 m/s along the game's x and 2
+    // against its z, which are the robot's x and y. The term, weighed 1, is the square of what his hips are off, over
+    // the floor, the point that lies `share` of the way from his reference's velocity to the one asked where his
+    // reference stands. Asked to lie down, it is off his reference's, whatever the share.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var prng: Random.DefaultPrng = .init(4361);
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, prng.random())) orelse
+        return error.SkipZigTest;
+    defer blocks.deinit();
+    const fleet: *track.Fleet = blocks.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const clip: *const dance.Clip = &blocks.task.clip;
+    fleet.referenceAt(clip, 0);
+    var simulated: track.State = try .init(arena, m.body_count);
+    track.stateOf(m, &fleet.data[0], &simulated);
+    const hips: Vec = simulated.velocities[fleet.root];
+    const reference: Vec = fleet.reference.state.velocities[fleet.root];
+    const clock: rbt.ReferenceClock = fleet.clockOf(0);
+    const frame: u32 = clock.head.clipTime(@intCast(clip.frame_count - 1)).frame;
+    const asked: Vec = clock.placement.placeDirection(vec(0.01 * _f32(frame), 2, 0));
+    const position_slopes: []f32 = try arena.alloc(f32, m.dof_count);
+    const velocity_slopes: []f32 = try arena.alloc(f32, m.dof_count);
+    const inputs: []CharacterInput = try arena.alloc(CharacterInput, clip.frame_count);
+    for ([_]CharacterInput.Action{ .move, .lie_on_back }) |action| {
+        for (inputs, 0..) |*input, at_frame| {
+            input.* = .{ .velocity = vec(0.01 * _f32(at_frame), 0, -2), .action = action };
+        }
+        for ([_]f32{ 0, 0.25, 1 }) |share| {
+            const weights: dynaflow.AuxWeights = .{
+                .world_positions = 0,
+                .root_velocity = 1,
+                .root_velocity_asked = share,
+                .feet_slip = 0,
+                .choice_rate = 0,
+            };
+            var terms: dynaflow.ChunkTerms = try .init(arena, fleet, blocks.block_rule, .{}, weights, 4.5, 3);
+            terms.input_book = .{ .clips = &.{clip}, .inputs = &.{inputs} };
+            terms.startChunk(0);
+            _ = terms.measure().measure(0, position_slopes, velocity_slopes);
+            const share_here: f32 = if (action == .move) share else 0;
+            const gap: Vec = hips - (reference + (asked - reference) * splat(share_here));
+            const expected: f32 = gap[0] * gap[0] + gap[1] * gap[1];
+            try expectApproxEqAbs(expected, terms.parts[0].root_velocity, 1.0e-4);
+        }
+    }
+}
+
 test "robot_dynaflow: a gap's square eased past a bound, by hand (4.22)" {
     // Nothing eased: the square, and twice the gap to pull with, to the bit. Eased past 0.5: a gap of 0.5 costs
     // 2 x 0.25 / (1 + sqrt(2)) = 0.207107 and pulls with 0.5 x 2 / sqrt(2) = 0.707107; a gap of 6 costs

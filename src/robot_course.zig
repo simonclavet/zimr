@@ -1483,6 +1483,27 @@ pub const Reading = struct {
         return reading;
     }
 
+    /// HOW A LEADER GOES BY ITSELF, nobody behind it: all that is read of it beside whoever follows it - its speed and
+    /// its facing (`ofItsLeader`), its gait, as `gait`, a moment every `decide_every` frames, and the helping hand's
+    /// push that it names (`dance.Clip.helps`).
+    pub fn ofLeaderAlone(
+        gpa: Allocator,
+        bodies: GaitBodies,
+        minutes: *const Minutes,
+        decide_every: usize,
+    ) !Reading {
+        var reading: Reading = .ofItsLeader(minutes);
+        const beside_itself: Reading = try .ofMinutes(gpa, bodies, minutes, minutes, decide_every);
+        reading.gait = beside_itself.gait;
+        for (minutes.clips) |*clip| {
+            for (SlotShape.present + 1..clip.frame_count) |frame| {
+                reading.helped_share_seconds += length3(clip.helpAt(frame)) * frame_seconds;
+                reading.seconds_watched += frame_seconds;
+            }
+        }
+        return reading;
+    }
+
     /// HOW THE CHARACTERS OF `own` GO BESIDE THOSE OF `matched`, the same minutes played by another: their gaits, and
     /// nothing else, a moment every `decide_every` frames after the present, as a judged character's.
     pub fn ofMinutes(

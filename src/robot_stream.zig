@@ -2405,6 +2405,10 @@ pub const Land = struct {
 pub const Recipe = struct {
     /// Where its takes are (`readTakeFolder`), told from the run's folder.
     folder: []const u8 = "",
+    /// How many times as fast as they were captured they are played, all of them, over 0
+    /// (`matched_character.MotionTake.pace`, beside each one's own). Whoever leads goes as fast as his player asks, at
+    /// any pace: played faster, his feet land more often, and he can push sooner after a new wish.
+    pace: f32 = 1,
     /// Whether whoever leads keeps his balance, and how (`GenoMotions.keepBalance`).
     balance: motion_matching.BalanceSettings = .{},
     /// How much of the helping hand that whoever leads names at every frame (`dance.Clip.helps`) pushes who follows it
@@ -2479,6 +2483,9 @@ pub const Recipe = struct {
         }
         if (!(player.field_radius > 0)) {
             return "task.stream.player.field_radius: in metres, over 0";
+        }
+        if (!(recipe.pace > 0 and recipe.pace < inf(f32))) {
+            return "task.stream.pace: over 0 (1: as captured)";
         }
         if (recipe.measured_rounds == 0) {
             return "task.stream.measured_rounds: 1 or more";

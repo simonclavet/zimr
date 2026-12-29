@@ -1703,6 +1703,7 @@ pub fn Learner(comptime M: type) type {
                 chunk_decisions,
             );
             terms.floor_terms = options.floor_terms;
+            terms.input_book = options.input_book;
             terms.kernels_count_joint_limit = options.differentiates_penalties;
             // What his body spends: the terms count it in each decision's T, the window walks it back. Scored by N4a's
             // kernels alone, no term is counted.

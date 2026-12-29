@@ -303,6 +303,15 @@ pub const Recipe = struct {
                 return "learner.supertrack.dynaflow.aux: torque, power and acceleration are weights, 0 (off) or above";
             }
         }
+        const asked_share: f32 = recipe.aux.root_velocity_asked;
+        const is_a_share: bool = asked_share >= 0 and asked_share <= 1;
+        if (!is_a_share) {
+            return "learner.supertrack.dynaflow.aux.root_velocity_asked: from 0 (his reference's velocity) to 1 " ++
+                "(the one his player asks for)";
+        }
+        if (asked_share > 0 and !recipe.draws.input_draw.enabled) {
+            return "learner.supertrack.dynaflow.aux.root_velocity_asked: with the input told (draws.input_draw)";
+        }
         if (recipe.aux.countsEffort() and recipe.objective == .kernels) {
             return "learner.supertrack.dynaflow.aux: torque, power and acceleration are the chunk's terms - not " ++
                 "under objective = .kernels, which counts none of them";
