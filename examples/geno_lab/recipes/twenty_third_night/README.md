@@ -63,7 +63,7 @@ held, a game's keys. The second trial is the night's first run, and:
 3. what does neither good nor harm stays out, but for the price: if the third trial falls no more often than the second
    and is as quick, the price stays at last night's quarter, since it costs nothing.
 
-THE EIGHTH was written at 23:12, when six had been read: he who had trained with all of the push made less of the first
+THE EIGHTH was written at 23:09, when six had been read: he who had trained with all of the push made less of the first
 second than the others when he was judged with half of it, 33.5 for 37.8. So he leans on what he is given. Does he push
 off harder himself if he is given less than he gets at play? The second rule holds for this one too.
 
