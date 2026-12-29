@@ -66,6 +66,7 @@ const vec = zm.vec;
 const vec_zero = zm.vec_zero;
 const splat = zm.splat;
 const clamp = zm.clamp;
+const clampLength2 = zm.clampLength2;
 const length3 = zm.length3;
 const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
 const _f32 = zm._f32;
@@ -108,9 +109,10 @@ pub const Capsule = struct {
 pub const Settings = struct {
     /// THE HELPING FORCE on the land. It draws him wherever his leader's hips are, however low (`none_under`): nobody
     /// lies down in a game, and up steep stairs a leader's hips are low over the land. Measured on Dec 28 at 3.78 and
-    /// 6.16 m/s over level land, stairs and hills of cubes (this file's measuring test): 11 cm from the capsule on
-    /// average, and never lost. While steps still held his toes (`robot_ground.Field.wall_grip`) it was 12 cm; at 3
-    /// times his weight he then lost it twice in 189 s, and with none under 0.45 m six times.
+    /// 6.16 m/s over level land, stairs and hills of cubes (this file's measuring test): 8 cm from the capsule on
+    /// average, 54 at most, and never lost. While steps still held his toes (`robot_ground.Field.wall_grip`) and there
+    /// was no leash it was 12 cm; at 3 times his weight he then lost it twice in 189 s, and with none under 0.45 m six
+    /// times.
     help: track.Help = .{ .most_share = 4, .joints_share = 0.5, .none_under = -10, .all_over = -9 },
     /// The most it pulls while the capsule jumps, falls, or stands on something that is no land: as a share of his
     /// weight.
@@ -120,9 +122,13 @@ pub const Settings = struct {
     /// HIS LEADER WAITS FOR HIM: before each decision he comes back by this share of the way to where the body is. So
     /// the two stay near each other, and on steps the leader's feet show his where to go.
     waits_share: f32 = 0.6,
-    /// How fast his leader comes to the speed asked, in m/s2 (`motion_matching.ControllerSettings.max_acceleration`):
-    /// a game's capsule takes a tenth of a second.
-    max_acceleration: f32 = 20,
+    /// HOW FAST HIS LEADER COMES TO THE SPEED ASKED, in m/s2 (`motion_matching.ControllerSettings.max_acceleration`):
+    /// give it what the game's capsule takes at most. Shoes push a body along by about its weight, 10 m/s2, and the
+    /// helping force has to give the rest. Measured on Dec 28 over 297 s of keys, on level land and hills, at 3.78 and
+    /// 6.16 m/s, with a capsule that closes 11.2 times the gap in a second: with no limit, 69 m/s2 at the start of a
+    /// run, he was pulled by 2.3 times his weight in the half second after a key and by 10.8 as he turned right about
+    /// at a run; with one of 30 by 2.2 and 4.7, with one of 20 by 1.9 and 3.9.
+    max_acceleration: f32 = 30,
     /// How fast the capsule falls faster, in m/s2.
     capsule_gravity: f32 = 24,
     /// Further than this from the capsule he is begun again beside it, in metres: the game put its player elsewhere.
@@ -899,6 +905,9 @@ const TestGame = struct {
     /// blocks high; or a field's hills.
     const Land = union(enum) { level, stairs: i32, ledge: i32, hills: robot_ground.Field };
     const block: f64 = 1.0 / 3.0;
+    /// How many times the gap to the speed asked the soles close in a second, and what they give at most, in m/s2.
+    const soles_grip: f32 = 11.2;
+    const most_acceleration: f32 = 30;
 
     fn beginAt(land: Land, corner: Column, height: f64) TestGame {
         var game: TestGame = .{ .land = land, .corner = corner, .height = height };
@@ -940,8 +949,8 @@ const TestGame = struct {
         capsule.wanted_velocity = asked.velocity * splat(if (flies) 0.52 else uphill_share);
         const level: Vec = vec(capsule.velocity[0], capsule.velocity[1], 0);
         const missing: Vec = capsule.wanted_velocity - level;
-        const grip: f32 = if (capsule.is_in_the_air) 3.5 else 14;
-        var goes: Vec = level + missing * splat(seconds * grip);
+        const grip: f32 = if (capsule.is_in_the_air) 3.5 else soles_grip;
+        var goes: Vec = level + clampLength2(missing * splat(seconds * grip), 0, most_acceleration * seconds);
         if (game.walker) |walker| {
             goes = walker.leadCapsule(.{
                 .place = capsule.place,
