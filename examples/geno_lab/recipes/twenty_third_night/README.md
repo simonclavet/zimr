@@ -393,6 +393,44 @@ in place of two; his hips pulled to his leader's speed, as in `05`; and the quic
 up by up to 20 m/s² and with 0.3 of its weight. Of that push he gets a third, as much as before. It begins from `05`'s
 last network at 4:18, and from here on every walker is judged both ways, from noise and handed.
 
+HOW IT WENT, handed his leader's motion and behind the examiner's leader, on the flat floor; and in the game's own
+setting (main's test `networks measured`, at most 4 weights, 945 s):
+
+| Round | its number | falls | without the keys | a step | the force pulls, weights | from the capsule | his pose from his leader's |
+|---|---|---|---|---|---|---|---|
+| the land's walker, where it began | 31.3 | 124 | 37 | 1.67 m |  |  |  |
+| 480 | 31.5 | 104 | 28 | 1.67 m |  |  |  |
+| 960 | 30.5 | 108 | 23 | 1.69 m | 1.17 | 7.6 cm | 14.9 cm |
+| 1,920 | 31.0 | 70 | 13 | 1.66 m | 1.21 | 7.7 cm | 15.0 cm |
+| the game's own, night 20 |  |  |  |  | 1.21 | 7.9 cm | 13.6 cm |
+
+- **NO DRIFT**, for the first time tonight at the full rate, and he falls ever less. He is the steadiest of the night.
+- **THE QUICK START DID NOT COME WITH HIS LEADER's POSES.** Behind the leader he learned from, who makes 52 % of the
+  way in the first second after a run turned back, he makes 6; the land's walker, who never saw that leader, makes 11.
+- **ON LOW STEPS HE WALKS BY HIMSELF**, handed his leader's motion, at round 960, a fall every so many seconds behind
+  the gentle stick, the wild one and the game's keys; and the share of the speed asked that he makes behind the keys:
+
+  | Steps of | he | the game's own |
+  |---|---|---|
+  | 33 cm, the game's | 8.4, 5.4, 5.2 s, 87 % | 11.5, 4.3, 3.5 s, 68 % |
+  | 17 cm | 14.7, 13.5, 6.3 s, 90 % | 12.3, 5.2, 3.7 s, 69 % |
+  | 8 cm | 207, 78, 12.1 s, 86 % | 20.3, 6.4, 4.2 s, 59 % |
+
+- **THE MEASURE HAS CHANCE IN IT**: 1.17 and then 1.21 for two rounds of one run that only settled. So two networks
+  that differ by less than 0.05 there do not differ, and twenty networks, 1.17 to 1.27, are one.
+
+SO HE IS TAUGHT INSIDE THE GAME's FORCE, `11_inside_the_games_force.zon`. Whatever he is taught without it leaves the
+pull where it was, for no lesson had ever asked about it. Three things are new in the lessons, and all three are the
+game's:
+
+1. THE FORCE TAKES HIM ALONG (`task.stream.taken_along`): his hips after his leader's with up to 4 weights, turned as
+   they turn, and half of his joints' aim his leader's. It goes backwards with the physics
+   (`robot_track.Help.giveBackward`), so he is told what each of his choices does to it.
+2. EACH PULL HAS A PRICE (`aux.pull`), its square as a share of his weight, and past half of his weight in a line.
+3. HIS LEADER STARTS LIKE THE GAME's. In the game the leader does not keep his balance at all, he goes where the
+   capsule goes, by up to 30 m/s². So here 30 for 20, half of its weight for each missing m/s, and he gets nothing of
+   that push.
+
 THE BARS OF THE LAND, written before it ran:
 
 1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls it less than the present one, 1.20 of

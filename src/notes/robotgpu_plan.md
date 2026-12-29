@@ -2347,9 +2347,25 @@ THE WHOLE
      speed asked) gives them back, 1.86 m for 1.42 after 480 rounds. It does nothing for the falls, which had been laid
      to the same cause.
   m  WHAT FALLS IS WHAT HE MAKES UP BY HIMSELF. Asked of the judge alone, no training needed: with no noise to begin a
-     chunk from he falls as often; handed his leader's motion (`--course-ways=answered`) 178 times for 291, and 70 for 164
-     without the keys. In his lessons two chunks of ten are handed to him whole and the others lie between the noise and
-     his leader's: he is never as alone with his own as before the judge. So that is where he drifts unseen.
+     chunk from he falls as often; handed his leader's motion (`--course-ways=answered`) 178 times for 291, and 70 for
+     164 without the keys. In his lessons two chunks of ten are handed to him whole and the others lie between the noise
+     and his leader's: he is never as alone with his own as before the judge. So that is where he drifts unseen.
+  n  THE LIGHT BODY IS LEARNED IN TEN MINUTES, THE LAND IS NOT. In the body of j, from the trials' best network and with
+     his hips pulled to his leader's speed again, he falls 76 times after 480 rounds for 85 in the heavy one, with the
+     longest steps of the night. On hills of cubes that grow as he keeps his feet he hangs between 15 and 19 cm from
+     round 296 on. By himself, behind the examiner's leader, he then falls on steps of 8 cm every 65, 48 and 7 s (a
+     gentle stick, a wild one, the game's keys), the network that has known the land for three nights every 26, 7 and 6;
+     on the game's steps of 33 cm nobody stays up for more than 7 s, whatever he was taught. In the game all of them do,
+     for there the force carries them over.
+  o  HE IS TAUGHT WHAT THE GAME DOES WITH HIM (`09_the_games_walker.zon`): eight chunks of ten handed to him whole, for
+     the game hands everybody whom its force holds his leader's motion. That lesson does not drift: judged so, 104, 108
+     and 70 falls at 480, 960 and 1,920, and 28, 23 and 13 without the keys. But the game's force pulls him as it pulls
+     everybody, by 1.17 and then 1.21 of his weight at two rounds of a run that only settled. So that measure has a
+     scatter of 0.04 from one network to the next, and twenty networks between 1.17 and 1.27 are one and the same to it.
+  p  INSIDE THE FORCE (`task.stream.taken_along`, `11_inside_the_games_force.zon`). No lesson had ever asked about the
+     pull, so none could change it. Now the fleet takes him along in training as the game does, the force goes backwards
+     with the decision (`robot_track.Help.giveBackward`: its pull, its turn and its hold on his joints' aim), and what
+     it pulls with has a price, `AuxWeights.pull`: its square in weights, a line past `Help.pull_bound`.
 
 ## 5. The day
 
