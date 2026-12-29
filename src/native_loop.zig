@@ -696,12 +696,36 @@ pub fn theWindow() *native_window.Window {
     return &window;
 }
 
+/// The settings that a program with a window reads from its environment.
+const window_settings = [_][]const u8{
+    "ZIMR_GPU",
+    "ZIMR_SCALE",
+    "ZIMR_VK_VALIDATE",
+    "ZIMR_SCRIPT",
+    "ZIMR_FOLLOW",
+    "ZIMR_CAPTURE_DIR",
+    "ZIMR_LOG_INPUT",
+    "ZIMR_SKIP_START_SCREEN",
+};
+
+/// Logs each setting that is on. One that a test left on in the shell changes every later start there - the script it
+/// plays, the graphics card it takes - and nothing else would say why.
+fn tellSettings() void {
+    inline for (window_settings) |name| {
+        var value_buffer: [512]u8 = undefined;
+        if (native_os.environmentVariable(name, &value_buffer)) |value| {
+            std.log.info("the setting {s}={s} is on", .{ name, value });
+        }
+    }
+}
+
 /// Opens the program's window and gives it to the Vulkan host.
 pub fn openWindow(options: native_window.WindowOptions) OpenError!void {
     if (comptime !has_window_loop) {
         console.log(.err, "the window and its loop are not written for this system: the program stops here");
         return error.WindowUnwritten;
     }
+    tellSettings();
     try window.open(options);
     // The input method starts off: it turns on only while a text field takes text (`startTextInput`).
     window.setInputMethodEnabled(false);
