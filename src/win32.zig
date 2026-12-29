@@ -349,6 +349,10 @@ pub extern "kernel32" fn GetEnvironmentVariableW(
     lpBuffer: ?[*]u16,
     nSize: DWORD,
 ) callconv(.winapi) DWORD;
+pub extern "kernel32" fn GetUserDefaultLocaleName(
+    lpLocaleName: [*]u16,
+    cchLocaleName: c_int,
+) callconv(.winapi) c_int;
 
 pub extern "user32" fn RegisterClassExW(lpWndClass: *const WNDCLASSEXW) callconv(.winapi) ATOM;
 pub extern "user32" fn UnregisterClassW(lpClassName: [*:0]const u16, hInstance: ?HINSTANCE) callconv(.winapi) BOOL;
@@ -1400,6 +1404,19 @@ pub fn environmentVariable(comptime name: []const u8, buffer: []u8) ?[]const u8 
         return null;
     }
     const written: usize = utf16LeToUtf8(buffer, wide_value[0..length]) catch return null;
+    return buffer[0..written];
+}
+
+/// The user's default UI locale as a BCP-47 tag (e.g. `"fr-CA"`, `"zh-CN"`), written into `buffer`, or empty.
+pub fn userLocaleName(buffer: []u8) []const u8 {
+    // LOCALE_NAME_MAX_LENGTH is 85 UTF-16 units including the terminating zero.
+    var wide_locale: [85]u16 = undefined;
+    const count_with_nul: c_int = GetUserDefaultLocaleName(&wide_locale, wide_locale.len);
+    if (count_with_nul <= 1) {
+        return buffer[0..0];
+    }
+    const len_u16: usize = @intCast(count_with_nul - 1);
+    const written: usize = utf16LeToUtf8(buffer, wide_locale[0..len_u16]) catch return buffer[0..0];
     return buffer[0..written];
 }
 

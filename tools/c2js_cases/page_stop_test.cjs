@@ -171,6 +171,26 @@ const checks = {
     assert.ok(opened.shown().text.includes('index out of bounds: index 9, len 3'));
   },
 
+  async 'a stack as Safari writes it: the functions, without lines'() {
+    const opened = await openPage();
+    opened.stop(() => {
+      const error = new Error('Unreachable code should not be executed');
+      // Word for word what Safari's engine (JavaScriptCore of WebKitGTK 2.52.6) wrote on Linux for readPast(7).
+      error.stack = [
+        'page_stop_case.stopThePage@case.wasm:wasm-function[4]',
+        'debug.panicExtra__func_3@case.wasm:wasm-function[10]',
+        'debug.FullPanic((function \'stopThePage\')).outOfBounds@case.wasm:wasm-function[8]',
+        'page_stop_case.pick@case.wasm:wasm-function[20]',
+        'page_stop_case.readPast@case.wasm:wasm-function[19]',
+        'global code@stop.js:12:32',
+      ].join('\n');
+      throw error;
+    });
+    await opened.settle();
+    const lines = opened.shown().text.split('\n');
+    assert.deepStrictEqual(lines.slice(2, 5), ['page_stop_case.pick', 'page_stop_case.readPast', '']);
+  },
+
   async 'a page without the table says the function and the place in the wasm'() {
     const opened = await openPage();
     opened.page.ZIMR_PLACES = undefined;

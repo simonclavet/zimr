@@ -2517,8 +2517,13 @@ const ZimrWgpu = struct {
         }
         ignoreRejection(clipboard.call("readText", .{}).call("then", .{func(&onClipboardText)}));
     }
+    /// Lets the mouse go. A browser without the pointer lock, as Safari on a phone may be, has no `exitPointerLock` and
+    /// never held it - but an app frees the mouse whenever its play ends, on every device.
     fn jsExitPointerLock() void {
-        _ = global().get("document").call("exitPointerLock", .{});
+        const page_document: Value = global().get("document");
+        if (page_document.get("exitPointerLock").truthy()) {
+            _ = page_document.call("exitPointerLock", .{});
+        }
     }
     fn jsPointerLockActive() f64 {
         const locked: Value = global().get("document").get("pointerLockElement");
@@ -2900,6 +2905,22 @@ const ZimrWgpu = struct {
         const builder: Value = global().get("Function").new(.{str("return String(location.href);")});
         const url: Value = builder.call("call", .{global()}); // a JS string
         const bytes: Value = g.wgpu.text_encoder.call("encode", .{url});
+        const n: f64 = bytes.getNum("length");
+        if (n > out_cap) {
+            return 0;
+        }
+        _ = modBytes(out_ptr, n).call("set", .{bytes});
+        return n;
+    }
+
+    // The browser's preferred UI language tag (`navigator.languages[0]` or `navigator.language`).
+    fn jsPreferredLanguage(out_ptr: f64, out_cap: f64) f64 {
+        const code: Value = str(
+            "return String((navigator.languages&&navigator.languages[0])||navigator.language||'');",
+        );
+        const builder: Value = global().get("Function").new(.{code});
+        const tag: Value = builder.call("call", .{global()});
+        const bytes: Value = g.wgpu.text_encoder.call("encode", .{tag});
         const n: f64 = bytes.getNum("length");
         if (n > out_cap) {
             return 0;
@@ -8509,6 +8530,7 @@ const ZimrBoot = struct {
                     dom.set("js_ws_close", funcNum(&ZimrWgpu.jsWsClose));
                     dom.set("js_ws_origin_url", funcNum(&ZimrWgpu.jsWsOriginUrl));
                     dom.set("js_page_address", funcNum(&ZimrWgpu.jsPageAddress));
+                    dom.set("js_preferred_language", funcNum(&ZimrWgpu.jsPreferredLanguage));
                     dom.set("js_rtc_create", funcNum(&ZimrWgpu.jsRtcCreate));
                     dom.set("js_rtc_create_offer", funcNum(&ZimrWgpu.jsRtcCreateOffer));
                     dom.set("js_rtc_set_remote", funcNum(&ZimrWgpu.jsRtcSetRemote));
