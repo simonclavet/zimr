@@ -2334,6 +2334,22 @@ THE WHOLE
      20 Hz he is a third as strong, and the game's force carries him. WHAT IT DOES NOT DO: the force pulls as before,
      1.26 of his weight for 1.24. The pull is not the ground's blow coming back, as d had left open. And by himself he
      falls more often until he has learned that body: the heavy flywheels had also smoothed what his network asks.
+  k  A QUICK WALKER DRIFTS AT THE FULL RATE, AND HIS TRAINING DOES NOT SEE IT. Judged twice, i's recipe makes 44.5 with 174
+     falls at round 480 and 44.3 with 305 at 960, his steps a fifth shorter; its own falls stood still, 14 a round and
+     then 13. Every recipe that pulls his hips to the speed asked has gone that way. What brings him back is a rate that
+     falls (`Recipe.policy_rate_fall`, half a cosine to a tenth): down to half the rate he goes on drifting, at a tenth he
+     falls less and less and is quicker than ever, 48.8 and 184, his leader making 54. The learner's step has a fixed
+     length whatever the slopes are, so what a lesson does not hold, a full rate carries about.
+  l  HIS STEPS GET SHORT BECAUSE THE SPEED ASKED HAS NO SWING. Everybody's hips speed up and slow down within each step,
+     his leader's by 0.2 m/s. Held to a speed that stays the same he pays for each step, and least for small quick ones:
+     1.3 to 1.6 m behind the gentle stick for 1.8 to 1.9. A FREE PLAY of half a metre a second
+     (`AuxWeights.root_velocity_free`: within it he is pulled to his leader's speed, swing and all, beyond it toward the
+     speed asked) gives them back, 1.86 m for 1.42 after 480 rounds. It does nothing for the falls, which had been laid
+     to the same cause.
+  m  WHAT FALLS IS WHAT HE MAKES UP BY HIMSELF. Asked of the judge alone, no training needed: with no noise to begin a
+     chunk from he falls as often; handed his leader's motion (`--course-ways=answered`) 178 times for 291, and 70 for 164
+     without the keys. In his lessons two chunks of ten are handed to him whole and the others lie between the noise and
+     his leader's: he is never as alone with his own as before the judge. So that is where he drifts unseen.
 
 ## 5. The day
 

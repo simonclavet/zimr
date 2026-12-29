@@ -370,6 +370,8 @@ his leader's speed, swing and all; else toward what is asked, to half a metre a 
 |---|---|---|
 | 480, the full rate | 41.0, 230, 1.42 m | 38.5, 164, 1.86 m |
 | 960, half of it | 41.3, 261, 1.49 m | 40.5, 291, 1.64 m |
+| 1,440, a tenth |  | 41.5, 236, 1.61 m |
+| 1,920, a tenth |  | 41.5, 192, 1.72 m |
 
 It explains the steps and not the falls. WHERE THE FALLS COME FROM, asked of the examiner alone: the same networks once
 with no noise to begin a chunk from, and once handed their leader's chunk, as the game does with everybody whom its force
@@ -380,6 +382,7 @@ holds (`robot_lab.ChunkShow.setHelp`):
 | the twenty-second trial's | 85 falls | 109 | 88 |
 | `07` at 480 | 164 | 157 | 139 |
 | `07` at 960 | 291 | 277 | 178 |
+| `07` at 1,920, its last | 192 |  | 143 |
 
 Not from the noise. What he makes up by himself is what gets worse, and what he does with his leader's motion in hand
 much less, 44 falls and then 70 without the keys, for 61 and 164. In the lessons he is never alone in that way: a chunk

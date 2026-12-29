@@ -22,7 +22,10 @@ WHAT IT PRINTS
     A MOTION is a file of `--course-motions`, "his" own body's; ":matched" behind it takes motion
     matching's from the same file. For motion matching use the second command above, where it never
     begins again from him: elsewhere it is set back beside him every 1.1 s, and those jumps would
-    count as way lost.
+    count as way lost. Several files with a comma between them are one motion.
+
+    `--curves=out.json` before the motions writes the same speeds for a page's figure too, in m/s
+    and at every moment from a fifth of a second before the wish to 1.9 s after it.
 """
 import base64
 import json
@@ -31,6 +34,7 @@ import struct
 import sys
 
 BEFORE = 2  # moments before the wish, for the smoothing
+CURVE = (6, 56)  # moments before the wish and after it, in a page's figure
 SHOWN = (0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 24, 30)  # moments after it
 FEWEST_WISHES = 12  # a speed asked for less often than this says nothing
 
@@ -42,10 +46,12 @@ def hips_of(figure):
     return [(x / 1000, y / 1000) for x, y in zip(millimetres[::2], millimetres[1::2])]
 
 
-def speeds_after_wishes(motions, whose):
+def speeds_after_wishes(motions, whose, moments=None):
     """(stick, speed asked) -> for each wish that sent him another way, his speed along it from
-    `BEFORE` moments before it, a share of the speed asked."""
+    `BEFORE` moments before it to a second after it, or over `moments` before and after: shares of
+    the speed asked, and behind them the speed along it that had been asked till then, and the speed asked."""
     second = round(1 / motions["seconds_a_moment"])
+    first, last = moments or (BEFORE, second + 2)
     found = {}
     for trial in motions["trials"]:
         for character in trial["characters"]:
@@ -59,29 +65,71 @@ def speeds_after_wishes(motions, whose):
                 changes_little = math.dist(before["velocity"], wish["velocity"]) < speed
                 at = wish["from_moment"]
                 until = min(end, after["from_moment"] if after else len(places))
-                if speed < 0.1 or stood_before or changes_little or until - at < second + 4:
+                if speed < 0.1 or stood_before or changes_little or until - at < last + 2 or at <= first:
                     continue
                 way = [part / speed for part in wish["velocity"]]
                 gone = [
                     [now - then for now, then in zip(places[m], places[m - 1])]
-                    for m in range(at - BEFORE, at + second + 3)
+                    for m in range(at - first, at + last + 1)
                 ]
                 along = [(x * way[0] + y * way[1]) * second / speed for x, y in gone]
-                found.setdefault((trial["stick"], round(speed, 1)), []).append(along)
+                had = sum(was * part for was, part in zip(before["velocity"], way)) / speed
+                found.setdefault((trial["stick"], round(speed, 1)), []).append(along + [had, speed])
     return found, second
 
 
+def read(named):
+    """`a name=files`: the name, and whose motion of which files."""
+    label, paths = named.split("=", 1)
+    motions = []
+    for path in paths.split(","):
+        is_matched = path.endswith(":matched")
+        with open(path.removesuffix(":matched"), encoding="utf-8") as file:
+            motions.append((json.load(file), "matched" if is_matched else "own"))
+    return label, motions
+
+
+def together(motions, moments=None):
+    """What `speeds_after_wishes` finds in all of them."""
+    found, second = {}, 0
+    for motion, whose in motions:
+        of_one, second = speeds_after_wishes(motion, whose, moments)
+        for key, wishes in of_one.items():
+            found.setdefault(key, []).extend(wishes)
+    return found, second
+
+
+def smoothed(mean):
+    """Each moment with its two neighbours."""
+    return [sum(near) / len(near) for near in (mean[max(0, k - 1):k + 2] for k in range(len(mean)))]
+
+
+def write_curves(path, rows):
+    """The mean speed after the wishes, for a page's figure: a show for each stick and speed."""
+    shows, second = {}, 0
+    for label, motions in rows:
+        found, second = together(motions, CURVE)
+        for (stick, speed), wishes in found.items():
+            if len(wishes) < FEWEST_WISHES:
+                continue
+            *mean, had, asked = [sum(moments) / len(wishes) for moments in zip(*wishes)]
+            show = shows.setdefault((stick, speed), {"stick": stick, "speed": speed, "lines": {}, "wishes": {}})
+            show["had"] = round(had * asked, 2)
+            show["lines"][label] = [round(value * asked, 3) for value in smoothed(mean)]
+            show["wishes"][label] = len(wishes)
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump({"a_second": second, "before": CURVE[0], "shows": [shows[key] for key in sorted(shows)]}, file)
+
+
 def main():
-    if len(sys.argv) < 2 or not all("=" in named for named in sys.argv[1:]):
+    names = [named for named in sys.argv[1:] if not named.startswith("--curves=")]
+    if not names or not all("=" in named for named in names):
         sys.exit(__doc__)
-    rows = []
+    read_rows = [read(named) for named in names]
     for named in sys.argv[1:]:
-        label, path = named.split("=", 1)
-        whose = "own"
-        if path.endswith(":matched"):
-            path, whose = path[: -len(":matched")], "matched"
-        with open(path, encoding="utf-8") as file:
-            rows.append((label, *speeds_after_wishes(json.load(file), whose)))
+        if named.startswith("--curves="):
+            write_curves(named.split("=", 1)[1], read_rows)
+    rows = [(label, *together(motions)) for label, motions in read_rows]
     asked_often = [key for key, wishes in rows[0][1].items() if len(wishes) >= FEWEST_WISHES]
     if not asked_often:
         sys.exit(f"no speed was asked for {FEWEST_WISHES} times in the first file: a stick like strafing or turning")
@@ -92,8 +140,8 @@ def main():
             wishes = found.get((stick, speed), [])
             if not wishes:
                 continue
-            mean = [sum(moments) / len(wishes) for moments in zip(*wishes)]
-            smooth = [sum(mean[max(0, k - 1):k + 2]) / len(mean[max(0, k - 1):k + 2]) for k in range(len(mean))]
+            mean = [sum(moments) / len(wishes) for moments in zip(*wishes)][:-2]
+            smooth = smoothed(mean)
             made = sum(mean[BEFORE + 1:BEFORE + 1 + second]) / second
             steepest = max((smooth[k + 4] - smooth[k]) * speed * second / 4 for k in range(BEFORE, second - 2))
             had = smooth[BEFORE]
