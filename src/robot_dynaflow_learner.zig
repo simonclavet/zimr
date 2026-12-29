@@ -458,20 +458,44 @@ pub fn ChunkPolicy(comptime M: type) type {
             bytes: []const u8,
             command: track.CommandForm,
         ) !void {
-            const shape: [8]u32 = policy.fileShape(command);
-            const trained: []f32 = try gpa.alloc(f32, policy.mirror.len);
-            defer gpa.free(trained);
-            const averaged: []f32 = try gpa.alloc(f32, policy.average.len);
-            defer gpa.free(averaged);
+            try policy.readFileToldMore(gpa, bytes, command, 0);
+        }
+
+        /// `readFile`, OF ONE WHO WAS TOLD LESS: the last `more` numbers of this policy's condition are ones that the
+        /// file's network has no inputs for. They come in with weights of 0, so that this policy begins by choosing
+        /// what the file's does, whatever those numbers say, and learns from there what they are good for.
+        pub fn readFileToldMore(
+            policy: *Self,
+            gpa: Allocator,
+            bytes: []const u8,
+            command: track.CommandForm,
+            more: usize,
+        ) !void {
+            var shape: [8]u32 = policy.fileShape(command);
+            // the row's width and, in it, the condition's (`fileShape`)
+            shape[0] -= @intCast(more);
+            shape[5] -= @intCast(more);
+            // The first layer comes first: for each input as many weights as it has hidden numbers.
+            const hidden: usize = policy.host.widths[1];
+            const new_from: usize = (policy.layout.stateAt() - more) * hidden;
+            const new_until: usize = policy.layout.stateAt() * hidden;
+            const stored_count: usize = policy.mirror.len - (new_until - new_from);
+            const numbers: []f32 = try gpa.alloc(f32, 2 * stored_count);
+            defer gpa.free(numbers);
+            const trained: []f32 = numbers[0..stored_count];
+            const averaged: []f32 = numbers[stored_count..];
             try NetworkFile.readBlock(bytes, trained_block, &shape, trained);
             try NetworkFile.readBlock(bytes, average_block, &shape, averaged);
             const usable: bool = robot_critic.allFinite(trained) and robot_critic.allFinite(averaged);
             if (!usable) {
                 return error.ChunkPolicyNotFinite;
             }
-            policy.network.setParameters(trained);
-            @memcpy(policy.mirror, trained);
-            @memcpy(policy.average, averaged);
+            for ([2][]f32{ policy.mirror, policy.average }, [2][]const f32{ trained, averaged }) |own, stored| {
+                @memcpy(own[0..new_from], stored[0..new_from]);
+                @memset(own[new_from..new_until], 0);
+                @memcpy(own[new_until..], stored[new_from..]);
+            }
+            policy.network.setParameters(policy.mirror);
             policy.average_is_warm = true;
         }
 

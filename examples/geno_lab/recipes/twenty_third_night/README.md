@@ -74,3 +74,29 @@ The last network of each run, judged by the examiner, 32 characters, beside last
    as long.
 
 What his limbs work and how much they tremble is read and said, but has no bar tonight: Simon asked for acceleration.
+
+## The second half of the night: onto the land
+
+The game still plays the network of the twentieth night, for that one knows the land. Played in the game's own setting
+(`robot_walker.zig`'s measuring test: 189 s of level land, stairs and hills at its walk and its run, its force 4 weights
+at most), last night's two do no better, though they fall far less often by themselves:
+
+| Network | from the capsule | the force, of his weight | by himself, down |
+|---|---|---|---|
+| the game's, night 20: knows the land | 9.3 cm | 1.57 | 24 % of the time |
+| last night's first, `01_balance` | 8.9 cm | 1.68 | 21 % |
+| last night's second, `02_quick` | 9.5 cm | 1.71 | 19 % |
+
+So the second half (`02_on_the_land.zon`, from half past three) takes the first half's walker onto hills of cubes. The
+steps under him grow from nothing, as fast as he keeps his feet (`robot_stream.Growth`), a quarter of the characters stay
+on the flat floor, and the speeds, the leader and the push are the first half's. HE HAS NEVER BEEN TOLD HOW THE GROUND
+LIES: his network gets the 35 inputs for it with weights of 0 (`Run.groundUnseenBy`), so that he begins as the walker he
+is, and learns what they are good for.
+
+Its bars, written before it ran:
+
+1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls less than 1.57 of his weight and he
+   stays within 9.3 cm of the capsule, never down.
+2. HE KNOWS THE LAND if by himself on whole steps he falls half as often as the twentieth night's last, which went down
+   every ten seconds.
+3. HE IS STILL THE FIRST HALF'S WALKER if on the flat floor his first seconds are within 3 points of it.

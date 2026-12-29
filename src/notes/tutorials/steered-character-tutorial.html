@@ -1698,7 +1698,7 @@ pub fn chunkFlowTime(
 
 <h3 id="sticks">8.1 The same players for everybody<a class="anchor" href="#sticks">#</a></h3>
 
-<p>To compare two networks, both must be asked the same things. So the judge has eight players made of code, and each
+<p>To compare two networks, both must be asked the same things. So the judge has nine players made of code, and each
 asks a crowd of characters exactly the same every time:</p>
 
 <details class="src-fold" open data-src="src/robot_course.zig" data-decl="pub const Stick = enum {"><summary><code>Stick</code></summary><pre><code class="zig">/// WHO ASKS: a function of the character's number and the time alone, on numbers no training stream's player draws.
@@ -1725,6 +1725,9 @@ pub const Stick = enum {
     /// A walk with his facing held: ahead, aside, aslant and back, three seconds each. It is how the game is played,
     /// where he faces the way the camera looks (Simon, Dec 25).
     strafing,
+    /// WHAT A GAME's KEYS ASK, AT ITS OWN SPEEDS (`robot_walker.zig`): its walk, 3.78 m/s, any of eight ways with the
+    /// facing held, and every third time its run, 6.16 m/s, straight ahead; two seconds each.
+    keys,
 
     /// How long it asks, in seconds.
     pub fn seconds(stick: Stick) f32 {
@@ -1736,6 +1739,7 @@ pub const Stick = enum {
             .turning =&gt; 1 + 8 * leg_seconds,
             .lying =&gt; off_at + 4,
             .strafing =&gt; 1 + 8 * strafe_seconds,
+            .keys =&gt; 1 + 12 * key_seconds,
         };
     }
 
@@ -1750,6 +1754,7 @@ pub const Stick = enum {
             .turning =&gt; "turns about",
             .lying =&gt; "a long lie",
             .strafing =&gt; "a walk with the facing held",
+            .keys =&gt; "a game's keys",
         };
     }
 
@@ -1764,6 +1769,10 @@ pub const Stick = enum {
     const off_at: f32 = 16;
     /// How long whoever walks with his facing held goes one way.
     const strafe_seconds: f32 = 3;
+    /// A game's walk and its run, in m/s, and how long one of its keys is held.
+    const keys_walk: f32 = 3.78;
+    const keys_run: f32 = 6.16;
+    const key_seconds: f32 = 2;
 
     /// WHAT `character`'s PLAYER ASKS, an input a frame of a slot (`robot_stream.SlotShape`: frame 1 is the present),
     /// into `out`. He changes his mind only where a chunk of the policy's begins, every `chunk_frames`, as the players
@@ -1796,6 +1805,7 @@ pub const Stick = enum {
                 .turning =&gt; .{ .velocity = if (stands_first) splat(0) else turningVelocity(character, now - 1) },
                 .lying =&gt; lyingInput(character, now),
                 .strafing =&gt; if (stands_first) .{} else strafingInput(character, now - 1),
+                .keys =&gt; if (stands_first) .{} else keysInput(character, now - 1),
             };
         }
     }
@@ -1818,6 +1828,19 @@ pub const Stick = enum {
         const way_rad: f32 = _f32(eighths) * (pi / 4.0);
         return .{
             .velocity = vec(@sin(way_rad), 0, @cos(way_rad)) * splat(walking_speed),
+            .aim_direction = vec(0, 0, 1),
+        };
+    }
+
+    /// Facing z all along: two walks, each the way 135 degrees from the last one's, then a run straight ahead.
+    fn keysInput(character: u32, playing_for: f32) CharacterInput {
+        const key: u32 = @trunc(playing_for / key_seconds);
+        const runs: bool = key % 3 == 2;
+        const walks_before: u32 = key - key / 3;
+        const eighths: u32 = (character + 3 * walks_before) % 8;
+        const way_rad: f32 = if (runs) 0 else _f32(eighths) * (pi / 4.0);
+        return .{
+            .velocity = vec(@sin(way_rad), 0, @cos(way_rad)) * splat(if (runs) keys_run else keys_walk),
             .aim_direction = vec(0, 0, 1),
         };
     }

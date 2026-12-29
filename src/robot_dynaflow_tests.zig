@@ -1489,6 +1489,71 @@ test "robot_dynaflow_learner: the chunk policy's file - read back to the bit; an
     try expect(reader.mirror[0] == trained_before and reader.average[3] == average_before);
 }
 
+test "robot_dynaflow_learner: a policy told more than the file's was begins as the file's, whatever it is told" {
+    // A small policy's file, read by one whose condition is three numbers longer (`readFileToldMore`). Rows of the
+    // file's kind, and the same rows with three numbers more at the condition's end, large ones: both policies choose
+    // the same from them, by the trained weights and by their average, on the host and on the kit. Asked for without
+    // saying that it is told more, the file is refused as ever.
+    const gpa: Allocator = testing_allocator;
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    const more: usize = 3;
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 2,
+        .feature_count = 20,
+        .condition_width = 7,
+        .action_width = 5,
+    };
+    var longer_layout: dynaflow.ChunkLayout = layout;
+    longer_layout.condition_width += more;
+    const rows: u32 = 8;
+    var blind_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var blind: Policy = try .init(gpa, &blind_pipe, layout, .{ .hidden = 16, .rows = rows });
+    defer blind.deinit();
+    var seeing_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var seeing: Policy = try .init(gpa, &seeing_pipe, longer_layout, .{ .hidden = 16, .rows = rows, .seed = 7 });
+    defer seeing.deinit();
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var prng: Random.DefaultPrng = .init(212);
+    const random: Random = prng.random();
+    for (blind.mirror, blind.average) |*trained, *averaged| {
+        trained.* = 0.3 * random.floatNorm(f32);
+        averaged.* = 0.3 * random.floatNorm(f32);
+    }
+    const bytes: []u8 = try blind.encodeFile(arena, .pose);
+    try expectError(error.BlockShapeDiffers, seeing.readFile(gpa, bytes, .pose));
+    try seeing.readFileToldMore(gpa, bytes, .pose, more);
+
+    const input_width: usize = layout.inputWidth();
+    const longer_width: usize = longer_layout.inputWidth();
+    const inputs: []f32 = try arena.alloc(f32, rows * input_width);
+    const longer_inputs: []f32 = try arena.alloc(f32, rows * longer_width);
+    for (inputs) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const told_until: usize = layout.stateAt();
+    for (0..rows) |row| {
+        const own: []const f32 = inputs[row * input_width ..][0..input_width];
+        const longer: []f32 = longer_inputs[row * longer_width ..][0..longer_width];
+        @memcpy(longer[0..told_until], own[0..told_until]);
+        for (longer[told_until..][0..more]) |*number| {
+            number.* = 100 * random.floatNorm(f32);
+        }
+        @memcpy(longer[told_until + more ..], own[told_until..]);
+    }
+    const chosen: []f32 = try arena.alloc(f32, rows * layout.outputWidth());
+    const chosen_seeing: []f32 = try arena.alloc(f32, chosen.len);
+    for ([2][]f32{ blind.mirror, blind.average }, [2][]f32{ seeing.mirror, seeing.average }) |own, taken| {
+        blind.act(own, inputs, chosen);
+        seeing.act(taken, longer_inputs, chosen_seeing);
+        try expectEqualSlices(f32, chosen, chosen_seeing);
+    }
+    blind.act(blind.mirror, inputs, chosen);
+    try seeing.network.forward(longer_inputs, chosen_seeing);
+    try expectEqualSlices(f32, chosen, chosen_seeing);
+}
+
 test "robot_dynaflow_learner: the chunk policy's average warmed up as N4a's - update n keeps (1 + n) / (10 + n)" {
     // DF3's small chunk policy, its average warmed up (`PolicySettings.average_warm_decay` at 0.995). One regression
     // step, averaged: the first update's keep is 2 / 11, so the average is 2/11 of the start and 9/11 of the trained

@@ -5,12 +5,13 @@ rem this file, on Simon's word alone, with the lab closed and the charger in. It
 rem closing its window ends it at once.
 rem
 rem     night23_first\01_quicker       until half past three
-rem     night23_second\02_quicker      from the first one's last network: until the end
+rem     night23_second\02_on_the_land  from the first one's last network, onto hills of cubes: until the end
 setlocal
 cd /d "%~dp0"
 rem The validation layer off: installed, it checks every call and slows the training several times over.
 set ZIMR_VK_VALIDATE=0
-set TRAINER=geno_trainer_n23.exe
+rem Not the trials' trainer: this one lets a walker who learned on a flat floor begin to see the ground.
+set TRAINER=geno_trainer_n23b.exe
 rem Until when, as year month day hour minute: the next eight o'clock that is two hours away or more; the
 rem first run leaves the last four hours and a half to the second.
 for /f "usebackq delims=" %%e in (`powershell -NoProfile -Command "$end = (Get-Date).Date.AddHours(8); if ($end -lt (Get-Date).AddHours(2)) { $end = $end.AddDays(1) }; $end.ToString('yyyy M d H m')"`) do set ENDS=%%e
@@ -19,7 +20,7 @@ for /f "usebackq delims=" %%e in (`powershell -NoProfile -Command "$end = (Get-D
 for %%f in (
     %TRAINER%
     night23_first\01_quicker\run.zon
-    night23_second\02_quicker\run.zon
+    night23_second\02_on_the_land\run.zon
     night22_second\02_thrifty\chunk_policy.znet
     lantern_nav\motions.zon
     gpu_log_night23.bat

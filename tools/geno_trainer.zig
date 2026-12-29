@@ -16705,6 +16705,11 @@ fn startChunkPolicyFromFile(
         named_by,
         rows_note,
     });
+    const unseen_ground: usize = try dynaflow_run.groundUnseenBy(file_bytes);
+    if (unseen_ground > 0) {
+        say(io, "geno_trainer: it was told nothing of the ground: its network gets the {d} inputs for it, their " ++
+            "weights from 0, so that it begins as it was", .{unseen_ground});
+    }
     const own_octaves: f32 = dynaflow_run.judge_options.task.gains.stiffness_octaves;
     const file_octaves: f32 = if (says_meaning) try dynaflow_trainer.Meaning.reachIn(gpa, file_bytes) else own_octaves;
     if (file_octaves != own_octaves) {
