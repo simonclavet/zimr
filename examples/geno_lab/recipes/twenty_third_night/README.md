@@ -52,6 +52,7 @@ points of him go, 32 characters, all behind THE EXAMINER, which is the first tri
 | `try_5_harder.zon` | the second, behind a leader of 20 m/s² and 0.3 of his weight, of which he gets a third |
 | `try_6_push.zon` | the second, and he gets all of the push |
 | `try_7_pull.zon` | the second, and his hips are pulled three times as hard |
+| `try_8_less_push.zon` | the second, and he gets a quarter of the push |
 
 THE RULE, written before they ran. The number of a trial is the mean of four first seconds: wild, turned back, facing
 held, a game's keys. The second trial is the night's first run, and:
@@ -61,6 +62,10 @@ held, a game's keys. The second trial is the night's first run, and:
    falls no more than half as often again, behind all five sticks together;
 3. what does neither good nor harm stays out, but for the price: if the third trial falls no more often than the second
    and is as quick, the price stays at last night's quarter, since it costs nothing.
+
+THE EIGHTH was written at 23:12, when six had been read: he who had trained with all of the push made less of the first
+second than the others when he was judged with half of it, 33.5 for 37.8. So he leans on what he is given. Does he push
+off harder himself if he is given less than he gets at play? The second rule holds for this one too.
 
 ## The bars of the night, written before it ran
 
@@ -97,6 +102,7 @@ Its bars, written before it ran:
 
 1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls less than 1.57 of his weight and he
    stays within 9.3 cm of the capsule, never down.
-2. HE KNOWS THE LAND if by himself on whole steps he falls half as often as the twentieth night's last, which went down
-   every ten seconds.
+2. HE KNOWS THE LAND if by himself on whole steps he falls half as often as the twentieth night's last. Behind tonight's
+   examiner, on the game's takes (16 characters, `--course-ground=1`; a gentle stick, a wild one, a game's keys), that
+   one falls every 9.0, 4.5 and 3.9 s, and last night's quick walker, who sees no ground, every 7.5, 4.5 and 3.5.
 3. HE IS STILL THE FIRST HALF'S WALKER if on the flat floor his first seconds are within 3 points of it.
