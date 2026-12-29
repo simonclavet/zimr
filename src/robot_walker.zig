@@ -56,7 +56,7 @@ const robot_stream = @import("robot_stream.zig");
 const track = @import("robot_track.zig");
 
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
+const SnugArena = rbt.SnugArena;
 const eql = std.meta.eql;
 
 const Vec = zm.Vec;
@@ -351,7 +351,7 @@ pub const Walker = struct {
     taken_down: TakenDown,
 
     /// HIS BODY, following (`robot_lab.ChunkShow`), in an arena of its own; null until his first step.
-    arena: ArenaAllocator,
+    arena: SnugArena,
     show: ?ChunkShow = null,
     origin: VecDouble = .{ 0, 0, 0 },
     /// How often he was begun.
@@ -387,34 +387,61 @@ pub const Walker = struct {
         }
     };
 
-    /// GENO WITH THE NETWORK `network` (a player's file, `robot_dynaflow_trainer.Player`) and the motions of `takes`.
-    /// He stands nowhere until his first step.
+    /// GENO WITH THE NETWORK `network` (a player's file, `robot_dynaflow_trainer.Player`) and the motions of `takes`,
+    /// here and now, for whoever can wait for him (`Making` for a game that goes on). He stands nowhere until his first
+    /// step.
     pub fn create(
         gpa: Allocator,
         network: []const u8,
         takes: []const TakeFile,
         settings: Settings,
     ) !*Walker {
-        var document: codecs.xml.Document = try codecs.xml.parse(gpa, geno_model, null);
-        errdefer document.deinit();
-        var described: mjcf.Robot = try mjcf.readRobot(gpa, &document);
-        errdefer described.deinit();
-        // The network before the body: his joints are driven as they were where it learned, or as he is to have them.
-        var player: dynaflow_trainer.Player = try .read(gpa, network);
-        errdefer player.deinit(gpa);
-        const learned_drive: geno.Drive = player.drive;
-        player.drive = settings.drive orelse learned_drive;
+        var making: Making = .{ .gpa = gpa, .network = network, .takes = takes, .settings = settings };
+        defer making.deinit();
+        return making.finish();
+    }
+
+    /// WHAT HIS BODY IS BUILT FROM, `geno_model`, read.
+    const Description = struct {
+        document: codecs.xml.Document,
+        described: mjcf.Robot,
+
+        fn read(gpa: Allocator) !Description {
+            var document: codecs.xml.Document = try codecs.xml.parse(gpa, geno_model, null);
+            errdefer document.deinit();
+            return .{ .document = document, .described = try mjcf.readRobot(gpa, &document) };
+        }
+
+        fn deinit(description: *Description) void {
+            description.described.deinit();
+            description.document.deinit();
+            description.* = undefined;
+        }
+    };
+
+    /// His body as `description` has it and `learned`, his network, both his from here on: the joints driven as they
+    /// were where it learned, or as he is to have them. He has no motions yet, and nothing that is made of them
+    /// (`makeOwnParts`). Where it fails both are still the caller's.
+    fn createBody(
+        gpa: Allocator,
+        description: Description,
+        learned: dynaflow_trainer.Player,
+        settings: Settings,
+    ) !*Walker {
+        var player: dynaflow_trainer.Player = learned;
+        player.drive = settings.drive orelse learned.drive;
+        var described: mjcf.Robot = description.described;
         player.drive.putInto(&described);
         const walker: *Walker = try gpa.create(Walker);
         errdefer gpa.destroy(walker);
         walker.* = .{
             .gpa = gpa,
             .settings = settings,
-            .document = document,
+            .document = description.document,
             .described = described,
             .imported = try robot_mjcf.build(gpa, &described, geno.physicsOptions()),
             .player = player,
-            .learned_drive = learned_drive,
+            .learned_drive = learned.drive,
             .motions = undefined,
             .mover = undefined,
             .kept_mover = undefined,
@@ -422,20 +449,19 @@ pub const Walker = struct {
             .room = undefined,
             .made = undefined,
             .taken_down = undefined,
-            .arena = ArenaAllocator.init(gpa),
+            .arena = SnugArena.init(gpa),
             .posed = undefined,
         };
-        errdefer walker.arena.deinit();
-        errdefer walker.imported.deinit();
-        var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
-        defer bind.deinit(gpa);
-        walker.motions = try GenoMotions.init(gpa, &walker.imported, bind, takes);
-        errdefer walker.motions.deinit();
-        try walker.makeOwnParts();
-        for (0..settling_frames) |_| {
-            walker.standing_mover.step(&walker.motions, &walker.room, .{}, .{}, walker.made);
-        }
         return walker;
+    }
+
+    fn destroyBody(walker: *Walker) void {
+        const gpa: Allocator = walker.gpa;
+        walker.player.deinit(gpa);
+        walker.imported.deinit();
+        walker.described.deinit();
+        walker.document.deinit();
+        gpa.destroy(walker);
     }
 
     /// ANOTHER WALKER IN `first`'s BODY, with his network and his motions, for a crowd of them: each goes his own way,
@@ -464,12 +490,13 @@ pub const Walker = struct {
             .room = undefined,
             .made = undefined,
             .taken_down = undefined,
-            .arena = ArenaAllocator.init(gpa),
+            .arena = SnugArena.init(gpa),
             .posed = undefined,
         };
         errdefer walker.arena.deinit();
         const widths: [4]u32 = first.player.forward.widths;
         walker.player.forward = try dynaflow_learner.HostForward.init(gpa, widths[0], widths[1], widths[3]);
+        walker.player.forward.in_file = first.player.forward.in_file;
         errdefer walker.player.forward.deinit(gpa);
         try walker.makeOwnParts();
         walker.standing_mover.copyFrom(&first.standing_mover);
@@ -485,7 +512,7 @@ pub const Walker = struct {
         errdefer gpa.free(walker.made);
         walker.taken_down = try TakenDown.init(gpa, &walker.imported.model);
         errdefer walker.taken_down.deinit(gpa);
-        walker.posed = try rbt.Data.init(gpa, &walker.imported.model);
+        walker.posed = try rbt.Data.initPosed(gpa, &walker.imported.model);
         errdefer walker.posed.deinit();
         const leads: matched_character.Settings = walker.leaderSettings();
         walker.mover = try Mover.init(gpa, &walker.motions, leads);
@@ -508,15 +535,116 @@ pub const Walker = struct {
         walker.room.deinit(gpa);
         if (walker.is_beside_another) {
             walker.player.forward.deinit(gpa);
+            gpa.destroy(walker);
         } else {
             walker.motions.deinit();
-            walker.player.deinit(gpa);
-            walker.imported.deinit();
-            walker.described.deinit();
-            walker.document.deinit();
+            walker.destroyBody();
         }
-        gpa.destroy(walker);
     }
+
+    /// HIM MADE WHILE THE GAME GOES ON, a piece a step: reading his takes and sorting them for the search is done in
+    /// the game's jobs (`GenoMotions.Loader`), and what has to be done on its own thread is spread over its frames.
+    pub const Making = struct {
+        gpa: Allocator,
+        /// A player's file (`robot_dynaflow_trainer.Player`) and the takes, which the caller keeps until he is there.
+        network: []const u8,
+        takes: []const TakeFile,
+        settings: Settings,
+        /// WHETHER THE CALLER KEEPS `network` AS LONG AS HE LIVES: then he plays from it as it lies there
+        /// (`Player.readInPlace`). Otherwise his weights are copied out of it.
+        plays_from_file: bool = false,
+        /// The next of the pieces before his motions, in this order.
+        piece: enum { network, description, body, motions } = .network,
+        /// WHAT OF HIM THERE IS: his network and what his body is built from, then the body, which has both, and his
+        /// motions on their way.
+        player: ?dynaflow_trainer.Player = null,
+        description: ?Description = null,
+        walker: ?*Walker = null,
+        bind: ?geno.Posed = null,
+        loader: ?GenoMotions.Loader = null,
+
+        pub fn deinit(making: *Making) void {
+            const gpa: Allocator = making.gpa;
+            if (making.loader) |*loader| {
+                loader.deinit();
+            }
+            if (making.bind) |*bind| {
+                bind.deinit(gpa);
+            }
+            if (making.walker) |walker| {
+                walker.destroyBody();
+            }
+            if (making.description) |*description| {
+                description.deinit();
+            }
+            if (making.player) |*player| {
+                player.deinit(gpa);
+            }
+            making.* = undefined;
+        }
+
+        /// ONE PIECE MORE, and he himself when that was the last one: the caller's from there on (`Walker.destroy`).
+        /// `registry` is the game's table of jobs, with those of `motion_jobs.zig` in it, and `room` is where a job's
+        /// result lands (`motion_jobs.MotionsLoader.step`).
+        pub fn step(making: *Making, comptime registry: type, room: []u8) !?*Walker {
+            if (making.loader) |*loader| {
+                const motions: GenoMotions = try loader.step(registry, room) orelse return null;
+                return try making.stand(motions);
+            }
+            try making.goOn();
+            return null;
+        }
+
+        /// All that is left of him, here and now.
+        pub fn finish(making: *Making) !*Walker {
+            while (making.loader == null) {
+                try making.goOn();
+            }
+            return making.stand(try making.loader.?.finish());
+        }
+
+        /// The next piece of those before his motions.
+        fn goOn(making: *Making) !void {
+            const gpa: Allocator = making.gpa;
+            switch (making.piece) {
+                .network => {
+                    making.player = if (making.plays_from_file)
+                        try .readInPlace(gpa, making.network)
+                    else
+                        try .read(gpa, making.network);
+                    making.piece = .description;
+                },
+                .description => {
+                    making.description = try .read(gpa);
+                    making.piece = .body;
+                },
+                .body => {
+                    making.walker = try .createBody(gpa, making.description.?, making.player.?, making.settings);
+                    making.description = null;
+                    making.player = null;
+                    making.piece = .motions;
+                },
+                .motions => {
+                    const body: *const robot_mjcf.Imported = &making.walker.?.imported;
+                    making.bind = try geno.readPose(gpa, geno.bind_bvh);
+                    making.loader = try GenoMotions.Loader.init(gpa, body, making.bind.?, making.takes);
+                },
+            }
+        }
+
+        /// `motions` are his, and with them he is whole.
+        fn stand(making: *Making, motions: GenoMotions) !*Walker {
+            const walker: *Walker = making.walker.?;
+            walker.motions = motions;
+            errdefer walker.motions.deinit();
+            try walker.makeOwnParts();
+            for (0..settling_frames) |_| {
+                walker.standing_mover.step(&walker.motions, &walker.room, .{}, .{}, walker.made);
+            }
+            making.walker = null;
+            return walker;
+        }
+    };
 
     /// THE LEADER's SETTINGS: he goes and turns as he is asked, at the capsule's own speed, whatever the captures'
     /// actor did, and his feet pay for it (`motion_matching.SteeringSettings`).
@@ -723,7 +851,7 @@ pub const Walker = struct {
             show.end();
             walker.show = null;
         }
-        _ = walker.arena.reset(.retain_capacity);
+        walker.arena.reset();
     }
 
     fn task(walker: *const Walker) track.Task {

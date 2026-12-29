@@ -152,6 +152,8 @@ pub const host = @import("host.zig");
 /// The arena of a frame, or of anything that is made anew again and again: in a debug build, a pointer kept past its
 /// reset stops the program. std's own arena, reset, finds none.
 pub const FrameArena = @import("frame_arena.zig").FrameArena;
+/// What something takes of a page's memory, weighed on any machine: a test holds it there.
+pub const PageHeap = @import("page_heap.zig").PageHeap;
 pub const wgpu_app = @import("wgpu_app.zig");
 // lint:off browser-call: the browser's module, offered to apps as z.web for what only a browser can do
 pub const web = @import("web.zig");
@@ -463,6 +465,9 @@ pub const zimrphysics2d = @import("zimrphysics2d.zig");
 /// Reduced-coordinate articulated-body dynamics, in the style of MuJoCo. Complements
 /// zimrphysics: that one is for many loose bodies, this one is for machines with joints.
 pub const robot = @import("robot");
+/// The arena of something large that stays: it takes hardly more than it is asked for, and a reset keeps all of it for
+/// who comes next. On a page std's own holds two and three times as much.
+pub const SnugArena = robot.SnugArena;
 /// The seam between `robot` and `zimrphysics`: kinematic proxies out, contacts back.
 /// A separate module from `robot` on purpose - robot.zig depends only on zimrmath, so a
 /// headless rollout or a batched GPU job does not drag a collision engine along with it.
@@ -557,6 +562,8 @@ pub const motion_code = @import("motion_code.zig");
 pub const character_input = @import("character_input.zig");
 /// The motion matching character that `character_input` steers: what each capture is for, and who plays them.
 pub const matched_character = @import("matched_character.zig");
+/// A character's motions made while the game goes on: the jobs that read its takes and sort them for the search.
+pub const motion_jobs = @import("motion_jobs.zig");
 /// That character on Geno, frame by frame - alone, or ahead of a body that follows him.
 pub const robot_stream = @import("robot_stream.zig");
 /// The minutes a policy is judged by: a course of inputs, a gentle stick and a wild one, followed and alone.

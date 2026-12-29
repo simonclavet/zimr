@@ -32,6 +32,7 @@ const codecs = @import("codecs.zig");
 const dance = @import("robot_dance.zig");
 const geno = @import("robot_geno.zig");
 const matched_character = @import("matched_character.zig");
+const motion_jobs = @import("motion_jobs.zig");
 const motion_matching = @import("motion_matching.zig");
 const native_os = @import("native_os.zig");
 const robot_climb = @import("robot_climb.zig");
@@ -187,11 +188,23 @@ pub const GenoMotions = struct {
             .gpa = gpa,
             .imported = imported,
             .bind = bind,
-            .probe = try rbt.Data.init(gpa, &imported.model),
+            .probe = try rbt.Data.initPosed(gpa, &imported.model),
         };
         defer reader.probe.deinit();
         errdefer reader.discard();
-        var motions: Motions = try .init(gpa, files, .{ .context = &reader, .takeRead = TakeReader.takeRead });
+        const motions: Motions = try .init(gpa, files, .{ .context = &reader, .takeRead = TakeReader.takeRead });
+        return .onGeno(motions, &reader, files);
+    }
+
+    /// `of_takes`, with what `reader` has read of them, which is theirs from here on. Where it fails `of_takes` is let
+    /// go, and the reader's stays the reader's.
+    fn onGeno(
+        of_takes: Motions,
+        reader: *TakeReader,
+        files: []const TakeFile,
+    ) !GenoMotions {
+        const gpa: Allocator = reader.gpa;
+        var motions: Motions = of_takes;
         errdefer motions.deinit();
         const take_names: [][]u8 = try gpa.alloc([]u8, files.len);
         errdefer gpa.free(take_names);
@@ -203,17 +216,80 @@ pub const GenoMotions = struct {
             name.* = try gpa.dupe(u8, file.take.name);
             named += 1;
         }
+        const lifts: [][]f32 = try reader.lifts.toOwnedSlice(gpa);
+        errdefer reader.lifts = .fromOwnedSlice(lifts);
         return .{
             .gpa = gpa,
             .motions = motions,
-            .model = &imported.model,
+            .model = &reader.imported.model,
             .copier = reader.copier.?,
             .resting_turns = reader.resting_turns,
             .take_names = take_names,
             .take_frames = try reader.frames.toOwnedSlice(gpa),
-            .lifts = try reader.lifts.toOwnedSlice(gpa),
+            .lifts = lifts,
         };
     }
+
+    /// THEM MADE WHILE THE GAME GOES ON, a piece a step (`motion_jobs.MotionsLoader`), for whoever moves by them and
+    /// measures nothing on their frames: `take_frames` stays empty, so there are no boxes of joints to be had
+    /// (`jointBoxes`).
+    pub const Loader = struct {
+        /// On the heap: the loader of the motions tells it of each take.
+        reader: *TakeReader,
+        motions: motion_jobs.MotionsLoader,
+
+        /// As `GenoMotions.init`. `imported`, `bind` and the bytes of `files` stay the caller's until he is done.
+        pub fn init(
+            gpa: Allocator,
+            imported: *const robot_mjcf.Imported,
+            bind: geno.Posed,
+            files: []const TakeFile,
+        ) !Loader {
+            const reader: *TakeReader = try gpa.create(TakeReader);
+            errdefer gpa.destroy(reader);
+            reader.* = .{
+                .gpa = gpa,
+                .imported = imported,
+                .bind = bind,
+                .probe = try rbt.Data.initPosed(gpa, &imported.model),
+                .keeps_frames = false,
+            };
+            errdefer reader.probe.deinit();
+            return .{ .reader = reader, .motions = motion_jobs.MotionsLoader.init(gpa, files, .{
+                .context = reader,
+                .looks_at_all = false,
+                .takeRead = TakeReader.takeRead,
+            }) };
+        }
+
+        pub fn deinit(loader: *Loader) void {
+            const gpa: Allocator = loader.reader.gpa;
+            loader.motions.deinit();
+            loader.reader.discard();
+            loader.reader.probe.deinit();
+            gpa.destroy(loader.reader);
+            loader.* = undefined;
+        }
+
+        /// One piece more, and the motions on Geno when that was the last one (`MotionsLoader.step`).
+        pub fn step(loader: *Loader, comptime registry: type, room: []u8) !?GenoMotions {
+            const motions: Motions = try loader.motions.step(registry, room) orelse return null;
+            return try loader.handOver(motions);
+        }
+
+        /// All that is left, here and now.
+        pub fn finish(loader: *Loader) !GenoMotions {
+            return loader.handOver(try loader.motions.finish());
+        }
+
+        fn handOver(loader: *Loader, motions: Motions) !GenoMotions {
+            const made: GenoMotions = try .onGeno(motions, loader.reader, loader.motions.files);
+            // What the reader had is theirs now.
+            loader.reader.copier = null;
+            loader.reader.resting_turns = &.{};
+            return made;
+        }
+    };
 
     /// EVERY MOVER MADE FROM NOW ON KEEPS HIS BALANCE as `balance` says: his own body is moved only as his feet can
     /// push it, and the search looks for frames whose feet stand as his do.
@@ -308,6 +384,9 @@ pub const GenoMotions = struct {
         resting_turns: []Quat = &.{},
         lifts: ArrayList([]f32) = .empty,
         frames: ArrayList(f32) = .empty,
+        /// Whether each frame's pose is kept (`GenoMotions.take_frames`). Without them a searched take is hardly
+        /// looked at.
+        keeps_frames: bool = true,
 
         fn discard(reader: *TakeReader) void {
             if (reader.copier) |*copier| {
@@ -341,6 +420,11 @@ pub const GenoMotions = struct {
                 reader.resting_turns = try gpa.dupe(Quat, take.local_rotations[0..joint_count]);
                 reader.copier = try geno.Copier.init(gpa, reader.imported, reader.bind, capture);
             }
+            const lifted_as_met: bool = use == .travel;
+            if (lifted_as_met and !reader.keeps_frames) {
+                try reader.lifts.append(gpa, &.{});
+                return;
+            }
             const needs: []f32 = try gpa.alloc(f32, take.frame_count);
             defer gpa.free(needs);
             for (needs, 0..) |*need, frame| {
@@ -348,10 +432,11 @@ pub const GenoMotions = struct {
                 const turns: []const Quat = take.local_rotations[first..][0..joint_count];
                 const pose: []f32 = reader.probe.joint_positions;
                 reader.copier.?.write(turns, take.local_positions[first], pose);
-                try reader.frames.appendSlice(gpa, pose);
+                if (reader.keeps_frames) {
+                    try reader.frames.appendSlice(gpa, pose);
+                }
                 need.* = @max(liftNeeded(&reader.imported.model, &reader.probe), 0);
             }
-            const lifted_as_met: bool = use == .travel;
             if (lifted_as_met) {
                 try reader.lifts.append(gpa, &.{});
                 return;
@@ -456,7 +541,7 @@ pub const Room = struct {
         errdefer heap.deinit(gpa);
         const velocities: []f32 = try gpa.alloc(f32, stage.model.dof_count);
         errdefer gpa.free(velocities);
-        return .{ .heap = heap, .probe = try rbt.Data.init(gpa, stage.model), .velocities = velocities };
+        return .{ .heap = heap, .probe = try rbt.Data.initPosed(gpa, stage.model), .velocities = velocities };
     }
 
     pub fn deinit(room: *Room, gpa: Allocator) void {

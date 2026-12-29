@@ -1762,7 +1762,7 @@ pub const Player = struct {
     const handed_version: u32 = 3;
 
     /// The forward the weights run through (`learner.HostForward`), and the weights: the slow average, laid out as
-    /// the kit lays them.
+    /// the kit lays them. None for one who plays from his file (`readInPlace`): his forward has them there.
     forward: learner.HostForward,
     weights: []f32,
     /// The rule the rows are made under - its normaliser's numbers the player's own - the rows' layout, and what a
@@ -1811,11 +1811,25 @@ pub const Player = struct {
     /// otherwise (`error.PlayerRefused`, or the file's own `kit_mlp.NetworkFile.ReadError`), nothing kept. Memory:
     /// `gpa`'s, freed by `deinit`.
     pub fn read(gpa: Allocator, bytes: []const u8) !Player {
+        return readWith(gpa, bytes, .widened);
+    }
+
+    /// `read`, FOR ONE WHO PLAYS FROM HIS FILE: his weights stay where they lie in `bytes`, which the caller keeps as
+    /// long as he plays (`learner.HostForward.in_file`). Nothing to wait for, and in bfloat16 a third of the memory:
+    /// 6 MB for the file alone, where with its weights widened there are 12 more. He says the same, to the bit.
+    pub fn readInPlace(gpa: Allocator, bytes: []const u8) !Player {
+        return readWith(gpa, bytes, .in_place);
+    }
+
+    /// Where a player's weights are: his own, each an f32, or his file's where they lie.
+    const WeightsKept = enum { widened, in_place };
+
+    fn readWith(gpa: Allocator, bytes: []const u8, kept: WeightsKept) !Player {
         var play_shape: [2]u32 = undefined;
         try NetworkFile.readShape(bytes, play_block, &play_shape);
         var play_numbers: [play_names.len]f32 = undefined;
         try NetworkFile.readBlock(bytes, play_block, &play_shape, &play_numbers);
-        var player: Player = try readPlayedAs(gpa, bytes, play_numbers);
+        var player: Player = try readPlayedAs(gpa, bytes, play_numbers, kept);
         player.is_handed_its_motion = play_shape[0] == handed_version;
         // A play block of another version than its policy's is refused (`playShape`).
         const own_shape: [2]u32 = playShape(player.told, player.is_handed_its_motion);
@@ -1839,7 +1853,7 @@ pub const Player = struct {
         recipe: Recipe,
         limb_stiffness: bool,
     ) !Player {
-        var player: Player = try readPlayedAs(gpa, bytes, playNumbers(recipe, limb_stiffness));
+        var player: Player = try readPlayedAs(gpa, bytes, playNumbers(recipe, limb_stiffness), .widened);
         player.is_handed_its_motion = player.readsInput() and recipe.draws.isHandedItsMotion();
         return player;
     }
@@ -1879,6 +1893,7 @@ pub const Player = struct {
         gpa: Allocator,
         bytes: []const u8,
         play_numbers: [play_names.len]f32,
+        kept: WeightsKept,
     ) !Player {
         // The network's widths, the rows' layout and the command, from the average's shape (`fileShape`).
         var policy_shape: [8]u32 = undefined;
@@ -1897,9 +1912,18 @@ pub const Player = struct {
         }
         var forward: learner.HostForward = try .init(gpa, policy_shape[0], policy_shape[1], policy_shape[2]);
         errdefer forward.deinit(gpa);
-        const weights: []f32 = try gpa.alloc(f32, forward.weightCount());
+        const in_file: NetworkFile.Numbers =
+            try NetworkFile.numbersInPlace(bytes, learner.average_block, &policy_shape);
+        if (in_file.count() != forward.weightCount()) {
+            return error.BlockShapeDiffers;
+        }
+        const own_count: usize = if (kept == .widened) in_file.count() else 0;
+        const weights: []f32 = try gpa.alloc(f32, own_count);
         errdefer gpa.free(weights);
-        try NetworkFile.readBlock(bytes, learner.average_block, &policy_shape, weights);
+        switch (kept) {
+            .widened => try NetworkFile.readBlock(bytes, learner.average_block, &policy_shape, weights),
+            .in_place => forward.in_file = in_file,
+        }
         // The features' normaliser, mean then spread, in one allocation.
         var normalizer_shape: [1]u32 = undefined;
         try NetworkFile.readShape(bytes, Meaning.mean_block, &normalizer_shape);
@@ -1918,7 +1942,7 @@ pub const Player = struct {
         const rule_numbers: []const f32 = rule.numbers;
         const stiffness_octaves: f32 = rule.stiffnessOctaves();
         const drive: geno.Drive = rule.drive();
-        const usable: bool = robot_critic.allFinite(weights) and robot_critic.allFinite(normalizer_numbers) and
+        const usable: bool = in_file.areFinite() and robot_critic.allFinite(normalizer_numbers) and
             robot_critic.allFinite(rule_numbers) and robot_critic.allFinite(&play_numbers) and
             Meaning.isUsableReach(stiffness_octaves) and drive.isUsable();
         if (!usable) {

@@ -14,7 +14,10 @@ const zm = @import("zm");
 const dynaflow = @import("robot_dynaflow.zig");
 const dynaflow_learner = @import("robot_dynaflow_learner.zig");
 const geno = @import("robot_geno.zig");
+const jobs = @import("jobs.zig");
 const matched_character = @import("matched_character.zig");
+const motion_jobs = @import("motion_jobs.zig");
+const page_heap = @import("page_heap.zig");
 const practice = @import("robot_walker_practice.zig");
 const report = @import("test_report.zig");
 const robot_ground = @import("robot_ground.zig");
@@ -45,6 +48,7 @@ const Hold = practice.Hold;
 const HostForward = dynaflow_learner.HostForward;
 const Judgement = practice.Judgement;
 const Measures = practice.Measures;
+const PageHeap = page_heap.PageHeap;
 const Player = @import("robot_dynaflow_trainer.zig").Player;
 const Round = practice.Round;
 const Settings = robot_walker.Settings;
@@ -213,6 +217,107 @@ test "robot_walker: on the leash he keeps near a capsule that turns at a run, an
         try expectEqual(0, measures.times_begun);
         // His hips are not quite where his centre of mass is.
         try expect(measures.most_away < walker.settings.leash_metres + 0.35);
+    }
+}
+
+/// The jobs that a game gives to have a walker made: with room for the longest take and for all the rows.
+const TestJobs = jobs.Registry(motion_jobs.job_kernels, .{ .max_input = 2 << 20, .max_output = 4 << 20 });
+
+/// He, made a piece a step as a game makes him; how long each took is told with `-Dtest-report`.
+fn madeByPieces(making: *Walker.Making, room: []u8) !*Walker {
+    while (true) {
+        // lint:off own-clock: a measurement's own timing, on the host
+        const started: Io.Timestamp = Io.Clock.now(.awake, testing_io);
+        const made: ?*Walker = try making.step(TestJobs, room);
+        if (report.requested()) {
+            const milliseconds: f64 = _f64(started.untilNow(testing_io, .awake).nanoseconds) * 1.0e-6;
+            report.print("  a piece of {d:.2} ms\n", .{milliseconds});
+        }
+        if (made) |walker| {
+            return walker;
+        }
+        try testing_io.sleep(.fromMilliseconds(5), .awake);
+    }
+}
+
+test "robot_walker: made a piece a step, by jobs, he goes as one who was made at once" {
+    const gpa: Allocator = testing_allocator;
+    const takes: [7]TakeFile = testTakes();
+    const at_once: *Walker = try testWalker(gpa);
+    defer at_once.destroy();
+    const room: []u8 = try gpa.alloc(u8, TestJobs.max_output);
+    defer gpa.free(room);
+    var making: Walker.Making = .{
+        .gpa = gpa,
+        .network = assets.geno_policy_ground.bytes(),
+        .takes = takes[0..3],
+        .settings = .{},
+        .plays_from_file = true,
+    };
+    defer making.deinit();
+    const by_pieces: *Walker = try madeByPieces(&making, room);
+    defer by_pieces.destroy();
+    const turning: usize = 1;
+    const course: Course = .{ .label = "stairs", .land = .{ .stairs = 4 }, .speed = walk_speed };
+    const one: Measures = try course.playWay(testing_io, at_once, turning);
+    const other: Measures = try course.playWay(testing_io, by_pieces, turning);
+    try expectEqual(one.pull_sum, other.pull_sum);
+    try expectEqual(one.apart_sum, other.apart_sum);
+    try expectEqual(one.first_seconds_sum, other.first_seconds_sum);
+}
+
+test "robot_walker: he takes little of a page's memory, and no more of it when he is begun anew" {
+    const room: []u8 = try testing_allocator.alloc(u8, TestJobs.max_output);
+    defer testing_allocator.free(room);
+    var page: PageHeap = .{ .child = testing_allocator };
+    const takes: [7]TakeFile = testTakes();
+    var making: Walker.Making = .{
+        .gpa = page.allocator(),
+        .network = assets.geno_policy_ground.bytes(),
+        .takes = &takes,
+        .settings = .{},
+        .plays_from_file = true,
+    };
+    defer making.deinit();
+    const walker: *Walker = try madeByPieces(&making, room);
+    defer walker.destroy();
+    const made_bytes: usize = page.grown_bytes;
+    var game: SmallGame = gameWith(walker, .level);
+    const walking: Asked = .{ .seconds = 1.0 / 60.0, .velocity = vec(walk_speed, 0, 0) };
+    try goOn(&game, walker, walking);
+    const walking_bytes: usize = page.grown_bytes;
+    report.print("  made he has taken {d:.1} MB, with his first step {d:.1} MB, {d:.1} MB of them in use\n", .{
+        _f64(made_bytes) / (1 << 20),
+        _f64(walking_bytes) / (1 << 20),
+        _f64(page.live_bytes) / (1 << 20),
+    });
+    // MEASURED on Dec 29: 22.0 and 25.1 MB. That morning the game's page had grown by 68 MB for him and his files.
+    try expect(made_bytes < 24 << 20);
+    try expect(walking_bytes < 27 << 20);
+    for (0..2) |_| {
+        walker.end();
+        for (0..30) |_| {
+            try goOn(&game, walker, walking);
+        }
+    }
+    try expectEqual(walking_bytes, page.grown_bytes);
+}
+
+test "robot_walker: given up while he is being made, wherever that is, he leaves nothing behind" {
+    const gpa: Allocator = testing_allocator;
+    const takes: [7]TakeFile = testTakes();
+    const room: []u8 = try gpa.alloc(u8, TestJobs.max_output);
+    defer gpa.free(room);
+    // With one take: his network, what his body is built from, the body, the loader, the take asked for and read, its
+    // rows, their tree asked for.
+    for (0..9) |pieces| {
+        const network: []const u8 = assets.geno_policy_ground.bytes();
+        var making: Walker.Making = .{ .gpa = gpa, .network = network, .takes = takes[0..1], .settings = .{} };
+        defer making.deinit();
+        for (0..pieces) |_| {
+            try expectEqual(null, try making.step(TestJobs, room));
+            try testing_io.sleep(.fromMilliseconds(40), .awake);
+        }
     }
 }
 

@@ -139,6 +139,9 @@ pub const TakeFile = struct {
 /// are not kept.
 pub const TakeWatcher = struct {
     context: *anyopaque,
+    /// Whether it looks at the poses of every take. Otherwise the first take has them, and of the others only those
+    /// that the motions themselves look at (`Motions.Making.looksAtPoses`).
+    looks_at_all: bool = true,
     takeRead: *const fn (
         context: *anyopaque,
         take: character_flow.Take,
@@ -426,13 +429,6 @@ pub const Motions = struct {
     /// How high a standing chest is over the lowest joint, in metres: the mean over the first travel take.
     standing_chest_height: f32,
 
-    /// A take already read and prepared off the page's thread (`motion_matching.readDrop` with
-    /// `units = .centimetres`, `up = .y_up`, `preparation = matched_character.preparation`), paired with its use.
-    pub const ReadingTake = struct {
-        take: MotionTake,
-        reading: motion_matching.DropReading,
-    };
-
     pub const Error = error{
         /// A take that could not be read as a character.
         UnreadableTake,
@@ -448,150 +444,141 @@ pub const Motions = struct {
         files: []const TakeFile,
         watcher: ?TakeWatcher,
     ) !Motions {
-        var new_takes: ArrayList(motion_matching.NewTake) = .empty;
-        defer new_takes.deinit(gpa);
-        var taken_over: bool = false;
-        defer {
-            if (!taken_over) {
-                for (new_takes.items) |*new_take| {
-                    new_take.prepared.deinit(gpa);
-                }
-            }
-        }
-        var motions: Motions = .{
-            .gpa = gpa,
-            .database = .{ .features = .{} },
-            .posture_joints = undefined,
-            .standing_chest_height = 0,
-        };
-        errdefer {
-            motions.ways_down.deinit(gpa);
-            motions.ways_up.deinit(gpa);
-            motions.dances.deinit(gpa);
-            motions.postures.deinit(gpa);
-        }
-        for (files, 0..) |file, take_index| {
-            var reading: motion_matching.DropReading = try motion_matching.readDrop(gpa, file.bytes, .{
+        var making: Making = .init(gpa, watcher, .rebuild);
+        defer making.deinit();
+        for (files) |file| {
+            try making.takeOver(file.take, try motion_matching.readDrop(gpa, file.bytes, .{
                 .units = .centimetres,
                 .up = .y_up,
                 .preparation = preparation,
                 .pace = file.take.pace,
-            });
-            try motions.takeReading(gpa, &new_takes, take_index, file.take, &reading, watcher);
+            }));
         }
-        try motions.finishInit(gpa, new_takes.items);
-        taken_over = true;
-        return motions;
+        return making.finish();
     }
 
-    /// The motions of `readings`, already read and prepared in background jobs (`init` reads raw bytes inline).
-    /// Takes ownership of every `reading` (and frees any remaining readings on error).
-    pub fn initFromReadings(
-        gpa: Allocator,
-        readings: []ReadingTake,
-        watcher: ?TakeWatcher,
-    ) !Motions {
-        var new_takes: ArrayList(motion_matching.NewTake) = .empty;
-        defer new_takes.deinit(gpa);
-        var taken_over: bool = false;
-        defer {
-            if (!taken_over) {
-                for (new_takes.items) |*new_take| {
-                    new_take.prepared.deinit(gpa);
-                }
-            }
-        }
-        var consumed: usize = 0;
-        errdefer {
-            for (readings[consumed..]) |*entry| {
-                entry.reading.deinit(gpa);
-            }
-        }
-        var motions: Motions = .{
+    /// Of no takes yet.
+    fn none(gpa: Allocator, trees: motion_matching.TreeBuilder) Motions {
+        return .{
             .gpa = gpa,
-            .database = .{ .features = .{} },
+            .database = .{ .features = .{}, .tree_builder = trees },
             .posture_joints = undefined,
             .standing_chest_height = 0,
         };
-        errdefer {
-            motions.ways_down.deinit(gpa);
-            motions.ways_up.deinit(gpa);
-            motions.dances.deinit(gpa);
-            motions.postures.deinit(gpa);
-        }
-        for (readings, 0..) |*entry, take_index| {
-            consumed = take_index + 1;
-            try motions.takeReading(gpa, &new_takes, take_index, entry.take, &entry.reading, watcher);
-        }
-        try motions.finishInit(gpa, new_takes.items);
-        taken_over = true;
-        return motions;
     }
 
-    fn takeReading(
-        motions: *Motions,
+    /// THE MOTIONS BEING MADE: one take after another as each has been read (`takeOver`), then the rows of their search
+    /// (`finish`). Of a take only what the motions keep stays: its poses go with the call that hands it over, so that
+    /// those of all the takes are never there together.
+    pub const Making = struct {
         gpa: Allocator,
-        new_takes: *ArrayList(motion_matching.NewTake),
-        take_index: usize,
-        take: MotionTake,
-        reading: *motion_matching.DropReading,
+        /// Told of each take while its poses are at hand.
         watcher: ?TakeWatcher,
-    ) !void {
-        const character: *motion_matching.DroppedCharacter = switch (reading.*) {
-            .character => |*character| character,
-            else => {
-                reading.deinit(gpa);
-                return error.UnreadableTake;
-            },
-        };
-        defer character.roled.deinit(gpa);
-        const is_searched: bool = take.use == .travel;
-        new_takes.append(gpa, .{
-            .prepared = character.prepared,
-            .table = if (is_searched) 0 else null,
-        }) catch |err| {
-            character.prepared.deinit(gpa);
-            return err;
-        };
-        if (watcher) |told| {
-            try told.takeRead(told.context, character.roled.take, take.use);
-        }
-        motions.posture_joints = .of(character.roled.roles, character.roled.take.skeleton.parents);
-        const needs_poses: bool = take.use != .travel or motions.standing_chest_height == 0;
-        if (!needs_poses) {
-            return;
-        }
-        var poses: motion_matching.TakePoses = try motion_matching.posesOfTake(gpa, character.roled.take);
-        defer poses.deinit(gpa);
-        const read: ReadTake = .{
-            .index = @intCast(take_index),
-            .poses = poses,
-            .roles = character.roled.roles,
-            .prepared = character.prepared,
-        };
-        switch (take.use) {
-            .travel => motions.standing_chest_height = motions.meanChestHeight(read),
-            .dance => try motions.addDance(read),
-            .floor => |visit| try motions.addVisit(read, visit),
-        }
-    }
+        motions: Motions,
+        /// The takes so far: the maker's, until the database has them.
+        new_takes: ArrayList(motion_matching.NewTake) = .empty,
 
-    fn finishInit(
-        motions: *Motions,
-        gpa: Allocator,
-        new_takes: []const motion_matching.NewTake,
-    ) !void {
-        const can_stand: bool = motions.standing_chest_height > 0;
-        if (!can_stand) {
-            return error.NoTravelTake;
+        /// `trees`: who makes the tree of the search. Where that is its owner, it can be asked of a job
+        /// (`motion_jobs.MotionsLoader`).
+        pub fn init(
+            gpa: Allocator,
+            watcher: ?TakeWatcher,
+            trees: motion_matching.TreeBuilder,
+        ) Making {
+            return .{ .gpa = gpa, .watcher = watcher, .motions = .none(gpa, trees) };
         }
-        const too_many_ways: bool = motions.ways_down.items.len > most_ways or
-            motions.ways_up.items.len > most_ways or motions.dance_piece_count > most_ways;
-        if (too_many_ways) {
-            return error.BadMotionList;
+
+        pub fn deinit(making: *Making) void {
+            for (making.new_takes.items) |*new_take| {
+                new_take.prepared.deinit(making.gpa);
+            }
+            making.new_takes.deinit(making.gpa);
+            making.motions.deinit();
+            making.* = undefined;
         }
-        try motions.database.addTakes(gpa, new_takes);
-    }
+
+        /// `take`, which was read as `reading` with `preparation`, in centimetres and y up. The reading is the maker's
+        /// from here on, also where this fails.
+        pub fn takeOver(
+            making: *Making,
+            take: MotionTake,
+            reading: motion_matching.DropReading,
+        ) !void {
+            const gpa: Allocator = making.gpa;
+            const motions: *Motions = &making.motions;
+            var own: motion_matching.DropReading = reading;
+            const character: *motion_matching.DroppedCharacter = switch (own) {
+                .character => |*character| character,
+                else => {
+                    own.deinit(gpa);
+                    return error.UnreadableTake;
+                },
+            };
+            defer character.roled.deinit(gpa);
+            const take_index: usize = making.new_takes.items.len;
+            const is_searched: bool = take.use == .travel;
+            making.new_takes.append(gpa, .{
+                .prepared = character.prepared,
+                .table = if (is_searched) 0 else null,
+            }) catch |err| {
+                character.prepared.deinit(gpa);
+                return err;
+            };
+            if (making.watcher) |told| {
+                try told.takeRead(told.context, character.roled.take, take.use);
+            }
+            motions.posture_joints = .of(character.roled.roles, character.roled.take.skeleton.parents);
+            if (!making.looksAtOwnPoses(take)) {
+                return;
+            }
+            var poses: motion_matching.TakePoses = try motion_matching.posesOfTake(gpa, character.roled.take);
+            defer poses.deinit(gpa);
+            const read: ReadTake = .{
+                .index = @intCast(take_index),
+                .poses = poses,
+                .roles = character.roled.roles,
+                .prepared = character.prepared,
+            };
+            switch (take.use) {
+                .travel => motions.standing_chest_height = motions.meanChestHeight(read),
+                .dance => try motions.addDance(read),
+                .floor => |visit| try motions.addVisit(read, visit),
+            }
+        }
+
+        /// Whether anybody looks at the poses of `take`, the next to be handed over. If nobody does it may come without
+        /// them (`motion_jobs.DropHeader.has_poses`).
+        pub fn looksAtPoses(making: *const Making, take: MotionTake) bool {
+            const watcher_does: bool = if (making.watcher) |told| told.looks_at_all else false;
+            const is_the_first: bool = making.new_takes.items.len == 0;
+            return watcher_does or is_the_first or making.looksAtOwnPoses(take);
+        }
+
+        /// A way down or up and a dance are measured pose by pose, and one walk, for how high a chest stands.
+        fn looksAtOwnPoses(making: *const Making, take: MotionTake) bool {
+            return take.use != .travel or making.motions.standing_chest_height == 0;
+        }
+
+        /// The motions, with the rows of their search: the caller's.
+        pub fn finish(making: *Making) !Motions {
+            const motions: *Motions = &making.motions;
+            const can_stand: bool = motions.standing_chest_height > 0;
+            if (!can_stand) {
+                return error.NoTravelTake;
+            }
+            const too_many_ways: bool = motions.ways_down.items.len > most_ways or
+                motions.ways_up.items.len > most_ways or motions.dance_piece_count > most_ways;
+            if (too_many_ways) {
+                return error.BadMotionList;
+            }
+            try motions.database.addTakes(making.gpa, making.new_takes.items);
+            // They are the database's now, and all of it the caller's.
+            making.new_takes.clearRetainingCapacity();
+            const made: Motions = motions.*;
+            motions.* = .none(making.gpa, .rebuild);
+            return made;
+        }
+    };
 
     pub fn deinit(motions: *Motions) void {
         const gpa: Allocator = motions.gpa;
@@ -1974,40 +1961,4 @@ test "matched_character: a body that is down and asked to go is shown its way up
         character.settings.down_share,
     });
     try expect(frames_down > 100);
-}
-
-test "matched_character: initFromReadings matches init for pre-decoded travel takes" {
-    const gpa: Allocator = testing_allocator;
-    const files = [_]TakeFile{
-        .{ .take = .{ .name = "walk", .use = .travel }, .bytes = assets.walk_bvh.bytes() },
-        .{ .take = .{ .name = "run", .use = .travel }, .bytes = assets.run_bvh.bytes() },
-    };
-    var direct: Motions = try .init(gpa, &files, null);
-    defer direct.deinit();
-
-    var readings: [files.len]Motions.ReadingTake = undefined;
-    var read_count: usize = 0;
-    errdefer {
-        for (readings[0..read_count]) |*entry| {
-            entry.reading.deinit(gpa);
-        }
-    }
-    for (files, 0..) |file, index| {
-        readings[index] = .{
-            .take = file.take,
-            .reading = try motion_matching.readDrop(gpa, file.bytes, .{
-                .units = .centimetres,
-                .up = .y_up,
-                .preparation = preparation,
-            }),
-        };
-        read_count = index + 1;
-    }
-    var from_readings: Motions = try .initFromReadings(gpa, &readings, null);
-    defer from_readings.deinit();
-
-    try expectApproxEqAbs(direct.standing_chest_height, from_readings.standing_chest_height, 1.0e-5);
-    try expectEqual(direct.database.takes.items.len, from_readings.database.takes.items.len);
-    try expectEqual(direct.database.tables[0].frames.len, from_readings.database.tables[0].frames.len);
-    try expectEqual(direct.posture_joints, from_readings.posture_joints);
 }
