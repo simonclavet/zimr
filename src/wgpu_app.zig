@@ -2204,6 +2204,12 @@ pub fn pageAddress(buffer: []u8) []const u8 {
     return platform.current.pageAddress(buffer);
 }
 
+/// The user's preferred UI language as a BCP-47 or POSIX tag (e.g. `"fr-CA"`, `"en-US"`), written into `buffer`:
+/// empty when unknown or where it does not fit (`platform.current.preferredLanguage`).
+pub fn preferredLanguage(buffer: []u8) []const u8 {
+    return platform.current.preferredLanguage(buffer);
+}
+
 /// Opens a web address in the browser: a new tab beside a web app, the default browser beside a native one.
 pub fn openUrl(url: []const u8) void {
     platform.current.openUrl(url);
@@ -4555,6 +4561,17 @@ pub fn loadFont(
         codepoint.* = @intCast(160 + offset);
     }
     return loadFontEx(f, gpa, ttf_bytes, size, &codepoints);
+}
+
+/// Attach a fallback TTF/OTF face to `font`. Any Unicode codepoint missing from the primary face (for example
+/// Cyrillic, Greek, Vietnamese, or extra Latin letters) is resolved lazily from `ttf_bytes` and rasterized on
+/// demand into the shared glyph atlas. Owned by `font` and freed by `z.unloadFont` / `z.releaseFont`.
+pub fn addFontFallback(
+    gpa: Allocator,
+    font: Font,
+    ttf_bytes: []const u8,
+) !void {
+    return text2d.addFontFallback(gpa, font, ttf_bytes);
 }
 
 /// Release a font COMPLETELY: free its CPU glyph/rec arrays AND its GPU atlas

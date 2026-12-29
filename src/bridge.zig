@@ -2905,6 +2905,22 @@ const ZimrWgpu = struct {
         return n;
     }
 
+    // The browser's preferred UI language tag (`navigator.languages[0]` or `navigator.language`).
+    fn jsPreferredLanguage(out_ptr: f64, out_cap: f64) f64 {
+        const code: Value = str(
+            "return String((navigator.languages&&navigator.languages[0])||navigator.language||'');",
+        );
+        const builder: Value = global().get("Function").new(.{code});
+        const tag: Value = builder.call("call", .{global()});
+        const bytes: Value = g.wgpu.text_encoder.call("encode", .{tag});
+        const n: f64 = bytes.getNum("length");
+        if (n > out_cap) {
+            return 0;
+        }
+        _ = modBytes(out_ptr, n).call("set", .{bytes});
+        return n;
+    }
+
     // Build the same-origin WebSocket URL for the current page: "wss://host" on
     // an https page, "ws://host" otherwise. Lets a page served by the signaling
     // server connect straight back to it with no hard-coded address and no
@@ -8503,6 +8519,7 @@ const ZimrBoot = struct {
                     dom.set("js_ws_close", funcNum(&ZimrWgpu.jsWsClose));
                     dom.set("js_ws_origin_url", funcNum(&ZimrWgpu.jsWsOriginUrl));
                     dom.set("js_page_address", funcNum(&ZimrWgpu.jsPageAddress));
+                    dom.set("js_preferred_language", funcNum(&ZimrWgpu.jsPreferredLanguage));
                     dom.set("js_rtc_create", funcNum(&ZimrWgpu.jsRtcCreate));
                     dom.set("js_rtc_create_offer", funcNum(&ZimrWgpu.jsRtcCreateOffer));
                     dom.set("js_rtc_set_remote", funcNum(&ZimrWgpu.jsRtcSetRemote));

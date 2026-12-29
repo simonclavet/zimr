@@ -5240,6 +5240,7 @@ fn hostImports(b: *std.Build, zimrmath_mod: *Module, heap: Heap) []const Module.
         .link_libc = if (heap == .libc) true else null,
     });
     net_core_mod.addOptions("build_options", host_options);
+    const i18n_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/i18n.zig") });
     const imports: []const Module.Import = &.{
         .{ .name = "zm", .module = zimrmath_mod },
         .{ .name = "zn", .module = numerics.zimrnum },
@@ -5248,6 +5249,7 @@ fn hostImports(b: *std.Build, zimrmath_mod: *Module, heap: Heap) []const Module.
         .{ .name = "zimrphysics", .module = physics_mod },
         .{ .name = "net_core", .module = net_core_mod },
         .{ .name = "forest_light_land", .module = light_land_mod },
+        .{ .name = "i18n", .module = i18n_mod },
     };
     return b.allocator.dupe(Module.Import, imports) catch @panic("OOM");
 }
@@ -13153,6 +13155,8 @@ pub fn build(b: *std.Build) void {
             // arena of a frame, which does the same for a pointer kept past the frame.
             "src/checked_heap.zig",
             "src/frame_arena.zig",
+            // `i18n.zig` - compile-time verified translation tables, named-placeholder formatting, plurals, locales.
+            "src/i18n.zig",
             // `zimrphysics.zig` - 3D rigid-body & CharacterVirtual physics, including Shape.voxel_grid & rebaseOrigin.
             "src/zimrphysics.zig",
             // `shallow_water.zig` - rivers, rapids and falls on a grid: water at rest, a dam that breaks, the eddy of a

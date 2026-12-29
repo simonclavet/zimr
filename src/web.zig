@@ -369,6 +369,7 @@ pub const dom = struct {
     extern "dom" fn js_is_fullscreen() u32;
     extern "dom" fn js_fullscreen_way() u32;
     extern "dom" fn js_page_address(out_ptr: [*]u8, out_cap: usize) usize;
+    extern "dom" fn js_preferred_language(out_ptr: [*]u8, out_cap: usize) usize;
     extern "dom" fn js_open_url(ptr: [*]const u8, len: usize) void;
     extern "dom" fn js_take_screenshot(name_ptr: [*]const u8, name_len: usize) void;
 
@@ -396,6 +397,11 @@ pub const dom = struct {
     /// `location.href` written into `out`: its length, or 0 where it does not fit.
     pub fn page_address(out: []u8) usize {
         return js_page_address(out.ptr, out.len);
+    }
+
+    /// `navigator.languages[0]` (or `navigator.language`) written into `out`: its length, or 0 where it does not fit.
+    pub fn preferred_language(out: []u8) usize {
+        return js_preferred_language(out.ptr, out.len);
     }
 
     /// `window.open(url, '_blank', 'noopener,noreferrer')`.

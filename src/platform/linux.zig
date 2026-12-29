@@ -638,6 +638,23 @@ pub fn pageAddress(buffer: []u8) []const u8 {
     return buffer[0..0];
 }
 
+/// The user's preferred locale from `LC_ALL`, `LC_MESSAGES`, or `LANG` (ignoring `"C"` / `"POSIX"`), or empty.
+pub fn preferredLanguage(buffer: []u8) []const u8 {
+    const names = [_][]const u8{ "LC_ALL", "LC_MESSAGES", "LANG" };
+    inline for (names) |env_name| {
+        if (native_os.environmentVariable(env_name, buffer)) |val| {
+            const is_default_c: bool = val.len == 0 or
+                (val.len == 1 and val[0] == 'C') or
+                startsWith(u8, val, "C.") or
+                startsWith(u8, val, "POSIX");
+            if (!is_default_c) {
+                return val;
+            }
+        }
+    }
+    return buffer[0..0];
+}
+
 /// Opens an `http://`, `https://`, or `mailto:` address in the system browser via `xdg-open`.
 pub fn openUrl(url: []const u8) void {
     const schemes = [_][]const u8{ "http://", "https://", "mailto:" };

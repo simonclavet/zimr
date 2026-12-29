@@ -38,7 +38,8 @@ pub const border: u32 = 1;
 pub const Key = struct {
     /// `text2d.FontFace.id` - a counter, never reused.
     face_id: u32,
-    /// Index into the font's glyph arrays (`Font.glyphs`).
+    /// TTF glyph index inside the face (`@intFromEnum(truetype.GlyphIndex)`), so any Unicode glyph present in a
+    /// primary or fallback `FontFace` caches on demand without pre-baking every codepoint into `Font.glyphs`.
     slot: u32,
     /// Rasterized size in QUARTER device pixels.
     size_quarters: u32,
