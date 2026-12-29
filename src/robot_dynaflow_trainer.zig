@@ -305,10 +305,11 @@ pub const Recipe = struct {
         if (!recipe.drive.isUsable()) {
             return "learner.supertrack.dynaflow.drive: flywheels and hertz above 0";
         }
-        for ([_]f32{ recipe.aux.torque, recipe.aux.power, recipe.aux.acceleration }) |weight| {
+        for ([_]f32{ recipe.aux.torque, recipe.aux.power, recipe.aux.acceleration, recipe.aux.pull }) |weight| {
             const is_usable: bool = weight >= 0 and weight < 1.0e3;
             if (!is_usable) {
-                return "learner.supertrack.dynaflow.aux: torque, power and acceleration are weights, 0 (off) or above";
+                return "learner.supertrack.dynaflow.aux: torque, power, acceleration and pull are weights, 0 (off) " ++
+                    "or above";
             }
         }
         const asked_share: f32 = recipe.aux.root_velocity_asked;
@@ -327,8 +328,8 @@ pub const Recipe = struct {
                 "root_velocity_asked pulls him toward what is asked";
         }
         if (recipe.aux.countsEffort() and recipe.objective == .kernels) {
-            return "learner.supertrack.dynaflow.aux: torque, power and acceleration are the chunk's terms - not " ++
-                "under objective = .kernels, which counts none of them";
+            return "learner.supertrack.dynaflow.aux: torque, power, acceleration and pull are the chunk's terms - " ++
+                "not under objective = .kernels, which counts none of them";
         }
         if (recipe.times_ahead.len == 0) {
             return "learner.supertrack.dynaflow.times_ahead: one time ahead at least";

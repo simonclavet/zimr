@@ -17790,6 +17790,10 @@ fn runDynaFlow(
                 reference_l.power,
                 reference_l.acceleration,
             });
+            if (aux.pull > 0) {
+                say(io, "geno_trainer: the force that takes him along pulled there, its eased square {d:.3} of his " ++
+                    "weight on the mean, {d:.4} of their l", .{ reference_l.pull / aux.pull, reference_l.pull });
+            }
         }
         // The critic's line, N4a's (`saySimulatorGradientLine`), where the window's end is valued by one.
         // And its explained variance of the round's targets; the window walked as a lambda-return where it was (D30a).
@@ -18081,6 +18085,7 @@ fn runSuperTrack(
         const boxes_of_policy: ?[]const ?rbt.RotationBox = try policyBoxes(arena, io, policy_path);
         fleet_options.rotation_boxes = boxes_of_policy orelse run_stream.rotation_boxes;
         fleet_options.task.ground = run_stream.ground();
+        fleet_options.task.help = run.task.stream.taken_along;
         fleet_options.task.help.leaders_share = run.task.stream.pushes_share;
         const has_a_ground: bool = fleet_options.task.ground != null;
         const plays_on_the_floor: bool = !settings.dynaflow.enabled or asksForRollouts(&settings.dynaflow);

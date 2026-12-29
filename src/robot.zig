@@ -15101,6 +15101,65 @@ pub fn interpolatePose(
     }
 }
 
+/// `interpolatePose` BACKWARDS, for the pose it goes out from: given the cotangent of the pose between the two along
+/// its tangents (`bar`, a number a dof, the free root's left alone), that of `from` along its own, in its place.
+/// `between` is the pose that lies `phase` of the way to `to`, short of all of it.
+///
+/// A hinge's is 1 - phase of it. A BALL's: with t = log(from^-1 to), the pose between is from exp(phase t), and what
+/// moves `from` by d moves it by exp(-phase t) d - phase Jr(phase t) Jl(t)^-1 d, where Jr and Jl are the exponential's
+/// two Jacobians. All of these turn about t. Along t that is 1 - phase. Across it, with a = |t|, they are the complex
+/// numbers e^(-i phase a) and (1 - e^(-i phase a)) / (e^(i a) - 1), and their difference is
+///
+///     (e^(i (1 - phase) a) - 1) / (e^(i a) - 1)  =  e^(-i phase a / 2) sin((1 - phase) a / 2) / sin(a / 2)
+///
+/// so that backwards the cotangent across t is turned forward by phase a / 2, and shortened so.
+pub fn interpolatePoseBackward(
+    m: *const Model,
+    between: []const f32,
+    to: []const f32,
+    phase: f32,
+    bar: []f32,
+) void {
+    const left: f32 = 1 - phase;
+    assertf(left > 0, @src(), "a pose all of the way to another, {d}, tells nothing of the first", .{phase});
+    for (0..m.joint_count) |joint| {
+        const joint_type: JointType = m.joint_type[joint];
+        if (joint_type == .free) {
+            continue;
+        }
+        const own: []f32 = bar[m.joint_first_dof[joint]..][0..joint_type.dofCount()];
+        if (joint_type != .ball) {
+            for (own) |*number| {
+                number.* *= left;
+            }
+            continue;
+        }
+        const here: JointCoordinates = readJointCoordinates(m, joint, between);
+        const there: JointCoordinates = readJointCoordinates(m, joint, to);
+        // The way that is left is as much of t as is left.
+        const rest: JointVelocity = jointPositionDifference(joint_type, here, there, 1.0);
+        const whole: Vec = vec(rest.numbers[0], rest.numbers[1], rest.numbers[2]) / splat(left);
+        const angle: f32 = length3(whole);
+        const ball_bar: Vec = vec(own[0], own[1], own[2]);
+        if (angle < 1.0e-4) {
+            inline for (0..3) |axis| {
+                own[axis] = left * ball_bar[axis];
+            }
+            continue;
+        }
+        const about: Vec = whole / splat(angle);
+        const along: Vec = about * splat(dot3(about, ball_bar));
+        const across: Vec = ball_bar - along;
+        const shorter: f32 = @sin(0.5 * left * angle) / @sin(0.5 * angle);
+        const turned_by: f32 = 0.5 * phase * angle;
+        const turned: Vec = across * splat(@cos(turned_by)) + cross(about, across) * splat(@sin(turned_by));
+        const from_bar: Vec = along * splat(left) + turned * splat(shorter);
+        inline for (0..3) |axis| {
+            own[axis] = from_bar[axis];
+        }
+    }
+}
+
 /// THE FIVE VECTORS OF A REFERENCE's BODY, as its tables hold them (`reference_body_numbers`, robot_track's
 /// `Fleet.clipReferenceBodies`): its position, rotation, velocity, angular velocity and lowest point, in that order -
 /// what each is decides how it lies between two frames (`interpolateReferenceVector`).
@@ -17063,6 +17122,21 @@ pub fn addDofEffort(
     sums.torque_squares += relative * relative;
 }
 
+/// WHAT A GAP COSTS WHERE ITS SQUARE IS EASED (`easedSquare`): the cost, and its pull - the cost's gradient in the gap
+/// is the gap times it.
+pub const EasedSquare = struct {
+    cost: f32,
+    pull: f32,
+};
+
+/// THE SQUARE OF A GAP, EASED PAST `bound` (the pseudo-Huber loss): 2 b^2 (sqrt(1 + gap^2 / b^2) - 1), which is the
+/// square itself where the gap is small and 2 b times the gap where it is large, so that what it pulls with never
+/// passes 2 b. `squared_gap` is the gap's square; a `bound` of 0 eases nothing: the square, to the bit.
+pub fn easedSquare(squared_gap: f32, bound: f32) EasedSquare {
+    const easing: f32 = if (bound > 0) @sqrt(1 + squared_gap / (bound * bound)) else 1;
+    return .{ .cost = 2 * squared_gap / (1 + easing), .pull = 2 / easing };
+}
+
 /// WHAT MOVING COSTS A BODY, summed over its joints' axes and over physics steps: their WORK in joules, what they give
 /// and what they brake alike, for braking gives nothing back; their TORQUES' SQUARES in (N m)^2, which holding a weight
 /// costs whether or not it moves; and their ACCELERATIONS' SQUARES in (rad/s^2)^2, most of which is trembling.
@@ -17072,16 +17146,21 @@ pub fn addDofEffort(
 /// for him to be strong enough to stand. A forearm with its hand has 0.06. No body has such a flywheel: what the servo
 /// gives to speed it up, it takes back to slow it down, and the limb gets the rest, torque - armature acceleration
 /// (robotgpu_plan.md, 4.34). `EffortSums` counts the servo's.
+///
+/// And what he did not do himself: the SQUARES OF THE PULL that took him along from outside, as a share of his weight,
+/// one a physics step, eased past the force's own bound (`robot_track.Help.pull_bound`).
 pub const BodyEffort = struct {
     work: f32 = 0,
     torque_squares: f32 = 0,
     acceleration_squares: f32 = 0,
+    pull_squares: f32 = 0,
 
     pub fn plus(effort: BodyEffort, other: BodyEffort) BodyEffort {
         const added: BodyEffort = .{
             .work = effort.work + other.work,
             .torque_squares = effort.torque_squares + other.torque_squares,
             .acceleration_squares = effort.acceleration_squares + other.acceleration_squares,
+            .pull_squares = effort.pull_squares + other.pull_squares,
         };
         return added;
     }
@@ -17091,6 +17170,7 @@ pub const BodyEffort = struct {
             .work = effort.work * factor,
             .torque_squares = effort.torque_squares * factor,
             .acceleration_squares = effort.acceleration_squares * factor,
+            .pull_squares = effort.pull_squares * factor,
         };
         return scaled;
     }

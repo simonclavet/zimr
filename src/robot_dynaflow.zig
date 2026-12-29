@@ -376,8 +376,8 @@ pub const AuxWeights = struct {
     /// target of its own goes without: its target says no velocity (`ChunkTerms.aimAtOwnTarget`).
     root_velocity: f32 = 0,
     /// THE GAP PAST WHICH THAT TERM's PULL HARDLY GROWS, in m/s: under it the term is the square, well past it the pull
-    /// is twice this, whatever the gap (`easedSquare`). 0, the square whole. Squared, a turn about asked at a run - a
-    /// gap of 6 m/s as it begins - pulls twelve times as hard as a drift of 0.5: he learned to brake harder than his
+    /// is twice this, whatever the gap (`rbt.easedSquare`). 0, the square whole. Squared, a turn about asked at a run -
+    /// a gap of 6 m/s as it begins - pulls twelve times as hard as a drift of 0.5: he learned to brake harder than his
     /// feet can, and fell (robotgpu_plan.md, 4.20 and 4.22).
     root_velocity_bound: f32 = 0,
     /// WHAT THAT TERM AIMS AT, from the reference's velocity, 0, to the one its player asks for, 1 (`InputBook`). A
@@ -407,13 +407,18 @@ pub const AuxWeights = struct {
     power: f32 = 0,
     /// THEIR ACCELERATIONS, squared, the mean over the same, in (rad/s^2)^2: what trembling is made of. Off by default.
     acceleration: f32 = 0,
+    /// THE PULL OF THE FORCE THAT TAKES HIM ALONG, where one does (`track.Help`): the square of its share of his
+    /// weight, eased past the force's `pull_bound`, the mean over the decision. In a game that force draws him after
+    /// his leader, and what one feels of it is a body that something carries: at this price he learns to go so that it
+    /// has little to do. Off by default.
+    pull: f32 = 0,
 
-    /// Whether any of the three counts.
+    /// Whether any of the four counts.
     pub fn countsEffort(weights: AuxWeights) bool {
-        return weights.torque > 0 or weights.power > 0 or weights.acceleration > 0;
+        return weights.torque > 0 or weights.power > 0 or weights.acceleration > 0 or weights.pull > 0;
     }
 
-    /// WHAT THE THREE COST IN THE FLEET's OWN COUNT: what a unit of each of a decision's sums
+    /// WHAT THE FOUR COST IN THE FLEET's OWN COUNT: what a unit of each of a decision's sums
     /// (`track.Fleet.body_efforts`) adds to l.
     pub fn effortCost(weights: AuxWeights, fleet: *const track.Fleet) rbt.BodyEffort {
         const m: *const rbt.Model = fleet.m;
@@ -424,6 +429,7 @@ pub const AuxWeights = struct {
             .work = weights.power / (mass * steps * m.opt.timestep),
             .torque_squares = weights.torque / (mass * mass * axes * steps),
             .acceleration_squares = weights.acceleration / (axes * steps),
+            .pull_squares = weights.pull / steps,
         };
         return cost;
     }
@@ -433,8 +439,8 @@ pub const AuxWeights = struct {
 pub const no_aux: AuxWeights = .{ .world_positions = 0, .root_velocity = 0, .feet_slip = 0, .choice_rate = 0 };
 
 /// l's PARTS AT ONE DECISION (5.5), each as l counts it - weighted, the squared term a mean over the block's numbers:
-/// the squared term, the bodies' world positions, the hips' velocity, the feet's slip, the choice's rate, and the
-/// joints' torque, power and accelerations.
+/// the squared term, the bodies' world positions, the hips' velocity, the feet's slip, the choice's rate, the joints'
+/// torque, power and accelerations, and the pull of the force that takes him along.
 pub const TermParts = struct {
     squared: f32 = 0,
     world_positions: f32 = 0,
@@ -444,6 +450,7 @@ pub const TermParts = struct {
     torque: f32 = 0,
     power: f32 = 0,
     acceleration: f32 = 0,
+    pull: f32 = 0,
 
     /// The state's part of l - the squared term and the state's aux terms, summed as the step's measure sums them
     /// (`ChunkTerms.measureOf`): l less what the decision itself costs (`ofDecision`).
@@ -451,9 +458,9 @@ pub const TermParts = struct {
         return parts.squared + (parts.world_positions + parts.feet_slip + parts.root_velocity);
     }
 
-    /// The decision's own part of l, wherever it led: the choice's rate, and what his joints spent.
+    /// The decision's own part of l, wherever it led: the choice's rate, what his joints spent, and how he was pulled.
     pub fn ofDecision(parts: TermParts) f32 {
-        return parts.choice_rate + (parts.torque + parts.power + parts.acceleration);
+        return parts.choice_rate + (parts.torque + parts.power + parts.acceleration) + parts.pull;
     }
 
     /// l: every part.
@@ -475,21 +482,6 @@ pub const StateAux = struct {
     feet: []const bool,
     weights: AuxWeights,
 };
-
-/// WHAT A GAP COSTS WHERE ITS SQUARE IS EASED (`easedSquare`): the cost, and its pull - the cost's gradient in the gap
-/// is the gap times it.
-pub const EasedSquare = struct {
-    cost: f32,
-    pull: f32,
-};
-
-/// THE SQUARE OF A GAP, EASED PAST `bound` (the pseudo-Huber loss): 2 b^2 (sqrt(1 + gap^2 / b^2) - 1), which is the
-/// square itself where the gap is small and 2 b times the gap where it is large, so that what it pulls with never
-/// passes 2 b. `squared_gap` is the gap's square; a `bound` of 0 eases nothing: the square, to the bit.
-pub fn easedSquare(squared_gap: f32, bound: f32) EasedSquare {
-    const easing: f32 = if (bound > 0) @sqrt(1 + squared_gap / (bound * bound)) else 1;
-    return .{ .cost = 2 * squared_gap / (1 + easing), .pull = 2 / easing };
-}
 
 /// THE AUX TERMS OF ONE STATE (`AuxWeights`: the world positions, the hips' velocity and the feet's slip - the rate is
 /// the choices', `choiceRate`): their weighted parts of l (`TermParts`, the squared term's and the rate's left at 0),
@@ -523,7 +515,8 @@ pub fn auxTermsOfState(
         if (aux.aimed_root_velocity) |aimed_velocity| {
             const gap: Vec = simulated.velocities[aux.root] - aimed_velocity;
             const over_the_floor: Vec = vec(gap[0], gap[1], 0);
-            const eased: EasedSquare = easedSquare(dot3(over_the_floor, over_the_floor), weights.root_velocity_bound);
+            const squared_gap: f32 = dot3(over_the_floor, over_the_floor);
+            const eased: rbt.EasedSquare = rbt.easedSquare(squared_gap, weights.root_velocity_bound);
             bodies.addVelocity(aux.root, over_the_floor * splat(weights.root_velocity * eased.pull));
             parts.root_velocity = weights.root_velocity * eased.cost;
         }
@@ -2260,6 +2253,7 @@ pub const ChunkTerms = struct {
         parts.torque = terms.effort_cost.torque_squares * spent.torque_squares;
         parts.power = terms.effort_cost.work * spent.work;
         parts.acceleration = terms.effort_cost.acceleration_squares * spent.acceleration_squares;
+        parts.pull = terms.effort_cost.pull_squares * spent.pull_squares;
         const earned: f32 = earned_by_state - parts.ofDecision();
         terms.earned[env] = earned;
         terms.parts[env] = parts;
@@ -2351,6 +2345,7 @@ pub const PartsRead = struct {
     torque_sum: f64 = 0,
     power_sum: f64 = 0,
     acceleration_sum: f64 = 0,
+    pull_sum: f64 = 0,
 
     /// One decision's parts.
     pub fn add(read: *PartsRead, parts: TermParts) void {
@@ -2366,6 +2361,7 @@ pub const PartsRead = struct {
         read.torque_sum += parts.torque;
         read.power_sum += parts.power;
         read.acceleration_sum += parts.acceleration;
+        read.pull_sum += parts.pull;
     }
 
     /// Each part's mean over the decisions counted; every part 0 with none.
@@ -2383,6 +2379,7 @@ pub const PartsRead = struct {
             .torque = @floatCast(read.torque_sum / count),
             .power = @floatCast(read.power_sum / count),
             .acceleration = @floatCast(read.acceleration_sum / count),
+            .pull = @floatCast(read.pull_sum / count),
         };
         return means;
     }

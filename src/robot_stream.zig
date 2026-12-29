@@ -2432,6 +2432,11 @@ pub const Recipe = struct {
     /// How much of the helping hand that whoever leads names at every frame (`dance.Clip.helps`) pushes who follows it
     /// too (`track.Help.leaders_share`): in training, and where the course judges him.
     pushes_share: f32 = 0,
+    /// THE FORCE THAT TAKES WHOEVER FOLLOWS ALONG IN TRAINING, as a game's does at play (`robot_walker.Settings.help`):
+    /// how strong it is, and how far his joints are his leader's. Without a leash: whoever leads here waits for nobody.
+    /// Its `leaders_share` is not read, for `pushes_share` says it. The course judges him without the force. None by
+    /// default.
+    taken_along: track.Help = .{},
     player: PlayerSettings = .{},
     body_starts: Stream.BodyStarts = .{},
     /// The land they walk on; null: a flat floor. The policy sees it with `dynaflow.InputDraw.sees_ground`.
@@ -2510,6 +2515,13 @@ pub const Recipe = struct {
         }
         if (recipe.measured_rounds == 0) {
             return "task.stream.measured_rounds: 1 or more";
+        }
+        const force: track.Help = recipe.taken_along;
+        const is_force_usable: bool = force.most_share >= 0 and force.joints_share >= 0 and force.joints_share < 1 and
+            force.leash == null and force.frequency > 0 and force.turning_frequency > 0;
+        if (!is_force_usable) {
+            return "task.stream.taken_along: most_share 0 or above, joints_share under 1, frequencies above 0, no " ++
+                "leash";
         }
         if (recipe.land) |land| {
             const hills: robot_ground.Hills = land.hills;

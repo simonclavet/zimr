@@ -11674,7 +11674,7 @@ const DecisionProbe = struct {
         const spent: rbt.BodyEffort = fleet.body_efforts[0];
         const price: rbt.BodyEffort = probe.end.effort;
         total += price.work * spent.work + price.torque_squares * spent.torque_squares +
-            price.acceleration_squares * spent.acceleration_squares;
+            price.acceleration_squares * spent.acceleration_squares + price.pull_squares * spent.pull_squares;
         return total;
     }
 };
@@ -11685,6 +11685,9 @@ const DecidedOn = struct {
     ground: ?robot_ground.Field = null,
     /// What his leader's helping hand gives him all along, a share of his weight along the world's axes.
     pushed: Vec = splat(0),
+    /// The force that takes him along, and how far he stands from his leader as it does.
+    help: robot_track.Help = .{},
+    away: Vec = splat(0),
     /// What a unit of each of his effort's sums is worth. Where one is worth something, nothing else is: not what the
     /// decision ends with, whose derivatives would hide the effort's.
     effort: rbt.BodyEffort = .{},
@@ -11713,6 +11716,7 @@ fn expectDecisionBackward(on: DecidedOn) !void {
     task_options.gains.max_acceleration = 1.0e6;
     task_options.gains.stiffness_octaves = on.stiffness_octaves;
     task_options.ground = ground;
+    task_options.help = on.help;
     task_options.help.leaders_share = 1;
     const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
         .envs = 1,
@@ -11732,6 +11736,12 @@ fn expectDecisionBackward(on: DecidedOn) !void {
     if (ground != null) {
         // Rested on the higher columns he would touch no other: let down until the lower ones carry him too.
         _ = rbt.liftFreeRoot(m, d, -0.006);
+    }
+    if (length3(on.away) > 0) {
+        inline for (0..3) |axis| {
+            d.joint_positions[axis] += on.away[axis];
+        }
+        d.stage = .stale;
     }
     const width: usize = fleet.action_width;
     const joint_numbers: usize = rbt.actionSize(m);
@@ -11817,7 +11827,7 @@ fn expectDecisionBackward(on: DecidedOn) !void {
         velocity_weight.* = random.floatNorm(f32);
     }
     const counts_effort: bool = on.effort.work != 0 or on.effort.torque_squares != 0 or
-        on.effort.acceleration_squares != 0;
+        on.effort.acceleration_squares != 0 or on.effort.pull_squares != 0;
     if (counts_effort) {
         for ([_][]f32{ end_position_bar, end_velocity_bar, end_given_bar, end_applied_bar }) |end_bar| {
             @memset(end_bar, 0);
@@ -12040,6 +12050,33 @@ test "robot_geno: what his body spends backwards - work, torque and trembling, o
     };
     for (each_alone) |one| {
         try expectDecisionBackward(.{ .effort = one.price, .stiffness_octaves = 3, .within = one.within });
+    }
+}
+
+test "robot_geno: a force that takes him along, backwards - its pull, its turn, its hold on his joints, its price" {
+    // N1d once more, 9 cm from his leader and drawn after it as a game draws him (`robot_walker.Settings.help`): each
+    // part of the force alone, then all of them, then all with the pull at its limit. And the price of the pull alone
+    // (`robot_dynaflow.AuxWeights.pull`).
+    //
+    // WHERE HALF OF HIS JOINTS' AIM IS HIS LEADER's, what the filter's state before and his speeds do to the decision
+    // is half as large, and the solve's rounding is what it was: at this seed they agree within 0.7 % of their largest,
+    // where the choice, which goes through the same blend of poses, agrees within 0.2 %.
+    const away: Vec = vec(-0.08, 0.04, 0);
+    const pull: robot_track.Help = .{ .most_share = 4, .lifts_share = 0.2, .turning_frequency = 1.0e-3 };
+    const turn: robot_track.Help = .{ .most_share = 4, .lifts_share = 0.2, .frequency = 1.0e-3 };
+    const joints: robot_track.Help = .{ .joints_share = 0.5 };
+    const all: robot_track.Help = .{ .most_share = 4, .lifts_share = 0.2, .joints_share = 0.5 };
+    var at_the_limit: robot_track.Help = all;
+    at_the_limit.most_share = 0.2;
+    at_the_limit.lever = 100;
+    for ([_]robot_track.Help{ pull, turn, joints, all, at_the_limit }) |help| {
+        const within: f32 = if (help.joints_share > 0) 1.0e-2 else 5.0e-3;
+        try expectDecisionBackward(.{ .help = help, .away = away, .within = within });
+    }
+    var bounded: robot_track.Help = all;
+    bounded.pull_bound = 0.3;
+    for ([_]robot_track.Help{ all, bounded }) |help| {
+        try expectDecisionBackward(.{ .help = help, .away = away, .effort = .{ .pull_squares = 1 }, .within = 1.5e-2 });
     }
 }
 

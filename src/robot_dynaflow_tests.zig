@@ -6717,14 +6717,14 @@ test "robot_dynaflow: a gap's square eased past a bound, by hand (4.22)" {
     // 0.5 x (sqrt(145) - 1) = 5.520797 where its square is 36, and pulls with 12 / sqrt(145) = 0.996546, not 12.
     for ([_]f32{ 0, 0.25, 0.3, 36 }) |squared_gap| {
         try expectEqual(
-            dynaflow.EasedSquare{ .cost = squared_gap, .pull = 2 },
-            dynaflow.easedSquare(squared_gap, 0),
+            rbt.EasedSquare{ .cost = squared_gap, .pull = 2 },
+            rbt.easedSquare(squared_gap, 0),
         );
     }
-    const drift: dynaflow.EasedSquare = dynaflow.easedSquare(0.25, 0.5);
+    const drift: rbt.EasedSquare = rbt.easedSquare(0.25, 0.5);
     try expectApproxEqAbs(@as(f32, 0.207107), drift.cost, 1.0e-6);
     try expectApproxEqAbs(@as(f32, 0.707107), 0.5 * drift.pull, 1.0e-6);
-    const turn_about: dynaflow.EasedSquare = dynaflow.easedSquare(36, 0.5);
+    const turn_about: rbt.EasedSquare = rbt.easedSquare(36, 0.5);
     try expectApproxEqAbs(@as(f32, 5.520797), turn_about.cost, 1.0e-5);
     try expectApproxEqAbs(@as(f32, 0.996546), 6 * turn_about.pull, 1.0e-6);
 }
