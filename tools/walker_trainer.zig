@@ -31,8 +31,9 @@
 //! IN THE FOLDER, as it goes on:
 //!
 //!     walker.znet       his average as it was last judged: a player's file, which a game, the lab and `--measure` play
-//!     walker_NNN.znet   the same after so many minutes
-//!     best.znet         the same when his rounds were worth the most
+//!     walker_head.znet  what of it he learned, its last layer alone, for a game that has the rest (`Player.wearHead`)
+//!     walker_NNN.znet   the same after so many minutes, and best.znet, when his rounds were worth the most: each with
+//!                       its `_head.znet`
 //!     practice.csv      a line every half minute: what the rounds since the last one showed
 //!     judged.csv        a line for each hold that he was judged in
 //!     stop              put there by whoever wants the run to end: it is judged and saved, and ends
@@ -818,6 +819,14 @@ const Run = struct {
         const file_path: []const u8 = try run.path(name);
         defer gpa.free(file_path);
         try writeWhole(gpa, run.io, file_path, bytes);
+        const head: []u8 = try Player.encodeHead(gpa, run.crowd.first.player.forward.widths, run.average);
+        defer gpa.free(head);
+        const stem: []const u8 = name[0 .. name.len - ".znet".len];
+        const head_name: []u8 = try allocPrint(gpa, "{s}_head.znet", .{stem});
+        defer gpa.free(head_name);
+        const head_path: []const u8 = try run.path(head_name);
+        defer gpa.free(head_path);
+        try writeWhole(gpa, run.io, head_path, head);
     }
 };
 
