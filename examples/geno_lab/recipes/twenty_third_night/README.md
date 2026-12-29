@@ -372,7 +372,8 @@ his leader's speed, swing and all; else toward what is asked, to half a metre a 
 | 960, half of it | 41.3, 261, 1.49 m | 40.5, 291, 1.64 m |
 
 It explains the steps and not the falls. WHERE THE FALLS COME FROM, asked of the examiner alone: the same networks once
-with no noise to begin a chunk from, and once handed their leader's chunk, as the game hands it to its own network:
+with no noise to begin a chunk from, and once handed their leader's chunk, as the game does with everybody whom its force
+holds (`robot_lab.ChunkShow.setHelp`):
 
 | Network | from noise, as he is judged | without the noise | handed his leader's motion |
 |---|---|---|---|
@@ -384,7 +385,12 @@ Not from the noise. What he makes up by himself is what gets worse, and what he 
 much less, 44 falls and then 70 without the keys, for 61 and 164. In the lessons he is never alone in that way: a chunk
 is handed to him whole or lies somewhere between the noise and his leader's. So they do not see it.
 
-Its bars, written before it ran:
+SO THE GAME'S WALKER IS TAUGHT WHAT THE GAME DOES WITH HIM, `09_the_games_walker.zon`: eight chunks of ten handed to him
+in place of two; his hips pulled to his leader's speed, as in `05`; and the quick start comes from the leader, who speeds
+up by up to 20 m/s² and with 0.3 of its weight. Of that push he gets a third, as much as before. It begins from `05`'s
+last network at 4:18, and from here on every walker is judged both ways, from noise and handed.
+
+THE BARS OF THE LAND, written before it ran:
 
 1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls it less than the present one, 1.20 of
    his weight, and he stays within 7.9 cm of the capsule, never down; both measured from one commit.
