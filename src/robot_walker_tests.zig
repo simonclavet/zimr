@@ -35,6 +35,8 @@ const expectEqualSlices = std.testing.expectEqualSlices;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 
 const Vec = zm.Vec;
+const VecDouble = zm.VecDouble;
+const splat = zm.splat;
 const vec = zm.vec;
 const length3 = zm.length3;
 const tau = zm.tau;
@@ -403,6 +405,32 @@ test "robot_walker: where he leads the capsule stays with him, as calm as a walk
     }
 }
 
+test "robot_walker: who is slower than the keys say is asked for more, and then keeps their speed better" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    var lacks_mps: [2]f64 = @splat(0);
+    for (&lacks_mps, [_]f32{ 0, 1 }) |*lacks, share| {
+        walker.settings = .light;
+        walker.settings.asks_more_share = share;
+        // Held lightly he runs ahead, aside and slanting, and looks ahead all the time.
+        for ([_]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0.7, -0.7, 0) }) |way| {
+            var game: SmallGame = gameWith(walker, .level);
+            const running: Asked = .{ .seconds = 1.5, .velocity = way * splat(run_speed) };
+            _ = try play(&game, walker, &.{ .{ .seconds = 0.5 }, running });
+            const from: VecDouble = game.capsule.place;
+            const steps: usize = 90;
+            for (0..steps) |_| {
+                try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = running.velocity });
+            }
+            const gone: VecDouble = game.capsule.place - from;
+            const along: f64 = gone[0] * _f64(way[0]) + gone[1] * _f64(way[1]);
+            lacks.* += run_speed - along / (steps * frame_seconds);
+        }
+    }
+    errdefer report.print("\n  {d:.2} m/s too slow, and {d:.2}\n", .{ lacks_mps[0] / 3, lacks_mps[1] / 3 });
+    try expect(lacks_mps[1] < 0.75 * lacks_mps[0]);
+}
+
 test "robot_walker: far out in a world he goes as he goes in its middle" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
@@ -540,6 +568,14 @@ test "robot_walker: networks measured - the game's own and a folder's, held as h
 // =============================================================================
 // The crowd that practises
 // =============================================================================
+
+/// A quarter of a crowd in each hold.
+const every_hold = [_]Hold{
+    Hold.looser.sharedBy(0.25),
+    Hold.lighter.sharedBy(0.25),
+    Hold.own_legs.sharedBy(0.25),
+    Hold.none.sharedBy(0.25),
+};
 
 /// A small crowd for a test, with the game's network. Memory: `gpa` serves many threads.
 fn testCrowd(gpa: Allocator, options: Crowd.Options) !*Crowd {
@@ -705,7 +741,7 @@ test "robot_walker_practice: whoever becomes as another is goes on as he does, t
         .chunks = 10,
         .threads = 1,
         .spread = 0.3,
-        .lessons = .{ .looser_share = 0.25, .lighter_share = 0.25, .shortest_life = 2, .longest_life = 6 },
+        .lessons = .{ .holds = &every_hold, .shortest_life = 2, .longest_life = 6 },
     });
     defer crowd.destroy();
     // Two seconds of chance: each has gone his own way, with a land, a wish and a leader of his own.
@@ -786,9 +822,16 @@ test "robot_walker_practice: in pairs the second begins a stretch as the first, 
         .in_pairs = true,
         .threads = 2,
         .spread = 0.2,
-        .lessons = .{ .looser_share = 0.5, .lighter_share = 0.25, .shortest_life = 0.3, .longest_life = 1 },
+        .lessons = .{ .holds = &every_hold, .shortest_life = 0.3, .longest_life = 1 },
     });
     defer crowd.destroy();
+    // A pair in each hold.
+    for (every_hold, 0..) |hold, pair| {
+        for (crowd.pupils[2 * pair ..][0..2]) |pupil| {
+            try expectEqual(pair, pupil.hold);
+            try expectEqual(hold.settings(), pupil.walker.settings);
+        }
+    }
     const table: *const Round = &crowd.round;
     try expectEqual(@as(usize, 3 * pupils), table.stretches);
     const both: []f32 = try gpa.alloc(f32, 2 * table.choice_width);
@@ -872,10 +915,10 @@ test "robot_walker_practice: crowd measured - decisions a second, and what each 
         try crowd.play(io);
         const seconds: f64 = _f64(started.untilNow(io, .awake).nanoseconds) * 1.0e-9;
         var all: Tally = .{};
-        for (crowd.tallies, std.enums.values(Hold)) |tally, hold| {
+        for (crowd.tallies[0..options.lessons.holds.len], options.lessons.holds) |tally, hold| {
             const decisions: f64 = _f64(@max(tally.decisions, 1));
             report.print("  {s:<8} {d:5} decisions, {d:3} falls, {d:.2} m/s off, pulled {d:.2}, turned {d:.2}:", .{
-                @tagName(hold),
+                hold.name,
                 tally.decisions,
                 tally.falls,
                 tally.speed_off_sum / decisions,
