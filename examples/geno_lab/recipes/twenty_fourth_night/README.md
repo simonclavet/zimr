@@ -31,16 +31,17 @@ over, his leader waiting for him by a little more or less.
 
 And in four holds, which differ in how much he is helped:
 
-| Hold | draws him by at most | turns him upright | his say where the player goes | his leader asks for what he lacks | caught |
-|---|---|---|---|---|---|
-| `looser`, the game's today | 2 weights | at 4 Hz | half | no | no |
-| `lighter` (`robot_walker.Settings.light`) | 1 weight | at 1 Hz | three quarters | yes | yes |
-| `own_legs` | half his weight | at 1 Hz | three quarters | yes | yes |
-| `none` | nothing | nothing | all | no | no |
+| Hold | draws him by at most | turns him upright | his say where the player goes | asked for what he lacks, caught |
+|---|---|---|---|---|
+| `looser`, the game's | 2 weights | at 4 Hz | half | yes |
+| `lighter` (`robot_walker.Settings.light`) | 1 weight | at 1 Hz | three quarters | yes |
+| `own_legs` | half his weight | at 1 Hz | three quarters | yes |
+| `none` | nothing | nothing | all | no |
 
-CAUGHT: the further his hips lean from upright, past 20 degrees, the more quickly he is turned back, and at 45 at 5 Hz.
-While he stands or walks that is not there. The first six trials below had no such hand, and turned him upright at 2 Hz
-in `lighter` and `own_legs`.
+ASKED FOR WHAT HE LACKS: his leader asks for more than the keys, by twice what he lacks of the speed that is due by then
+(below, "What is due"). CAUGHT: the further his hips lean from upright, past 20 degrees, the more quickly he is turned
+back, and at 45 at 8 Hz. All trials but the last were played before that: the first six without any hand, and turned
+upright at 2 Hz in `lighter` and `own_legs`; the others with one of 5 Hz. In `looser` there was neither.
 
 ## What there was before it
 
@@ -132,6 +133,12 @@ and `own_legs` are turned upright at 1 Hz since, a sixteenth of the game's sprin
 it (trial 7, a quarter each at 1, 0.5, 0.25 and 0.05 of his weight): never low in any of them, 0.43, 0.68, 1.19 and 2.01
 m/s off. How exact he is hangs on how hard he is drawn, and he learns to do without it only slowly.
 
+HOW OFTEN IT IS THERE (the last column of `judged.csv`): 2 % of the time as he walks over level land, 5 to 8 % on hills
+and stairs, and at the run 15, 23 and 20 %, for a runner leans, and so does his leader. That costs nothing: he is turned
+to where his leader leans, and where both lean alike there is nothing to turn. A hand that looks at how far he leans
+otherwise than his leader is there less often, and does no better: from 20 to 45 degrees it comes too late, low for 1.0
+%; from 15 to 35 he is low for 0.3 % and turned as much, 0.20 m.
+
 And with the hand there his leader may ask him for up to 8 m/s, in place of 6: 0.38 m/s off for 0.42, all of it won at
 the run; his feet slide 63 cm/s for 53, and he is low for 0.1 %.
 
@@ -142,6 +149,45 @@ weight, he makes 65 % of the first second with half the lead, 62 % with three qu
 WHAT IS EXACT ALREADY: walking straight on over level land for five seconds, after trial 7, in `lighter`, he goes 3.79
 m/s with a wobble of 0.06 where 3.78 is asked, drawn by 0.19 of his weight; the game's network in `looser` 3.66 with
 0.29, drawn by 0.35. What is left comes in the second after a turn, and at the run.
+
+## More of it, at full size
+
+Two more trials on the laptop, 256 of him, half in `lighter` and half in `own_legs`, both with that hand: 8 with steps
+that fall from 3e-3 to 3e-4 within its 20 minutes, 9 the beginning of a night, with large ones all the while.
+
+| Trial | hold | first second | then off | pulled | turned | slides | low |
+|---|---|---|---|---|---|---|---|
+| 8, after 2,451 rounds | `looser` | 68.8 % | 0.36 | 0.67 | 0.41 m | 67 | 0.1 % |
+| | `lighter` | 62.2 % | 0.36 | 0.59 | 0.19 m | 55 | 0.1 % |
+| | `own_legs` | 46.5 % | 0.63 | 0.47 | 0.19 m | 53 | 0.1 % |
+| 9, after 3,017 rounds | `looser` | 68.7 % | 0.37 | 0.66 | 0.40 m | 58 | 0.1 % |
+| | `lighter` | 62.6 % | 0.36 | 0.58 | 0.19 m | 55 | 0.1 % |
+| | `own_legs` | 45.2 % | 0.61 | 0.44 | 0.18 m | 50 | 0.0 % |
+
+`lighter` stands still from ten minutes on in both. 17,472 single tries say why: by then one more step brings a tenth of
+what it brought in the beginning, and the other layers of his network would learn the same as the last one (4.37 u).
+
+## What is due
+
+Then somebody drew him, today's body beside the practised one, the same keys. After a turn right about at the run he
+went 7.1 m/s where 6.2 was asked: what he lacked was counted from the keys, all of the turn at once, and his leader
+still asked for more when he had made it. Now a new wish is due by and by, 16 m/s more in each second
+(`robot_walker.Settings.due_mps2`), and he is asked for twice what he lacks of that. The hand turns at up to 8 Hz since,
+and the game has both. Nobody had practised anything new for it:
+
+| Network | held as | first second | then off | pulled | turned | slides | low |
+|---|---|---|---|---|---|---|---|
+| the game's | in the game until Dec 29 | 66.6 % | 0.44 | 0.79 | 0.58 m | 92 | 0.2 % |
+| | `looser` | 69.6 % | 0.34 | 0.84 | 0.60 m | 93 | 0.1 % |
+| | `looser`, but a quarter of the lead | 74.1 % | 0.20 | 0.91 | 0.61 m | 98 | 0.4 % |
+| | `lighter` | 59.1 % | 0.94 | 0.68 | 0.44 m | 100 | 0.9 % |
+| | `own_legs` | 39.0 % | 1.50 | 0.48 | 0.38 m | 72 | 0.7 % |
+| after 37 minutes of practice in the cloud | `looser` | 70.5 % | 0.27 | 0.74 | 0.46 m | 83 | 0.1 % |
+| | `lighter`, before | 62.5 % | 0.39 | 0.59 | 0.19 m | 61 | 0.2 % |
+| | `lighter` | 62.0 % | 0.34 | 0.59 | 0.20 m | 57 | 0.1 % |
+| | `own_legs` | 45.2 % | 0.72 | 0.45 | 0.19 m | 54 | 0.0 % |
+
+In `own_legs` it changes nothing: there he lacks the strength, and nobody has it by asking.
 
 ## The night
 

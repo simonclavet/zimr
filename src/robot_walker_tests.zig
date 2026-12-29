@@ -418,7 +418,7 @@ test "robot_walker: who is slower than the keys say is asked for more, and then 
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
     var lacks_mps: [2]f64 = @splat(0);
-    for (&lacks_mps, [_]f32{ 0, 1 }) |*lacks, share| {
+    for (&lacks_mps, [_]f32{ 0, Settings.light.asks_more_share }) |*lacks, share| {
         // Held lightly he goes ahead, aside and slanting, and looks ahead all the time. The more he is turned upright
         // the slower he is: with four times the usual spring he lacks enough to tell what the asking does.
         walker.settings = .light;
@@ -441,6 +441,28 @@ test "robot_walker: who is slower than the keys say is asked for more, and then 
     }
     report.print("  {d:.2} m/s too slow; asked for it, {d:.2}\n", .{ lacks_mps[0] / 3, lacks_mps[1] / 3 });
     try expect(lacks_mps[1] < 0.8 * lacks_mps[0]);
+}
+
+test "robot_walker: after a turn right about nobody asks him for more than he has made by then" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    // All of the new wish due at once, and by as much as a body can.
+    var shoots_past_mps: [2]f32 = @splat(0);
+    for (&shoots_past_mps, [_]f32{ 1.0e6, Settings.light.due_mps2 }) |*shoots_past, due_mps2| {
+        walker.settings = .light;
+        walker.settings.due_mps2 = due_mps2;
+        var game: SmallGame = gameWith(walker, .level);
+        const ahead: Asked = .{ .seconds = 2, .velocity = vec(practice.run_speed, 0, 0) };
+        _ = try play(&game, walker, &.{ .{ .seconds = 0.5 }, ahead });
+        for (0..120) |_| {
+            const back: Asked = .{ .seconds = frame_seconds, .velocity = -ahead.velocity, .facing = vec(-1, 0, 0) };
+            try goOn(&game, walker, back);
+            shoots_past.* = @max(shoots_past.*, -game.capsule.velocity[0] - practice.run_speed);
+        }
+    }
+    const all_at_once: f32, const by_what_is_due: f32 = shoots_past_mps;
+    report.print("  {d:.2} m/s past the speed asked, {d:.2} by what is due\n", .{ all_at_once, by_what_is_due });
+    try expect(by_what_is_due < 0.7 * all_at_once);
 }
 
 /// The character tipped over his feet to +x, stiff, with the speeds he has.

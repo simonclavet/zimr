@@ -2506,12 +2506,16 @@ THE WHOLE
   q  HIS FALLS, LOOKED AT FRAME BY FRAME, are few and alike. In 1,512 s he fell 21 times, 17 of them with at most his
      weight to draw him along: nearly always as he ran backward or aside at 6.16 m/s, on hills, stairs and level land,
      or ran up stairs. And each showed itself first: over the last 0.3 to 0.5 s his hips came to lean 30 to 50 degrees.
-     Nobody leans so while he walks. So A HAND THAT CATCHES HIM (`Settings.Catch`): from 20 degrees of lean on he is
-     turned upright the more quickly, at 45 at 5 Hz; below that it is not there. With it he is low for 0.0 to 0.2 % of
-     the time for 0.4, and is pulled and turned no more than before. From 30 degrees on it comes too late, 1.0 %. At
-     first it drew him along too, by up to twice his weight. That kept him from falling no better, but where at most
-     half his weight is to draw him he came 0.07 m/s nearer to the speed asked by it. He would have leaned for that,
-     after a night of practice. So it only turns him.
+     So A HAND THAT CATCHES HIM (`Settings.Catch`): from 20 degrees of lean on he is turned upright the more quickly, at
+     45 at 5 Hz; below that it is not there. With it he is low for 0.0 to 0.2 % of the time for 0.4, and is pulled and
+     turned no more than before. From 30 degrees on it comes too late, 1.0 %. At first it drew him along too, by up to
+     twice his weight. That kept him from falling no better, but where at most half his weight is to draw him he came
+     0.07 m/s nearer to the speed asked by it. He would have leaned for that, after a night of practice. So it only
+     turns him.
+     It is there more often than his falls: 2 % of the time as he walks over level land, 15 to 23 % at the run, where a
+     runner leans that far and his leader too. That costs nothing, for he is turned to where his leader leans. A hand
+     that looks at the angle between the two was tried: from 20 to 45 degrees it comes too late, low for 1.0 %; from 15
+     to 35 it is as good as this one, and turns him as much.
   r  WHAT KEPT HIM UPRIGHT ALL THE TIME WAS THERE FOR THOSE FEW MOMENTS. With the hand there he needs a quarter of the
      spring of o, or a sixteenth of the game's: turned at 1 Hz he is as exact as at 2, on a lever of 0.19 m for 0.28 and
      for 0.58 in the game, and low for 0.2 %; at half a Hz 0.15 m and 0.1 %. (Without the hand, 1 Hz: low for 7 %.) So
@@ -2529,6 +2533,32 @@ THE WHOLE
      for 0.1 %, and his feet slide 63 cm/s for 53. A leader who keeps adding what is lacking until nothing is (an
      integral, once or twice a second) makes it worse, 0.48 to 0.53: the body answers after half a second, and by then
      the wish is another one.
+  u  MORE PRACTICE OF THIS KIND BRINGS LITTLE, AND A SECOND LAYER WOULD LEARN THE SAME. On the laptop he stands still in
+     `lighter` from ten minutes on, with small steps (0.35, 0.35, 0.36 m/s off after 10, 15, 20 minutes) and with the
+     night's large ones (0.36, 0.38, 0.36 after 10, 20, 23). Is it his last layer that has nothing more to give? At the
+     network of r, after 37 minutes in the cloud, 17,472 single tries say what a step is worth: of the last layer 0.0009
+     +- 0.0005, where it was 0.0102 as he began (h); of the middle one 0.0005, the same way (0.86); of the first 0.0011;
+     of all three together 0.0011. So no layer is left that would learn much more from this.
+  v  HE SHOT PAST THE SPEED ASKED, and it took a picture to see it. Drawn beside the body of the game, the same keys, he
+     went 7.1 m/s after a turn right about at the run where 6.2 was asked. No table had said so: they count how far he
+     is off, and not to which side. What he lacked was counted from the keys (o). So all of such a turn was lacking at
+     once, 12 m/s of it, and an average over 0.3 s of that still asked for more when he had made it. No body turns at
+     once. WHAT IS DUE goes over into a new wish by 16 m/s2 now (`Settings.due_mps2`), about as fast as a body can that
+     one weight or two hold, and only what he lacks of that is asked for: then it may be asked for twice over, and
+     averaged over half as long. Without any practice, 756 s each:
+
+         held as                     the first second   then off       over a step    pulled
+         `lighter`, r's network       62.5 -> 62.0 %    0.39 -> 0.34   0.36 -> 0.28   0.59 -> 0.59
+         the game, its own network    66.6 -> 69.6 %    0.44 -> 0.34   0.42 -> 0.28   0.79 -> 0.84
+
+     In the game itself, on a place made level, 11 minutes of keys: forward with the view turned he is 0.51 m/s off
+     after the first second for 0.62, and with all eight directions of the keys 0.51 for 0.93.
+     The game had not asked for more at all before that. It does now, and has the hand, which turns at up to 8 Hz since
+     (its usual turn is one of 4). Not worth it: 14 or 20 m/s2 (the same within the noise), three to five times over
+     (more pull), 3 m/s at most for 1.5 (a longer way back), and looking ahead by how he speeds up (slower at first).
+     HOW MUCH OF THE LEAD IS HIS has the most to say about it now: with a quarter of it for the half, the game's network
+     makes 74 % of the first second and is 0.20 m/s off, 0.17 over a step; he is 9.4 cm from the player then for 6.7, and
+     pulled by 0.91 of his weight.
 
 ## 5. The day
 
@@ -3120,3 +3150,15 @@ Since Dec 27. (Until then: git.)
   smaller by lessons, 0.15 of his weight; how the force holds him, asked for the first time at half past six, gave 0.45
   in an hour. ASK WHAT A NUMBER IS MADE OF BEFORE TEACHING IT AWAY. (4) A bar that a walker meets while everybody can
   see that he is worse has left something out: the pull says nothing about his pose and his feet.
+- Dec 29, 08:20 to 16:00: HE LEARNS BY TRIAL (4.37). What Simon asked for that morning: as physical as possible, the
+  speed that is asked for exactly, and no falls, by PPO in the nights to come. A trainer that plays the game itself on
+  the laptop's processor, seven trials, and the recipe of a night, which begins on his word.
+  FOUND ON THE WAY: (1) The measure came first and chose the way: 10,432 tries whose outcomes are written down say what
+  a step is worth before it is taken (4.37 d), and most of what one reads that PPO needs made no difference by it (i).
+  (2) After the first minutes it was not the learning that moved him, but how he is held, what he is asked for, and a
+  hand for the moment of a fall (n to r). (3) What is measured at one network does not say how a run goes: what was
+  better on paper was worse (l). (4) His network in the game's hold and the game's network in it are two things. For an
+  hour the first stood for "the game today", and made what was gained look smaller than it is. (5) "Nobody leans so
+  while he walks" was written after looking at the walk. At the run he does, as every runner. WHAT IS TO BE TRUE OF
+  EVERYTHING HE DOES IS COUNTED OVER EVERYTHING HE DOES. (6) The largest single gain of the day was in no table: a
+  picture showed it within a minute, seven hours after the first number (v). LOOK AT HIM BEFORE TEACHING HIM.

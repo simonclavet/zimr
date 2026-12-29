@@ -299,6 +299,8 @@ const Judged = struct {
     /// How much of the time he lay, or nearly; and how often he was begun again beside the capsule.
     low_percent: f64,
     begun: f64,
+    /// How much of the time he leaned so far that the hand was there (`robot_walker.Settings.Catch`).
+    caught_percent: f64,
 
     const names = std.meta.fieldNames(Judged);
 
@@ -317,12 +319,14 @@ const Judged = struct {
             .apart_cm = 100 * measures.apart_sum / frames,
             .low_percent = 100 * _f64(measures.low_frames) / frames,
             .begun = _f64(measures.times_begun),
+            .caught_percent = 100 * _f64(measures.caught_frames) / frames,
         };
     }
 
     fn sayIn(judged: Judged, io: Io, label: []const u8) void {
         say(io, "  {s:<8} first second {d:.1} %, then {d:.2} m/s off, {d:.2} over a step; pulled {d:.3}, turned " ++
-            "{d:.3} m, {d:.1} cm away; slides {d:.0} cm/s; low {d:.1} %, begun again {d:.0} in {d:.0} s", .{
+            "{d:.3} m, {d:.1} cm away; slides {d:.0} cm/s; low {d:.1} %, caught {d:.1} %, begun again {d:.0} in " ++
+            "{d:.0} s", .{
             label,
             100 * judged.first_second,
             judged.speed_off_mps,
@@ -332,6 +336,7 @@ const Judged = struct {
             judged.away_cm,
             judged.slide_cmps,
             judged.low_percent,
+            judged.caught_percent,
             judged.begun,
             judged.seconds,
         });

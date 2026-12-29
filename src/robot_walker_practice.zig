@@ -259,6 +259,8 @@ pub const Measures = struct {
     step_off_sum: f64 = 0,
     /// Frames with his head under a metre over the land he stands on.
     low_frames: u32 = 0,
+    /// Frames in which he leans so far that the hand is there (`Settings.Catch`).
+    caught_frames: u32 = 0,
     times_begun: u32 = 0,
     decide_milliseconds: f64 = 0,
     longest_milliseconds: f64 = 0,
@@ -296,6 +298,8 @@ pub const Measures = struct {
         measures.leaders_slide_sum += _f64(fleet.quality[0].reference_slip_speed_sum);
         measures.leaders_feet_down += fleet.quality[0].reference_contacts;
         measures.low_frames += @intFromBool(walker.headHeight() < 1);
+        const is_caught: bool = if (walker.settings.catches) |hand| walker.leansRad() > hand.from_rad else false;
+        measures.caught_frames += @intFromBool(is_caught);
     }
 
     pub fn add(measures: *Measures, more: Measures) void {
@@ -322,6 +326,7 @@ pub const Measures = struct {
         measures.steady_frames += more.steady_frames;
         measures.step_off_sum += more.step_off_sum;
         measures.low_frames += more.low_frames;
+        measures.caught_frames += more.caught_frames;
         measures.times_begun += more.times_begun;
         measures.decide_milliseconds += more.decide_milliseconds;
         measures.longest_milliseconds = @max(measures.longest_milliseconds, more.longest_milliseconds);
@@ -365,10 +370,11 @@ pub const Measures = struct {
             100 * measures.apart_sum / frames,
             100 * measures.most_apart,
         });
-        try text.print("feet slide {d:3.0} cm/s, leader's {d:3.0}; low {d:.1} %; begun again {d}; ", .{
+        try text.print("feet slide {d:3.0} cm/s, leader's {d:3.0}; low {d:.1} %, caught {d:.1} %; begun again {d}; ", .{
             100 * measures.slide_sum / _f64(@max(measures.feet_down, 1)),
             100 * measures.leaders_slide_sum / _f64(@max(measures.leaders_feet_down, 1)),
             100 * _f64(measures.low_frames) / frames,
+            100 * _f64(measures.caught_frames) / frames,
             measures.times_begun,
         });
         try text.print("{d:.2} ms a decision {d:.0} most", .{

@@ -19,8 +19,8 @@
                 .turning_hertz = 4,
                 .joints_share = 0.5,
                 .leads_share = 0.5,
-                .asks_more_share = 0,
-                .catches = null,
+                .asks_more_share = 2,
+                .catches = .{},
             },
             .{
                 .name = "lighter",
@@ -29,7 +29,7 @@
                 .turning_hertz = 1,
                 .joints_share = 0.25,
                 .leads_share = 0.75,
-                .asks_more_share = 1,
+                .asks_more_share = 2,
                 .catches = .{},
             },
             .{
@@ -39,7 +39,7 @@
                 .turning_hertz = 1,
                 .joints_share = 0.25,
                 .leads_share = 0.75,
-                .asks_more_share = 1,
+                .asks_more_share = 2,
                 .catches = .{},
             },
             .{
