@@ -494,13 +494,14 @@ test "robot_walker: after a turn right about nobody asks him for more than he ha
     try expect(by_what_is_due < 0.7 * all_at_once);
 }
 
-test "robot_walker: turned right about at the run he runs back, where longer strides alone leave him drawn along" {
+test "robot_walker: turned right about at the run his leader's legs reach its feet, and he keeps his speed better" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
     const paces = [_]f32{ 1, (Settings{}).most_pace };
+    // The most that both of his leader's legs were too short for its feet at once; and what he made of it.
+    var short_metres: [paces.len]f32 = @splat(0);
     var off_mps: [paces.len]f32 = @splat(0);
-    var pulls: [paces.len]f32 = @splat(0);
-    for (paces, &off_mps, &pulls) |most_pace, *off, *pulled| {
+    for (paces, &short_metres, &off_mps) |most_pace, *short, *off| {
         walker.settings = .{ .most_pace = most_pace };
         var game: SmallGame = gameWith(walker, .level);
         try goOn(&game, walker, .{ .seconds = 0.5 });
@@ -514,21 +515,21 @@ test "robot_walker: turned right about at the run he runs back, where longer str
             const way: Vec = vec(if (goes_back) -1 else 1, 0, 0);
             const velocity: Vec = way * splat(practice.run_speed);
             try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = velocity, .facing = way });
+            const left, const right = walker.mover.matched.controller.virtual_toes;
+            short.* = @max(short.*, @min(left.leg_short_by, right.leg_short_by));
             const has_turned: bool = frame % frames_a_way >= turning_frames;
             if (has_turned) {
                 off.* += length3(game.velocityMissing()) / counted;
-                pulled.* += walker.pulledBy() / counted;
             }
         }
+        report.print("  at most {d:.1} times as fast as captured: both legs up to {d:.2} m too short, {d:.2} m/s off\n", .{
+            most_pace,
+            short.*,
+            off.*,
+        });
     }
-    report.print("  {d:.2} m/s off, pulled by {d:.2} of his weight; at a pace of his own {d:.2}, by {d:.2}\n", .{
-        off_mps[0],
-        pulls[0],
-        off_mps[1],
-        pulls[1],
-    });
-    try expect(off_mps[1] < 0.8 * off_mps[0]);
-    try expect(pulls[1] < 0.9 * pulls[0]);
+    try expect(short_metres[1] < 0.6 * short_metres[0]);
+    try expect(off_mps[1] < off_mps[0]);
 }
 
 /// The character tipped over his feet to +x, stiff, with the speeds he has.

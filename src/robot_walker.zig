@@ -127,11 +127,11 @@ pub const light_joints: geno.Drive = .{ .flywheels = 0.5, .hertz = 60 };
 /// (examples/geno_lab/recipes/twenty_third_night/README.md, "What makes the force in the game weak"):
 ///
 ///                                                           firm     as he begins
-///     pulled, on average, by so many times his weight       1.21     0.84
+///     pulled, on average, by so many times his weight       1.21     0.74
 ///     the first blow of a foot, at a walk and at a run      5.2, 7.0     2.8, 3.5 times his weight
-///     from the capsule                                      8 cm     7 cm
+///     from the capsule                                      8 cm     6 cm
 ///     of the way that a wish asks for in its first second,
-///     the player makes                                      82 %     70 %
+///     the player makes                                      82 %     72 %
 ///
 /// What makes the difference: a free play for his hips (`letSwing`), half the lead (`leads_share`), and joints that
 /// give way (`drive`). With the last two at their old values, and the free play alone, he is pulled by 1.0 and the
