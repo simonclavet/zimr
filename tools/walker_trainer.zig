@@ -7,21 +7,26 @@
 //! folder, `walker.zon` says how he practises and for how long (`Settings`; written with every default if there is
 //! none). Then, round after round:
 //!
-//!     the processor   a crowd of him plays the small game and tries things out (`robot_walker_practice.Crowd.play`)
-//!     the card        a critic says what it had expected of each tenth of a second (`kit_ppo.KitPpo.valuesInto`); what
-//!                     went better than that is made likelier, what went worse less likely (`KitPpo.study`)
-//!     the processor   the crowd goes on, with the new weights
+//!     he plays     a crowd of him goes about in the small game and tries things out, every moment twice: one does what
+//!                  chance says, the other the opposite (`robot_walker_practice.Crowd.play`)
+//!     he compares  whose tenth of a second went better, with all that it will still bring (`twin_critic.zig`)
+//!     he learns    what went better is made likelier, what went worse less likely (`last_layer.zig`)
+//!
+//! ALL OF THAT IS THE PROCESSOR'S, and needs no graphics card, as long as only his last layer learns: what he does
+//! about what he feels. Where all of him is to learn (`Settings.last_layer_learns_alone`), or every moment is played
+//! once and a network is the critic (`Settings.in_pairs`), he learns on the card (`kit_ppo.KitPpo.study`).
 //!
 //! HOW GOOD HE IS, THE GAME's OWN MEASURE SAYS, with nothing left to chance: every few minutes, and before the first
 //! round, on the courses that every network is measured on, once in each hold (`Crowd.judge`).
 //!
-//! WHERE HE GETS WORSE, HE GOES BACK. A round is worth so much to a player, with all that it leads to (`Round.worth`).
-//! Where the rounds since the last judgement were worth clearly less than the best ones were, he is again who he was
-//! then, and goes on in smaller steps: a night does not end in a ditch that he went into in its first hour.
+//! WHERE HE GETS WORSE, HE GOES BACK. A round is worth so much to a player, with all that it leads to
+//! (`Tally.worthWithFalls`). Where the rounds since the last judgement were worth clearly less than the best ones were,
+//! he is again who he was then, and goes on in smaller steps: a night does not end in a ditch that he went into in its
+//! first hour.
 //!
 //! WHO IS JUDGED AND KEPT IS HIS OWN AVERAGE over the last rounds. What a round teaches is mostly chance: two halves of
-//! it hardly agree on which way he should go (`KitPpo.agreement`, said with every line). His weights go the right way
-//! in small steps and every way in large ones, and the average has the first and little of the second.
+//! it hardly agree on which way he should go. His weights go the right way in small steps and every way in large ones,
+//! and the average has the first and little of the second.
 //!
 //! IN THE FOLDER, as it goes on:
 //!
@@ -45,10 +50,12 @@ const kit_spirv: []const u8 = @embedFile("zn_mlp_spv");
 const kit_native_spirv: []const u8 = @embedFile("zn_mlp_native_spv");
 
 const kit_ppo = z.kit_ppo;
+const last_layer = z.last_layer;
 const latent_kit = z.robot_latent_kit;
 const native_os = z.native_os;
 const practice = z.robot_walker_practice;
 const robot_walker = z.robot_walker;
+const twins = z.twin_critic;
 const wgpu = z.wgpu;
 const vulkan_host = wgpu.vulkan_host;
 
@@ -66,12 +73,14 @@ const Course = practice.Course;
 const Crowd = practice.Crowd;
 const Hold = practice.Hold;
 const Judgement = practice.Judgement;
+const LastLayer = last_layer.LastLayer;
 const Learner = kit_ppo.KitPpo(zn_mlp);
 const Measures = practice.Measures;
 const Pipe = z.Compute(zn_mlp);
 const Player = z.robot_dynaflow_trainer.Player;
 const TakeFile = z.matched_character.TakeFile;
 const Tally = practice.Tally;
+const TwinCritic = twins.TwinCritic;
 
 const pow = zm.pow;
 const _f32 = zm._f32;
@@ -83,9 +92,18 @@ const Settings = struct {
     /// Who he is as he begins: a player's file, told from the run's folder. Empty: the game's own.
     network: []const u8 = "",
     minutes: f32 = 480,
-    /// How many of him practise at once - a multiple of eight - and how many tenths of a second each plays in a round.
+    /// How many of him practise at once, a multiple of eight; and how many stretches each plays in a round, of how many
+    /// tenths of a second.
     pupils: u32 = 256,
-    chunks: u32 = 16,
+    stretches: u32 = 4,
+    chunks: u32 = 4,
+    /// Every moment twice: two of him begin each stretch as one, and what chance has one of them do, the other does the
+    /// opposite of (`robot_walker_practice`).
+    in_pairs: bool = true,
+    /// The critic of the pairs, who learns from the difference between the two; and every how many rounds its word is
+    /// worked out anew. Without pairs a network is the critic, as anywhere.
+    twin_critic: twins.Settings = .{},
+    settles_every_rounds: u32 = 10,
     /// HOW BOLDLY HE TRIES THINGS OUT, and where: how far chance changes a number that he chooses, where 1 is 0.6 rad
     /// at a joint, as the run begins and as it ends.
     spread: f32 = 0.15,
@@ -94,22 +112,27 @@ const Settings = struct {
     /// What the next thirtieth of a second is worth of what this one is, and how far a surprise is credited to what
     /// was done before it, for each tenth of a second in between.
     discount: f32 = 0.99,
-    fades: f32 = 0.7,
+    fades: f32 = 0.8,
     prices: practice.Prices = .{},
     lessons: practice.Lessons = .{},
     critic_hidden: []const u32 = &.{ 512, 512 },
     /// So many rounds are the critic's alone, who begins knowing nothing: its word would lead him astray.
     critic_alone_rounds: u32 = 100,
     batch_rows: u32 = 1024,
-    /// What he makes of what he feels stays as it is, and he learns only what to do about it.
+    /// What he makes of what he feels stays as it is, and he learns only what to do about it. In pairs that is learned
+    /// on the processor (`last_layer.zig`), a step a round, and no graphics card is asked for.
     last_layer_learns_alone: bool = true,
+    last_layer: last_layer.Settings = .{},
+    /// `last_layer.change` as the run ends.
+    last_change: f32 = 1e-4,
     /// His learning rate as he begins; `learning` says how it is steered from there.
     first_rate: f32 = 1e-5,
     learning: kit_ppo.Settings = .{},
-    /// `learning.most_change` as the run ends.
+    /// `learning.most_change` as the run ends, where he learns on the card.
     last_most_change: f32 = 0.01,
-    /// How many of the last rounds his average is over, about.
-    average_rounds: f32 = 200,
+    /// HIS AVERAGE is over so large a share of all his rounds, about, the last ones counting the most. The longer he
+    /// has practised, the more rounds it takes to tell what one more has taught him from chance.
+    average_share: f32 = 0.2,
     judge_every_minutes: f32 = 5,
     /// Each judgement plays every course once for each of these (`robot_walker.Settings.waits_share`).
     judge_waits: []const f32 = &.{ 0.58, 0.59, 0.61, 0.62 },
@@ -119,6 +142,10 @@ const Settings = struct {
     /// Every how many rounds two of its batches are asked whether they agree.
     agreement_every_rounds: u32 = 25,
     seed: u32 = 1,
+
+    fn learnsOnTheCard(settings: Settings) bool {
+        return !(settings.in_pairs and settings.last_layer_learns_alone);
+    }
 };
 
 const settings_file: []const u8 = "walker.zon";
@@ -341,7 +368,6 @@ const Stretch = struct {
     play_ms: f64 = 0,
     values_ms: f64 = 0,
     study_ms: f64 = 0,
-    worth: f64 = 0,
     foreseen: f64 = 0,
     surprise: f64 = 0,
     change: f64 = 0,
@@ -351,6 +377,8 @@ const Stretch = struct {
     /// How often two batches were asked whether they agree, and by how much they did (`KitPpo.agreement`).
     asked_to_agree: f64 = 0,
     agreed: f64 = 0,
+    /// How much better a chunk goes for each step, by tries that the step was not made from (`last_layer.worthOfStep`).
+    gained: f64 = 0,
     tallies: [Hold.count]Tally = @splat(.{}),
 
     fn decisions(stretch: Stretch) f64 {
@@ -359,6 +387,15 @@ const Stretch = struct {
             sum += _f64(tally.decisions);
         }
         return sum;
+    }
+
+    /// What a decision was worth with all that it led to, over all holds (`Tally.worthWithFalls`).
+    fn worth(stretch: Stretch, discount: f32) f64 {
+        var sum: f64 = 0;
+        for (stretch.tallies) |tally| {
+            sum += _f64(tally.decisions) * tally.worthWithFalls(_f64(discount));
+        }
+        return sum / @max(stretch.decisions(), 1);
     }
 
     /// `sum` a round.
@@ -376,7 +413,11 @@ const Run = struct {
     /// The player's file that he was as he began.
     network: []const u8,
     crowd: *Crowd,
-    learner: *Learner,
+    /// Whoever learns: all of him or his last layer on the card, or the last layer alone on the processor.
+    learner: ?*Learner,
+    last_layer: ?LastLayer,
+    /// The critic of the pairs, where they practise so.
+    twin_critic: ?TwinCritic,
     started: Io.Timestamp,
     practice_csv: AppendingFile,
     judged_csv: AppendingFile,
@@ -439,22 +480,88 @@ const Run = struct {
     fn playRound(run: *Run, gone: f32) !void {
         const settings: Settings = run.settings;
         const crowd: *Crowd = run.crowd;
-        const learner: *Learner = run.learner;
         crowd.spreadAs(settings.spread * pow(settings.last_spread / settings.spread, gone));
-        learner.setSpreads(crowd.spreads);
         // lint:off own-clock: a program's own timing, on the host
         var clock: Io.Timestamp = Io.Clock.now(.awake, run.io);
         try crowd.play(run.io);
         const play_ms: f64 = run.millisecondsSince(&clock);
-        learner.load(crowd.round.rows);
-        try learner.valuesInto(crowd.round.values);
-        const values_ms: f64 = run.millisecondsSince(&clock);
         const critic_alone: bool = run.round < settings.critic_alone_rounds;
-        crowd.round.compare(if (critic_alone) first_fades else settings.fades);
-        const worth: f64 = crowd.round.worth();
-        const foreseen: f64 = crowd.round.foreseen();
+        if (run.learner) |learner| {
+            learner.setSpreads(crowd.spreads);
+            learner.load(crowd.round.rows);
+        }
+        const foreseen: f64 =
+            if (settings.in_pairs) try run.comparePairs() else try run.compareWithCritic(critic_alone);
+        const values_ms: f64 = run.millisecondsSince(&clock);
         const surprise: f64 = crowd.round.surprised();
         crowd.round.evenOut();
+        const learned: Learned = if (run.last_layer) |*layer|
+            run.learnLastLayer(layer, critic_alone, gone)
+        else
+            try run.learnOnCard(critic_alone, gone);
+        if (!critic_alone) {
+            run.averageOn();
+        }
+        const study_ms: f64 = run.millisecondsSince(&clock);
+        run.round += 1;
+        inline for (.{ &run.since_said, &run.since_judged }) |stretch| {
+            stretch.rounds += 1;
+            stretch.play_ms += play_ms;
+            stretch.values_ms += values_ms;
+            stretch.study_ms += study_ms;
+            stretch.foreseen += foreseen;
+            stretch.surprise += surprise;
+            stretch.change += _f64(learned.studied.change);
+            stretch.change_learned += _f64(learned.studied.change_learned);
+            stretch.epochs += _f64(learned.studied.epochs);
+            stretch.clipped += _f64(learned.studied.clipped_share);
+            stretch.asked_to_agree += _f64(@intFromBool(learned.agreed != null));
+            stretch.agreed += _f64(learned.agreed orelse 0);
+            stretch.gained += _f64(learned.gained);
+            for (&stretch.tallies, crowd.tallies) |*tally, more| {
+                tally.add(more);
+            }
+        }
+    }
+
+    /// What a round did to him; how much two of its batches agreed, where they were asked; and what his last step had
+    /// been worth.
+    const Learned = struct {
+        studied: kit_ppo.Studied,
+        agreed: ?f32 = null,
+        gained: f32 = 0,
+    };
+
+    /// HE LEARNS WHAT TO DO ABOUT WHAT HE FEELS, a step a round (`last_layer.zig`).
+    fn learnLastLayer(
+        run: *Run,
+        layer: *LastLayer,
+        critic_alone: bool,
+        gone: f32,
+    ) Learned {
+        const settings: Settings = run.settings;
+        const crowd: *Crowd = run.crowd;
+        const tried: last_layer.Tried = crowd.round.asTried();
+        const gained: f32 = layer.worthOfStep(run.io, tried, crowd.options.threads);
+        layer.learn(run.io, tried, crowd.options.threads);
+        if (run.round % settings.settles_every_rounds == 0) {
+            layer.settle();
+        }
+        if (critic_alone) {
+            return .{ .studied = .{} };
+        }
+        const change: f32 = settings.last_layer.change * pow(settings.last_change / settings.last_layer.change, gone);
+        const changed: f32 = layer.takeStep(run.step_share * change);
+        const weights: []f32 = crowd.weights();
+        layer.addTo(weights[weights.len - layer.width * crowd.round.choice_width ..], crowd.spreads);
+        return .{ .studied = .{ .change = changed, .epochs = 1 }, .gained = gained };
+    }
+
+    /// He learns on the graphics card (`kit_ppo.zig`).
+    fn learnOnCard(run: *Run, critic_alone: bool, gone: f32) !Learned {
+        const settings: Settings = run.settings;
+        const crowd: *Crowd = run.crowd;
+        const learner: *Learner = run.learner.?;
         var learning: kit_ppo.Settings = settings.learning;
         learning.most_change *= run.step_share * pow(settings.last_most_change / learning.most_change, gone);
         learning.critic_alone = critic_alone;
@@ -465,47 +572,45 @@ const Run = struct {
             .choices = crowd.round.choices,
             .log_probabilities = crowd.round.log_probabilities,
             .advantages = crowd.round.advantages,
-            .returns = crowd.round.returns,
+            .returns = if (settings.in_pairs) &.{} else crowd.round.returns,
         };
         // Twice in the time of a line, and only where a round has two batches.
-        const asks_to_agree: bool = run.round % run.settings.agreement_every_rounds == 0 and
-            answers.returns.len >= 2 * settings.batch_rows;
-        const agreed: f32 = if (asks_to_agree) try learner.agreement(answers, learning) else 0;
+        const asks_to_agree: bool = run.round % settings.agreement_every_rounds == 0 and
+            crowd.round.chunkCount() >= 2 * settings.batch_rows;
+        const agreed: ?f32 = if (asks_to_agree) try learner.agreement(answers, learning) else null;
         const studied: kit_ppo.Studied = try learner.study(answers, learning);
         if (!critic_alone) {
             try learner.policyInto(crowd.weights());
-            run.averageOn();
         }
-        const study_ms: f64 = run.millisecondsSince(&clock);
-        run.round += 1;
-        inline for (.{ &run.since_said, &run.since_judged }) |stretch| {
-            stretch.rounds += 1;
-            stretch.play_ms += play_ms;
-            stretch.values_ms += values_ms;
-            stretch.study_ms += study_ms;
-            stretch.worth += worth;
-            stretch.foreseen += foreseen;
-            stretch.surprise += surprise;
-            stretch.change += _f64(studied.change);
-            stretch.change_learned += _f64(studied.change_learned);
-            stretch.epochs += _f64(studied.epochs);
-            stretch.clipped += _f64(studied.clipped_share);
-            stretch.asked_to_agree += _f64(@intFromBool(asks_to_agree));
-            stretch.agreed += _f64(agreed);
-            for (&stretch.tallies, crowd.tallies) |*tally, more| {
-                tally.add(more);
-            }
-        }
-        // While the critic learns alone, what it says of the rounds' worth is not to be compared with anything.
-        if (critic_alone) {
-            run.since_judged = .{};
-        }
+        return .{ .studied = studied, .agreed = agreed };
     }
 
-    /// The weights of this round into his average: at first each round counts alike, and later the last ones the most.
+    /// HOW MUCH BETTER THAN EXPECTED EACH CHUNK WENT, by the network that is his critic. Returned: how much of what
+    /// came it had foreseen.
+    fn compareWithCritic(run: *Run, critic_alone: bool) !f64 {
+        const table: *practice.Round = &run.crowd.round;
+        try run.learner.?.valuesInto(table.values);
+        table.compare(if (critic_alone) first_fades else run.settings.fades);
+        return table.foreseen();
+    }
+
+    /// HOW MUCH BETTER ONE OF EACH PAIR DID THAN THE OTHER, by the critic of the pairs, who then learns from the round.
+    /// Returned: how much of what became of the pairs it had foretold.
+    fn comparePairs(run: *Run) !f64 {
+        const table: *practice.Round = &run.crowd.round;
+        const critic: *TwinCritic = &run.twin_critic.?;
+        const foretold: f32 = critic.judge(table.asPairs(), run.settings.fades, table.advantages);
+        critic.learn(run.io, table.asPairs(), run.crowd.options.threads);
+        if (run.round % run.settings.settles_every_rounds == 0) {
+            try critic.settle();
+        }
+        return _f64(foretold);
+    }
+
+    /// THE ROUND's WEIGHTS INTO HIS AVERAGE (`Settings.average_share`).
     fn averageOn(run: *Run) void {
-        run.averaged_rounds = @min(run.averaged_rounds + 1, run.settings.average_rounds);
-        const share: f32 = 1 / run.averaged_rounds;
+        run.averaged_rounds += 1;
+        const share: f32 = 1 / @max(run.settings.average_share * run.averaged_rounds, 1);
         for (run.average, run.crowd.weights()) |*average, weight| {
             average.* += share * (weight - average.*);
         }
@@ -518,7 +623,7 @@ const Run = struct {
         const decisions: f64 = stretch.decisions();
         const all_ms: f64 = stretch.play_ms + stretch.values_ms + stretch.study_ms;
         say(run.io, "{d:.1} min, round {d}: {d:.0} decisions a second, a round {d:.0} ms played, {d:.0} valued, " ++
-            "{d:.0} learned from; worth {d:.4}, foreseen {d:.2} but for {d:.4}; agreed {d:.3}; " ++
+            "{d:.0} learned from; worth {d:.4}, foreseen {d:.2} but for {d:.4}; agreed {d:.3}, gained {d:.7}; " ++
             "changed {d:.4} ({d:.4} there) in " ++
             "{d:.1} times over, {d:.0} % held back, rate {d:.7}, spread {d:.3}", .{
             minutes,
@@ -527,15 +632,16 @@ const Run = struct {
             stretch.aRound(stretch.play_ms),
             stretch.aRound(stretch.values_ms),
             stretch.aRound(stretch.study_ms),
-            stretch.aRound(stretch.worth),
+            stretch.worth(run.settings.discount),
             stretch.aRound(stretch.foreseen),
             stretch.aRound(stretch.surprise),
             stretch.agreed / @max(stretch.asked_to_agree, 1),
+            stretch.aRound(stretch.gained),
             stretch.aRound(stretch.change),
             stretch.aRound(stretch.change_learned),
             stretch.aRound(stretch.epochs),
             100 * stretch.aRound(stretch.clipped),
-            run.learner.policy_rate,
+            if (run.learner) |learner| learner.policy_rate else 0,
             run.crowd.options.spread,
         });
         var row: Io.Writer.Allocating = .init(run.gpa);
@@ -548,35 +654,39 @@ const Run = struct {
             stretch.aRound(stretch.values_ms),
             stretch.aRound(stretch.study_ms),
         });
-        try row.writer.print(",{d:.5},{d:.4},{d:.5},{d:.4},{d:.5},{d:.5},{d:.3},{d:.4},{d:.8},{d:.4}", .{
-            stretch.aRound(stretch.worth),
+        try row.writer.print(",{d:.5},{d:.4},{d:.5},{d:.4},{d:.8},{d:.5},{d:.5},{d:.3},{d:.4},{d:.8},{d:.4}", .{
+            stretch.worth(run.settings.discount),
             stretch.aRound(stretch.foreseen),
             stretch.aRound(stretch.surprise),
             stretch.agreed / @max(stretch.asked_to_agree, 1),
+            stretch.aRound(stretch.gained),
             stretch.aRound(stretch.change),
             stretch.aRound(stretch.change_learned),
             stretch.aRound(stretch.epochs),
             stretch.aRound(stretch.clipped),
-            run.learner.policy_rate,
+            if (run.learner) |learner| learner.policy_rate else 0,
             run.crowd.options.spread,
         });
         for (stretch.tallies, std.enums.values(Hold)) |tally, hold| {
             const each: f64 = _f64(@max(tally.decisions, 1));
+            const worth: f64 = tally.worthWithFalls(_f64(run.settings.discount));
             say(run.io, "    {s:<8} {d:.2} m/s off, pulled {d:.3}, turned {d:.3} m, a fall every {d:.1} s; " ++
-                "speed {d:.3}, pose {d:.3}, slide {d:.3}, effort {d:.3}", .{
+                "worth {d:.3}: speed {d:.3}, pose {d:.3}, slide {d:.3}, effort {d:.3}", .{
                 @tagName(hold),
                 tally.speed_off_sum / each,
                 tally.pull_sum / each,
                 tally.turn_sum / each,
                 tally.secondsPerFall(),
+                worth,
                 tally.worth.speed / each,
                 tally.worth.pose / each,
                 tally.worth.slide / each,
                 tally.worth.effort / each,
             });
-            try row.writer.print(",{d},{d},{d:.4},{d:.4},{d:.4}", .{
+            try row.writer.print(",{d},{d},{d:.4},{d:.4},{d:.4},{d:.4}", .{
                 tally.decisions,
                 tally.falls,
+                worth,
                 tally.speed_off_sum / each,
                 tally.pull_sum / each,
                 tally.turn_sum / each,
@@ -594,9 +704,9 @@ const Run = struct {
         var head: Io.Writer.Allocating = .init(gpa);
         errdefer head.deinit();
         try head.writer.writeAll("minutes,round,decisions,play_ms,values_ms,study_ms,worth,foreseen,surprise,agreed," ++
-            "change,change_learned,epochs,held_back,rate,spread");
+            "gained,change,change_learned,epochs,held_back,rate,spread");
         for (std.enums.values(Hold)) |hold| {
-            for ([_][]const u8{ "decisions", "falls", "speed_off_mps", "pulled", "turned_m" }) |name| {
+            for ([_][]const u8{ "decisions", "falls", "worth", "speed_off_mps", "pulled", "turned_m" }) |name| {
                 try head.writer.print(",{s}_{s}", .{ @tagName(hold), name });
             }
             inline for (practice.Worth.part_names) |name| {
@@ -614,7 +724,7 @@ const Run = struct {
         if (stretch.rounds == 0) {
             return;
         }
-        const worth: f64 = stretch.aRound(stretch.worth);
+        const worth: f64 = stretch.worth(run.settings.discount);
         if (worth > run.best_worth) {
             run.best_worth = worth;
             @memcpy(run.best_weights, run.average);
@@ -633,7 +743,12 @@ const Run = struct {
         @memcpy(run.crowd.weights(), run.best_weights);
         @memcpy(run.average, run.best_weights);
         run.averaged_rounds = 0;
-        run.learner.beginPolicyAnew(run.best_weights, run.settings.first_rate * run.step_share);
+        if (run.learner) |learner| {
+            learner.beginPolicyAnew(run.best_weights, run.settings.first_rate * run.step_share);
+        }
+        if (run.last_layer) |*layer| {
+            layer.forgetTheWay();
+        }
     }
 
     /// HIS AVERAGE IS JUDGED in every hold, and saved.
@@ -710,26 +825,22 @@ fn openLines(
     return file;
 }
 
-/// THE RUN in `folder`, on the device.
-fn practise(
+/// THE RUN in `folder`, on the card of `pipe`, or without a card.
+fn practiseWith(
     gpa: Allocator,
     io: Io,
     folder: []const u8,
     settings: Settings,
     network: []const u8,
     threads: u32,
+    pipe: ?*Pipe,
 ) !void {
-    try vulkan_host.startHeadlessWithScreen(64, 64);
-    defer _ = vulkan_host.shutdown();
-    const device: wgpu.DeviceHandle = wgpu.initDevice();
-    var pipe: Pipe = try .initGpu(gpa, device, wgpu.getQueue(device), &kernelEntries());
-    defer pipe.deinit();
-    try useTensorCores(gpa, io, &pipe);
-
     const takes: [7]TakeFile = gameTakes();
     const crowd: *Crowd = try .init(gpa, network, &takes, .{
         .pupils = settings.pupils,
+        .stretches = settings.stretches,
         .chunks = settings.chunks,
+        .in_pairs = settings.in_pairs,
         .threads = threads,
         .spread = settings.spread,
         .tries = settings.tries,
@@ -739,27 +850,40 @@ fn practise(
         .seed = settings.seed,
     });
     defer crowd.destroy();
+    const table: *const practice.Round = &crowd.round;
     const forward: *const z.robot_dynaflow_learner.HostForward = &crowd.first.player.forward;
-    const answers: u32 = settings.pupils * settings.chunks;
-    const learner: *Learner = try .init(gpa, &pipe, .{
-        .told_width = practice.told_width,
-        .policy_width = forward.widths[0],
-        .policy_hidden = forward.widths[1..3],
-        .choice_width = forward.widths[3],
-        .decisions = _u32(crowd.first.player.layout.decisions),
-        .last_layer_learns_alone = settings.last_layer_learns_alone,
-        .critic_hidden = settings.critic_hidden,
-        .most_rows = answers + settings.pupils,
-        .most_answers = answers,
-        .batch_rows = settings.batch_rows,
-    }, crowd.weights(), settings.first_rate, settings.seed);
-    defer learner.deinit();
-    say(io, "{d} of him on {d} threads, {d} tenths of a second each a round; he is {d} numbers, chooses {d}", .{
+    const answers: u32 = _u32(table.chunkCount());
+    var learner: ?*Learner = null;
+    if (pipe) |card| {
+        learner = try Learner.init(gpa, card, .{
+            .told_width = practice.told_width,
+            .policy_width = forward.widths[0],
+            .policy_hidden = forward.widths[1..3],
+            .choice_width = forward.widths[3],
+            .decisions = _u32(crowd.first.player.layout.decisions),
+            .last_layer_learns_alone = settings.last_layer_learns_alone,
+            .critic_hidden = settings.critic_hidden,
+            .most_rows = answers + _u32(table.stretches),
+            .most_answers = answers,
+            .batch_rows = settings.batch_rows,
+        }, crowd.weights(), settings.first_rate, settings.seed);
+    }
+    defer if (learner) |on_the_card| {
+        on_the_card.deinit();
+    };
+    const learns: []const u8 = if (!settings.last_layer_learns_alone)
+        "all of him learns, on the card"
+    else if (pipe == null)
+        "his last layer learns, on the processor"
+    else
+        "his last layer learns, on the card";
+    say(io, "{d} of him on {d} threads{s}, {d} times {d} tenths of a second each a round; {s}", .{
         settings.pupils,
         threads,
+        if (settings.in_pairs) " in pairs" else "",
+        settings.stretches,
         settings.chunks,
-        learner.policyCount(),
-        crowd.round.choice_width,
+        learns,
     });
 
     const practice_head: []u8 = try Run.practiceHead(gpa);
@@ -770,6 +894,20 @@ fn practise(
     defer practice_csv.close(io);
     const judged_csv: AppendingFile = try openLines(gpa, io, folder, "judged.csv", judged_head);
     defer judged_csv.close(io);
+    var twin_critic: ?TwinCritic = null;
+    if (settings.in_pairs) {
+        twin_critic = try TwinCritic.init(gpa, table.feels, table.stretches / 2, table.chunks, settings.twin_critic);
+    }
+    defer if (twin_critic) |*critic| {
+        critic.deinit();
+    };
+    var layer: ?LastLayer = null;
+    if (pipe == null) {
+        layer = try LastLayer.init(gpa, table.feels, table.numbers, table.chunkCount(), settings.last_layer);
+    }
+    defer if (layer) |*on_the_processor| {
+        on_the_processor.deinit();
+    };
     const average: []f32 = try gpa.dupe(f32, crowd.weights());
     defer gpa.free(average);
     const best_weights: []f32 = try gpa.dupe(f32, crowd.weights());
@@ -782,6 +920,8 @@ fn practise(
         .network = network,
         .crowd = crowd,
         .learner = learner,
+        .last_layer = layer,
+        .twin_critic = twin_critic,
         // lint:off own-clock: a program's own timing, on the host
         .started = Io.Clock.now(.awake, io),
         .practice_csv = practice_csv,
@@ -790,6 +930,27 @@ fn practise(
         .best_weights = best_weights,
     };
     try run.goOn();
+}
+
+/// THE RUN in `folder`, on the graphics card if he learns there.
+fn practise(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    settings: Settings,
+    network: []const u8,
+    threads: u32,
+) !void {
+    if (!settings.learnsOnTheCard()) {
+        return practiseWith(gpa, io, folder, settings, network, threads, null);
+    }
+    try vulkan_host.startHeadlessWithScreen(64, 64);
+    defer _ = vulkan_host.shutdown();
+    const device: wgpu.DeviceHandle = wgpu.initDevice();
+    var pipe: Pipe = try .initGpu(gpa, device, wgpu.getQueue(device), &kernelEntries());
+    defer pipe.deinit();
+    try useTensorCores(gpa, io, &pipe);
+    try practiseWith(gpa, io, folder, settings, network, threads, &pipe);
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -802,8 +963,13 @@ fn problemWith(settings: Settings) ?[]const u8 {
     if (!goes_evenly) {
         return "pupils: a multiple of eight";
     }
-    if (settings.chunks == 0 or settings.batch_rows == 0 or settings.pupils * settings.chunks < settings.batch_rows) {
-        return "batch_rows: more than a round has, pupils times chunks";
+    const answers: u32 = settings.pupils * settings.stretches * settings.chunks;
+    if (answers == 0) {
+        return "stretches and chunks: at least 1";
+    }
+    const has_a_batch: bool = settings.batch_rows > 0 and settings.batch_rows <= answers;
+    if (settings.learnsOnTheCard() and !has_a_batch) {
+        return "batch_rows: more than a round has, pupils times stretches times chunks";
     }
     if (!(settings.spread > 0 and settings.last_spread > 0)) {
         return "spread and last_spread: above 0";
@@ -811,11 +977,20 @@ fn problemWith(settings: Settings) ?[]const u8 {
     if (!(settings.learning.most_change > 0 and settings.last_most_change > 0)) {
         return "learning.most_change and last_most_change: above 0";
     }
+    if (!(settings.last_layer.change > 0 and settings.last_change > 0)) {
+        return "last_layer.change and last_change: above 0";
+    }
     if (!(settings.discount > 0 and settings.discount < 1)) {
         return "discount: between 0 and 1";
     }
-    if (settings.agreement_every_rounds == 0 or !(settings.average_rounds >= 1)) {
-        return "agreement_every_rounds and average_rounds: at least 1";
+    if (settings.agreement_every_rounds == 0) {
+        return "agreement_every_rounds: at least 1";
+    }
+    if (!(settings.average_share >= 0 and settings.average_share <= 1)) {
+        return "average_share: between 0 and 1";
+    }
+    if (settings.in_pairs and (settings.chunks < 2 or settings.settles_every_rounds == 0)) {
+        return "in_pairs: chunks from 2 on, settles_every_rounds from 1 on";
     }
     return if (settings.judge_waits.len == 0) "judge_waits: at least one" else null;
 }

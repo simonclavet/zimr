@@ -3957,6 +3957,60 @@ pub const Data = struct {
         self.* = undefined;
     }
 
+    /// THIS DATA MADE AS `other` IS, one of the same model: stepped alike from here on, the two go on alike, to the
+    /// bit. (`State` keeps less, for a replay that runs `forward` first.) Of the arrays with room for every contact
+    /// there could ever be, what is in use is copied and no more: under a man on a field of cubes that is a hundredth.
+    pub fn copyFrom(self: *Data, other: *const Data) void {
+        const room: usize = self.constraint_kind.len;
+        const is_of_the_same_model: bool = room == other.constraint_kind.len and
+            self.mass_matrix.len == other.mass_matrix.len and self.contacts.len == other.contacts.len;
+        assertf(is_of_the_same_model, @src(), "a body made as one of another model is", .{});
+        const rows: usize = @max(other.constraint_count, other.warm_count);
+        @setEvalBranchQuota(100_000);
+        const info: std.lang.Type.Struct = @typeInfo(Data).@"struct";
+        inline for (info.field_names, info.field_types) |name, Field| {
+            if (comptime eql(u8, name, "arena")) {
+                continue;
+            }
+            const is_a_slice: bool = comptime switch (@typeInfo(Field)) {
+                .pointer => true,
+                else => false,
+            };
+            if (!is_a_slice) {
+                @field(self, name) = @field(other, name);
+                continue;
+            }
+            const own: Field = @field(self, name);
+            const others: Field = @field(other, name);
+            const used: usize = if (comptime eql(u8, name, "contacts"))
+                other.contact_count
+            else if (comptime isByConstraint(name))
+                own.len / @max(room, 1) * rows
+            else
+                own.len;
+            @memcpy(own[0..used], others[0..used]);
+        }
+    }
+
+    /// Whether the array `name` has a row for each constraint (`Model.constraint_capacity` of them).
+    fn isByConstraint(name: []const u8) bool {
+        const is_by_dof: bool = eql(u8, name, "constraint_joint_forces");
+        const heads = [_][]const u8{
+            "constraint_",
+            "warm_",
+            "momentum_",
+            "newton_residual",
+            "newton_active",
+            "newton_row_",
+        };
+        for (heads) |head| {
+            if (startsWith(u8, name, head)) {
+                return !is_by_dof;
+            }
+        }
+        return false;
+    }
+
     /// Return to the model's reference configuration and zero everything derived. The
     /// scene switcher in a demo wants this, and so does any determinism test.
     pub fn reset(self: *Data, m: *const Model) void {

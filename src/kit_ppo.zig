@@ -128,7 +128,8 @@ pub const Answers = struct {
     log_probabilities: []const f32,
     /// How much better than expected it went, about 0 and with a spread of 1.
     advantages: []const f32,
-    returns: []const f32,
+    /// What the critic should have said. None: somebody else judges (`twin_critic.zig`), and this one learns nothing.
+    returns: []const f32 = &.{},
 };
 
 const half_log_tau: f32 = 0.5 * @log(@as(f32, tau));
@@ -450,8 +451,10 @@ pub fn KitPpo(comptime M: type) type {
             self.pipe.uploadAt(.acts, self.at.choices, answers.choices);
             self.pipe.uploadAt(.acts, self.at.likely, answers.log_probabilities);
             self.pipe.uploadAt(.acts, self.at.better, answers.advantages);
-            self.pipe.uploadAt(.acts, self.at.returns, answers.returns);
-            const order: []f32 = self.order[0..answers.returns.len];
+            if (answers.returns.len > 0) {
+                self.pipe.uploadAt(.acts, self.at.returns, answers.returns);
+            }
+            const order: []f32 = self.order[0..answers.log_probabilities.len];
             for (order, 0..) |*row, index| {
                 row.* = _f32(index);
             }
@@ -460,7 +463,8 @@ pub fn KitPpo(comptime M: type) type {
 
         /// THE ROUND GONE OVER (this file's head): `answers` to the first of the loaded rows, and there are more.
         pub fn study(self: *Self, answers: Answers, settings: Settings) !Studied {
-            const count: u32 = _u32(answers.returns.len);
+            const count: u32 = _u32(answers.log_probabilities.len);
+            const critic_learns: bool = answers.returns.len > 0;
             const batch: u32 = self.shape.batch_rows;
             const batches: u32 = count / batch;
             const fits: bool = batches > 0 and count <= self.shape.most_answers and count < self.loaded_rows;
@@ -482,6 +486,10 @@ pub fn KitPpo(comptime M: type) type {
             }
             const order: []f32 = self.order[0..count];
             for (0..settings.epochs) |_| {
+                const nobody_learns: bool = !policy_learns and !critic_learns;
+                if (nobody_learns) {
+                    break;
+                }
                 self.random.random().shuffle(f32, order);
                 self.pipe.uploadAt(.acts, self.at.order, order);
                 for (0..batches) |index| {
@@ -495,13 +503,15 @@ pub fn KitPpo(comptime M: type) type {
                             .gradient_clip = settings.gradient_clip,
                         }, self.policy_updates);
                     }
-                    self.criticGradient();
-                    self.critic_updates += 1;
-                    self.critic_adam.step(M, self.pipe, .{
-                        .learning_rate = settings.critic_rate,
-                        .gradient_clip = settings.gradient_clip,
-                    }, self.critic_updates);
-                    self.averageCritic(settings.critic_follows);
+                    if (critic_learns) {
+                        self.criticGradient();
+                        self.critic_updates += 1;
+                        self.critic_adam.step(M, self.pipe, .{
+                            .learning_rate = settings.critic_rate,
+                            .gradient_clip = settings.gradient_clip,
+                        }, self.critic_updates);
+                        self.averageCritic(settings.critic_follows);
+                    }
                     self.pipe.submitRecording();
                 }
                 if (!policy_learns) {
@@ -655,14 +665,25 @@ pub fn KitPpo(comptime M: type) type {
 
         /// HOW MUCH TWO BATCHES AGREE on which way the policy should go: the cosine between their gradients, of the
         /// loaded round with `answers`. Near 1 each of them knows it; near 0 each is mostly chance, and only very many
-        /// together say something.
+        /// together say something. Two neighbours in the round go into the same batch, for they may be the two sides of
+        /// one try (`robot_walker_practice`, "every moment twice"): in two batches they would agree for nothing.
         pub fn agreement(self: *Self, answers: Answers, settings: Settings) !f32 {
-            const count: u32 = _u32(answers.returns.len);
+            const count: u32 = _u32(answers.log_probabilities.len);
             const batch: u32 = self.shape.batch_rows;
-            assertf(count >= 2 * batch, @src(), "two batches of {d} in a round of {d}", .{ batch, count });
+            const is_enough: bool = count >= 2 * batch and count % 2 == 0 and batch % 2 == 0;
+            assertf(is_enough, @src(), "two batches of {d} in a round of {d}, two by two", .{ batch, count });
             self.loadAnswers(answers);
             const order: []f32 = self.order[0..count];
-            self.random.random().shuffle(f32, order);
+            // The pairs' numbers in the first half, by chance; then each pair's two rows, from the last on.
+            const pairs: usize = count / 2;
+            self.random.random().shuffle(f32, order[0..pairs]);
+            var pair: usize = pairs;
+            while (pair > 0) {
+                pair -= 1;
+                const first: f32 = 2 * order[pair];
+                order[2 * pair] = first;
+                order[2 * pair + 1] = first + 1;
+            }
             self.pipe.uploadAt(.acts, self.at.order, order);
             const weight_count: usize = self.policy_adam.params_count;
             const slopes: []f32 = try self.gpa.alloc(f32, 2 * weight_count);

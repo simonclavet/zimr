@@ -189,6 +189,13 @@ pub const HostForward = struct {
         }
     }
 
+    /// WHAT ROW `row` FELT, of the last `rows_at_once` rows or fewer that `act` was given: the outputs of the layer
+    /// before the last one.
+    pub fn feelings(forward: *const HostForward, row: usize) []const f32 {
+        const width: usize = forward.widths[2];
+        return forward.scratch[1][row * width ..][0..width];
+    }
+
     /// A weight as it is multiplied.
     inline fn widened(weight: anytype) f32 {
         return if (@TypeOf(weight) == u16) zm.bfloat16ToFloat(weight) else weight;

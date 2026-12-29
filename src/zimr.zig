@@ -430,6 +430,8 @@ pub const updateTexture = wgpu_app.updateTexture;
 pub const FastestClock = @import("fastest_clock.zig").FastestClock;
 pub const FixedClock = @import("fixed_clock.zig").FixedClock;
 pub const Pace = @import("fixed_clock.zig").Pace;
+/// One thing made as another of its kind is, each in memory of its own: `z.makeSame(Body, &twin, &first, &.{})`.
+pub const makeSame = @import("same_state.zig").makeSame;
 pub const easings = @import("easings.zig");
 // ---- easing fns (flat re-exports, like GL zimr) ----
 pub const easeLinear = easings.linear;
@@ -545,6 +547,10 @@ pub const robot_latent_kit = @import("robot_latent_kit.zig");
 pub const kit_mlp = @import("kit_mlp.zig");
 /// LEARNING BY TRIAL on that kit: what went better than expected is made likelier (proximal policy optimisation).
 pub const kit_ppo = @import("kit_ppo.zig");
+/// A critic for it that learns from the difference between two who began alike and then did the opposite of each other.
+pub const twin_critic = @import("twin_critic.zig");
+/// Learning by trial where only a network's last layer learns: without a graphics card.
+pub const last_layer = @import("last_layer.zig");
 /// The kit's networks on the processor, many rows together: a flow and its decoder played without a device.
 pub const kit_host = @import("kit_host.zig");
 /// The flow-matching character's motion, read and prepared as the reference prepares it, its pose vector, its frame
