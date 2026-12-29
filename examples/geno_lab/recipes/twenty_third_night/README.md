@@ -402,22 +402,27 @@ setting (main's test `networks measured`, at most 4 weights, 945 s):
 | 480 | 31.5 | 104 | 28 | 1.67 m |  |  |  |
 | 960 | 30.5 | 108 | 23 | 1.69 m | 1.17 | 7.6 cm | 14.9 cm |
 | 1,920 | 31.0 | 70 | 13 | 1.66 m | 1.21 | 7.7 cm | 15.0 cm |
+| 2,880, its last, an hour | 32.0 | 30 | 5 | 1.68 m | 1.23 | 7.5 cm | 15.1 cm |
 | the game's own, night 20 |  |  |  |  | 1.21 | 7.9 cm | 13.6 cm |
 
-- **NO DRIFT**, for the first time tonight at the full rate, and he falls ever less. He is the steadiest of the night.
+- **NO DRIFT**, for the first time tonight at the full rate, and he falls ever less. HE IS THE STEADIEST OF THE NIGHT BY
+  FAR: at the end every 1,919, 942, 790 and 799 s behind the four sticks without the keys, and every 32 s behind the
+  keys, where nobody before him stayed up for more than 15.
 - **THE QUICK START DID NOT COME WITH HIS LEADER's POSES.** Behind the leader he learned from, who makes 52 % of the
   way in the first second after a run turned back, he makes 6; the land's walker, who never saw that leader, makes 11.
-- **ON LOW STEPS HE WALKS BY HIMSELF**, handed his leader's motion, at round 960, a fall every so many seconds behind
-  the gentle stick, the wild one and the game's keys; and the share of the speed asked that he makes behind the keys:
+- **ON LOW STEPS HE WALKS BY HIMSELF**, handed his leader's motion. A fall every so many seconds behind the gentle stick,
+  the wild one and the game's keys:
 
-  | Steps of | he | the game's own |
-  |---|---|---|
-  | 33 cm, the game's | 8.4, 5.4, 5.2 s, 87 % | 11.5, 4.3, 3.5 s, 68 % |
-  | 17 cm | 14.7, 13.5, 6.3 s, 90 % | 12.3, 5.2, 3.7 s, 69 % |
-  | 8 cm | 207, 78, 12.1 s, 86 % | 20.3, 6.4, 4.2 s, 59 % |
+  | Steps of | he, at 960 | at 2,880 | the game's own |
+  |---|---|---|---|
+  | 33 cm, the game's | 8.4, 5.4, 5.2 s | 8.7, 6.4, 4.9 s | 11.5, 4.3, 3.5 s |
+  | 17 cm | 14.7, 13.5, 6.3 s | 31.7, 18.8, 8.5 s | 12.3, 5.2, 3.7 s |
+  | 8 cm | 207, 78, 12.1 s | 225, 197, 13.6 s | 20.3, 6.4, 4.2 s |
 
-- **THE MEASURE HAS CHANCE IN IT**: 1.17 and then 1.21 for two rounds of one run that only settled. So two networks
-  that differ by less than 0.05 there do not differ, and twenty networks, 1.17 to 1.27, are one.
+  And behind the keys he keeps up better: 86 to 90 % of the speed asked, the game's own 59 to 69 %.
+- **THE FORCE PULLS HIM AS BEFORE**, and the measure has chance in it: 1.17, 1.21 and 1.23 for three rounds of one run
+  that only became steadier. So two networks that differ by less than 0.05 there do not differ, and twenty networks,
+  1.17 to 1.27, are one.
 
 SO HE IS TAUGHT INSIDE THE GAME's FORCE, `11_inside_the_games_force.zon`. Whatever he is taught without it leaves the
 pull where it was, for no lesson had ever asked about it. Three things are new in the lessons, and all three are the

@@ -2358,10 +2358,12 @@ THE WHOLE
      on the game's steps of 33 cm nobody stays up for more than 7 s, whatever he was taught. In the game all of them do,
      for there the force carries them over.
   o  HE IS TAUGHT WHAT THE GAME DOES WITH HIM (`09_the_games_walker.zon`): eight chunks of ten handed to him whole, for
-     the game hands everybody whom its force holds his leader's motion. That lesson does not drift: judged so, 104, 108
-     and 70 falls at 480, 960 and 1,920, and 28, 23 and 13 without the keys. But the game's force pulls him as it pulls
-     everybody, by 1.17 and then 1.21 of his weight at two rounds of a run that only settled. So that measure has a
-     scatter of 0.04 from one network to the next, and twenty networks between 1.17 and 1.27 are one and the same to it.
+     the game hands everybody whom its force holds his leader's motion. That lesson does not drift: judged so, 104, 108,
+     70 and 30 falls at 480, 960, 1,920 and 2,880, and 28, 23, 13 and 5 without the keys. After its hour he is the
+     steadiest walker there has been, a fall every 32 s behind the game's keys, and no quicker than last night's. But
+     the game's force pulls him as it pulls everybody, by 1.17, 1.21 and 1.23 of his weight at three rounds of a run
+     that only became steadier. So that measure has a scatter of 0.04 from one network to the next, and twenty networks
+     between 1.17 and 1.27 are one and the same to it.
   p  INSIDE THE FORCE (`task.stream.taken_along`, `11_inside_the_games_force.zon`). No lesson had ever asked about the
      pull, so none could change it. Now the fleet takes him along in training as the game does, the force goes backwards
      with the decision (`robot_track.Help.giveBackward`: its pull, its turn and its hold on his joints' aim), and what
