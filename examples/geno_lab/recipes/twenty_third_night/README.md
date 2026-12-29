@@ -7,6 +7,27 @@ how much we penalize torque, energy, stiffness, and really focus on getting the 
 At 22:02 he gave the word: "Start the night as soon as you are ready. I guess you can start with the result of last
 night". And why: "Now in the game the magic force is strong, so we don't really feel like the guy is in physics."
 
+THE NIGHT, AS IT WENT. A number is the first second behind the four hard sticks, of the way asked, in percent; last
+night's quick walker makes 32, their leader 54.
+
+| From | Recipe | What it was to bring | What it brought |
+|---|---|---|---|
+| 21:39 | the first eight trials | what makes him quicker | hips pulled to the speed asked, a leader with 12 m/s² |
+| 23:36 | `01_quicker` | hours of it | 47, and twice the falls. Stopped at 0:14 |
+| 0:39 | `01_quicker`, its pull changed | fewer falls | none fewer. Stopped at 1:15 |
+| 1:43 | `03_small_steps` | fewer falls by a wide bound and a smaller step | 44, then a drift. Stopped at 2:10 |
+| 2:10 | `try_28_settle` | does a falling rate mend it | **THE QUICKEST: 48.8** by himself, 41 with his leader's motion in hand |
+| 2:37 | `05_on_the_land_light` | the light body, hills of cubes | the body in ten minutes, the hills hardly |
+| 3:05 | `06_quick_on_the_land`, `07_free_play` | the quick start in that body | 41, and the falls came back |
+| 4:18 | `09_the_games_walker` | what the game does with him: his leader's motion in hand | **THE STEADIEST: 32, 30 falls for 123** |
+| 5:30 | `11_inside_the_games_force` | a price on the force's pull | 1.08 of his weight for 1.23, and he leans on it |
+| 6:06 | `12_half_by_themselves` | half of them inside a weak force | keeps his balance, 1.12, no quicker |
+| 6:52 | `13_half_in_the_whole_force` | half of them inside the whole force | nothing more |
+
+AND BESIDE THE TRAINING, FROM THE SAME QUESTION, "the magic force is strong": how the force holds him decides how strong
+it is, and not the network. A free play, half the lead his, a softer turn and lighter joints make it a third weaker and
+his steps half as hard, with the network that the game has ("What makes the force in the game weak").
+
 ## What was measured before it, on the leader alone
 
 `--judge-leader` plays motion matching by itself behind the judge's sticks, no walker and no physics: half a second a
@@ -502,7 +523,18 @@ HOW IT WENT, handed his leader's motion:
   its limit, and what stands still costs the same whatever he does. `11`, inside the whole force, had a start (below).
 
 SO THE LAST HOUR, `13_half_in_the_whole_force.zon`: the same with the game's limit of four times his weight, from this
-one's last network, from 6:52 on.
+one's last network, from 6:52 on, its rate falling from 7:19 to 7:40. Its bars, written before: with his weight at most
+and he in the lead a first second of 54 %, with half of it 38; pulled by at most 1.12 as the game holds him; at most 25
+falls without the keys.
+
+| Round | flat floor: its number, falls, without the keys | he leads, his weight at most: the first second | the game's setting: pulled, feet slide |
+|---|---|---|---|
+| 480 | 29.0, 119, 39 | 53 % | 1.13 |
+| 960, the rate begins to fall | 30.5, 91, 26 | 52 | 1.11, 114 cm/s |
+| 1,920, at a tenth of the rate | 29.8, 92, 30 | 50 | 1.15, 130 |
+
+- **NONE OF ITS BARS IS MET.** A start of his own and a balance of his own did not come together in an hour: `11`, all of
+  them inside the whole force, had the one, `09`, all of them by themselves, the other.
 
 ## What makes the force in the game weak: who leads
 
@@ -586,6 +618,25 @@ could think that a balance of his own shows only once they are his own. 567 s a 
   game holds him today, 1.21 and 0.79 m.
 - **HIS JOINTS KEEP THEIR HALF.** With less of it he is no more upright, his feet slide more, and the force has more to
   mend. Last night's quick one the same: low 3.0, 4.6 and 2.4 % at 2 Hz.
+- **A SLOWER CAPSULE SAVES NOTHING HERE EITHER.** At most 30, 25, 20 and 15 m/s²: the first second 65, 63, 60 and 57 %,
+  the pull 0.76, 0.78, 0.80 and 0.72, and one play more or less is worth 0.04.
+- **A QUARTER OF THE LEAD** in place of a half: 74 % of the first second, pulled by 0.83, 8.6 cm away.
+
+AND IN THAT HOLD THE LIGHT JOINTS PAY. Held as the game does it, the body with a quarter of its flywheels slides over the
+ground at 114 cm/s for 89. Here that price is gone. The same network, untrained for that body (567 s; the blow from 27 s
+straight on, some 50 to 110 landings, in weights during the first sixtieth of a second):
+
+| | as the game holds him | the new hold | the new hold, 0.5 kg m² at 60 Hz |
+|---|---|---|---|
+| the force pulls, of his weight | 1.21 | 0.76 | **0.78** |
+| it turns him, as his weight on a lever of | 0.79 m | 0.50 m | **0.57 m** |
+| from the capsule | 7.9 cm | 5.9 cm | **6.3 cm** |
+| his pose from his leader's | 13.6 cm | 14.1 cm | **15.1 cm** |
+| his feet slide | 89 cm/s | 76 cm/s | **90 cm/s** |
+| the floor's first blow, walk and run | 5.2, 7.0 | 5.0, 5.6 | **2.8, 3.5** |
+| the player's first second | 82 % | 65 % | **66 %** |
+
+So he can be pulled a third less and land half as hard with the network that the game has, and no training.
 
 SIX NETWORKS, HELD IN FOUR WAYS (`measured_ways`, main's test `networks measured`; 945 s each, the laptop's). Under each
 way: the pull, of his weight; the turn; his pose from his leader's; how fast his feet slide.
@@ -627,3 +678,21 @@ THE BARS OF THE LAND, written before it ran:
    examiner, on the game's takes (16 characters, `--course-ground=1`; a gentle stick, a wild one, a game's keys), that
    one falls every 9.0, 4.5 and 3.9 s, and last night's quick walker, who sees no ground, every 7.5, 4.5 and 3.5.
 3. HE IS STILL THE FIRST HALF'S WALKER if on the flat floor his first seconds are within 3 points of it.
+
+THE NIGHT'S END, AGAINST THE BARS. Handed his leader's motion, 32 characters:
+
+| Bar | the quickest, `try_28` at 1,200 | the steadiest, `09`'s last | last night's quick one |
+|---|---|---|---|
+| quicker: half of the way to his leader, 43 | 41.0; by himself 48.8, **met** | 32.0 | 31.8 |
+| behind the keys at 90 % of the speed asked | 85 | 88 |  |
+| falls no more often than last night's | 157 | 30, **met** | 123 |
+
+And the bars of the land. (1) The game's next network: `11` at 960 met it to the letter, 1.08 of his weight at 7.0 cm.
+It is not proposed, for its pose is further from its leader's, its feet slide half as much again, and it cannot stand
+alone: the bar had left out what one sees. (2) Nobody knows the land by himself. With at most his weight as help `12`
+falls there a tenth as often as the game's own behind a stick, and a third as often behind the keys. (3) `09` is not
+the first half's walker, 32 for 41.
+
+SO THE GAME KEEPS ITS NETWORK AND GETS ANOTHER HOLD, and the next night can begin there: all of it inside that hold,
+with its free play, half of them by themselves, a price on the pull and one on the turn, which had none, in the light
+body.
