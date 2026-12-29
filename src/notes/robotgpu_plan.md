@@ -2405,8 +2405,8 @@ THE WHOLE
      first second where he leads for 47 to 51, and lost his balance. So the last hour has the whole force for half of
      them (`13_half_in_the_whole_force.zon`).
   w  HOW HE IS HELD DECIDES, NOT WHICH NETWORK HOLDS HIM. At most twice his weight, the free play and half the lead his
-     bring each of six networks from 1.08 to 1.25 of his weight down to 0.75 to 0.84. With the turn at 4 Hz the game's
-     own is pulled and turned by 37 % less than today, and it is the cleanest of the six there: the nearest pose, the
+     bring each of seven networks from 1.08 to 1.25 of his weight down to 0.75 to 0.84. With the turn at 4 Hz the game's
+     own is pulled and turned by 37 % less than today, and it is the cleanest of the seven there: the nearest pose, the
      least turn, the slowest feet. TWO GUESSES OF MINE WERE WRONG: that a walker whom the examiner calls steady stands
      up better where he is turned softly (30 falls or 157, low 4.6 or 4.2 % of the time), and that his balance would
      show once his joints were his own (with none of their aim his leader's the game's own is low 11 % for 6.5).
@@ -2414,11 +2414,12 @@ THE WHOLE
      hold at 90, he is pulled by 0.78 of his weight, turned by 0.57 m, and the floor's first blow is 2.8 weights at the
      walk and 3.5 at the run for 5.2 and 7.0. All of it with the network that the game has, untrained for that body.
      And a slower capsule, Simon's own idea, saves nothing in this hold either: 30 to 15 m/s^2, 0.72 to 0.80, chance.
-  y  THE LAST HOUR BROUGHT NOTHING MORE. Half of them inside the whole force, from v's walker: 53, 52 and 50 % of the
-     first second where he leads, pulled by 1.13, 1.11 and 1.15. A start of his own and a balance of his own are still
-     two walkers, p's and o's. NEXT, on Simon's word: a night inside w's hold with its free play, half of them by
-     themselves, in the light body, with a price on the turn beside the one on the pull, for what has no price he leans
-     on.
+  y  THE LAST HOUR MADE THE BEST ON THE GAME's STEPS, AND NO QUICKER ONE. Half of them inside the whole force, from v's
+     walker. At its end, with at most his weight as help, he falls on whole steps every 624, 219 and 57 s, the game's
+     own every 45, 10 and 10; but where he leads he makes 50 % of the first second, no more than before, and as the
+     game holds him he is pulled by 1.18. A start of his own and a balance of his own are still two walkers, p's and
+     o's. NEXT, on Simon's word: a night inside w's hold with its free play, half of them by themselves, in the light
+     body, with a price on the turn beside the one on the pull, for what has no price he leans on.
 
 ## 5. The day
 

@@ -22,7 +22,7 @@ night's quick walker makes 32, their leader 54.
 | 4:18 | `09_the_games_walker` | what the game does with him: his leader's motion in hand | **THE STEADIEST: 32, 30 falls for 123** |
 | 5:30 | `11_inside_the_games_force` | a price on the force's pull | 1.08 of his weight for 1.23, and he leans on it |
 | 6:06 | `12_half_by_themselves` | half of them inside a weak force | keeps his balance, 1.12, no quicker |
-| 6:52 | `13_half_in_the_whole_force` | half of them inside the whole force | nothing more |
+| 6:52 | `13_half_in_the_whole_force` | half of them inside the whole force | the best on the game's steps with his own weight as help, no quicker, 1.18 |
 
 AND BESIDE THE TRAINING, FROM THE SAME QUESTION, "the magic force is strong": how the force holds him decides how strong
 it is, and not the network. A free play, half the lead his, a softer turn and lighter joints make it a third weaker and
@@ -532,9 +532,14 @@ falls without the keys.
 | 480 | 29.0, 119, 39 | 53 % | 1.13 |
 | 960, the rate begins to fall | 30.5, 91, 26 | 52 | 1.11, 114 cm/s |
 | 1,920, at a tenth of the rate | 29.8, 92, 30 | 50 | 1.15, 130 |
+| 2,960, his last | 30.5, 82, 21 | 50 | 1.18, 146 |
 
-- **NONE OF ITS BARS IS MET.** A start of his own and a balance of his own did not come together in an hour: `11`, all of
-  them inside the whole force, had the one, `09`, all of them by themselves, the other.
+- **HE IS THE BEST OF THE NIGHT ON THE GAME'S STEPS**, helped by at most his weight. At his end a fall every 624, 219
+  and 57 s behind the gentle stick, the wild one and the keys, `12`'s last 619, 162 and 26, `09`'s 111, 54 and 21, the
+  game's own 45, 10 and 10.
+- **HE STARTS NO BETTER, AND THE PULL STAYS.** So of his bars the falls alone are met. A start of his own and a balance
+  of his own did not come together in an hour: `11`, all of them inside the whole force, had the one, `09`, all of them
+  by themselves, the other.
 
 ## What makes the force in the game weak: who leads
 
@@ -638,7 +643,7 @@ straight on, some 50 to 110 landings, in weights during the first sixtieth of a 
 
 So he can be pulled a third less and land half as hard with the network that the game has, and no training.
 
-SIX NETWORKS, HELD IN FOUR WAYS (`measured_ways`, main's test `networks measured`; 945 s each, the laptop's). Under each
+SEVEN NETWORKS, HELD IN FOUR WAYS (`measured_ways`, main's test `networks measured`; 945 s each, the laptop's). Under each
 way: the pull, of his weight; the turn; his pose from his leader's; how fast his feet slide.
 
 | Network | as the game holds him | free play, 2 weights, half the lead | that, turned at 2 Hz: low |
@@ -649,8 +654,9 @@ way: the pull, of his weight; the turn; his pose from his leader's; how fast his
 | the game's walker, `09`, its last | 1.19, 0.86, 14.8, 125 | 0.79, 0.77, 15.0, 100 | 4.6 |
 | inside the whole force, `11` at 960 | 1.08, 0.86, 16.2, 132 | 0.75, 0.77, 16.0, 99 | 13.9 |
 | half inside a weak force, `12`, its last | 1.12, 0.81, 14.9, 115 | 0.79, 0.76, 15.5, 93 | 4.7 |
+| half inside the whole force, `13`, its last | 1.18, 0.88, 16.1, 146 | 0.84, 0.84, 16.8, 120 | 10.3 |
 
-- **HOW HE IS HELD DECIDES, NOT WHICH NETWORK HOLDS HIM.** The free play and half the lead bring each of the six to 0.75
+- **HOW HE IS HELD DECIDES, NOT WHICH NETWORK HOLDS HIM.** The free play and half the lead bring each of the seven to 0.75
   to 0.84 of his weight, and make them alike.
 - **HELD THAT WAY THE GAME'S OWN IS THE CLEANEST TO LOOK AT**, the nearest pose, the least turn, the slowest feet. So the
   game keeps its network, and changes how it holds him.
@@ -689,9 +695,9 @@ THE NIGHT'S END, AGAINST THE BARS. Handed his leader's motion, 32 characters:
 
 And the bars of the land. (1) The game's next network: `11` at 960 met it to the letter, 1.08 of his weight at 7.0 cm.
 It is not proposed, for its pose is further from its leader's, its feet slide half as much again, and it cannot stand
-alone: the bar had left out what one sees. (2) Nobody knows the land by himself. With at most his weight as help `12`
-falls there a tenth as often as the game's own behind a stick, and a third as often behind the keys. (3) `09` is not
-the first half's walker, 32 for 41.
+alone: the bar had left out what one sees. (2) Nobody knows the land by himself. With at most his weight as help `13`'s
+last falls there every 624, 219 and 57 s, where the game's own falls every 45, 10 and 10. (3) `09` is not the first
+half's walker, 32 for 41.
 
 SO THE GAME KEEPS ITS NETWORK AND GETS ANOTHER HOLD, and the next night can begin there: all of it inside that hold,
 with its free play, half of them by themselves, a price on the pull and one on the turn, which had none, in the light
