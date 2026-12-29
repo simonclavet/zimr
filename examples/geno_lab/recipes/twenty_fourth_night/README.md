@@ -217,6 +217,20 @@ faster. Again nobody has practised anything for it:
 | | `own_legs`, before | 34.6 % | 0.81 | 0.44 | 0.20 m | 54 | 0.0 % |
 | | `own_legs` | 37.7 % | 0.78 | 0.45 | 0.23 m | 58 | 0.0 % |
 
+He also learns more quickly behind such a leader. After 14 minutes in the cloud (6.4 million decisions, four minutes of
+the laptop's) he was as good as after 37 before it: `lighter` 0.38 m/s off, pulled by 0.60 of his weight, `own_legs`
+0.79, and `looser` 0.23 at 0.66 of his weight.
+
+## Paused on Dec 29, 18:18, on Simon's word
+
+Nothing runs or waits anywhere, and the night has not been started. What is left, in this order:
+
+1. A folder for the night built from main: the one on the laptop is of 39040eb1, before the leader had a pace of his own.
+2. Twenty minutes of it on the laptop at full size, and from that the bars that the night has to pass.
+3. The night, on Simon's word alone. He was asked on Dec 29 at 15:19 whether it may start by itself, and has not answered.
+4. For him to try it: the trainer writes the layer that learned beside each network (`walker_head.znet`, 461 KB), and a
+   game puts it on with `Player.wearHead`. The button for it is on the game's branch of this thread, not in its main.
+
 ## The night
 
 `walker.zon`: 256 of him, half in `lighter` and half in `own_legs`, judged every 20 minutes in all four holds, kept
