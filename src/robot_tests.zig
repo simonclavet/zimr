@@ -30,6 +30,8 @@ pub const gpu_learn_tests = @import("gpu_learn_tests.zig");
 pub const kit_mlp = @import("kit_mlp.zig");
 pub const kit_host = @import("kit_host.zig");
 pub const kit_mlp_tests = @import("kit_mlp_tests.zig");
+/// Learning by trial on the kit.
+pub const kit_ppo_tests = @import("kit_ppo_tests.zig");
 pub const robot_track = @import("robot_track.zig");
 /// The simulator's gradient as a teacher: a window of the fleet's decisions walked back, clipped, made targets.
 pub const robot_track_gradient = @import("robot_track_gradient.zig");
