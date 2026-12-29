@@ -753,31 +753,11 @@ pub const ChunkSampler = struct {
             out_choices.len,
             layout.outputWidth(),
         });
-        track.stateOf(fleet.m, &fleet.data[character], sampler.scratch.simulated);
-        const viewer: rbt.Pose = dynaflow.bodyPose(sampler.scratch.simulated.*, fleet.root);
-        dynaflow.targetChunk(fleet, character, sampler.rule, sampler.scratch, viewer, sampler.clean);
-        @memset(sampler.times, sampler.settings.start_time);
-        dynaflow.flowPointInto(noise, sampler.clean, sampler.times, sampler.point);
-        sampler.look_aheads = 0;
+        const viewer: rbt.Pose = sampler.beginFlow(fleet, character, noise);
         const steps: u32 = sampler.settings.steps;
         for (0..steps) |step| {
             const time_from: f32 = sampler.timeAfter(step);
-            @memset(sampler.times, time_from);
-            // The row's jump: the step's own size where the sampler tells it (the shortcut's), else 0.
-            const jump: f32 = if (sampler.settings.tells_jump) sampler.timeAfter(step + 1) - time_from else 0;
-            dynaflow.chunkRowAtPointInto(
-                fleet,
-                character,
-                sampler.rule,
-                sampler.scratch,
-                layout,
-                sampler.point,
-                sampler.times,
-                jump,
-                condition,
-                given_before,
-                sampler.row,
-            );
+            sampler.writeRow(fleet, character, step, condition, given_before);
             forward.act(weights, sampler.row, sampler.chunk);
             sampler.leanOnLeader(fleet, character, time_from);
             if (step + 1 == steps) {
@@ -793,6 +773,51 @@ pub const ChunkSampler = struct {
             }
         }
         @memcpy(out_choices, sampler.chunk);
+    }
+
+    /// The flow's point X at t0, from `noise` and the reference's chunk X_1 as character `character` stands. Returns
+    /// the viewer that every block of this chunk is seen from.
+    fn beginFlow(
+        sampler: *Self,
+        fleet: *track.Fleet,
+        character: usize,
+        noise: []const f32,
+    ) rbt.Pose {
+        track.stateOf(fleet.m, &fleet.data[character], sampler.scratch.simulated);
+        const viewer: rbt.Pose = dynaflow.bodyPose(sampler.scratch.simulated.*, fleet.root);
+        dynaflow.targetChunk(fleet, character, sampler.rule, sampler.scratch, viewer, sampler.clean);
+        @memset(sampler.times, sampler.settings.start_time);
+        dynaflow.flowPointInto(noise, sampler.clean, sampler.times, sampler.point);
+        sampler.look_aheads = 0;
+        return viewer;
+    }
+
+    /// What the policy reads at step `step`, the flow's point standing where it does then: into `row`.
+    fn writeRow(
+        sampler: *Self,
+        fleet: *track.Fleet,
+        character: usize,
+        step: usize,
+        condition: []const f32,
+        given_before: []const f32,
+    ) void {
+        const time_from: f32 = sampler.timeAfter(step);
+        @memset(sampler.times, time_from);
+        // The row's jump: the step's own size where the sampler tells it (the shortcut's), else 0.
+        const jump: f32 = if (sampler.settings.tells_jump) sampler.timeAfter(step + 1) - time_from else 0;
+        dynaflow.chunkRowAtPointInto(
+            fleet,
+            character,
+            sampler.rule,
+            sampler.scratch,
+            sampler.layout,
+            sampler.point,
+            sampler.times,
+            jump,
+            condition,
+            given_before,
+            sampler.row,
+        );
     }
 
     /// ONE LOOK-AHEAD: the chunk the policy just wrote played on the copy, from where character `character` stands
@@ -3192,6 +3217,8 @@ pub const ChunkActor = struct {
     noise: []f32,
     condition: []f32,
     time_masks: []dynaflow.SiteMask,
+    /// Whether each character's chunk for its next decision was given to it from outside (`answer`).
+    is_answered: []bool,
     /// The chunks whose sampling failed, played as zeros.
     failed_chunks: u32 = 0,
 
@@ -3240,6 +3267,8 @@ pub const ChunkActor = struct {
         const time_masks: []dynaflow.SiteMask = try arena.alloc(dynaflow.SiteMask, settings.times_ahead.len);
         @memset(time_masks, settings.site_mask);
         assertf(settings.candidates >= 1, @src(), "an actor of {d} candidates a chunk", .{settings.candidates});
+        const is_answered: []bool = try arena.alloc(bool, characters);
+        @memset(is_answered, false);
         const chunk_actor: Self = .{
             .played = played,
             .told = told.?,
@@ -3254,6 +3283,7 @@ pub const ChunkActor = struct {
             .noise = try arena.alloc(f32, layout.chunkWidth()),
             .condition = try arena.alloc(f32, layout.condition_width),
             .time_masks = time_masks,
+            .is_answered = is_answered,
         };
         return chunk_actor;
     }
@@ -3328,21 +3358,16 @@ pub const ChunkActor = struct {
         const self: *Self = @ptrCast(@alignCast(context));
         const layout: dynaflow.ChunkLayout = self.played.layout;
         const width: usize = layout.action_width;
-        const chunk_decisions: u32 = @intCast(layout.decisions);
         const joint_numbers: usize = rbt.actionSize(fleet.m);
         const shares: track.DecisionShares = self.settings.sampler.shares;
         for (0..fleet.options.envs) |character| {
             const given: []f32 = rowOf(self.given, character, width);
-            // A fresh episode: no action before it, and a chunk of its own.
-            if (fleet.steps[character] == 0) {
-                // An episode begun: from the fleet's own action before, as the learner's (`Learner.actWindow`).
-                @memcpy(given, fleet.actionBefore(character));
-                self.places[character] = chunk_decisions;
-            }
-            if (self.places[character] == chunk_decisions or self.settings.replan) {
+            const needs_chunk: bool = !self.is_answered[character] and self.isDueAChunk(fleet, character);
+            if (needs_chunk) {
                 self.drawChunk(fleet, character);
                 self.places[character] = 0;
             }
+            self.is_answered[character] = false;
             const chunk: []f32 = rowOf(self.chunks, character, layout.outputWidth());
             const chosen: []const f32 = chunk[self.places[character] * width ..][0..width];
             for (given, chosen, 0..) |*given_number, choice, number| {
@@ -3353,6 +3378,56 @@ pub const ChunkActor = struct {
         }
     }
 
+    /// Whether character `character` draws a chunk at the decision to come. One whose episode has just begun has no
+    /// action before it but the fleet's own (`Fleet.actionBefore`, as in `Learner.actWindow`).
+    fn isDueAChunk(self: *Self, fleet: *const track.Fleet, character: usize) bool {
+        const chunk_decisions: u32 = @intCast(self.played.layout.decisions);
+        const begins_episode: bool = fleet.steps[character] == 0;
+        if (begins_episode) {
+            @memcpy(rowOf(self.given, character, self.played.layout.action_width), fleet.actionBefore(character));
+            self.places[character] = chunk_decisions;
+        }
+        return self.places[character] == chunk_decisions or self.settings.replan;
+    }
+
+    /// WHAT CHARACTER `character` ASKS ITS NETWORK at the decision to come, into `out_row`
+    /// (`ChunkLayout.inputWidth`), for a caller who answers it (`answer`): many characters' rows go through a network
+    /// together, and one who learns by trial does otherwise than the network says. False, and nothing written, where it
+    /// has a chunk to go on with. Only for an actor whose chunks are looked at once and drawn once.
+    pub fn ask(
+        self: *Self,
+        fleet: *track.Fleet,
+        character: usize,
+        out_row: []f32,
+    ) bool {
+        const looks_once: bool = self.settings.sampler.steps == 1 and self.settings.candidates == 1;
+        assertf(looks_once and !self.played.layout.lean.isOn(), @src(), "a character that is answered from outside " ++
+            "looks once: {d} steps, {d} candidates, leaning: {}", .{
+            self.settings.sampler.steps,
+            self.settings.candidates,
+            self.played.layout.lean.isOn(),
+        });
+        if (!self.isDueAChunk(fleet, character)) {
+            return false;
+        }
+        self.tellCondition(fleet, character);
+        self.drawNoise(self.rng, character);
+        _ = self.sampler.beginFlow(fleet, character, self.noise);
+        const given: []const f32 = rowOf(self.given, character, self.played.layout.action_width);
+        self.sampler.writeRow(fleet, character, 0, self.condition, given);
+        @memcpy(out_row, self.sampler.row);
+        return true;
+    }
+
+    /// CHARACTER `character` DOES `choices` (`ChunkLayout.outputWidth`) from its next decision on, its answer to what
+    /// it asked (`ask`).
+    pub fn answer(self: *Self, character: usize, choices: []const f32) void {
+        @memcpy(rowOf(self.chunks, character, self.played.layout.outputWidth()), choices);
+        self.places[character] = 0;
+        self.chunks_drawn[character] += 1;
+        self.is_answered[character] = true;
+    }
+
     /// Character `character`'s next chunk: the condition under the settings' sites, then the sampler's choices
     /// from a noise of the character's own - or, best of N (`ActorSettings.candidates`), from each of N noises,
     /// the first the single candidate's, each candidate scored on the copy (`ChunkSampler.chunkScore`) and the
@@ -3360,9 +3435,63 @@ pub const ChunkActor = struct {
     /// chunk is zeros, counted failed.
     fn drawChunk(self: *Self, fleet: *track.Fleet, character: usize) void {
         const played: Played = self.played;
-        fleet.takeLevel(character);
         const width: usize = played.layout.action_width;
-        const drawn: u32 = @intCast(character);
+        self.tellCondition(fleet, character);
+        const chunk: []f32 = rowOf(self.chunks, character, played.layout.outputWidth());
+        const given: []const f32 = rowOf(self.given, character, width);
+        const candidates: u32 = self.settings.candidates;
+        const scores_candidates: bool = candidates > 1;
+        var best_score: f32 = -inf(f32);
+        var has_chunk: bool = false;
+        for (0..candidates) |candidate| {
+            // COMMON RANDOM NUMBERS: candidate 0 draws what a single candidate draws, each other one on a split
+            // stream of its own - so best of N's candidates hold best of fewer's, and N against 1 is read on the
+            // same draws.
+            const candidate_rng: zn.Rng = if (candidate == 0) self.rng else self.rng.split(@intCast(candidate));
+            self.drawNoise(candidate_rng, character);
+            self.sampler.chunkFor(
+                fleet,
+                played.forward,
+                played.weights,
+                character,
+                self.noise,
+                self.condition,
+                given,
+                self.candidate,
+            ) catch continue;
+            const score: f32 = if (scores_candidates)
+                self.sampler.chunkScore(fleet, character, given, self.candidate) catch -inf(f32)
+            else
+                0;
+            const is_best: bool = !has_chunk or score > best_score;
+            if (is_best) {
+                best_score = score;
+                has_chunk = true;
+                @memcpy(chunk, self.candidate);
+            }
+        }
+        self.chunks_drawn[character] += 1;
+        if (!has_chunk) {
+            self.failed_chunks += 1;
+            @memset(chunk, 0);
+        }
+    }
+
+    /// The noise that character `character`'s next chunk begins from, of `rng`: into `noise`.
+    fn drawNoise(self: *Self, rng: zn.Rng, character: usize) void {
+        dynaflow.WindowDraw.noiseInto(rng, 0, @intCast(character), self.chunks_drawn[character], self.noise);
+        if (self.settings.noise_share != 1) {
+            for (self.noise) |*number| {
+                number.* *= self.settings.noise_share;
+            }
+        }
+    }
+
+    /// WHAT CHARACTER `character` IS TOLD for its next chunk: the sites that the settings give it, and after them its
+    /// order or its input. Into `condition`.
+    fn tellCondition(self: *Self, fleet: *track.Fleet, character: usize) void {
+        const played: Played = self.played;
+        fleet.takeLevel(character);
         const sites_width: usize = dynaflow.conditionWidth(self.settings.times_ahead);
         dynaflow.conditionInto(
             fleet,
@@ -3409,49 +3538,6 @@ pub const ChunkActor = struct {
                     dynaflow.groundInto(fleet, character, frame, after_sites[dynaflow.input_width..]);
                 }
             },
-        }
-        const chunk: []f32 = rowOf(self.chunks, character, played.layout.outputWidth());
-        const given: []const f32 = rowOf(self.given, character, width);
-        const candidates: u32 = self.settings.candidates;
-        const scores_candidates: bool = candidates > 1;
-        var best_score: f32 = -inf(f32);
-        var has_chunk: bool = false;
-        for (0..candidates) |candidate| {
-            // COMMON RANDOM NUMBERS: candidate 0 draws what a single candidate draws, each other one on a split
-            // stream of its own - so best of N's candidates hold best of fewer's, and N against 1 is read on the
-            // same draws.
-            const candidate_rng: zn.Rng = if (candidate == 0) self.rng else self.rng.split(@intCast(candidate));
-            dynaflow.WindowDraw.noiseInto(candidate_rng, 0, drawn, self.chunks_drawn[character], self.noise);
-            if (self.settings.noise_share != 1) {
-                for (self.noise) |*number| {
-                    number.* *= self.settings.noise_share;
-                }
-            }
-            self.sampler.chunkFor(
-                fleet,
-                played.forward,
-                played.weights,
-                character,
-                self.noise,
-                self.condition,
-                given,
-                self.candidate,
-            ) catch continue;
-            const score: f32 = if (scores_candidates)
-                self.sampler.chunkScore(fleet, character, given, self.candidate) catch -inf(f32)
-            else
-                0;
-            const is_best: bool = !has_chunk or score > best_score;
-            if (is_best) {
-                best_score = score;
-                has_chunk = true;
-                @memcpy(chunk, self.candidate);
-            }
-        }
-        self.chunks_drawn[character] += 1;
-        if (!has_chunk) {
-            self.failed_chunks += 1;
-            @memset(chunk, 0);
         }
     }
 

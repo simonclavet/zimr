@@ -1502,6 +1502,21 @@ pub const Meaning = struct {
             return rule.numbers[rule.layout.timesAt()..];
         }
 
+        /// This rule for a body driven as `driven` says, and all else as it is. Memory: `gpa`'s, the caller's.
+        fn drivenAs(rule: Rule, gpa: Allocator, driven: geno.Drive) !Rule {
+            var layout: RuleLayout = rule.layout;
+            layout.has_own_drive = !std.meta.eql(driven, geno.Drive{});
+            const times: []const f32 = rule.timesAhead();
+            const numbers: []f32 = try gpa.alloc(f32, layout.timesAt() + times.len);
+            const drive_at: usize = layout.driveAt();
+            @memcpy(numbers[0..drive_at], rule.numbers[0..drive_at]);
+            if (layout.has_own_drive) {
+                numbers[drive_at..][0..drive_names.len].* = .{ driven.flywheels, driven.hertz };
+            }
+            @memcpy(numbers[layout.timesAt()..], times);
+            return .{ .numbers = numbers, .layout = layout };
+        }
+
         /// The rule in a file's bytes: `error.BlockShapeDiffers` for a layout this build does not know.
         fn read(gpa: Allocator, bytes: []const u8) !Rule {
             var block_shape: [2]u32 = undefined;
@@ -1827,6 +1842,35 @@ pub const Player = struct {
         var player: Player = try readPlayedAs(gpa, bytes, playNumbers(recipe, limb_stiffness));
         player.is_handed_its_motion = player.readsInput() and recipe.draws.isHandedItsMotion();
         return player;
+    }
+
+    /// THE PLAYER's FILE `bytes` FOR WHO HAS LEARNED ON FROM IT, by whatever teacher: `weights` in the place of its
+    /// own, for a body driven as `drive` says, and all else as it was - so that it is read, and played, as that one is.
+    /// Memory: `gpa`'s, the caller's.
+    pub fn encodeLearned(
+        gpa: Allocator,
+        bytes: []const u8,
+        weights: []const f32,
+        drive: geno.Drive,
+    ) ![]u8 {
+        var policy_shape: [8]u32 = undefined;
+        try NetworkFile.readShape(bytes, learner.average_block, &policy_shape);
+        const with_weights: []u8 = try NetworkFile.withBlock(gpa, bytes, .{
+            .name = learner.average_block,
+            .shape = &policy_shape,
+            .numbers = weights,
+        });
+        defer gpa.free(with_weights);
+        const rule: Meaning.Rule = try .read(gpa, bytes);
+        defer gpa.free(rule.numbers);
+        const own_rule: Meaning.Rule = try rule.drivenAs(gpa, drive);
+        defer gpa.free(own_rule.numbers);
+        const rule_shape: [2]u32 = own_rule.shape();
+        return NetworkFile.withBlock(gpa, with_weights, .{
+            .name = Meaning.rule_block,
+            .shape = &rule_shape,
+            .numbers = own_rule.numbers,
+        });
     }
 
     /// The player that the policy in `bytes` makes, played as `play_numbers` say (`play_names`); all else is read from

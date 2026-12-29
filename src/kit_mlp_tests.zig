@@ -965,6 +965,34 @@ test "kit_mlp: networks as a file - a block comes back by its name and shape, an
     try expectError(error.NotANetworkFile, NetworkFile.hasBlock(longer[0..bytes.len], "policy"));
 }
 
+test "kit_mlp: a file with another block in the place of one of its own - and every other one as it was" {
+    const NetworkFile = kit_mlp.NetworkFile;
+    const Block = NetworkFile.Block;
+    const blocks = [3]Block{
+        .{ .name = "before", .shape = &.{2}, .numbers = &.{ 1.5, -2.25 } },
+        .{ .name = "policy", .shape = &.{ 1, 1 }, .numbers = &.{3} },
+        .{ .name = "after", .shape = &.{ 3, 7 }, .numbers = &.{ 4, 5, 6 } },
+    };
+    // Another shape, and more numbers than it had: what comes after it has to move.
+    const other: Block = .{ .name = "policy", .shape = &.{ 2, 2, 9 }, .numbers = &.{ 10, 11, 12, 13 } };
+    for (std.enums.values(NetworkFile.NumberFormat)) |format| {
+        const bytes: []u8 = try NetworkFile.encodeAs(testing_allocator, &blocks, format);
+        defer testing_allocator.free(bytes);
+        const changed: []u8 = try NetworkFile.withBlock(testing_allocator, bytes, other);
+        defer testing_allocator.free(changed);
+        const written_so: [3]Block = .{ blocks[0], other, blocks[2] };
+        const expected: []u8 = try NetworkFile.encodeAs(testing_allocator, &written_so, format);
+        defer testing_allocator.free(expected);
+        try expectEqualSlices(u8, expected, changed);
+        // Its own block put back is the file as it was.
+        const as_before: []u8 = try NetworkFile.withBlock(testing_allocator, changed, blocks[1]);
+        defer testing_allocator.free(as_before);
+        try expectEqualSlices(u8, bytes, as_before);
+        const unknown: Block = .{ .name = "critic", .shape = &.{1}, .numbers = &.{1} };
+        try expectError(error.BlockMissing, NetworkFile.withBlock(testing_allocator, bytes, unknown));
+    }
+}
+
 test "kit_mlp: networks as a file in bfloat16 - half the numbers' bytes, each read back its nearest bfloat16" {
     // Numbers whose nearest bfloat16 is worked out by hand, each f32's top half rounded to the nearest and ties to the
     // even: 1 and -2.5 exact; pi (0x40490FDB) down to 3.140625 (0x4049); 1 + 3/512 (0x3F80C000) up to 1 + 1/128

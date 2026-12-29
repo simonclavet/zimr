@@ -6383,7 +6383,12 @@ pub const requests = [_]Request{
     // Rasterize (or measure when `coverage.len == 0`) a glyph missing from loaded TTFs using OS/browser native fonts.
     .{
         .name = "rasterizeFallbackGlyph",
-        .signature = fn (codepoint: u21, size_px: f32, script: ScriptHint, coverage: []u8) ?FallbackGlyph,
+        .signature = fn (
+            codepoint: u21,
+            size_px: f32,
+            script: ScriptHint,
+            coverage: []u8,
+        ) ?FallbackGlyph,
     },
     // Saved values, kept across runs: the value under `key` read into `buffer` (null when there is none, or when it
     // does not fit), written, or removed.
