@@ -155,6 +155,7 @@ pub const PairsThrough = struct {
     }
 
     /// The pairs' average slope, e - x, each by its share: the velocity at the point.
+    // lint:off dead-code: analytical property verified by zimrnum_flow tests
     pub fn averageSlope(pairs: *const PairsThrough) f64 {
         var slope_sum: f64 = 0.0;
         for (pairs.shares, pairs.data_xs) |share, data_x| {
@@ -556,6 +557,7 @@ pub const Tables = struct {
     /// average of each row's sum of p v^2 over the columns - the rows from t = 1 to 0 by the trapezoid rule, the
     /// columns a column's width each. What the board's ends cut off of the noise's tails is left out (about 1e-4 of
     /// the floor). Meaningful once every row is fresh.
+    // lint:off dead-code: analytical property verified by zimrnum_flow tests
     pub fn lossFloor(tables: *const Tables, mixture: Mixture) f64 {
         var trapezoid_weights: [time_rows]f64 = undefined;
         for (&trapezoid_weights, 0..) |*weight, row_index| {

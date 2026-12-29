@@ -966,6 +966,7 @@ pub fn Bmpc(comptime T: type) type {
             /// Plan from `observations` ([states][observation width]) under one head and under the ensemble - the same
             /// states, the same random stream, evaluation mode - gather every state's three plans, and score them under
             /// both models into `model_values`.
+            // lint:off dead-code: BMPC ensemble cross-scoring diagnostic oracle
             pub fn scoreUnderModels(
                 self: CrossScoring,
                 observations: []const T,
@@ -1027,6 +1028,7 @@ pub fn Bmpc(comptime T: type) type {
             }
 
             /// Delta R under `evaluator`: `kind`'s plan minus the policy's plan, averaged over the states.
+            // lint:off dead-code: BMPC ensemble cross-scoring diagnostic oracle
             pub fn meanAdvantage(
                 self: CrossScoring,
                 evaluator: Evaluator,
@@ -2082,6 +2084,7 @@ pub fn Bmpc(comptime T: type) type {
 
                 /// One frame - act, step every environment, store the rows, then the schedule's updates. Returns what
                 /// the schedule asked of this frame.
+                // lint:off dead-code: CPU reference BMPC trainer baseline
                 pub fn runFrame(self: *Self) !Schedule.Frame {
                     const frame_plan: Schedule.Frame = self.schedule.at(self.frame);
                     const frame_rng: Rng = self.rng.split(acting_stream).split(@intCast(self.frame));
@@ -2243,6 +2246,7 @@ pub fn Bmpc(comptime T: type) type {
                 /// The trainer's whole state as a file's worth of bytes (`state_file_magic` gives the layout). Memory:
                 /// the bytes are allocated with `gpa` and become the caller's to free; working memory is freed before
                 /// it returns.
+                // lint:off dead-code: BMPC trainer checkpoint serialization API
                 pub fn exportState(self: *Self, gpa: Allocator) ![]u8 {
                     var arena_state: ArenaAllocator = .init(gpa);
                     defer arena_state.deinit();
@@ -2413,6 +2417,7 @@ pub fn Bmpc(comptime T: type) type {
                 /// fresh episode from its restored stream, since the episodes the trainer was built with began from
                 /// the run's first. Refused (`error.StateRefused`) when `stateProblem` names one; nothing is changed
                 /// then. `gpa` is working memory, freed before it returns.
+                // lint:off dead-code: BMPC trainer checkpoint deserialization API
                 pub fn importState(self: *Self, gpa: Allocator, bytes: []const u8) !void {
                     if (try self.stateProblem(gpa, bytes)) |_| {
                         return error.StateRefused;

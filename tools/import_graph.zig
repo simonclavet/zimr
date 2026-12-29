@@ -97,6 +97,7 @@ pub const Graph = struct {
         return self.adj[id].items.len;
     }
 
+    // lint:off dead-code: symmetric Graph helper alongside outDegree
     pub fn inDegree(self: Graph, id: usize) usize {
         return self.rev[id].items.len;
     }

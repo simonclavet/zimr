@@ -1285,11 +1285,6 @@ const StarLayout = struct {
         return drawn_share * star.noteSizeInUnits(degree) * star.size_unit;
     }
 
-    /// A note's half-size were it no hero: what the drawing's details are measured in.
-    fn plainNoteHalfSize(star: StarLayout) f32 {
-        return params.sizes.note_size_in_units * star.size_unit;
-    }
-
     /// A chord's half-size in pixels.
     fn chordHalfSize(star: StarLayout, chord: ScaleChord) f32 {
         return chordSizeInUnits(&star.scale, chord) * star.size_unit;

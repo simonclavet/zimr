@@ -597,14 +597,6 @@ const State = struct {
     shadow_bias_min: f32 = 0.0008,
     status: [96]u8 = @splat(0),
     status_len: usize = 0,
-
-    /// The facing correction as a quaternion, about the robot's up axis.
-    ///
-    /// * Z IS UP IN THE ROBOT'S FRAME, so the yaw is about Z - not about Y, which is up for the
-    /// character side. Getting that wrong would tip the robot rather than turn it.
-    fn robotFacingYaw(self: *const State) Quat {
-        return zm.quatFromAxisAngle(vec(0, 0, 1), radFromDeg(self.robot_facing_yaw));
-    }
 };
 
 /// The scale taking this capture's units to the robot's metres - from the LIBRARY.

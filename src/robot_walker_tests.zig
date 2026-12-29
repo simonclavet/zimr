@@ -19,10 +19,12 @@ const matched_character = @import("matched_character.zig");
 const motion_jobs = @import("motion_jobs.zig");
 const page_heap = @import("page_heap.zig");
 const practice = @import("robot_walker_practice.zig");
+const rbt = @import("robot");
 const report = @import("test_report.zig");
 const robot_ground = @import("robot_ground.zig");
 const robot_stream = @import("robot_stream.zig");
 const robot_walker = @import("robot_walker.zig");
+const track = @import("robot_track.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -34,10 +36,19 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 
+const Quat = zm.Quat;
 const Vec = zm.Vec;
+const VecDouble = zm.VecDouble;
+const splat = zm.splat;
+const loadArr3 = zm.loadArr3;
+const qmul = zm.qmul;
+const quatFromAxisAngle = zm.quatFromAxisAngle;
+const rotate = zm.rotate;
+const storeArr3 = zm.storeArr3;
 const vec = zm.vec;
 const length3 = zm.length3;
 const tau = zm.tau;
+const degFromRad = zm.degFromRad;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 
@@ -403,6 +414,107 @@ test "robot_walker: where he leads the capsule stays with him, as calm as a walk
     }
 }
 
+test "robot_walker: who is slower than the keys say is asked for more, and then keeps their speed better" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    var lacks_mps: [2]f64 = @splat(0);
+    for (&lacks_mps, [_]f32{ 0, Settings.light.asks_more_share }) |*lacks, share| {
+        // Held lightly he goes ahead, aside and slanting, and looks ahead all the time. The more he is turned upright
+        // the slower he is: with four times the usual spring he lacks enough to tell what the asking does.
+        walker.settings = .light;
+        walker.settings.help.turning_frequency *= 2;
+        walker.settings.catches = null;
+        walker.settings.asks_more_share = share;
+        for ([_]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0.7, -0.7, 0) }) |way| {
+            var game: SmallGame = gameWith(walker, .level);
+            const walking: Asked = .{ .seconds = 1.5, .velocity = way * splat(walk_speed) };
+            _ = try play(&game, walker, &.{ .{ .seconds = 0.5 }, walking });
+            const from: VecDouble = game.capsule.place;
+            const steps: usize = 180;
+            for (0..steps) |_| {
+                try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = walking.velocity });
+            }
+            const gone: VecDouble = game.capsule.place - from;
+            const along: f64 = gone[0] * _f64(way[0]) + gone[1] * _f64(way[1]);
+            lacks.* += walk_speed - along / (steps * frame_seconds);
+        }
+    }
+    report.print("  {d:.2} m/s too slow; asked for it, {d:.2}\n", .{ lacks_mps[0] / 3, lacks_mps[1] / 3 });
+    try expect(lacks_mps[1] < 0.8 * lacks_mps[0]);
+}
+
+test "robot_walker: after a turn right about nobody asks him for more than he has made by then" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    // All of the new wish due at once, and by as much as a body can.
+    var shoots_past_mps: [2]f32 = @splat(0);
+    for (&shoots_past_mps, [_]f32{ 1.0e6, Settings.light.due_mps2 }) |*shoots_past, due_mps2| {
+        walker.settings = .light;
+        walker.settings.due_mps2 = due_mps2;
+        var game: SmallGame = gameWith(walker, .level);
+        const ahead: Asked = .{ .seconds = 2, .velocity = vec(practice.run_speed, 0, 0) };
+        _ = try play(&game, walker, &.{ .{ .seconds = 0.5 }, ahead });
+        for (0..120) |_| {
+            const back: Asked = .{ .seconds = frame_seconds, .velocity = -ahead.velocity, .facing = vec(-1, 0, 0) };
+            try goOn(&game, walker, back);
+            shoots_past.* = @max(shoots_past.*, -game.capsule.velocity[0] - practice.run_speed);
+        }
+    }
+    const all_at_once: f32, const by_what_is_due: f32 = shoots_past_mps;
+    report.print("  {d:.2} m/s past the speed asked, {d:.2} by what is due\n", .{ all_at_once, by_what_is_due });
+    try expect(by_what_is_due < 0.7 * all_at_once);
+}
+
+/// The character tipped over his feet to +x, stiff, with the speeds he has.
+fn tipOver(fleet: *track.Fleet, angle_rad: f32) void {
+    const data: *rbt.Data = &fleet.data[0];
+    const tip: Quat = quatFromAxisAngle(vec(0, 1, 0), angle_rad);
+    const root: Vec = loadArr3(data.joint_positions[0..3].*);
+    const feet: Vec = vec(root[0], root[1], fleet.levelUnder(0));
+    storeArr3(data.joint_positions[0..3], feet + rotate(tip, root - feet));
+    @memcpy(data.joint_positions[3..7], &@as([4]f32, qmul(tip, data.joint_positions[3..7].*)));
+    data.stage = .stale;
+    rbt.forward(fleet.m, data);
+}
+
+test "robot_walker: who is about to fall is caught, and while he stands or walks no hand is there" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    for ([_]f32{ 30, 45, 60 }) |tipped| {
+        for ([_]?Settings.Catch{ null, .{} }) |hand| {
+            walker.settings = .light;
+            walker.settings.catches = hand;
+            const usual_hertz: f32 = walker.settings.help.turning_frequency;
+            var game: SmallGame = gameWith(walker, .level);
+            const walks: Asked = .{ .seconds = 2, .velocity = .{ practice.walk_speed, 0, 0, 0 } };
+            _ = try play(&game, walker, &.{ .{ .seconds = 1 }, walks });
+            const fleet: *track.Fleet = walker.show.?.fleet;
+            const helped: *const track.Help = &fleet.options.task.help;
+            try expect(helped.turning_frequency < 1.1 * usual_hertz);
+            tipOver(fleet, tipped * tau / 360);
+            const leaned: f32 = degFromRad(walker.leansRad());
+            var most_hertz: f32 = 0;
+            for (0..90) |_| {
+                try goOn(&game, walker, .{ .seconds = frame_seconds });
+                most_hertz = @max(most_hertz, helped.turning_frequency);
+            }
+            const leans: f32 = degFromRad(walker.leansRad());
+            report.print("  leans {d:.0} degrees, {s}: helped at up to {d:.1} Hz, 1.5 s later leans {d:.0}\n", .{
+                leaned,
+                if (hand == null) "nobody there" else "caught",
+                most_hertz,
+                leans,
+            });
+            if (hand != null) {
+                try expect(most_hertz > 2 * usual_hertz and leans < 20);
+                try expectEqual(usual_hertz, helped.turning_frequency);
+            } else {
+                try expect(most_hertz == usual_hertz and leans > 30);
+            }
+        }
+    }
+}
+
 test "robot_walker: far out in a world he goes as he goes in its middle" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
@@ -540,6 +652,14 @@ test "robot_walker: networks measured - the game's own and a folder's, held as h
 // =============================================================================
 // The crowd that practises
 // =============================================================================
+
+/// A quarter of a crowd in each hold.
+const every_hold = [_]Hold{
+    Hold.looser.sharedBy(0.25),
+    Hold.lighter.sharedBy(0.25),
+    Hold.own_legs.sharedBy(0.25),
+    Hold.none.sharedBy(0.25),
+};
 
 /// A small crowd for a test, with the game's network. Memory: `gpa` serves many threads.
 fn testCrowd(gpa: Allocator, options: Crowd.Options) !*Crowd {
@@ -705,7 +825,7 @@ test "robot_walker_practice: whoever becomes as another is goes on as he does, t
         .chunks = 10,
         .threads = 1,
         .spread = 0.3,
-        .lessons = .{ .looser_share = 0.25, .lighter_share = 0.25, .shortest_life = 2, .longest_life = 6 },
+        .lessons = .{ .holds = &every_hold, .shortest_life = 2, .longest_life = 6 },
     });
     defer crowd.destroy();
     // Two seconds of chance: each has gone his own way, with a land, a wish and a leader of his own.
@@ -786,9 +906,16 @@ test "robot_walker_practice: in pairs the second begins a stretch as the first, 
         .in_pairs = true,
         .threads = 2,
         .spread = 0.2,
-        .lessons = .{ .looser_share = 0.5, .lighter_share = 0.25, .shortest_life = 0.3, .longest_life = 1 },
+        .lessons = .{ .holds = &every_hold, .shortest_life = 0.3, .longest_life = 1 },
     });
     defer crowd.destroy();
+    // A pair in each hold.
+    for (every_hold, 0..) |hold, pair| {
+        for (crowd.pupils[2 * pair ..][0..2]) |pupil| {
+            try expectEqual(pair, pupil.hold);
+            try expectEqual(hold.settings(), pupil.walker.settings);
+        }
+    }
     const table: *const Round = &crowd.round;
     try expectEqual(@as(usize, 3 * pupils), table.stretches);
     const both: []f32 = try gpa.alloc(f32, 2 * table.choice_width);
@@ -872,10 +999,10 @@ test "robot_walker_practice: crowd measured - decisions a second, and what each 
         try crowd.play(io);
         const seconds: f64 = _f64(started.untilNow(io, .awake).nanoseconds) * 1.0e-9;
         var all: Tally = .{};
-        for (crowd.tallies, std.enums.values(Hold)) |tally, hold| {
+        for (crowd.tallies[0..options.lessons.holds.len], options.lessons.holds) |tally, hold| {
             const decisions: f64 = _f64(@max(tally.decisions, 1));
             report.print("  {s:<8} {d:5} decisions, {d:3} falls, {d:.2} m/s off, pulled {d:.2}, turned {d:.2}:", .{
-                @tagName(hold),
+                hold.name,
                 tally.decisions,
                 tally.falls,
                 tally.speed_off_sum / decisions,

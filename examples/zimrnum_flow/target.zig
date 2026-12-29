@@ -98,6 +98,7 @@ pub const Drawing = struct {
     }
 
     /// The explainer's three bumps (`drawThreeBumps`), as a fresh drawing.
+    // lint:off dead-code: verified by zimrnum_flow tests
     pub fn threeBumps() Drawing {
         var drawing: Drawing = .{ .heights = undefined, .version = 0 };
         drawing.drawThreeBumps();

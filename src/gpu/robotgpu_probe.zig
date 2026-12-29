@@ -131,6 +131,7 @@ pub fn floatOffset(comptime Row: type, comptime field: FieldEnum(Row)) u32 {
     return @offsetOf(Row, @tagName(field)) / @sizeOf(f32);
 }
 
+// lint:off dead-code: probe row reflection helper used by device tests
 pub fn floatWidth(comptime Row: type, comptime field: FieldEnum(Row)) u32 {
     return @sizeOf(@FieldType(Row, @tagName(field))) / @sizeOf(f32);
 }

@@ -38,7 +38,7 @@ const _i32 = zm._i32;
 const _i64 = zm._i64;
 const _isize = zm._isize;
 const _usize = zm._usize;
-pub const colorFromHSV = types.colorFromHSV;
+const colorFromHSV = types.colorFromHSV;
 pub const Image = types.Image;
 const Rng = @import("runtime.zig").effects.rng.Rng;
 const codecs = @import("codecs.zig");
@@ -581,11 +581,8 @@ fn spriteFontKeyMatch(data: [*]const u8, i: usize, key: Color) bool {
 }
 
 const z = struct {
-    pub const colorFromHSV = types.colorFromHSV;
     pub const Rectangle = types.Rectangle;
     pub const Texture = types.Texture;
-    pub const Image = types.Image;
-    pub const RenderTexture = types.RenderTexture;
     pub const NPatchInfo = types.NPatchInfo;
 };
 
@@ -1165,79 +1162,20 @@ pub fn drawTexturePro(
     // (a whole text run, a sprite sheet) batch into one draw.
 }
 
-/// Draw a texture with rotation (radians) and uniform scale.
-pub fn drawTextureRotated(
-    gl: anytype,
-    texture: Texture,
-    position: Vec2,
-    rotation_rad: f32,
-    scale: f32,
-    tint: Color,
-) void {
-    requireGl(gl);
-    const w: f32 = _f32(texture.width);
-    const h: f32 = _f32(texture.height);
-    const source: Rectangle = .{ .x = 0, .y = 0, .width = w, .height = h };
-    const dest: Rectangle = .{ .x = position[0], .y = position[1], .width = w * scale, .height = h * scale };
-    drawTexturePro(gl, texture, source, dest, .{ 0, 0 }, rotation_rad, tint);
-}
-
-/// Draw a texture at (posX, posY).
-pub fn drawTexture(
-    gl: anytype,
-    texture: Texture,
-    posX: i32,
-    posY: i32,
-    tint: Color,
-) void {
-    requireGl(gl);
-    drawTextureRotated(gl, texture, .{ @floatFromInt(posX), @floatFromInt(posY) }, 0, 1.0, tint);
-}
-
-/// Draw a texture at a Vec2 position.
-pub fn drawTextureV(
-    gl: anytype,
-    texture: Texture,
-    position: Vec2,
-    tint: Color,
-) void {
-    requireGl(gl);
-    drawTextureRotated(gl, texture, position, 0, 1.0, tint);
-}
-
-/// Draw a sub-rectangle of a texture at `position`.
-pub fn drawTextureRec(
-    gl: anytype,
-    texture: Texture,
-    source: Rectangle,
-    position: Vec2,
-    tint: Color,
-) void {
-    requireGl(gl);
-    const dest: Rectangle = .{
-        .x = position[0],
-        .y = position[1],
-        .width = @abs(source.width),
-        .height = @abs(source.height),
-    };
-    drawTexturePro(gl, texture, source, dest, .{ 0, 0 }, 0.0, tint);
-}
-
 // Texture validity helpers
+// lint:off dead-code: raylib validity parity (tested)
 pub fn isTextureValid(texture: Texture) bool {
     return texture.id > 0;
 }
 
-pub fn isImageValid(image: z.Image) bool {
+// lint:off dead-code: raylib validity parity (tested)
+pub fn isImageValid(image: Image) bool {
     return image.data != null and image.width > 0 and image.height > 0 and image.format > 0;
-}
-
-pub fn isRenderTextureValid(target: z.RenderTexture) bool {
-    return target.id > 0 and target.texture.id > 0 and target.depth.id > 0;
 }
 
 // Color helpers (pure functions)
 /// Compare two colors for component-wise equality.
+// lint:off dead-code: raylib color parity (tested)
 pub fn colorIsEqual(col1: Color, col2: Color) bool {
     return col1.r == col2.r and col1.g == col2.g and col1.b == col2.b and col1.a == col2.a;
 }
@@ -1249,21 +1187,25 @@ pub fn fade(color: Color, alpha_in: f32) Color {
 }
 
 /// Pack a Color into a 0xRRGGBBAA hex int.
+// lint:off dead-code: raylib color parity
 pub fn colorToInt(color: Color) i32 {
     return @bitCast(color.toHex());
 }
 
 /// Convert a Color to four floats in [0, 1].
+// lint:off dead-code: raylib color parity
 pub fn colorNormalize(color: Color) Vec {
     return color.toVec();
 }
 
 /// Convert four normalized floats back to Color.
+// lint:off dead-code: raylib color parity
 pub fn colorFromNormalized(normalized: Vec) Color {
     return Color.fromVec(normalized); // fromVec clamps to [0,1] (raylib semantics)
 }
 
 /// Convert a Color to HSV. Hue in [0, 360], saturation/value in [0, 1].
+// lint:off dead-code: raylib color parity
 pub fn colorToHSV(color: Color) Vec {
     var hsv: Vec = color.toHSV(); // 0..1 from zm
     hsv[0] *= 360.0; // raylib hue is degrees
@@ -1272,6 +1214,7 @@ pub fn colorToHSV(color: Color) Vec {
 
 /// Multiply two colors component-wise (each channel scaled by the
 /// corresponding tint channel / 255).
+// lint:off dead-code: raylib color parity
 pub fn colorTint(color: Color, tint: Color) Color {
     return .{
         .r = @intCast(@divFloor(@as(i32, color.r) * @as(i32, tint.r), 255)),
@@ -1282,6 +1225,7 @@ pub fn colorTint(color: Color, tint: Color) Color {
 }
 
 /// Adjust brightness in [-1, 1]. Negative values darken, positive lighten.
+// lint:off dead-code: raylib color parity
 pub fn colorBrightness(color: Color, factor_in: f32) Color {
     var factor: f32 = factor_in;
     if (factor > 1.0) {
@@ -1307,6 +1251,7 @@ pub fn colorBrightness(color: Color, factor_in: f32) Color {
 }
 
 /// Adjust contrast in [-1, 1]. Pivots around 0.5 (mid-gray).
+// lint:off dead-code: raylib color parity
 pub fn colorContrast(color: Color, contrast_in: f32) Color {
     var contrast: f32 = contrast_in;
     if (contrast < -1.0) {
@@ -1344,6 +1289,7 @@ pub fn colorContrast(color: Color, contrast_in: f32) Color {
 }
 
 /// Replace alpha channel with normalized alpha [0, 1].
+// lint:off dead-code: raylib color parity
 pub fn colorAlpha(color: Color, alpha_in: f32) Color {
     return color.alpha(alpha_in);
 }
@@ -1387,11 +1333,13 @@ pub fn colorAlphaBlend(
 }
 
 /// Linearly interpolate between two colors. `factor` is clamped to [0, 1].
+// lint:off dead-code: raylib color parity
 pub fn colorLerp(color1: Color, color2: Color, factor_in: f32) Color {
     return color1.lerp(color2, clamp(factor_in, 0.0, 1.0));
 }
 
 /// Unpack a 0xRRGGBBAA hex value into a Color.
+// lint:off dead-code: raylib color parity
 pub fn getColor(hexValue: u32) Color {
     return .{
         .r = @intCast((hexValue >> 24) & 0xff),
@@ -1524,6 +1472,7 @@ pub fn imageDrawPixel(
     }
 }
 
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDrawPixelV(
     dst: *Image,
     position: Vec2,
@@ -1690,6 +1639,7 @@ pub fn imageDrawRectangle(
     );
 }
 
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDrawRectangleV(
     dst: *Image,
     position: Vec2,
@@ -1707,6 +1657,7 @@ pub fn imageDrawRectangleV(
 }
 
 /// Hollow rectangle outline (4 thick edges).
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDrawRectangleLines(
     dst: *Image,
     rec: Rectangle,
@@ -1755,6 +1706,7 @@ pub fn imageDrawCircle(
     }
 }
 
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDrawCircleV(
     dst: *Image,
     center: Vec2,
@@ -1794,6 +1746,7 @@ pub fn imageDrawCircleLines(
     }
 }
 
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDrawCircleLinesV(
     dst: *Image,
     center: Vec2,
@@ -2082,6 +2035,7 @@ pub fn imageDraw(
 
 /// Fill the entire image with a single color. Uses doubling-copy for
 /// O(n log n) writes after the first pixel - same trick as raylib.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageClearBackground(dst: *Image, color: Color) void {
     if (dst.data == null or dst.width == 0 or dst.height == 0) {
         return;
@@ -2112,6 +2066,7 @@ pub fn imageClearBackground(dst: *Image, color: Color) void {
 // converts to R8G8B8A8 first.
 
 /// Multiply every RGB pixel by `color` (alpha unchanged).
+// lint:off dead-code: raylib CPU image parity
 pub fn imageColorTint(image: *Image, color: Color) void {
     if (image.data == null or image.pixelFormat() != .uncompressed_r8g8b8a8) {
         return;
@@ -2127,6 +2082,7 @@ pub fn imageColorTint(image: *Image, color: Color) void {
 }
 
 /// Convert to grayscale using luma weights.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageColorGrayscale(image: *Image) void {
     if (image.data == null or image.pixelFormat() != .uncompressed_r8g8b8a8) {
         return;
@@ -2145,6 +2101,7 @@ pub fn imageColorGrayscale(image: *Image) void {
 }
 
 /// Adjust brightness in [-255, 255]. Add to each channel, clamp.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageColorBrightness(image: *Image, brightness: i32) void {
     if (image.data == null or image.pixelFormat() != .uncompressed_r8g8b8a8) {
         return;
@@ -2167,6 +2124,7 @@ pub fn imageColorBrightness(image: *Image, brightness: i32) void {
 }
 
 /// Replace one color with another. Match is bytewise-exact.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageColorReplace(
     image: *Image,
     color: Color,
@@ -2337,6 +2295,7 @@ pub fn imageCrop(
 /// with `alpha <= threshold * 255` are considered transparent for
 /// the purposes of cropping.  No-op if the image is already tight or
 /// fully transparent.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageAlphaCrop(
     gpa: Allocator,
     image: *Image,
@@ -2398,6 +2357,7 @@ pub fn imageAlphaMask(image: *Image, mask: Image) void {
 /// is used only for a scratch buffer; image data is mutated in place.
 /// `kernel` is a flat row-major oddxodd matrix; pass e.g. a 3x3
 /// kernel as `&[_]f32{ 0, -1, 0, -1, 5, -1, 0, -1, 0 }`.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageKernelConvolution(
     gpa: Allocator,
     image: *Image,
@@ -2489,6 +2449,7 @@ pub fn imageKernelConvolution(
 ///   - others -> unchanged (function is a no-op for unsupported combos)
 /// Error diffusion: 7/16 right, 3/16 below-left, 5/16 below, 1/16
 /// below-right (classic Floyd-Steinberg coefficients).
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDither(
     gpa: Allocator,
     image: *Image,
@@ -2591,6 +2552,7 @@ pub fn imageDither(
 }
 
 /// Flip image vertically in place.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageFlipVertical(image: *Image) void {
     if (image.data == null) {
         return;
@@ -2619,6 +2581,7 @@ pub fn imageFlipVertical(image: *Image) void {
 }
 
 /// Flip image horizontally in place.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageFlipHorizontal(image: *Image) void {
     if (image.data == null) {
         return;
@@ -3279,6 +3242,7 @@ pub fn imageRotate(
 
 // Image alpha clear / contrast / triangle drawing
 /// Clear pixels below an alpha threshold to a fill color.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageAlphaClear(
     image: *Image,
     color: Color,
@@ -3301,6 +3265,7 @@ pub fn imageAlphaClear(
 }
 
 /// Adjust contrast in-place. `contrast` in [-100, 100].
+// lint:off dead-code: raylib CPU image parity
 pub fn imageColorContrast(image: *Image, contrast_in: f32) void {
     if (image.data == null or image.pixelFormat() != .uncompressed_r8g8b8a8) {
         return;
@@ -3395,6 +3360,7 @@ pub fn imageDrawTriangle(
 /// `imageDrawTriangle` already uses.  Behaves like raylib's
 /// `ImageDrawTriangleEx`.
 /// Degenerate triangle (zero area) -> silent no-op.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDrawTriangleGradient(
     dst: *Image,
     v1: Vec2,
@@ -3483,6 +3449,7 @@ pub fn imageDrawTriangleGradient(
     }
 }
 
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDrawTriangleLines(
     dst: *Image,
     v1: Vec2,
@@ -3496,6 +3463,7 @@ pub fn imageDrawTriangleLines(
 }
 
 /// Triangle fan: triangles share `points[0]`.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDrawTriangleFan(
     dst: *Image,
     points: []const Vec2,
@@ -3510,6 +3478,7 @@ pub fn imageDrawTriangleFan(
 }
 
 /// Triangle strip: each new vertex extends the previous two.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageDrawTriangleStrip(
     dst: *Image,
     points: []const Vec2,
@@ -3665,6 +3634,7 @@ pub fn imageFromChannel(
 /// case for textures used as mip pyramids).  Other uncompressed
 /// formats are converted to RGBA8 first via the caller's choice
 /// of `imageFormat`.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageMipmaps(
     gpa: Allocator,
     image: *Image,
@@ -3952,6 +3922,7 @@ test "imageFormat: non-positive dimensions return InvalidDimensions" {
 /// Result has `mipmaps = 1` regardless of the source.  No bounds
 /// clamping - caller must keep `rec` within the source.  Free with
 /// `unloadImage(gpa, sub)` using the same allocator.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageFromImage(
     gpa: Allocator,
     image: Image,
@@ -4011,6 +3982,7 @@ inline fn lerpColor(
 /// rotate the gradient axis by 90 deg-direction, then for each pixel
 /// project its position onto that axis and lerp between `start` and
 /// `end`.  Caller frees with `unloadImage(gpa, img)`.
+// lint:off dead-code: raylib CPU image parity
 pub fn genImageGradientLinear(
     gpa: Allocator,
     width: i32,
@@ -4056,6 +4028,7 @@ pub fn genImageGradientLinear(
 /// is a [0, 1] knob: at 0 the gradient starts at the centre; closer to
 /// 1 the inner color spreads further before fading.  Caller frees with
 /// `unloadImage(gpa, img)`.
+// lint:off dead-code: raylib CPU image parity
 pub fn genImageGradientRadial(
     gpa: Allocator,
     width: i32,
@@ -4095,6 +4068,7 @@ pub fn genImageGradientRadial(
 /// Square (Manhattan-distance) gradient from `inner` (centre) to
 /// `outer` (edge).  `density` works the same as in
 /// `genImageGradientRadial`.  Caller frees with `unloadImage(gpa, img)`.
+// lint:off dead-code: raylib CPU image parity
 pub fn genImageGradientSquare(
     gpa: Allocator,
     width: i32,
@@ -4136,6 +4110,7 @@ pub fn genImageGradientSquare(
 /// text bytes are copied left-to-right, top-to-bottom; if `text`
 /// is shorter than the image the remaining pixels stay zero
 /// (allocator zeroes); if longer the excess is silently truncated.
+// lint:off dead-code: raylib CPU image parity
 pub fn genImageText(
     gpa: Allocator,
     width: i32,
@@ -4270,6 +4245,7 @@ pub fn imageResize(
 /// Resize image using nearest-neighbor sampling.  Best for pixel art
 /// or when crisp pixel boundaries are desired.  Faster than
 /// `imageResize`.  Pass the same allocator the image was created with.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageResizeNN(
     gpa: Allocator,
     image: *Image,
@@ -4430,6 +4406,7 @@ pub fn imageResizeCanvas(
 /// Pad image to next power-of-two dimensions.  Useful for OpenGL ES 2
 /// (and WebGL 1) which require POT textures for mipmaps and certain
 /// wrap modes.  New padding is filled with `fill`.
+// lint:off dead-code: raylib CPU image parity
 pub fn imageToPOT(
     gpa: Allocator,
     image: *Image,

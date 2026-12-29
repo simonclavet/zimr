@@ -66,13 +66,18 @@ const VecDouble = zm.VecDouble;
 const vec = zm.vec;
 const vec_zero = zm.vec_zero;
 const splat = zm.splat;
+const rotate = zm.rotate;
+const smoothStep01 = zm.smoothStep01;
 const length3 = zm.length3;
 const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _i32 = zm._i32;
 const _usize = zm._usize;
+const acosRad = zm.acosRad;
+const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
+const clampLength2 = zm.clampLength2;
 const lerp = zm.lerp;
 const tau = zm.tau;
 
@@ -160,6 +165,8 @@ pub const Settings = struct {
     /// The most it pulls while the capsule jumps, falls, or stands on something that is no land: as a share of his
     /// weight. There it lifts him too, whatever `help` says.
     most_share_off_the_land: f32 = 5,
+    /// AND WHERE HE IS ABOUT TO FALL, HE IS CAUGHT (`Catch`); null: he is not.
+    catches: ?Catch = .{},
     /// How fast his leader's place comes to the capsule's: it closes this many times the gap in a second.
     draws_per_second: f32 = 14,
     /// HIS LEADER WAITS FOR HIM: before each decision he comes back by this share of the way to where the body is. So
@@ -187,6 +194,19 @@ pub const Settings = struct {
     leads_share: f32 = 0.5,
     /// How calmly the capsule comes to him, where he leads: a spring's frequency, in Hz, that never swings past him.
     capsule_comes_hertz: f32 = 1.5,
+    /// HE IS ASKED FOR MORE WHERE HE IS SLOWER THAN HE COULD BE BY NOW (`Walker.noteWhatHeLacks`): on top of the keys
+    /// his leader hears so many times what his body lacks of the speed that is due, and this many m/s at most. At 0 his
+    /// leader goes as fast as the keys say, and he behind it as fast as he can keep up, which may be slower for good.
+    asks_more_share: f32 = 2,
+    asks_more_mps: f32 = 1.5,
+    /// HOW SOON A NEW WISH IS DUE: what was due goes over into it by so many m/s2, about as fast as a body can that is
+    /// held by one weight or two. Counted from the keys themselves he lacks all of a turn right about at once: then his
+    /// leader still asked for more when he had made it, and at the run he shot past the speed asked, by 0.6 m/s to 0.9.
+    due_mps2: f32 = 16,
+    /// But nobody asks him to go faster than that for it. At a walk he can always do a little more; at a run he does
+    /// nearly all he can already, and whoever asks for much more makes him fall. With a hand to catch him (`catches`) 8
+    /// is no risk; without one, 6 was already as much as he bore.
+    fastest_mps: f32 = 8,
     /// THE LEASH between the two (`robot_track.Help.Leash`): how long it is, in metres, how softly it brakes, and the
     /// most it pulls him by, as a share of his weight.
     leash_metres: f32 = 0.6,
@@ -195,6 +215,17 @@ pub const Settings = struct {
     /// HOW HIS JOINTS ARE DRIVEN: as in the body that his network learned in (null), or otherwise, as with
     /// `light_joints`. Nobody's joints change while he walks: he is begun again with the new ones, beside the capsule.
     drive: ?geno.Drive = light_joints,
+
+    /// A HAND THAT CATCHES HIM, and is not there while he stands: the further his hips lean from upright, the more
+    /// quickly he is turned back, from `from_rad` on, and at `whole_rad` with this frequency, in Hz.
+    ///
+    /// It only turns him. One that also drew him along kept him from falling no better, but he was faster with it: so
+    /// in a night of practice he could have learned to lean for it.
+    pub const Catch = struct {
+        from_rad: f32 = 20 * tau / 360.0,
+        whole_rad: f32 = 45 * tau / 360.0,
+        turning_frequency: f32 = 8,
+    };
 
     /// HELD FIRMLY, for a game whose player has to go just as the keys say: they alone lead the capsule, and he is
     /// drawn after it by up to four times his weight, without a free play, on the joints that his network learned with.
@@ -207,7 +238,26 @@ pub const Settings = struct {
             .lifts_share = 0.2,
         },
         .leads_share = 0,
+        .asks_more_share = 0,
         .drive = null,
+        .catches = null,
+    };
+
+    /// HELD LIGHTLY, for a network that has practised so (`robot_walker_practice.Hold`): at most his own weight draws
+    /// him along, three quarters of the lead are his, his joints are helped by half as much as he begins, and what
+    /// turns him upright is a spring sixteen times as soft.
+    pub const light: Settings = .{
+        .help = .{
+            .most_share = 1,
+            .joints_share = 0.25,
+            .turning_frequency = 1,
+            .none_under = -10,
+            .all_over = -9,
+            .lifts_share = 0.2,
+            .rest_metres = 0.05,
+            .rest_speed = swingingSpeed(0.05),
+        },
+        .leads_share = 0.75,
     };
 
     /// GIVES THE PULL A FREE PLAY, in one number (`track.Help.rest_metres`): so far his hips may swing beside their
@@ -273,6 +323,8 @@ const jumping_speed: f32 = 2;
 /// Something holds a capsule that goes at less than this share of what it is asked, for longer than so many seconds.
 const goes_nowhere_share: f32 = 0.05;
 const held_after_seconds: f32 = 0.05;
+/// Over about so many seconds it is noted how much slower he goes than is due: about a step of his gait.
+const lacks_for_seconds: f32 = 0.15;
 
 /// How high his hips are over his soles as he stands, in metres: about.
 const standing_hips: f32 = 0.86;
@@ -335,6 +387,10 @@ pub const Walker = struct {
     capsule: Capsule = .{ .place = .{ 0, 0, 0 } },
     /// For how long something has held the capsule along the world's x and along its y (`noteWhatHoldsIt`).
     held_seconds: [2]f32 = .{ 0, 0 },
+    /// The speed that is due over the ground by now (`Settings.due_mps2`), and what his body lacks of it, in m/s
+    /// (`noteWhatHeLacks`).
+    due_velocity: Vec = vec_zero,
+    lacks_velocity: Vec = vec_zero,
     tops: [land_count]f64 = @splat(0),
     /// The land in his world: as his body meets it, and as his leader treads on it (`layLand`).
     body_tops: [land_count]f32 = @splat(0),
@@ -715,6 +771,7 @@ pub const Walker = struct {
         const was_off_the_land: bool = walker.is_off_the_land;
         walker.capsule = capsule;
         walker.noteWhatHoldsIt(seconds);
+        walker.noteWhatHeLacks(seconds);
         const has_his_joints: bool = eql(walker.wantedDrive(), walker.player.drive);
         const is_behind_it: bool = walker.show != null and has_his_joints and !walker.hasLostIt();
         if (!is_behind_it) {
@@ -872,6 +929,8 @@ pub const Walker = struct {
         walker.centre_before = walker.centreNow();
         walker.centre_after = walker.centre_before;
         walker.noteCentre();
+        walker.due_velocity = vec_zero;
+        walker.lacks_velocity = vec_zero;
         walker.times_begun += 1;
     }
 
@@ -1015,6 +1074,11 @@ pub const Walker = struct {
         if (help.most_share == 0) {
             return .{};
         }
+        if (walker.settings.catches) |hand| {
+            const share: f32 = smoothStep01((walker.leansRad() - hand.from_rad) / (hand.whole_rad - hand.from_rad));
+            const usual: f32 = help.turning_frequency;
+            help.turning_frequency = lerp(usual, @max(usual, hand.turning_frequency), share);
+        }
         var leash: track.Help.Leash = walker.settings.leash();
         leash.place = walker.capsuleIn(-if (walker.show) |show| show.owed_seconds else 0);
         leash.velocity = walker.capsule.velocity;
@@ -1076,22 +1140,56 @@ pub const Walker = struct {
         }
     }
 
-    /// WHAT THE PLAYER ASKS, AS HIS LEADER HEARS IT: where something holds the capsule, nothing.
+    /// HOW MUCH SLOWER HE GOES THAN IS DUE (`Settings.due_mps2`), over about a step of his gait, in which his centre of
+    /// mass goes faster and slower by itself. In the air he can do nothing about it, and before a wall there is nothing
+    /// that he lacks.
+    fn noteWhatHeLacks(walker: *Walker, seconds: f32) void {
+        const goes_over: Vec = walker.askedByTheKeys() - walker.due_velocity;
+        walker.due_velocity += clampLength2(goes_over, 0, walker.settings.due_mps2 * seconds);
+        const his_velocity: Vec = vec(walker.centre_velocity[0], walker.centre_velocity[1], 0);
+        const lacks: Vec = if (walker.is_off_the_land) vec_zero else walker.due_velocity - his_velocity;
+        walker.lacks_velocity = lerp(lacks, walker.lacks_velocity, @exp(-seconds / lacks_for_seconds));
+        inline for (0..2) |axis| {
+            if (walker.isHeldAlong(axis)) {
+                walker.lacks_velocity[axis] = 0;
+            }
+        }
+    }
+
+    fn isHeldAlong(walker: *const Walker, axis: usize) bool {
+        return walker.held_seconds[axis] > held_after_seconds;
+    }
+
+    /// WHAT THE PLAYER ASKS OVER THE GROUND, in m/s: where something holds the capsule, nothing.
     ///
     /// Who heard the keys there ran on into the wall, as far as the anchor let him that draws him back: 0.44 m at a
     /// run, and with half the lead twice that. The force drew his body after him, with up to all its weights, and one
     /// whose jump had brought him over the wall's edge stood up there until the key was let go.
-    fn askedInput(walker: *const Walker) CharacterInput {
+    fn askedByTheKeys(walker: *const Walker) Vec {
         const capsule: Capsule = walker.capsule;
         var wanted: Vec = vec(capsule.wanted_velocity[0], capsule.wanted_velocity[1], 0);
         inline for (0..2) |axis| {
-            if (walker.held_seconds[axis] > held_after_seconds) {
+            if (walker.isHeldAlong(axis)) {
                 wanted[axis] = 0;
             }
         }
+        return wanted;
+    }
+
+    /// WHAT HIS LEADER HEARS: what the player asks, and more of it while his body is slower (`noteWhatHeLacks`). Where
+    /// nothing is asked he stands, however his body sways.
+    fn askedInput(walker: *const Walker) CharacterInput {
+        const settings: Settings = walker.settings;
+        var wanted: Vec = walker.askedByTheKeys();
+        const goes_somewhere: bool = length3(wanted) > 0;
+        if (goes_somewhere) {
+            const more: Vec = walker.lacks_velocity * splat(settings.asks_more_share);
+            const fastest_mps: f32 = @max(length3(wanted), settings.fastest_mps);
+            wanted = clampLength2(wanted + clampLength2(more, 0, settings.asks_more_mps), 0, fastest_mps);
+        }
         return .{
             .velocity = toMotions(wanted),
-            .aim_direction = if (capsule.facing) |facing| toMotions(facing) else null,
+            .aim_direction = if (walker.capsule.facing) |facing| toMotions(facing) else null,
         };
     }
 
@@ -1204,6 +1302,14 @@ pub const Walker = struct {
     pub fn headHeight(walker: *const Walker) f32 {
         const show: *const ChunkShow = if (walker.show) |*show| show else return 0;
         return show.fleet.data[0].body_positions[show.rising.?.head_body][2] - show.fleet.levelUnder(0);
+    }
+
+    /// How far his hips lean from upright, whichever way.
+    pub fn leansRad(walker: *const Walker) f32 {
+        const show: *const ChunkShow = if (walker.show) |*show| show else return 0;
+        const fleet: *const track.Fleet = show.fleet;
+        const up: Vec = rotate(fleet.data[0].body_orientations[fleet.root], fleet.root_up);
+        return acosRad(clamp(up[2], -1, 1));
     }
 
     /// The way from where his hips would be over the capsule, as it stands, to where they are.

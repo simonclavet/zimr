@@ -62,6 +62,7 @@ const sortSlice = std.mem.sort;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
+const eql = std.mem.eql;
 const zm = @import("zm");
 const turnsFromRad = zm.turnsFromRad;
 const radFromTurns = zm.radFromTurns;
@@ -4678,6 +4679,7 @@ pub const VehicleEngine = struct {
     fn applyDamping(self: *VehicleEngine, dt: f32) void {
         self.current_rpm *= @max(0.0, 1.0 - self.angular_damping * dt);
     }
+    // lint:off dead-code: Jolt vehicle sleep parity helper
     fn allowSleep(self: *const VehicleEngine) bool {
         return self.current_rpm <= 1.01 * self.min_rpm;
     }
@@ -4715,6 +4717,7 @@ pub const VehicleTransmission = struct {
     fn getClutchFriction(self: *const VehicleTransmission) f32 {
         return self.clutch_friction;
     }
+    // lint:off dead-code: Jolt vehicle sleep parity helper
     fn isSwitchingGear(self: *const VehicleTransmission) bool {
         return self.gear_switch_time_left > 0.0;
     }
@@ -4728,6 +4731,7 @@ pub const VehicleTransmission = struct {
         }
         return self.gear_ratios[@intCast(self.current_gear - 1)];
     }
+    // lint:off dead-code: Jolt vehicle sleep parity helper
     fn allowSleep(self: *const VehicleTransmission) bool {
         return self.gear_switch_time_left <= 0.0 and
             self.clutch_release_time_left <= 0.0 and
@@ -10007,7 +10011,7 @@ pub const Skeleton = struct {
     pub fn jointIndex(self: *const Skeleton, name: []const u8) i32 {
         var i: usize = 0;
         while (i < self.joints.len) : (i += 1) {
-            if (std.mem.eql(u8, self.joints[i].name, name)) {
+            if (eql(u8, self.joints[i].name, name)) {
                 return @intCast(i);
             }
         }
@@ -14348,9 +14352,6 @@ pub const CharacterContactListener = struct {
 const CharContactKey = struct {
     body: BodyIndex,
     sub: u32,
-    fn eql(a: CharContactKey, b: CharContactKey) bool {
-        return a.body == b.body and a.sub == b.sub;
-    }
 };
 
 /// Settings the user provides via ExtendedUpdate (Jolt's ExtendedUpdateSettings). Vectors are

@@ -100,7 +100,6 @@ const categorical = zn.categorical;
 const entropyRows = zn.entropyRows;
 const flowPathPoint = zn.flowPathPoint;
 const flowTimeFeatures = zn.flowTimeFeatures;
-const gradient = zn.gradient;
 const initXavier = zn.initXavier;
 const meanAll = zn.meanAll;
 const minimum = zn.minimum;
@@ -114,7 +113,6 @@ const squashCorrection = zn.squashCorrection;
 const stdDev = zn.stdDev;
 const stepParameters = zn.stepParameters;
 const symexp = zn.symexp;
-const variance = zn.variance;
 const xPredictionStep = zn.xPredictionStep;
 const xPredictionTarget = zn.xPredictionTarget;
 const zeros = zn.zeros;
@@ -1981,17 +1979,6 @@ pub fn SquashedGaussian(comptime T: type) type {
     return struct {
         const Self = @This();
         const half_log_tau: T = 0.918938533204672741780329736406;
-        const log_two: T = 0.693147180559945309417232121458;
-
-        /// `log(1 + e^x)`, by the same shifted `log1p` form the tensor-level `softplus` uses.
-        ///
-        /// Inlined rather than allocating a one-element tensor to call the op. The identity is
-        /// `log(1 + e^x) = max(x, 0) + log1p(e^-|x|)`, so the exponential is only ever taken of a
-        /// negative number and cannot overflow - and `log1p` never forms the 1, so the tail
-        /// survives instead of rounding to zero around x = -50.
-        fn softplusOf(x: T) T {
-            return zm.softplus(x);
-        }
 
         /// The range `log_std` is clamped into, SAC's usual values.
         ///

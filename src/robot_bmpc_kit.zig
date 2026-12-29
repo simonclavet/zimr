@@ -880,6 +880,7 @@ pub fn KitWorldModel(comptime M: type) type {
         /// drawn from `rng` split by dynamics head, then step, then value head - the CPU agent's `WorldModelLoss`
         /// splits its generator so, and the kit drops exactly its units. A null `rng` keeps every unit (no dropout,
         /// bit for bit). Nothing to write when the value heads do not drop out (`LossOptions.value_dropout`).
+        // lint:off dead-code: GPU kit CPU-parity dropout mask writer
         pub fn writeValueDropoutMasks(
             world_model: Self,
             acts: []f32,
@@ -986,6 +987,7 @@ pub fn KitWorldModel(comptime M: type) type {
 
         /// Every head application's per-row cross-entropy into its `row_losses_offset` (`twohot_fwd`) - what a
         /// report reads back to form the loss's value; the backward does not need it.
+        // lint:off dead-code: GPU kit diagnostic loss readback
         pub fn rowLosses(world_model: Self, pipe: *Pipe) void {
             const rollout: Rollout = world_model.rollout;
             for (rollout.dynamics_heads, 0..) |_, head_index| {
@@ -2129,6 +2131,7 @@ pub fn KitPolicyPlans(comptime M: type) type {
         }
 
         /// The plans' standard normal noise, [horizon][rows][action], written into the host's copy of acts.
+        // lint:off dead-code: GPU kit CPU-parity noise writer
         pub fn writeNoise(policy_plans: Self, acts: []f32, noise: []const f32) void {
             @memcpy(acts[policy_plans.noise_offset..][0..noise.len], noise);
         }
@@ -2662,6 +2665,7 @@ pub fn KitPlanner(comptime M: type) type {
         };
 
         /// `Signals` for `state` from the device's acts after a decision; `simnorm_group` is the latent's group size.
+        // lint:off dead-code: GPU kit diagnostic uncertainty signals reader
         pub fn readSignals(
             planner: Self,
             device_acts: []const f32,
@@ -3580,6 +3584,7 @@ pub fn KitTrainer(comptime M: type, comptime Environment: type) type {
 
         /// One frame (this type's head) - act, step every environment, store the rows, advance, then the schedule's
         /// updates. Returns what the schedule asked of the frame.
+        // lint:off dead-code: GPU kit BMPC training loop entry point
         pub fn runFrame(trainer: *Self, pipe: *Pipe) !Tdmpc.Schedule.Frame {
             const frame_plan: Tdmpc.Schedule.Frame = trainer.schedule.at(trainer.frame);
             // This frame's acting generator: the acting stream, split by the frame - the CPU trainer's own, so both

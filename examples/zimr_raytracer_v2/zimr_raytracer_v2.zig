@@ -1419,17 +1419,6 @@ fn uploadActivePresetMaterialsOnly(s: *State) void {
     }
 }
 
-/// Extract raw triangles from an arbitrary `.obj`, `.glb` (glTF binary), or `.stl`
-/// buffer via `raytracer.loadExternalTriangles` (`z.loadTrianglesFromBytes`).
-pub fn extractExternalMeshTriangles(
-    gpa: Allocator,
-    bytes: []const u8,
-    filename: []const u8,
-    max_tris: usize,
-) ![]bvh.Triangle {
-    return rt.loadExternalTriangles(gpa, bytes, filename, max_tris);
-}
-
 /// Load `DragonAttenuation.glb` (135k tris) on demand: reads directly from `assets/models/`
 /// on native executables, or fetches lazily via `z.http_fetch` in the served web
 /// gallery so standalone offline HTML stays compact.

@@ -1,3 +1,4 @@
+//! lint:off dead-code: documented @SpirvType spike (see src/notes/spikes/README.md)
 // Spike: storage buffers via the zm helpers (the first end-to-end-working
 // @SpirvType resource path). Compiles to a real var<storage> binding +
 // indexed load/store; spv2wgsl translates it to native WGSL.

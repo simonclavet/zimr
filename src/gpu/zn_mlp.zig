@@ -1715,6 +1715,7 @@ inline fn tensorProduct(comptime product: BlockedProduct, id: u32) void {
 /// the twin's order, so the two agree to the bit: what a test compares (`gpu_learn_tests.zig`), so that no device is
 /// needed to know the device path puts every number where its product reads it. The kernels' uniform is read as a
 /// dispatch would read it (`g.P`, which the caller sets).
+// lint:off dead-code: CPU tensor-core workgroup oracle for GPU parity tests
 pub fn emulateTensorWorkgroup(comptime product: BlockedProduct, workgroup: u32) void {
     const lanes: u32 = dense_lane_grid * dense_lane_grid;
     const shape: BlockedShape = blockedShape(product);

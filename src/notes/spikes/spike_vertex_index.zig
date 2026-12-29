@@ -1,3 +1,4 @@
+//! lint:off dead-code: documented @SpirvType spike (see src/notes/spikes/README.md)
 const zm = @import("zm");
 const _f32 = zm._f32;
 const spirv = @import("std").spirv;

@@ -52,8 +52,8 @@ pub const LoadError =
     };
 
 // Re-export per-module sets for callers that want narrower handling.
-pub const PngError = png_mod.Error;
-pub const FetchError = fetch_mod.Error;
+pub const PngError = png_mod.Error; // lint:off dead-code: public narrowed error set re-export
+pub const FetchError = fetch_mod.Error; // lint:off dead-code: public narrowed error set re-export
 
 /// Errors the CPU-side image generators (`genImageColor`,
 /// `genImageGradientLinear`, `genImagePerlinNoise`, ...) can surface.

@@ -208,6 +208,8 @@ const Decl = struct {
     wildcards: ArrayList(WildcardRef) = .empty,
     /// Concrete containers reflected via `@typeInfo(T)` (`.decls`/`.decl_names`) or dynamic `@hasDecl`/`@field`.
     typeinfo_targets: ArrayList(*Container) = .empty,
+    /// Field names from `@typeInfo(Generic.field).@"struct".decl_names` (e.g. `Values.ranges`).
+    typeinfo_field_names: ArrayList([]const u8) = .empty,
     /// Cached result of `resolveDeclTarget` (avoids repeated cross-file AST walks).
     resolved_target: ?ExprTarget = null, // lint:off decl-order: mutual struct ref
     /// Reachability flags.
@@ -232,6 +234,25 @@ const Decl = struct {
             .suppressed => self.suppressed_live = true,
             .test_only => self.test_live = true,
         }
+    }
+
+    /// True only when this declaration and every enclosing container owner are `pub`.
+    /// Zig requires `pub` on members of private helper structs/functions so same-file tests
+    /// can read `Helper.x`, even though nothing outside the file can import them.
+    fn isEffectivelyPub(self: *const Decl) bool {
+        if (!self.is_pub) {
+            return false;
+        }
+        var cur: ?*const Container = self.container;
+        while (cur) |c| {
+            if (c.owner_decl) |owner| {
+                if (!owner.is_pub) {
+                    return false;
+                }
+            }
+            cur = c.outer;
+        }
+        return true;
     }
 };
 
@@ -1675,6 +1696,9 @@ const Program = struct {
                             for (ti_target.containers.slice()) |c| {
                                 try decl.typeinfo_targets.append(self.arena, c);
                             }
+                        } else if (ti_target == .unknown and ast.nodeTag(ti_arg) == .field_access) {
+                            const field_tok: u32 = ast.nodeData(ti_arg).node_and_token[1];
+                            try decl.typeinfo_field_names.append(self.arena, ast.tokenSlice(field_tok));
                         }
                     }
                 }
@@ -1802,7 +1826,7 @@ const Program = struct {
                             if (try self.resolveImport(decl.file, stem)) |shader_file| {
                                 try self.addImportEdge(decl, shader_file);
                                 if (shader_file.has_ast) {
-                                    for ([_][]const u8{ "shaderMain", "Io", "Out" }) |sname| {
+                                    for ([_][]const u8{ "shaderMain", "Io", "Out", "TextureRef" }) |sname| {
                                         if (shader_file.top.members.get(sname)) |sdecl| {
                                             try self.addEdge(decl, sdecl);
                                         }
@@ -2306,6 +2330,7 @@ const Program = struct {
         container: *Container,
         queue: *ArrayList(*Decl),
         active_wildcards: *StringHashMap(WildcardKind),
+        active_typeinfo_fields: *StringHashMap(void),
     ) Oom!void {
         if (container.isLiveFor(color)) {
             return;
@@ -2318,13 +2343,18 @@ const Program = struct {
             try self.enqueueDecl(color, owner, queue);
         }
         if (container.outer) |outer| {
-            try self.activateContainer(color, outer, queue, active_wildcards);
+            try self.activateContainer(color, outer, queue, active_wildcards, active_typeinfo_fields);
         }
 
         // Container-level `comptime { ... }` blocks run whenever their container is live.
         for (container.comptimes.items) |ct| {
             try self.enqueueDecl(color, ct, queue);
         }
+
+        const owner_reflected: bool = if (container.owner_decl) |owner|
+            owner.is_pub and active_typeinfo_fields.contains(owner.name)
+        else
+            false;
 
         // Activate exports, std duck-typed hooks, shader `_io` schema sections, and pending wildcards.
         var mit: StringHashMap(*Decl).ValueIterator = container.members.valueIterator();
@@ -2333,7 +2363,8 @@ const Program = struct {
             const is_auto_live: bool = member.is_export or member.is_extern_var or
                 (member.is_pub and !container.is_file and isStdDuckHook(member.name)) or
                 (member.is_pub and container.is_file and container.file.is_shader_io and
-                    isShaderIoSection(member.name));
+                    isShaderIoSection(member.name)) or
+                (owner_reflected and member.is_pub);
             if (is_auto_live) {
                 member.is_root = true;
                 try self.enqueueDecl(color, member, queue);
@@ -2358,29 +2389,61 @@ const Program = struct {
 
     fn propagate(self: *Program, color: ReachColor, queue: *ArrayList(*Decl)) Oom!void {
         var active_wildcards: StringHashMap(WildcardKind) = .empty;
+        var active_typeinfo_fields: StringHashMap(void) = .empty;
         var head: usize = 0;
         while (head < queue.items.len) : (head += 1) {
             const decl: *Decl = queue.items[head];
-            try self.activateContainer(color, decl.container, queue, &active_wildcards);
+            try self.activateContainer(color, decl.container, queue, &active_wildcards, &active_typeinfo_fields);
             for (decl.owned_containers.items) |owned| {
-                try self.activateContainer(color, owned, queue, &active_wildcards);
+                try self.activateContainer(color, owned, queue, &active_wildcards, &active_typeinfo_fields);
             }
             for (decl.import_edges.items) |imp_file| {
                 if (!imp_file.has_ast) {
                     imp_file.setImportedFor(color);
                     continue;
                 }
-                try self.activateContainer(color, imp_file.top, queue, &active_wildcards);
+                try self.activateContainer(color, imp_file.top, queue, &active_wildcards, &active_typeinfo_fields);
             }
             for (decl.edges.items) |target| {
                 try self.enqueueDecl(color, target, queue);
             }
             for (decl.typeinfo_targets.items) |target_c| {
-                try self.activateContainer(color, target_c, queue, &active_wildcards);
+                try self.activateContainer(color, target_c, queue, &active_wildcards, &active_typeinfo_fields);
                 var mit: StringHashMap(*Decl).ValueIterator = target_c.members.valueIterator();
                 while (mit.next()) |mp| {
                     if (mp.*.is_pub) {
                         try self.enqueueDecl(color, mp.*, queue);
+                    }
+                }
+            }
+            for (decl.typeinfo_field_names.items) |fname| {
+                const gop: StringHashMap(void).GetOrPutResult =
+                    try active_typeinfo_fields.getOrPut(self.arena, fname);
+                if (!gop.found_existing) {
+                    if (self.decls_by_name.get(fname)) |candidates| {
+                        for (candidates.items) |cand| {
+                            if (!cand.is_pub) {
+                                continue;
+                            }
+                            if (!cand.container.isLiveFor(color) and !cand.file.isImportedFor(color)) {
+                                continue;
+                            }
+                            for (cand.owned_containers.items) |owned| {
+                                try self.activateContainer(
+                                    color,
+                                    owned,
+                                    queue,
+                                    &active_wildcards,
+                                    &active_typeinfo_fields,
+                                );
+                                var mit: StringHashMap(*Decl).ValueIterator = owned.members.valueIterator();
+                                while (mit.next()) |mp| {
+                                    if (mp.*.is_pub) {
+                                        try self.enqueueDecl(color, mp.*, queue);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2466,6 +2529,15 @@ const Program = struct {
                     m.is_root = true;
                     saw_standard = true;
                     try self.enqueueDecl(.prod, m, prod_queue);
+                    // Root std hooks (`pub const debug = struct { pub const handleSegfault = ...; }`,
+                    // `std_options`, `panic`, `os`) have their pub members read directly by `std`.
+                    const is_std_root_ns: bool = eql(u8, m.name, "std_options") or
+                        eql(u8, m.name, "debug") or eql(u8, m.name, "panic") or eql(u8, m.name, "os");
+                    if (m.is_pub and is_std_root_ns) {
+                        for (m.owned_containers.items) |owned| {
+                            try self.exposeApiContainer(owned, prod_queue);
+                        }
+                    }
                 }
             }
             // Single-entry `kompute` kernel file (`pub const config` + kernel `pub fn`, no `main`/`app`,
@@ -2825,6 +2897,21 @@ pub fn check(
             for (file.comptimes.items) |ct| {
                 try p.enqueueDecl(.test_only, ct, &test_queue);
             }
+            for ([_][]const u8{ "std_options", "debug", "panic", "os" }) |hook| {
+                if (file.top.members.get(hook)) |hdecl| {
+                    if (hdecl.is_pub) {
+                        try p.enqueueDecl(.test_only, hdecl, &test_queue);
+                        for (hdecl.owned_containers.items) |owned| {
+                            var mit: StringHashMap(*Decl).ValueIterator = owned.members.valueIterator();
+                            while (mit.next()) |mp| {
+                                if (mp.*.is_pub) {
+                                    try p.enqueueDecl(.test_only, mp.*, &test_queue);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } else if (file.prod_imported or file.suppressed_imported) {
             for (file.tests.items) |tdecl| {
                 try p.enqueueDecl(.test_only, tdecl, &test_queue);
@@ -2894,7 +2981,7 @@ pub fn check(
                 try dead_in_set.put(arena, decl.id, {});
             } else {
                 if (decl.test_live) {
-                    if (decl.is_pub) {
+                    if (decl.isEffectivelyPub()) {
                         stats.test_only_pub_decls += 1;
                         try all_dead.append(arena, decl);
                         try dead_in_set.put(arena, decl.id, {});
@@ -3604,4 +3691,94 @@ test "dead-code handles test-root refAllDecls(@This()), dynamic @hasDecl, and ko
     }
     try expect(saw_agg);
     try expect(saw_kernel);
+}
+
+test "dead-code handles generic @typeInfo(T.ranges).decl_names and root std_options/debug hooks" {
+    var findings: ArrayList(Finding) = .empty;
+    defer freeFindings(&findings);
+    try runTestCheck(&.{
+        .{
+            .path = "runner.zig",
+            .text =
+            \\const heap = @import("heap.zig");
+            \\pub const debug = struct {
+            \\    pub const handleSegfault = heap.handleSegfault;
+            \\};
+            \\pub const Settings = struct {
+            \\    pub const ranges = struct {
+            \\        pub const count: u32 = 10;
+            \\        pub const glide: f32 = 0.5;
+            \\    };
+            \\    pub const unused_const: u32 = 99;
+            \\};
+            \\fn clampAll(values: anytype) void {
+            \\    const Values: type = @TypeOf(values);
+            \\    inline for (@typeInfo(Values.ranges).@"struct".decl_names) |name| {
+            \\        _ = @field(Values.ranges, name);
+            \\    }
+            \\}
+            \\pub fn main() void {
+            \\    var s: Settings = .{};
+            \\    clampAll(&s);
+            \\}
+            ,
+        },
+        .{
+            .path = "heap.zig",
+            .text =
+            \\pub fn handleSegfault() void {}
+            ,
+        },
+        .{
+            .path = "unit_tests.zig",
+            .text =
+            \\fn dropLog() void {}
+            \\pub const std_options = struct {
+            \\    pub const logFn = dropLog;
+            \\};
+            \\test "ok" {}
+            ,
+        },
+    }, .{
+        .roots = &.{
+            .{ .path = "runner.zig", .kind = .entry },
+            .{ .path = "unit_tests.zig", .kind = .test_root },
+        },
+    }, &findings);
+    try expectEqual(@as(usize, 1), findings.items.len);
+    try expect(indexOf(u8, findings.items[0].message, "'unused_const'") != null);
+}
+
+test "dead-code treats pub members of private test helper structs as private and seeds TextureRef" {
+    var findings: ArrayList(Finding) = .empty;
+    defer freeFindings(&findings);
+    try runTestCheck(&.{
+        .{
+            .path = "app.zig",
+            .text =
+            \\const wgsl = @embedFile("shade_fs.wgsl");
+            \\const test_vectors = struct {
+            \\    pub const used_by_test: u32 = 1;
+            \\    pub const truly_unused: u32 = 2;
+            \\};
+            \\pub fn main() void {
+            \\    _ = wgsl;
+            \\}
+            \\test "uses private test_vectors" {
+            \\    _ = test_vectors.used_by_test;
+            \\}
+            ,
+        },
+        .{
+            .path = "shade_fs.zig",
+            .text =
+            \\pub const TextureRef = struct { id: u32 };
+            \\pub fn shaderMain() void {}
+            ,
+        },
+    }, .{
+        .roots = &.{.{ .path = "app.zig", .kind = .entry }},
+    }, &findings);
+    try expectEqual(@as(usize, 1), findings.items.len);
+    try expect(indexOf(u8, findings.items[0].message, "'truly_unused'") != null);
 }

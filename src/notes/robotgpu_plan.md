@@ -2432,7 +2432,7 @@ THE WHOLE
      `Walker` that the game has, each behind a capsule of a small game with its keys, land, jumps and force, and each on
      the page's own physics in f32 on the processor. So what a round is worth is what the game's measure says, and
      nothing has to be carried over. In three holds: the game's ("Looser"), a lighter one, and none.
-  b  THE LAPTOP PLAYS 16,000 TO 18,500 DECISIONS A SECOND so, about 470 million in a night. Others need 150 to 200
+  b  THE LAPTOP PLAYS 16,000 TO 27,500 DECISIONS A SECOND so (s), 470 to 790 million in a night. Others need 150 to 200
      million for a walker from nothing; he walks already. The time of a round goes into the physics, not into learning.
   c  WHAT CHANCE TRIES (`Tries`): of 120,000 tenths of a second, how well each went said something about what chance had
      done to his legs and arms, alike for the whole tenth. What it had done to his spine, his head and his stiffnesses,
@@ -2450,8 +2450,8 @@ THE WHOLE
   f  A CRITIC OF DIFFERENCES (`twin_critic.zig`). A critic that learns how well things go is right about the land and the
      wish, and what a deed changed is a small difference between two of its words. One that learns from nothing but the
      difference between the two of a pair, by a line in what his network feels before its last layer, solved for and not
-     stepped towards, foretells what becomes of the pair better: 1.6 times the gain. The two are made the same again
-     every four tenths of a second; the first tenth after that is worth the most.
+     stepped towards, foretells what becomes of the pair better: 1.6 times the gain. The two were made the same again
+     every four tenths of a second, since the first tenth after that is worth the most; that was too soon (k).
   g  THE STEP (`last_layer.zig`). The same tries, the same slope, and three ways to go: straight along it, each weight by
      its own noise as Adam does it, or so that he changes the least for what he gains, the natural gradient. True gain of
      one, four and thirty-nine rounds of 2,048 tries, times 1e-5: 245, 421, 709; the same; 314, 569, 1032. Its doubt may
@@ -2466,6 +2466,99 @@ THE WHOLE
      later the next step is worth nothing (`worthOfStep`, "gained" in the trainer's lines), and what is left are many
      small gains under much noise. So he goes on in large steps, and who is judged and kept is his average over the last
      fifth of his rounds (`average_share`), which has the way and little of the noise.
+  k  A CRITIC FROM SHORT STRETCHES HARDLY FEARS A FALL. In two trials of 12 minutes in the cloud, three on the laptop,
+     he learned for five and stood still for seven. At his network of then, 12,160 single tenths changed and watched
+     for 2 s: what the critic says is still to come goes with what comes (0.40 after four tenths of a second, 0.60
+     after eight), and is THREE TIMES TOO SMALL. It had learned from pairs that begin alike every four tenths. What
+     grows between two in the second after that, until one falls, it had never seen. Learned from stretches of 16 tenths
+     the same critic knows as much, and its word comes true by 1.0 to 1.4. So a stretch has 16 tenths now, and he falls
+     every 55 to 80 s in practice where he fell every 24 to 29.
+  l  WHAT LOOKED BETTER ON PAPER WAS WORSE. By the same tries a critic from long stretches, asked about short ones,
+     finds five times as much as one from short ones, checked by a third critic that shares nothing with either: 6.8
+     against 1.2 +- 1.1, times 1e-4. So a trial had a few pairs play long stretches for the critic, and the others begin
+     alike every four tenths. After 12 minutes it stood behind k in every hold, 0.94 a decision for 1.01. A measure at
+     one network does not say how a run goes. It is out again.
+  m  HOW MUCH THERE IS TO GAIN BY LEARNING ALONE. From one and the same moment, 128 pairs with 128 different changes; 73
+     moments without force and 55 held lightly. A fifth to a quarter of the scatter of what comes of it is a straight
+     line in what was changed, so each moment has a best way: a step of one spread along it would bring 0.045 and
+     0.028. 95 % of it is in hips, knees and ankles, and two thirds and more of it in the tenth of the moments before a
+     fall; the best way of one moment says nothing about the best way 2 s later. What a network can learn of that is a
+     rule for many moments: with any number of tries, his last layer finds 0.0018, a line in all that he reads 0.0019,
+     waves in his body's state 0.0028. The rest is no rule. So his last layer is still enough, more tries bring little
+     more, and the big steps are elsewhere: in what he practises (n), and in what he is asked (o).
+  n  WHAT HE PRACTISES IN DECIDES WHAT HE LEARNS. Take away one part of the hold after the other, with the network of k:
+     what turns him upright keeps him from falling, what draws him along gives him his speed. With half of the pull he
+     falls no more often, and is slower: 1.18 m/s off for 0.64. That is what a teacher wants: he lacks something that he
+     can do himself, and failing at it does not throw him down. All of his practice in that hold (`Hold.own_legs`: at
+     most half his weight) made him better in EVERY light hold than practice in three holds at once, and he still gained
+     after 12 minutes. Without any force he learns to be careful instead, since a fall costs him all that follows: 1 m/s
+     where the network that he began with runs at 3.
+  o  NOBODY HAD TOLD HIM THAT HE WAS SLOW. His leader goes as the keys say, and waits for his body; so where the body
+     lags, it lags for good. `Settings.asks_more_share`: his leader hears on top of the keys what his body has lacked of
+     their speed over the last third of a second, 1.5 m/s at most. With at most his weight to draw him along he then
+     goes 0.44 m/s otherwise than asked for 0.55, and makes 59 % of the first second for 55; but he is low for 1.8 % of
+     the time for 0.1. All of that comes from the run: at the walk he is a quarter more exact, 0.32 for 0.44, and never
+     low; at the run he does all he can already, gains nothing and falls. So nobody asks him to go faster than 6 m/s
+     (`fastest_mps`): low for 0.6 %. Twice that share is no better, and without any force he only falls.
+  p  WHAT TEACHES HIM NOTHING MORE. Practice with the leader who asks for more, or without him: the same after 12
+     minutes. Practice with half the help that keeps him upright (1 Hz): there he lies for 7 % of the time after it, and
+     for 8 % after practice in the other holds alone.
+  q  HIS FALLS, LOOKED AT FRAME BY FRAME, are few and alike. In 1,512 s he fell 21 times, 17 of them with at most his
+     weight to draw him along: nearly always as he ran backward or aside at 6.16 m/s, on hills, stairs and level land,
+     or ran up stairs. And each showed itself first: over the last 0.3 to 0.5 s his hips came to lean 30 to 50 degrees.
+     So A HAND THAT CATCHES HIM (`Settings.Catch`): from 20 degrees of lean on he is turned upright the more quickly, at
+     45 at 5 Hz; below that it is not there. With it he is low for 0.0 to 0.2 % of the time for 0.4, and is pulled and
+     turned no more than before. From 30 degrees on it comes too late, 1.0 %. At first it drew him along too, by up to
+     twice his weight. That kept him from falling no better, but where at most half his weight is to draw him he came
+     0.07 m/s nearer to the speed asked by it. He would have leaned for that, after a night of practice. So it only
+     turns him.
+     It is there more often than his falls: 2 % of the time as he walks over level land, 15 to 23 % at the run, where a
+     runner leans that far and his leader too. That costs nothing, for he is turned to where his leader leans. A hand
+     that looks at the angle between the two was tried: from 20 to 45 degrees it comes too late, low for 1.0 %; from 15
+     to 35 it is as good as this one, and turns him as much.
+  r  WHAT KEPT HIM UPRIGHT ALL THE TIME WAS THERE FOR THOSE FEW MOMENTS. With the hand there he needs a quarter of the
+     spring of o, or a sixteenth of the game's: turned at 1 Hz he is as exact as at 2, on a lever of 0.19 m for 0.28 and
+     for 0.58 in the game, and low for 0.2 %; at half a Hz 0.15 m and 0.1 %. (Without the hand, 1 Hz: low for 7 %.) So
+     `Settings.light` has the hand, and 1 Hz.
+  s  AT FULL SIZE, ON THE LAPTOP, 20 minutes, 256 of him: 27,500 decisions a second now that a stretch is 16 tenths of a
+     second long, about 790 million in a night of eight hours. With at most his weight he goes 0.33 m/s otherwise than
+     asked for 0.83 as he began, with half of it 0.61 for 1.64; five minutes brought most of it, and the other fifteen
+     0.04 and 0.23. Without any force he became worse, from 24 % of the time low to 54: he never practises that.
+  t  WHERE HE IS NOT EXACT YET. Walking straight on over level land for five seconds he goes 3.79 m/s with a wobble of
+     0.06 where 3.78 is asked, after 37 minutes of practice in the cloud, held lightly and drawn by 0.19 of his weight;
+     the game's network, as the game holds him today, 3.66 with 0.29, and drawn by 0.35. So the 0.4 m/s of a judgement
+     are not the swing of his hips (averaged over a step they are 0.40 for 0.43), and not a steady lack: they come
+     within a second or so of a turn at the run, where he lacks 0.4 m/s ahead.
+     There his leader may ask for more than 6 m/s again now that a hand is there: up to 8, he is 0.38 off for 0.42, low
+     for 0.1 %, and his feet slide 63 cm/s for 53. A leader who keeps adding what is lacking until nothing is (an
+     integral, once or twice a second) makes it worse, 0.48 to 0.53: the body answers after half a second, and by then
+     the wish is another one.
+  u  MORE PRACTICE OF THIS KIND BRINGS LITTLE, AND A SECOND LAYER WOULD LEARN THE SAME. On the laptop he stands still in
+     `lighter` from ten minutes on, with small steps (0.35, 0.35, 0.36 m/s off after 10, 15, 20 minutes) and with the
+     night's large ones (0.36, 0.38, 0.36 after 10, 20, 23). Is it his last layer that has nothing more to give? At the
+     network of r, after 37 minutes in the cloud, 17,472 single tries say what a step is worth: of the last layer 0.0009
+     +- 0.0005, where it was 0.0102 as he began (h); of the middle one 0.0005, the same way (0.86); of the first 0.0011;
+     of all three together 0.0011. So no layer is left that would learn much more from this.
+  v  HE SHOT PAST THE SPEED ASKED, and it took a picture to see it. Drawn beside the body of the game, the same keys, he
+     went 7.1 m/s after a turn right about at the run where 6.2 was asked. No table had said so: they count how far he
+     is off, and not to which side. What he lacked was counted from the keys (o). So all of such a turn was lacking at
+     once, 12 m/s of it, and an average over 0.3 s of that still asked for more when he had made it. No body turns at
+     once. WHAT IS DUE goes over into a new wish by 16 m/s2 now (`Settings.due_mps2`), about as fast as a body can that
+     one weight or two hold, and only what he lacks of that is asked for: then it may be asked for twice over, and
+     averaged over half as long. Without any practice, 756 s each:
+
+         held as                     the first second   then off       over a step    pulled
+         `lighter`, r's network       62.5 -> 62.0 %    0.39 -> 0.34   0.36 -> 0.28   0.59 -> 0.59
+         the game, its own network    66.6 -> 69.6 %    0.44 -> 0.34   0.42 -> 0.28   0.79 -> 0.84
+
+     In the game itself, on a place made level, 11 minutes of keys: forward with the view turned he is 0.51 m/s off
+     after the first second for 0.62, and with all eight directions of the keys 0.51 for 0.93.
+     The game had not asked for more at all before that. It does now, and has the hand, which turns at up to 8 Hz since
+     (its usual turn is one of 4). Not worth it: 14 or 20 m/s2 (the same within the noise), three to five times over
+     (more pull), 3 m/s at most for 1.5 (a longer way back), and looking ahead by how he speeds up (slower at first).
+     HOW MUCH OF THE LEAD IS HIS has the most to say about it now: with a quarter of it for the half, the game's network
+     makes 74 % of the first second and is 0.20 m/s off, 0.17 over a step; he is 9.4 cm from the player then for 6.7, and
+     pulled by 0.91 of his weight.
 
 ## 5. The day
 
@@ -3057,3 +3150,15 @@ Since Dec 27. (Until then: git.)
   smaller by lessons, 0.15 of his weight; how the force holds him, asked for the first time at half past six, gave 0.45
   in an hour. ASK WHAT A NUMBER IS MADE OF BEFORE TEACHING IT AWAY. (4) A bar that a walker meets while everybody can
   see that he is worse has left something out: the pull says nothing about his pose and his feet.
+- Dec 29, 08:20 to 16:00: HE LEARNS BY TRIAL (4.37). What Simon asked for that morning: as physical as possible, the
+  speed that is asked for exactly, and no falls, by PPO in the nights to come. A trainer that plays the game itself on
+  the laptop's processor, seven trials, and the recipe of a night, which begins on his word.
+  FOUND ON THE WAY: (1) The measure came first and chose the way: 10,432 tries whose outcomes are written down say what
+  a step is worth before it is taken (4.37 d), and most of what one reads that PPO needs made no difference by it (i).
+  (2) After the first minutes it was not the learning that moved him, but how he is held, what he is asked for, and a
+  hand for the moment of a fall (n to r). (3) What is measured at one network does not say how a run goes: what was
+  better on paper was worse (l). (4) His network in the game's hold and the game's network in it are two things. For an
+  hour the first stood for "the game today", and made what was gained look smaller than it is. (5) "Nobody leans so
+  while he walks" was written after looking at the walk. At the run he does, as every runner. WHAT IS TO BE TRUE OF
+  EVERYTHING HE DOES IS COUNTED OVER EVERYTHING HE DOES. (6) The largest single gain of the day was in no table: a
+  picture showed it within a minute, seven hours after the first number (v). LOOK AT HIM BEFORE TEACHING HIM.

@@ -91,6 +91,9 @@ pub const Asked = struct {
 pub const walk_speed: f32 = 3.78;
 pub const run_speed: f32 = 6.16;
 
+/// The frames that one of his steps takes, about: he makes 2.5 in a second.
+const step_frames: usize = 24;
+
 /// A GAME, as far as a walker knows one: a capsule that goes as it is asked within a tenth of a second and slower
 /// uphill, takes a step of one block up or down, stops at a higher one, jumps, and falls.
 pub const SmallGame = struct {
@@ -194,10 +197,14 @@ pub const SmallGame = struct {
         capsule.velocity = vec(goes[0], goes[1], upward);
     }
 
-    /// How fast the capsule goes otherwise than it is asked to, over the ground, in m/s.
-    pub fn speedOff(game: *const SmallGame) f32 {
+    /// What the capsule's velocity over the ground lacks of the one that it is asked for, and how much that is, in m/s.
+    pub fn velocityMissing(game: *const SmallGame) Vec {
         const missing: Vec = game.capsule.wanted_velocity - game.capsule.velocity;
-        return length3(vec(missing[0], missing[1], 0));
+        return vec(missing[0], missing[1], 0);
+    }
+
+    pub fn speedOff(game: *const SmallGame) f32 {
+        return length3(game.velocityMissing());
     }
 
     /// The land about the capsule, told to `walker`.
@@ -247,8 +254,13 @@ pub const Measures = struct {
     /// asked, over the ground, summed over those frames, in m/s.
     speed_off_sum: f64 = 0,
     steady_frames: u32 = 0,
+    /// THE SAME WITHOUT THE SWING OF EACH STEP: whoever runs is slowed by every foot that he puts down, pushes off with
+    /// it again, and sways over it. How fast the capsule goes otherwise than asked on average over `step_frames`.
+    step_off_sum: f64 = 0,
     /// Frames with his head under a metre over the land he stands on.
     low_frames: u32 = 0,
+    /// Frames in which he leans so far that the hand is there (`Settings.Catch`).
+    caught_frames: u32 = 0,
     times_begun: u32 = 0,
     decide_milliseconds: f64 = 0,
     longest_milliseconds: f64 = 0,
@@ -286,6 +298,8 @@ pub const Measures = struct {
         measures.leaders_slide_sum += _f64(fleet.quality[0].reference_slip_speed_sum);
         measures.leaders_feet_down += fleet.quality[0].reference_contacts;
         measures.low_frames += @intFromBool(walker.headHeight() < 1);
+        const is_caught: bool = if (walker.settings.catches) |hand| walker.leansRad() > hand.from_rad else false;
+        measures.caught_frames += @intFromBool(is_caught);
     }
 
     pub fn add(measures: *Measures, more: Measures) void {
@@ -310,7 +324,9 @@ pub const Measures = struct {
         measures.wishes += more.wishes;
         measures.speed_off_sum += more.speed_off_sum;
         measures.steady_frames += more.steady_frames;
+        measures.step_off_sum += more.step_off_sum;
         measures.low_frames += more.low_frames;
+        measures.caught_frames += more.caught_frames;
         measures.times_begun += more.times_begun;
         measures.decide_milliseconds += more.decide_milliseconds;
         measures.longest_milliseconds = @max(measures.longest_milliseconds, more.longest_milliseconds);
@@ -330,11 +346,12 @@ pub const Measures = struct {
     ) Io.Writer.Error![]const u8 {
         const frames: f64 = _f64(@max(measures.frames, 1));
         var text: Io.Writer = .fixed(buffer);
-        try text.print("  {s:<20} {d:5.1} s: first second {d:3.0} %, then {d:.2} m/s off; ", .{
+        try text.print("  {s:<20} {d:5.1} s: first second {d:3.0} %, then {d:.2} m/s off, {d:.2} over a step; ", .{
             label,
             frames * _f64(frame_seconds),
             100 * measures.first_seconds_sum / _f64(@max(measures.wishes, 1)),
             measures.speed_off_sum / _f64(@max(measures.steady_frames, 1)),
+            measures.step_off_sum / _f64(@max(measures.steady_frames, 1)),
         });
         try text.print("{d:4.1} cm away {d:3.0} most, leader {d:4.1} {d:3.0}; ", .{
             100 * measures.away_sum / frames,
@@ -353,10 +370,11 @@ pub const Measures = struct {
             100 * measures.apart_sum / frames,
             100 * measures.most_apart,
         });
-        try text.print("feet slide {d:3.0} cm/s, leader's {d:3.0}; low {d:.1} %; begun again {d}; ", .{
+        try text.print("feet slide {d:3.0} cm/s, leader's {d:3.0}; low {d:.1} %, caught {d:.1} %; begun again {d}; ", .{
             100 * measures.slide_sum / _f64(@max(measures.feet_down, 1)),
             100 * measures.leaders_slide_sum / _f64(@max(measures.leaders_feet_down, 1)),
             100 * _f64(measures.low_frames) / frames,
+            100 * _f64(measures.caught_frames) / frames,
             measures.times_begun,
         });
         try text.print("{d:.2} ms a decision {d:.0} most", .{
@@ -383,6 +401,7 @@ pub fn play(io: Io, game: *SmallGame, walker: *Walker, asked: []const Asked) !Me
     walker.end();
     walker.times_begun = 0;
     const a_second: usize = @round(1 / frame_seconds);
+    var missed: Vec = vec_zero;
     for (asked) |one| {
         const frames: usize = @round(one.seconds / frame_seconds);
         const from: VecDouble = game.capsule.place;
@@ -400,6 +419,12 @@ pub fn play(io: Io, game: *SmallGame, walker: *Walker, asked: []const Asked) !Me
             if (is_steady) {
                 measures.speed_off_sum += _f64(game.speedOff());
                 measures.steady_frames += 1;
+                missed += game.velocityMissing();
+                const steady: usize = frame + 1 - a_second;
+                if (steady % step_frames == 0 or frame + 1 == frames) {
+                    measures.step_off_sum += _f64(length3(missed));
+                    missed = vec_zero;
+                }
             }
             game.tellLand(walker);
             // lint:off own-clock: a measurement's own timing, on the host
@@ -499,37 +524,64 @@ pub const Course = struct {
 // A crowd that practises
 // =============================================================================
 
-/// HOW A PUPIL IS HELD while he practises. Nothing tells his network which.
-pub const Hold = enum {
-    /// As a game holds him that wants to see his weight: his hips may swing by 5 cm, half the say where the player goes
-    /// is his, and at most twice his weight draws him along.
-    looser,
-    /// As he could be held once he needs less of it: at most his weight, and he turns himself upright for the most.
-    lighter,
-    /// Not at all: he goes where his legs take him, and the capsule comes after him.
-    none,
+/// HOW HE IS HELD while he practises, or while he is judged: the numbers of `robot_walker.Settings` that say how much
+/// he is helped. Nothing tells his network which.
+pub const Hold = struct {
+    name: []const u8,
+    /// So many of all pupils are held so, for good: those whom nobody holds fall every few seconds, and would hardly be
+    /// seen where each new life drew its hold. At 0 he is only judged so.
+    share: f32 = 0,
+    /// At most so many times his weight draws him along; and how quickly he is turned upright, in Hz.
+    most_share: f32,
+    turning_hertz: f32 = Settings.light.help.turning_frequency,
+    /// Of what his joints would need to do as his leader does, he is given so much.
+    joints_share: f32 = Settings.light.help.joints_share,
+    leads_share: f32 = Settings.light.leads_share,
+    asks_more_share: f32 = Settings.light.asks_more_share,
+    catches: ?Settings.Catch = Settings.light.catches,
 
-    pub const count: usize = std.enums.values(Hold).len;
+    /// Not more than so many in a recipe.
+    pub const most_of_them: usize = 8;
+
+    /// As a game holds him from the start (`robot_walker.Settings`): at most twice his weight draws him along, and half
+    /// the say where the player goes is his.
+    pub const looser: Hold = .of("looser", .{});
+    /// As he can be held once he needs less of it (`robot_walker.Settings.light`): at most his weight draws him along.
+    pub const lighter: Hold = .of("lighter", .light);
+    /// ON HIS OWN LEGS: kept upright as in `lighter`, and drawn along by at most half his weight. What he lacks then is
+    /// speed and not balance: he goes slower, and falls no more often. So whoever practises so learns to push off.
+    pub const own_legs: Hold = .{ .name = "own_legs", .most_share = 0.5 };
+    /// Not at all: he goes where his legs take him, and the capsule comes after him. Asked for more he only falls.
+    pub const none: Hold = .{ .name = "none", .most_share = 0, .leads_share = 1, .asks_more_share = 0 };
+
+    pub fn of(name: []const u8, held: Settings) Hold {
+        return .{
+            .name = name,
+            .most_share = held.help.most_share,
+            .turning_hertz = held.help.turning_frequency,
+            .joints_share = held.help.joints_share,
+            .leads_share = held.leads_share,
+            .asks_more_share = held.asks_more_share,
+            .catches = held.catches,
+        };
+    }
+
+    /// The same for `share` of the pupils.
+    pub fn sharedBy(hold: Hold, share: f32) Hold {
+        var shared: Hold = hold;
+        shared.share = share;
+        return shared;
+    }
 
     pub fn settings(hold: Hold) Settings {
-        var held: Settings = .{ .drive = robot_walker.light_joints, .leads_share = 0.5 };
-        held.letSwing(0.05);
-        switch (hold) {
-            .looser => {
-                held.help.most_share = 2;
-                held.help.turning_frequency = 4;
-            },
-            .lighter => {
-                held.leads_share = 0.75;
-                held.help.most_share = 1;
-                held.help.turning_frequency = 2;
-                held.help.joints_share = 0.25;
-            },
-            .none => {
-                held.leads_share = 1;
-                held.help.most_share = 0;
-            },
-        }
+        var held: Settings = .{
+            .leads_share = hold.leads_share,
+            .asks_more_share = hold.asks_more_share,
+            .catches = hold.catches,
+        };
+        held.help.most_share = hold.most_share;
+        held.help.turning_frequency = hold.turning_hertz;
+        held.help.joints_share = hold.joints_share;
         return held;
     }
 };
@@ -587,10 +639,13 @@ pub const Worth = struct {
 /// WHAT THE PUPILS' PLAYERS ASK, over what land and in what hold: shares of the pupils, of their lives, or of the
 /// wishes.
 pub const Lessons = struct {
-    /// The pupils in each hold, for good: those whom nobody holds fall every few seconds, and would hardly be seen
-    /// where each new life drew its hold. The rest are by themselves.
-    looser_share: f32 = 0.3,
-    lighter_share: f32 = 0.35,
+    /// How they are held, and in which other ways he is judged. The shares make a whole.
+    holds: []const Hold = &.{
+        .looser,
+        Hold.lighter.sharedBy(0.5),
+        Hold.own_legs.sharedBy(0.5),
+        .none,
+    },
     /// Level land, stairs, and hills for the rest.
     level_share: f32 = 0.35,
     stairs_share: f32 = 0.2,
@@ -606,13 +661,17 @@ pub const Lessons = struct {
     looks_elsewhere_share: f32 = 0.2,
     jumps_share: f32 = 0.05,
 
-    /// The hold of pupil `index` of `count`.
-    fn holdOf(lessons: Lessons, index: usize, count: usize) Hold {
-        const before: f32 = _f32(index) / _f32(count);
-        if (before < lessons.looser_share) {
-            return .looser;
+    /// Which of the holds is that of pupil `index` of `count`.
+    fn holdOf(lessons: Lessons, index: usize, count: usize) usize {
+        const before: f32 = (_f32(index) + 0.5) / _f32(count);
+        var held_so_far: f32 = 0;
+        for (lessons.holds, 0..) |hold, which| {
+            held_so_far += hold.share;
+            if (before < held_so_far) {
+                return which;
+            }
         }
-        return if (before < lessons.looser_share + lessons.lighter_share) .lighter else .none;
+        std.debug.panic("lessons.holds: their shares make {d}, and not 1", .{held_so_far});
     }
 };
 
@@ -726,8 +785,8 @@ const Lands = struct {
 const Pupil = struct {
     walker: *Walker,
     game: SmallGame,
-    /// In every life of his (`Lessons.holdOf`).
-    hold: Hold,
+    /// Which of `Lessons.holds` is his, in every life.
+    hold: usize,
     asked: Asked = .{ .seconds = 0 },
     /// What the player will ask after that, one wish after another. Only the critic is told: a wish is not the walker's
     /// doing, and what it costs him is no surprise to whoever knew that it would come (Mao 2018, "Variance Reduction
@@ -875,8 +934,8 @@ const Pupil = struct {
             @floatFromInt(@intFromBool(capsule.is_in_the_air)),
             @min(seconds_left, 2),
             @min(_f32(pupil.wish_frame) * frame_seconds, 2),
-            @floatFromInt(@intFromBool(pupil.hold == .looser)),
-            @floatFromInt(@intFromBool(pupil.hold == .none)),
+            walker.settings.help.most_share,
+            walker.settings.help.turning_frequency * 0.5,
             walker.pulledBy(),
             walker.turnedBy(),
             @floatFromInt(@intFromBool(walker.show.?.is_saving_itself)),
@@ -1197,7 +1256,7 @@ pub const Crowd = struct {
     turns: Turns,
     rounds_played: u32 = 0,
     /// Of the last round, by hold.
-    tallies: [Hold.count]Tally = @splat(.{}),
+    tallies: [Hold.most_of_them]Tally = @splat(.{}),
     /// How far chance changes each number of a decision, alike in all of a chunk's, and what that is worth in a
     /// logarithm of a likelihood.
     spreads: []f32,
@@ -1231,7 +1290,7 @@ pub const Crowd = struct {
         rows: []f32,
         means: []f32,
         judge: *Walker,
-        tallies: [Hold.count]Tally = @splat(.{}),
+        tallies: [Hold.most_of_them]Tally = @splat(.{}),
         judgement: Judgement = .{},
         failure: ?anyerror = null,
     };
@@ -1299,9 +1358,10 @@ pub const Crowd = struct {
         };
         for (pupils, 0..) |*pupil, index| {
             // Two and two alike: a pair is held in one way.
-            const hold: Hold = crowd.options.lessons.holdOf(index / 2 * 2, pupils.len);
+            const lessons: Lessons = crowd.options.lessons;
+            const hold: usize = lessons.holdOf(index / 2 * 2, pupils.len);
             pupil.* = .{
-                .walker = try Walker.createBeside(gpa, crowd.first, hold.settings()),
+                .walker = try Walker.createBeside(gpa, crowd.first, lessons.holds[hold].settings()),
                 .hold = hold,
                 .game = .beginAt(.level, .{ 0, 0 }, 0),
                 .rng = crowd.rng.split(0).split(_u32(index)),
@@ -1542,7 +1602,7 @@ pub const Crowd = struct {
             if (decides) {
                 _ = pupil.walker.finishDecision();
                 is_over = pupil.isDown();
-                crowd.count(pupil, &lived, is_over, &desk.tallies[@backingInt(pupil.hold)]);
+                crowd.count(pupil, &lived, is_over, &desk.tallies[pupil.hold]);
             }
             if (!is_over) {
                 decides = try pupil.goOneFrame(lessons);

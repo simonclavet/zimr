@@ -95,8 +95,8 @@ const Settings = struct {
     /// How many of him practise at once, a multiple of eight; and how many stretches each plays in a round, of how many
     /// tenths of a second.
     pupils: u32 = 256,
-    stretches: u32 = 4,
-    chunks: u32 = 4,
+    stretches: u32 = 1,
+    chunks: u32 = 16,
     /// Every moment twice: two of him begin each stretch as one, and what chance has one of them do, the other does the
     /// opposite of (`robot_walker_practice`).
     in_pairs: bool = true,
@@ -117,7 +117,7 @@ const Settings = struct {
     lessons: practice.Lessons = .{},
     critic_hidden: []const u32 = &.{ 512, 512 },
     /// So many rounds are the critic's alone, who begins knowing nothing: its word would lead him astray.
-    critic_alone_rounds: u32 = 100,
+    critic_alone_rounds: u32 = 40,
     batch_rows: u32 = 1024,
     /// What he makes of what he feels stays as it is, and he learns only what to do about it. In pairs that is learned
     /// on the processor (`last_layer.zig`), a step a round, and no graphics card is asked for.
@@ -161,6 +161,7 @@ const Args = struct {
     @"--run": []const u8 = "",
     @"--measure": []const u8 = "",
     @"--threads": u32 = 14,
+    @"--minutes": f32 = 0,
 };
 
 const args_cli: cli.Config(Args) = .{
@@ -170,10 +171,13 @@ const args_cli: cli.Config(Args) = .{
     .args = .{
         .@"--run" = .{ .description = "the run's folder: walker.zon is read there, or written with defaults" },
         .@"--measure" = .{
-            .description = "practise nothing: judge this player's file in each hold, course by course; \"game\" is " ++
-                "the game's own",
+            .description = "practise nothing: judge this player's file in each hold, course by course, or in those " ++
+                "of --run's recipe where that is given; \"game\" is the game's own",
         },
         .@"--threads" = .{ .description = "how many threads the walkers play on" },
+        .@"--minutes" = .{
+            .description = "how long he practises, for whoever knows it only as the run begins; 0: as walker.zon says",
+        },
     },
 };
 
@@ -278,9 +282,10 @@ fn useTensorCores(gpa: Allocator, io: Io, pipe: *Pipe) !void {
 const Judged = struct {
     seconds: f64,
     /// Of the way that a wish asks for in its first second, how much he makes; and after that second, how fast he goes
-    /// otherwise than asked, in m/s.
+    /// otherwise than asked, in m/s: at any moment, and on average over a step.
     first_second: f64,
     speed_off_mps: f64,
+    step_off_mps: f64,
     /// How far he is from the capsule, in cm.
     away_cm: f64,
     /// Of his weight; and in metres of a lever that his weight turns him on.
@@ -294,6 +299,8 @@ const Judged = struct {
     /// How much of the time he lay, or nearly; and how often he was begun again beside the capsule.
     low_percent: f64,
     begun: f64,
+    /// How much of the time he leaned so far that the hand was there (`robot_walker.Settings.Catch`).
+    caught_percent: f64,
 
     const names = std.meta.fieldNames(Judged);
 
@@ -303,6 +310,7 @@ const Judged = struct {
             .seconds = frames / 60,
             .first_second = measures.first_seconds_sum / _f64(@max(measures.wishes, 1)),
             .speed_off_mps = measures.speed_off_sum / _f64(@max(measures.steady_frames, 1)),
+            .step_off_mps = measures.step_off_sum / _f64(@max(measures.steady_frames, 1)),
             .away_cm = 100 * measures.away_sum / frames,
             .pulled = measures.pull_sum / frames,
             .turned_m = measures.turn_sum / frames,
@@ -311,20 +319,24 @@ const Judged = struct {
             .apart_cm = 100 * measures.apart_sum / frames,
             .low_percent = 100 * _f64(measures.low_frames) / frames,
             .begun = _f64(measures.times_begun),
+            .caught_percent = 100 * _f64(measures.caught_frames) / frames,
         };
     }
 
     fn sayIn(judged: Judged, io: Io, label: []const u8) void {
-        say(io, "  {s:<8} first second {d:.1} %, then {d:.2} m/s off; pulled {d:.3}, turned {d:.3} m, " ++
-            "{d:.1} cm away; slides {d:.0} cm/s; low {d:.1} %, begun again {d:.0} in {d:.0} s", .{
+        say(io, "  {s:<8} first second {d:.1} %, then {d:.2} m/s off, {d:.2} over a step; pulled {d:.3}, turned " ++
+            "{d:.3} m, {d:.1} cm away; slides {d:.0} cm/s; low {d:.1} %, caught {d:.1} %, begun again {d:.0} in " ++
+            "{d:.0} s", .{
             label,
             100 * judged.first_second,
             judged.speed_off_mps,
+            judged.step_off_mps,
             judged.pulled,
             judged.turned_m,
             judged.away_cm,
             judged.slide_cmps,
             judged.low_percent,
+            judged.caught_percent,
             judged.begun,
             judged.seconds,
         });
@@ -342,9 +354,9 @@ fn measure(
     const takes: [7]TakeFile = gameTakes();
     const crowd: *Crowd = try .init(gpa, network, &takes, .{ .pupils = 8, .chunks = 1, .threads = threads });
     defer crowd.destroy();
-    for (std.enums.values(Hold)) |hold| {
+    for (settings.lessons.holds) |hold| {
         const judgement: Judgement = try crowd.judge(io, hold, settings.judge_waits);
-        say(io, "{s}:", .{@tagName(hold)});
+        say(io, "{s}:", .{hold.name});
         const courses: [Judgement.course_count]Course = Course.all(.{ .side_bits = 0, .heights = &.{} });
         for (judgement.by_course, courses) |measures, course| {
             var buffer: [1024]u8 = undefined;
@@ -354,7 +366,7 @@ fn measure(
             var buffer: [1024]u8 = undefined;
             say(io, "{s}", .{try measures.line(&buffer, label)});
         }
-        Judged.of(judgement.all).sayIn(io, @tagName(hold));
+        Judged.of(judgement.all).sayIn(io, hold.name);
     }
 }
 
@@ -379,7 +391,7 @@ const Stretch = struct {
     agreed: f64 = 0,
     /// How much better a chunk goes for each step, by tries that the step was not made from (`last_layer.worthOfStep`).
     gained: f64 = 0,
-    tallies: [Hold.count]Tally = @splat(.{}),
+    tallies: [Hold.most_of_them]Tally = @splat(.{}),
 
     fn decisions(stretch: Stretch) f64 {
         var sum: f64 = 0;
@@ -667,12 +679,13 @@ const Run = struct {
             if (run.learner) |learner| learner.policy_rate else 0,
             run.crowd.options.spread,
         });
-        for (stretch.tallies, std.enums.values(Hold)) |tally, hold| {
+        const holds: []const Hold = run.settings.lessons.holds;
+        for (stretch.tallies[0..holds.len], holds) |tally, hold| {
             const each: f64 = _f64(@max(tally.decisions, 1));
             const worth: f64 = tally.worthWithFalls(_f64(run.settings.discount));
             say(run.io, "    {s:<8} {d:.2} m/s off, pulled {d:.3}, turned {d:.3} m, a fall every {d:.1} s; " ++
                 "worth {d:.3}: speed {d:.3}, pose {d:.3}, slide {d:.3}, effort {d:.3}", .{
-                @tagName(hold),
+                hold.name,
                 tally.speed_off_sum / each,
                 tally.pull_sum / each,
                 tally.turn_sum / each,
@@ -700,17 +713,17 @@ const Run = struct {
     }
 
     /// The head of `practice.csv`.
-    fn practiceHead(gpa: Allocator) ![]u8 {
+    fn practiceHead(gpa: Allocator, holds: []const Hold) ![]u8 {
         var head: Io.Writer.Allocating = .init(gpa);
         errdefer head.deinit();
         try head.writer.writeAll("minutes,round,decisions,play_ms,values_ms,study_ms,worth,foreseen,surprise,agreed," ++
             "gained,change,change_learned,epochs,held_back,rate,spread");
-        for (std.enums.values(Hold)) |hold| {
+        for (holds) |hold| {
             for ([_][]const u8{ "decisions", "falls", "worth", "speed_off_mps", "pulled", "turned_m" }) |name| {
-                try head.writer.print(",{s}_{s}", .{ @tagName(hold), name });
+                try head.writer.print(",{s}_{s}", .{ hold.name, name });
             }
             inline for (practice.Worth.part_names) |name| {
-                try head.writer.print(",{s}_worth_{s}", .{ @tagName(hold), name });
+                try head.writer.print(",{s}_worth_{s}", .{ hold.name, name });
             }
         }
         try head.writer.writeAll("\n");
@@ -762,13 +775,13 @@ const Run = struct {
         @memcpy(run.crowd.weights(), run.average);
         defer @memcpy(run.crowd.weights(), himself);
         say(run.io, "judged after {d:.1} min, round {d}:", .{ minutes, run.round });
-        for (std.enums.values(Hold)) |hold| {
+        for (run.settings.lessons.holds) |hold| {
             const judgement: Judgement = try run.crowd.judge(run.io, hold, run.settings.judge_waits);
             const judged: Judged = .of(judgement.all);
-            judged.sayIn(run.io, @tagName(hold));
+            judged.sayIn(run.io, hold.name);
             var row: Io.Writer.Allocating = .init(run.gpa);
             defer row.deinit();
-            try row.writer.print("{d:.3},{d},{s}", .{ minutes, run.round, @tagName(hold) });
+            try row.writer.print("{d:.3},{d},{s}", .{ minutes, run.round, hold.name });
             inline for (Judged.names) |name| {
                 try row.writer.print(",{d:.4}", .{@field(judged, name)});
             }
@@ -886,7 +899,7 @@ fn practiseWith(
         learns,
     });
 
-    const practice_head: []u8 = try Run.practiceHead(gpa);
+    const practice_head: []u8 = try Run.practiceHead(gpa, settings.lessons.holds);
     defer gpa.free(practice_head);
     const judged_head: []u8 = try Run.judgedHead(gpa);
     defer gpa.free(judged_head);
@@ -992,6 +1005,14 @@ fn problemWith(settings: Settings) ?[]const u8 {
     if (settings.in_pairs and (settings.chunks < 2 or settings.settles_every_rounds == 0)) {
         return "in_pairs: chunks from 2 on, settles_every_rounds from 1 on";
     }
+    const holds: []const Hold = settings.lessons.holds;
+    var shares: f32 = 0;
+    for (holds) |hold| {
+        shares += hold.share;
+    }
+    if (holds.len > Hold.most_of_them or @abs(shares - 1) > 0.001) {
+        return "lessons.holds: at most eight, and their shares make 1";
+    }
     return if (settings.judge_waits.len == 0) "judge_waits: at least one" else null;
 }
 
@@ -1019,18 +1040,23 @@ pub fn main(init: std.process.Init) !u8 {
     const io: Io = init.io;
     const arena: Allocator = init.arena.allocator();
     const arguments: Args = cli.args(&init, Args, args_cli);
+    const folder: []const u8 = arguments.@"--run";
     if (arguments.@"--measure".len > 0) {
         const network: []const u8 = try readNetwork(arena, io, ".", arguments.@"--measure") orelse return 1;
-        try measure(gpa, io, network, .{}, arguments.@"--threads");
+        const settings: Settings = if (folder.len == 0) .{} else try readSettings(gpa, arena, io, folder) orelse
+            return 1;
+        try measure(gpa, io, network, settings, arguments.@"--threads");
         return 0;
     }
-    const folder: []const u8 = arguments.@"--run";
     if (folder.len == 0) {
         say(io, "refused: --run names the run's folder", .{});
         return 1;
     }
     try native_os.makeFolder(io, folder);
-    const settings: Settings = try readSettings(gpa, arena, io, folder) orelse return 1;
+    var settings: Settings = try readSettings(gpa, arena, io, folder) orelse return 1;
+    if (arguments.@"--minutes" > 0) {
+        settings.minutes = arguments.@"--minutes";
+    }
     if (problemWith(settings)) |problem| {
         say(io, "refused: {s}", .{problem});
         return 1;

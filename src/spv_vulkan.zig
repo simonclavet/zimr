@@ -996,6 +996,7 @@ pub fn pushConstantBytes(gpa: Allocator, words: []const u32) Error!u32 {
 
 /// The interface of the entry point named `entry_name`: what the host needs to lay out descriptor sets and vertex
 /// inputs for it.
+// lint:off dead-code: SPIR-V entry-point reflection API
 pub fn reflect(
     gpa: Allocator,
     words: []const u32,
