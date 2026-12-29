@@ -17412,6 +17412,8 @@ pub const Fleet = struct {
     body_efforts: []rbt.BodyEffort,
     /// How hard each was helped in its last decision (`Task.help`), as a share of its weight: its physics steps' mean.
     helped_shares: []f32,
+    /// How hard each was turned by it in the same steps (`Help.Given.turned`), their mean.
+    helped_turns: []f32,
     /// The character's weight, its effort's torque scale (`rbt.characterWeight`).
     character_weight: f32,
     /// EACH BALL's ROTATION BOX over all the fleet's clips (`rbt.rotationBoxes`): its servo's targets clamped into it,
@@ -17603,6 +17605,7 @@ pub const Fleet = struct {
             .effort_sums = undefined,
             .body_efforts = undefined,
             .helped_shares = undefined,
+            .helped_turns = undefined,
             .character_weight = undefined,
             .rotation_boxes = undefined,
             .draw_seed = undefined,
@@ -17687,6 +17690,7 @@ pub const Fleet = struct {
             .effort_sums = try owned.alloc(rbt.EffortSums, options.envs),
             .body_efforts = try owned.alloc(rbt.BodyEffort, options.envs),
             .helped_shares = try owned.alloc(f32, options.envs),
+            .helped_turns = try owned.alloc(f32, options.envs),
             .character_weight = rbt.characterWeight(m),
             .rotation_boxes = try owned.alloc(?rbt.RotationBox, m.joint_count),
             .ended_this_decision = try owned.alloc(bool, options.envs),
@@ -17741,6 +17745,7 @@ pub const Fleet = struct {
         };
         @memset(fleet.pulls, null);
         @memset(fleet.helped_shares, 0);
+        @memset(fleet.helped_turns, 0);
         @memset(fleet.rise_origins, null);
         @memset(fleet.episode_numbers, 0);
         @memset(fleet.playheads, .{});
@@ -19563,6 +19568,7 @@ pub const Fleet = struct {
         effort: *rbt.EffortSums,
         drive: *DriveScratch,
         pull: ?rbt.Pull,
+        task_help: Help,
     ) !void {
         // The servo aims where the reference is GOING: during the step from frame i to i+1 it drives
         // toward pose i+1, as SuperTrack's PD targets do (exp(a/2 o) x k_{i+1}). Aiming at pose i left
@@ -19601,7 +19607,7 @@ pub const Fleet = struct {
         } else {
             self.trackerTargets(reference_pose, applied_joints, drive);
         }
-        var help: Help = self.options.task.help;
+        var help: Help = task_help;
         if (help.leash) |*leash| {
             // What it is tied to has gone on since the decision began.
             const seconds_on: f32 = _f32(decision_steps_taken) * self.m.opt.timestep;
@@ -19617,22 +19623,25 @@ pub const Fleet = struct {
         // should come to rest to keep going - and a one-frame clip underflowed.)
         // Joints held to the reference's pose by a share are not braked by that share either.
         const fed_forward: f32 = if (gains.velocity_feedforward) 1 else help.joints_share;
-        const moving: ?[]const f32 = if (fed_forward &gt; 0) blk: {
+        var hips_speed: [6]f32 = @splat(0);
+        if (fed_forward &gt; 0 or help.most_share &gt; 0) {
             const frame: u32 = head.clipTime(last_frame).frame;
             referenceVelocity(self.m, clip, frame, drive.target_velocity);
+            if (help.most_share &gt; 0) {
+                @memcpy(&amp;hips_speed, drive.target_velocity[0..6]);
+            }
             for (drive.target_velocity) |*velocity| {
                 velocity.* *= fed_forward;
             }
-            break :blk drive.target_velocity;
-        } else null;
+        }
+        const moving: ?[]const f32 = if (fed_forward &gt; 0) drive.target_velocity else null;
         try self.applyServo(d, world, bridge, place, clip.frame_time, applied, moving, drive);
         // The helping force, where the task has one: toward the reference's hips a step ahead, at their speed. The
         // servo has just left the way to them in its scratch.
         drive.helped_share = 0;
+        drive.given = .{};
         if (help.most_share &gt; 0) {
             const apart: []const f32 = drive.scratch;
-            const frame: u32 = head.clipTime(last_frame).frame;
-            referenceVelocity(self.m, clip, frame, drive.target_velocity);
             const own: []const f32 = d.joint_positions;
             const hips: Vec = vec(own[0] + apart[0], own[1] + apart[1], own[2] + apart[2]);
             const level: f32 = if (self.options.task.ground) |field| on_the_land: {
@@ -19641,8 +19650,9 @@ pub const Fleet = struct {
             } else 0;
             const forces: []f32 = d.applied_joint_forces;
             const weight: f32 = self.character_weight;
-            const speed: []const f32 = drive.target_velocity;
-            drive.helped_share = help.give(self.m, d, apart, speed, hips[2] - level, weight, drive.dense, forces);
+            const height: f32 = hips[2] - level;
+            const given: *Help.Given = &amp;drive.given;
+            drive.helped_share = help.give(self.m, d, apart, &amp;hips_speed, height, weight, drive.dense, forces, given);
         }
         // And his leader's own: what pushed it into the frame that this step goes toward.
         drive.pushed = clip.helpAt(head.clipTime(last_frame).frame + 1) * splat(help.leaders_share);
@@ -19669,8 +19679,9 @@ pub const Fleet = struct {
         @memcpy(drive.speeds_before, d.joint_velocities);
         rbt.step(self.m, d);
         // And what the step cost his body, which only its end tells: the servo's torques less what turned the
-        // flywheels.
-        drive.body_effort = .{};
+        // flywheels. Beside it, how hard he was pulled.
+        const pulled: f32 = drive.given.pulled;
+        drive.body_effort = .{ .pull_squares = rbt.easedSquare(pulled * pulled, help.pull_bound).cost };
         for (rbt.rootDofCount(self.m)..self.m.dof_count) |dof| {
             const axis: rbt.AxisStep = self.axisStep(dof, drive.torque, drive.speeds_before, d.joint_velocities);
             drive.body_effort = drive.body_effort.plus(axis.effort());
@@ -19856,6 +19867,7 @@ pub const Fleet = struct {
                 &amp;self.effort_sums[env],
                 drive,
                 self.pulls[env],
+                self.options.task.help.of(env),
             );
             self.body_efforts[env] = self.body_efforts[env].plus(drive.body_effort);
             step_record.keepTaken(d, applied, drive);
@@ -19883,8 +19895,10 @@ pub const Fleet = struct {
         d.stage = .stale;
         const joint_numbers: usize = actionSize(self.m);
         self.commandTargets(step_record.reference_pose, step_record.applied[0..joint_numbers], drive);
-        const feeds_forward: bool = self.options.task.gains.velocity_feedforward;
-        const moving: ?[]const f32 = if (feeds_forward) step_record.target_velocity else null;
+        const held_share: f32 = self.options.task.help.of(env).joints_share;
+        if (held_share &gt; 0) {
+            rbt.interpolatePose(self.m, drive.targets, step_record.reference_pose, held_share, drive.targets);
+        }
         try self.applyServo(
             d,
             &amp;self.worlds[env],
@@ -19892,11 +19906,23 @@ pub const Fleet = struct {
             self.ground_places[env],
             frame_time,
             step_record.applied,
-            moving,
+            self.fedForward(env, step_record),
             drive,
         );
+        Help.giveAgain(self.m, d, step_record.given, drive.dense, d.applied_joint_forces);
         Help.giveLeaders(self.m, d, step_record.pushed, drive.dense, d.applied_joint_forces);
         rbt.forward(self.m, d);
+    }
+
+    /// The velocities that the servo damped toward in a recorded step; null, where it damped toward none.
+    fn fedForward(
+        self: *const Fleet,
+        env: usize,
+        step_record: DecisionRecord.StepRecord,
+    ) ?[]const f32 {
+        const feeds_forward: bool = self.options.task.gains.velocity_feedforward or
+            self.options.task.help.of(env).joints_share &gt; 0;
+        return if (feeds_forward) step_record.target_velocity else null;
     }
 
     /// A TRACKER's TARGETS BACKWARDS (`trackerTargets`): given the cotangent of each target along its tangent
@@ -19988,10 +20014,11 @@ pub const Fleet = struct {
     ///                    keeps 1 - s of it
     ///
     /// then the decision's blend, given = f chosen + (1 - f) given before at `shares`: the choice's cotangent f of the
-    /// given's, the given before's 1 - f. Refused, for want of a backward: the collision world's contacts, a root's
-    /// assist, a pull. Character `env` is left at the decision's start, forward-current. Works in the fleet's drive
-    /// scratch `scratch.task` names, and touches no character but `env`: several characters may be walked back at
-    /// once, each task in its own scratches.
+    /// given's, the given before's 1 - f. A force that takes him along goes back too (`Help.giveBackward`), and so does
+    /// its hold on his joints (`rbt.interpolatePoseBackward`). Refused, for want of a backward: the collision world's
+    /// contacts, a root's assist, a leash, a pull. Character `env` is left at the decision's start, forward-current.
+    /// Works in the fleet's drive scratch `scratch.task` names, and touches no character but `env`: several characters
+    /// may be walked back at once, each task in its own scratches.
     pub fn decisionBackward(
         self: *Fleet,
         env: usize,
@@ -20003,12 +20030,12 @@ pub const Fleet = struct {
     ) !void {
         const m: *const rbt.Model = self.m;
         const gains: Gains = self.options.task.gains;
-        const help: Help = self.options.task.help;
-        const is_held: bool = gains.assist &gt; 0 or help.most_share &gt; 0 or help.joints_share &gt; 0;
+        const help: Help = self.options.task.help.of(env);
+        const is_held: bool = gains.assist &gt; 0 or help.leash != null or help.joints_share &gt;= 1;
         const is_differentiable: bool = self.options.task.contacts == .robot_floor and !is_held and
             self.pulls[env] == null;
         assertf(is_differentiable, @src(), "a decision backwards: on the robot's floor, no root assist ({d}), no " ++
-            "force toward his leader, no pull", .{gains.assist});
+            "leash to his leader, joints not all his leader's ({d}), no pull", .{ gains.assist, help.joints_share });
         const joint_numbers: usize = actionSize(m);
         @memcpy(scratch.after_positions, at_end.positions);
         @memcpy(scratch.after_velocities, at_end.velocities);
@@ -20041,6 +20068,17 @@ pub const Fleet = struct {
                 scratch.torques,
             );
             Help.leadersBackward(m, d, step_record.pushed, scratch.torques, &amp;scratch.step, scratch.before_positions);
+            help.giveBackward(
+                m,
+                d,
+                step_record.given,
+                at_end.effort.pull_squares,
+                scratch.torques,
+                drive.dense,
+                &amp;scratch.step,
+                scratch.before_positions,
+                scratch.before_velocities,
+            );
             // And what it cost his body, by its torques and by the speeds it began with.
             for (rbt.rootDofCount(m)..m.dof_count) |dof| {
                 const axis: rbt.AxisStep = self.axisStep(dof, drive.torque, speeds_before, speeds_after);
@@ -20049,12 +20087,11 @@ pub const Fleet = struct {
                 scratch.before_velocities[dof] += worth.speed_before;
             }
             // The servo: its own reach to the state, the targets' and the limbs' stiffnesses'.
-            const moving: ?[]const f32 = if (gains.velocity_feedforward) step_record.target_velocity else null;
             rbt.servoTorquesBackward(
                 m,
                 d,
                 drive.targets,
-                moving,
+                self.fedForward(env, step_record),
                 gains.law(),
                 self.limbsOf(step_record.applied),
                 record.frame_time,
@@ -20073,6 +20110,10 @@ pub const Fleet = struct {
             }
             for (scratch.before_velocities, scratch.servo_velocities) |*velocity_bar, velocity_reach| {
                 velocity_bar.* += velocity_reach;
+            }
+            if (help.joints_share &gt; 0) {
+                const reference_pose: []const f32 = step_record.reference_pose;
+                rbt.interpolatePoseBackward(m, drive.targets, reference_pose, help.joints_share, scratch.targets);
             }
             // The targets, back to the applied joints' numbers; the stiffnesses' straight to the applied action's.
             self.commandTargetsBackward(
@@ -20495,10 +20536,12 @@ pub const Fleet = struct {
                 effort,
                 drive,
                 pull,
+                self.options.task.help.of(env),
             ) catch {
                 self.drive_failed[env] = true;
             };
             self.helped_shares[env] += drive.helped_share / _f32(self.options.decide_every);
+            self.helped_turns[env] += drive.given.turned / _f32(self.options.decide_every);
             self.body_efforts[env] = self.body_efforts[env].plus(drive.body_effort);
             if (step_record) |kept| {
                 kept.keepTaken(character, applied, drive);
@@ -21355,6 +21398,7 @@ pub const Fleet = struct {
         @memset(self.effort_sums, .{});
         @memset(self.body_efforts, .{});
         @memset(self.helped_shares, 0);
+        @memset(self.helped_turns, 0);
         // Every character's state recorded, in order.
         for (0..self.options.envs) |env| {
             const d: *rbt.Data = &amp;self.data[env];
