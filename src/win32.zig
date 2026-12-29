@@ -174,6 +174,23 @@ pub const RAWINPUT = extern struct {
     mouse: RAWMOUSE,
 };
 
+/// What a HID device is: its maker's numbers, and its usage - what its top collection says that it is for.
+pub const RID_DEVICE_INFO_HID = extern struct {
+    dwVendorId: DWORD,
+    dwProductId: DWORD,
+    dwVersionNumber: DWORD,
+    usUsagePage: u16,
+    usUsage: u16,
+};
+
+/// `GetRawInputDeviceInfoW`'s answer to `RIDI_DEVICEINFO`. `info` holds what the device's kind has to say: `hid` for a
+/// HID device, and as much room as a keyboard takes, whose is the largest.
+pub const RID_DEVICE_INFO = extern struct {
+    cbSize: DWORD,
+    dwType: DWORD,
+    info: extern union { hid: RID_DEVICE_INFO_HID, keyboard: [6]DWORD },
+};
+
 pub const CREATESTRUCTW = extern struct {
     lpCreateParams: ?*anyopaque,
     hInstance: ?HINSTANCE,
@@ -235,6 +252,13 @@ pub const VK_INSERT: WPARAM = 0x2D;
 /// Raw input's names for a mouse: the generic desktop usage page, and the mouse in it.
 pub const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
 pub const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
+pub const HID_USAGE_GENERIC_JOYSTICK: u16 = 0x04;
+pub const HID_USAGE_GENERIC_GAMEPAD: u16 = 0x05;
+/// The kind of a raw input device that is neither a mouse nor a keyboard.
+pub const RIM_TYPEHID: DWORD = 2;
+/// `GetRawInputDeviceInfoW`'s questions: the name to open the device by, and what it is.
+pub const RIDI_DEVICENAME: UINT = 0x20000007;
+pub const RIDI_DEVICEINFO: UINT = 0x2000000b;
 /// `RegisterRawInputDevices`' flag for taking a registration back.
 pub const RIDEV_REMOVE: DWORD = 0x00000001;
 /// `GetRawInputData`'s request for the report itself, rather than its header alone.
@@ -293,6 +317,7 @@ pub const SW_SHOWNORMAL: i32 = 1;
 pub const GENERIC_READ: DWORD = 0x80000000;
 pub const GENERIC_WRITE: DWORD = 0x40000000;
 pub const FILE_SHARE_READ: DWORD = 0x00000001;
+pub const FILE_SHARE_WRITE: DWORD = 0x00000002;
 pub const CREATE_ALWAYS: DWORD = 2;
 pub const OPEN_EXISTING: DWORD = 3;
 pub const FILE_ATTRIBUTE_NORMAL: DWORD = 0x00000080;
@@ -304,6 +329,13 @@ pub const CF_UNICODETEXT: UINT = 13;
 pub const GMEM_MOVEABLE: UINT = 0x0002;
 /// A kernel object handle: a file, a process.
 pub const HANDLE = *anyopaque;
+
+/// One device that raw input knows, in `GetRawInputDeviceList`'s answer.
+pub const RAWINPUTDEVICELIST = extern struct {
+    hDevice: ?HANDLE,
+    dwType: DWORD,
+};
+
 pub const USER_DEFAULT_SCREEN_DPI: UINT = 96;
 pub const SC_KEYMENU: WPARAM = 0xF100;
 pub const MK_LBUTTON: WPARAM = 0x0001;
@@ -694,6 +726,15 @@ pub const XINPUT_VIBRATION = extern struct {
     wRightMotorSpeed: u16,
 };
 
+/// What a slot's gamepad is: its kind, and the motors it has.
+pub const XINPUT_CAPABILITIES = extern struct {
+    Type: u8,
+    SubType: u8,
+    Flags: u16,
+    Gamepad: XINPUT_GAMEPAD,
+    Vibration: XINPUT_VIBRATION,
+};
+
 /// XInput's button bits.
 pub const XINPUT_GAMEPAD_DPAD_UP: u16 = 0x0001;
 pub const XINPUT_GAMEPAD_DPAD_DOWN: u16 = 0x0002;
@@ -713,6 +754,160 @@ pub const XINPUT_GAMEPAD_Y: u16 = 0x8000;
 /// `XInputGetState` and `XInputSetState`, as found in the DLL: 0 (`ERROR_SUCCESS`) when the slot has a gamepad.
 pub const XInputGetStateFn = *const fn (dwUserIndex: DWORD, pState: *XINPUT_STATE) callconv(.winapi) DWORD;
 pub const XInputSetStateFn = *const fn (dwUserIndex: DWORD, pVibration: *XINPUT_VIBRATION) callconv(.winapi) DWORD;
+
+// ---- HID devices ----
+//
+// A gamepad that XInput does not know is a HID device: a file that gives its reports, whose form it describes itself.
+// `hid.dll` reads that description - the "preparsed data" - and finds a report's buttons and values by it.
+
+/// What `CreateFileW` is asked for so that reading and writing do not wait (`OVERLAPPED`).
+pub const FILE_FLAG_OVERLAPPED: DWORD = 0x40000000;
+/// The word of a request that goes on: `ReadFile` and the others answer it as a failure.
+pub const ERROR_IO_PENDING: DWORD = 997;
+
+/// A request to a file that goes on while the program does something else, and the event that says that it is done.
+pub const OVERLAPPED = extern struct {
+    Internal: usize = 0,
+    InternalHigh: usize = 0,
+    Offset: DWORD = 0,
+    OffsetHigh: DWORD = 0,
+    hEvent: ?HANDLE = null,
+};
+
+/// The control code that asks a HID device for a feature report.
+pub const IOCTL_HID_GET_FEATURE: DWORD = 0x000b0192;
+
+/// How large a HID device's reports are, and of how many parts.
+pub const HIDP_CAPS = extern struct {
+    Usage: u16,
+    UsagePage: u16,
+    InputReportByteLength: u16,
+    OutputReportByteLength: u16,
+    FeatureReportByteLength: u16,
+    Reserved: [17]u16,
+    NumberLinkCollectionNodes: u16,
+    NumberInputButtonCaps: u16,
+    NumberInputValueCaps: u16,
+    NumberInputDataIndices: u16,
+    NumberOutputButtonCaps: u16,
+    NumberOutputValueCaps: u16,
+    NumberOutputDataIndices: u16,
+    NumberFeatureButtonCaps: u16,
+    NumberFeatureValueCaps: u16,
+    NumberFeatureDataIndices: u16,
+};
+
+/// The usages that one part of a report stands for, and their numbers in `HidP_GetData`'s answers. The headers nest it,
+/// nameless, beside a second form for a part with one usage alone, which has it in `UsageMin`'s and `DataIndexMin`'s
+/// places.
+pub const hidp_usage_range = extern struct {
+    UsageMin: u16,
+    UsageMax: u16,
+    StringMin: u16,
+    StringMax: u16,
+    DesignatorMin: u16,
+    DesignatorMax: u16,
+    DataIndexMin: u16,
+    DataIndexMax: u16,
+};
+
+/// Buttons in a report.
+pub const HIDP_BUTTON_CAPS = extern struct {
+    UsagePage: u16,
+    ReportID: u8,
+    IsAlias: u8,
+    BitField: u16,
+    LinkCollection: u16,
+    LinkUsage: u16,
+    LinkUsagePage: u16,
+    IsRange: u8,
+    IsStringRange: u8,
+    IsDesignatorRange: u8,
+    IsAbsolute: u8,
+    Reserved: [10]u32,
+    Range: hidp_usage_range,
+};
+
+/// Values in a report: axes, hats.
+pub const HIDP_VALUE_CAPS = extern struct {
+    UsagePage: u16,
+    ReportID: u8,
+    IsAlias: u8,
+    BitField: u16,
+    LinkCollection: u16,
+    LinkUsage: u16,
+    LinkUsagePage: u16,
+    IsRange: u8,
+    IsStringRange: u8,
+    IsDesignatorRange: u8,
+    IsAbsolute: u8,
+    HasNull: u8,
+    Reserved: u8,
+    BitSize: u16,
+    ReportCount: u16,
+    Reserved2: [5]u16,
+    UnitsExp: u32,
+    Units: u32,
+    LogicalMin: i32,
+    LogicalMax: i32,
+    PhysicalMin: i32,
+    PhysicalMax: i32,
+    Range: hidp_usage_range,
+};
+
+/// One button that is down, or one value, in a report. For a button `RawValue`'s first byte is 1.
+pub const HIDP_DATA = extern struct {
+    DataIndex: u16,
+    Reserved: u16,
+    RawValue: u32,
+};
+
+/// A device's description of its reports, as `hid.dll` keeps it: only its own functions read it.
+pub const hidp_preparsed_data = opaque {};
+/// The first kind of report: what a device says.
+pub const HidP_Input: c_int = 0;
+pub const HIDP_STATUS_SUCCESS: i32 = 0x00110000;
+
+pub extern "hid" fn HidD_SetNumInputBuffers(HidDeviceObject: HANDLE, NumberBuffers: u32) callconv(.winapi) u8;
+pub extern "hid" fn HidD_GetProductString(
+    HidDeviceObject: HANDLE,
+    Buffer: [*]u16,
+    BufferLength: u32,
+) callconv(.winapi) u8;
+pub extern "hid" fn HidD_GetSerialNumberString(
+    HidDeviceObject: HANDLE,
+    Buffer: [*]u16,
+    BufferLength: u32,
+) callconv(.winapi) u8;
+pub extern "hid" fn HidD_GetPreparsedData(
+    HidDeviceObject: HANDLE,
+    PreparsedData: *?*hidp_preparsed_data,
+) callconv(.winapi) u8;
+pub extern "hid" fn HidD_FreePreparsedData(PreparsedData: *hidp_preparsed_data) callconv(.winapi) u8;
+pub extern "hid" fn HidP_GetCaps(
+    PreparsedData: *hidp_preparsed_data,
+    Capabilities: *HIDP_CAPS,
+) callconv(.winapi) i32;
+pub extern "hid" fn HidP_GetButtonCaps(
+    ReportType: c_int,
+    ButtonCaps: [*]HIDP_BUTTON_CAPS,
+    ButtonCapsLength: *u16,
+    PreparsedData: *hidp_preparsed_data,
+) callconv(.winapi) i32;
+pub extern "hid" fn HidP_GetValueCaps(
+    ReportType: c_int,
+    ValueCaps: [*]HIDP_VALUE_CAPS,
+    ValueCapsLength: *u16,
+    PreparsedData: *hidp_preparsed_data,
+) callconv(.winapi) i32;
+pub extern "hid" fn HidP_GetData(
+    ReportType: c_int,
+    DataList: [*]HIDP_DATA,
+    DataLength: *u32,
+    PreparsedData: *hidp_preparsed_data,
+    Report: [*]const u8,
+    ReportLength: u32,
+) callconv(.winapi) i32;
 
 /// `GetDpiForMonitor`'s kind of DPI: the effective one, a monitor's scale times 96, as the person set it.
 pub const MDT_EFFECTIVE_DPI: c_int = 0;
@@ -767,6 +962,24 @@ pub extern "kernel32" fn WriteFile(
     nNumberOfBytesToWrite: DWORD,
     lpNumberOfBytesWritten: *DWORD,
     lpOverlapped: ?*anyopaque,
+) callconv(.winapi) BOOL;
+/// Waits, or asks, for the end of a request that `ReadFile`, `WriteFile` or `DeviceIoControl` began.
+pub extern "kernel32" fn GetOverlappedResult(
+    hFile: HANDLE,
+    lpOverlapped: *OVERLAPPED,
+    lpNumberOfBytesTransferred: *DWORD,
+    bWait: BOOL,
+) callconv(.winapi) BOOL;
+pub extern "kernel32" fn CancelIoEx(hFile: HANDLE, lpOverlapped: *OVERLAPPED) callconv(.winapi) BOOL;
+pub extern "kernel32" fn DeviceIoControl(
+    hDevice: HANDLE,
+    dwIoControlCode: DWORD,
+    lpInBuffer: ?*anyopaque,
+    nInBufferSize: DWORD,
+    lpOutBuffer: ?*anyopaque,
+    nOutBufferSize: DWORD,
+    lpBytesReturned: *DWORD,
+    lpOverlapped: *OVERLAPPED,
 ) callconv(.winapi) BOOL;
 pub extern "kernel32" fn GetFileSizeEx(hFile: HANDLE, lpFileSize: *i64) callconv(.winapi) BOOL;
 pub extern "kernel32" fn CreateDirectoryW(
@@ -926,6 +1139,19 @@ pub extern "shell32" fn ShellExecuteW(
 pub extern "user32" fn SetCursorPos(X: i32, Y: i32) callconv(.winapi) BOOL;
 /// Sets the cursor's shape; null hides it.
 pub extern "user32" fn SetCursor(hCursor: ?HCURSOR) callconv(.winapi) ?HCURSOR;
+/// Lists the devices raw input knows; answers how many, or all bits set when it fails.
+pub extern "user32" fn GetRawInputDeviceList(
+    pRawInputDeviceList: ?[*]RAWINPUTDEVICELIST,
+    puiNumDevices: *UINT,
+    cbSize: UINT,
+) callconv(.winapi) UINT;
+/// Says something of one device (`RIDI_DEVICENAME`, `RIDI_DEVICEINFO`); answers how much, or all bits set.
+pub extern "user32" fn GetRawInputDeviceInfoW(
+    hDevice: ?HANDLE,
+    uiCommand: UINT,
+    pData: ?*anyopaque,
+    pcbSize: *UINT,
+) callconv(.winapi) UINT;
 pub extern "user32" fn RegisterRawInputDevices(
     pRawInputDevices: [*]const RAWINPUTDEVICE,
     uiNumDevices: UINT,
@@ -1338,6 +1564,13 @@ pub extern "kernel32" fn CreateEventW(
     lpName: ?[*:0]const u16,
 ) callconv(.winapi) ?HANDLE;
 pub extern "kernel32" fn SetEvent(hEvent: HANDLE) callconv(.winapi) BOOL;
+pub extern "kernel32" fn ResetEvent(hEvent: HANDLE) callconv(.winapi) BOOL;
+pub extern "kernel32" fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) callconv(.winapi) DWORD;
+
+/// A lock that one thread holds at a time, and that needs no setting up: all zeros is open.
+pub const SRWLOCK = extern struct { Ptr: ?*anyopaque = null };
+pub extern "kernel32" fn AcquireSRWLockExclusive(SRWLock: *SRWLOCK) callconv(.winapi) void;
+pub extern "kernel32" fn ReleaseSRWLockExclusive(SRWLock: *SRWLOCK) callconv(.winapi) void;
 /// Registers the calling thread with the Multimedia Class Scheduler Service under a task name ("Pro Audio"): Windows
 /// then schedules it ahead of ordinary work, so that a busy machine does not delay it. Returns null when it cannot.
 pub extern "avrt" fn AvSetMmThreadCharacteristicsW(

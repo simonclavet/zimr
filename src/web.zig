@@ -223,7 +223,20 @@ pub const dom = struct {
     // ----- Fullscreen / DPI / URL / screenshot
     extern "dom" fn js_get_dpi_scale() f32;
     extern "dom" fn js_screen_width() f32;
-    extern "dom" fn js_gamepad_state(slot: u32, out: [*]f32) u32;
+    extern "dom" fn js_gamepads_read(
+        out: [*]f32,
+        room: u32,
+        button_room: u32,
+        axis_room: u32,
+    ) u32;
+    extern "dom" fn js_gamepad_id(index: u32, out_ptr: [*]u8, out_cap: usize) usize;
+    extern "dom" fn js_gamepad_shake(
+        index: u32,
+        strong: f32,
+        weak: f32,
+        milliseconds: u32,
+    ) void;
+    extern "dom" fn js_gamepad_system() u32;
     extern "dom" fn js_audio_output_stop() void;
     extern "dom" fn js_audio_output_show_diagnostics() void;
     extern "dom" fn js_audio_output_set_handle_debugging(is_on: u32) void;
@@ -350,10 +363,54 @@ pub const dom = struct {
         js_audio_output_stop();
     }
 
-    /// The gamepad in a slot (`navigator.getGamepads()`): its 17 buttons in the standard gamepad's order, then its 4
-    /// axes, written into `out`; 1 when there is one, 0 when the slot is empty.
-    pub fn gamepad_state(slot: u32, out: *[21]f32) u32 {
-        return js_gamepad_state(slot, out);
+    /// How much of a gamepad a page is given: the browsers' own limits, 32 buttons and 16 axes.
+    pub const gamepad_button_room: usize = 32;
+    pub const gamepad_axis_room: usize = 16;
+
+    /// One gamepad of the page (`navigator.getGamepads()`), in the numbers a page has.
+    pub const GamepadRecord = extern struct {
+        /// Its place in the browser's list, its own while it is connected.
+        index: f32,
+        /// A number that no gamepad with another id has had at this index.
+        id_number: f32,
+        /// 1 where the browser gives buttons and axes by their places ("standard"), 0 where by its own numbers.
+        is_standard: f32,
+        button_count: f32,
+        axis_count: f32,
+        buttons: [gamepad_button_room]f32,
+        axes: [gamepad_axis_room]f32,
+    };
+
+    /// Reads all gamepads that the page has now; the ones there are, in `records`.
+    pub fn gamepads_read(records: []GamepadRecord) []GamepadRecord {
+        const count: u32 = js_gamepads_read(
+            @ptrCast(records.ptr),
+            @intCast(records.len),
+            gamepad_button_room,
+            gamepad_axis_room,
+        );
+        return records[0..count];
+    }
+
+    /// What the browser calls the gamepad at `index`, its `id`, cut to the buffer.
+    pub fn gamepad_id(index: u32, buffer: []u8) []const u8 {
+        return buffer[0..js_gamepad_id(index, buffer.ptr, buffer.len)];
+    }
+
+    /// Runs the motors of the gamepad at `index`, the heavy one at `strong` and the light one at `weak`, each from 0
+    /// to 1, for `milliseconds`, 5000 at most; 0 stops both. Nothing happens on a gamepad without motors.
+    pub fn gamepad_shake(
+        index: u32,
+        strong: f32,
+        weak: f32,
+        milliseconds: u32,
+    ) void {
+        js_gamepad_shake(index, strong, weak, milliseconds);
+    }
+
+    /// The system that the browser runs on: `gamepads.zig`'s `PageSystem`, by its number.
+    pub fn gamepad_system() u32 {
+        return js_gamepad_system();
     }
     extern "dom" fn js_screen_height() f32;
 
@@ -1019,26 +1076,6 @@ pub const dom = struct {
     }
     pub fn dropped_files_clear() void {
         js_dropped_files_clear();
-    }
-
-    // ----- Gamepad haptics (Web Gamepad API)
-    extern "dom" fn js_gamepad_vibrate(
-        idx: i32,
-        left: f32,
-        right: f32,
-        ms: u32,
-    ) void;
-
-    /// Trigger a dual-rumble effect on gamepad `idx`.  `left` / `right`
-    /// are normalized magnitudes in [0, 1].  `ms` is the duration in
-    /// milliseconds.  Silent no-op if the gamepad doesn't support haptics.
-    pub fn gamepad_vibrate(
-        idx: i32,
-        left: f32,
-        right: f32,
-        ms: u32,
-    ) void {
-        js_gamepad_vibrate(idx, left, right, ms);
     }
 
     // ----- Frame loop

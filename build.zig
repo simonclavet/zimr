@@ -8377,6 +8377,55 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // ---- gamepad-table-gen-test: the tests of the gamepad table's generator (tools/gamepad_table_gen.zig), and
+    // gamepad-table-gen: rewrites src/gamepad_table.zig from the tables of SDL and its community; the build itself
+    // never needs it.
+    {
+        const table_gen_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("tools/gamepad_table_gen.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        });
+        const table_gen_tests: *Step.Compile = b.addTest(.{ .root_module = table_gen_mod });
+        const table_gen_test_step: *Step = steps.check(
+            "gamepad-table-gen-test",
+            "Run the tests of the gamepad table's generator",
+            .{ .tier = .quick_tests },
+        );
+        table_gen_test_step.dependOn(&b.addRunArtifact(table_gen_tests).step);
+
+        const sdl_joystick: ?[]const u8 =
+            b.option([]const u8, "sdl-joystick", "The folder src/joystick of SDL 3's sources, for gamepad-table-gen");
+        const community_tables: ?[]const u8 = b.option(
+            []const u8,
+            "gamepad-tables",
+            "Tables of gamepads in SDL's form (gamecontrollerdb.txt), with commas between, for gamepad-table-gen",
+        );
+        const table_gen_step: *Step = steps.writes(
+            "gamepad-table-gen",
+            "Regenerate src/gamepad_table.zig (needs -Dsdl-joystick=<folder>, takes -Dgamepad-tables=<files>)",
+        );
+        if (sdl_joystick) |folder| {
+            const table_gen_exe: *Step.Compile =
+                b.addExecutable(.{ .name = "gamepad_table_gen", .root_module = table_gen_mod });
+            const generate: *Step.Run = b.addRunArtifact(table_gen_exe);
+            generate.setCwd(b.path("."));
+            generate.addArg("src/gamepad_table.zig");
+            generate.addArg(folder);
+            if (community_tables) |paths| {
+                var tables = splitScalar(u8, paths, ',');
+                while (tables.next()) |path| {
+                    generate.addArg(path);
+                }
+            }
+            generate.has_side_effects = true;
+            table_gen_step.dependOn(&generate.step);
+        } else {
+            const message: []const u8 = "gamepad-table-gen needs SDL 3's sources: -Dsdl-joystick=<its src/joystick>";
+            table_gen_step.dependOn(&b.addFail(message).step);
+        }
+    }
+
     // ---- vk-shader-probe: every engine shader, legalized as the native host loads it, created as a Vulkan shader
     // module with the Khronos validation layer validating its SPIR-V (the probe's GPU half). It runs on the build
     // machine, with whatever Vulkan driver is there: a GPU, or Mesa's software driver

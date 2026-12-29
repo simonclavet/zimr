@@ -27,7 +27,7 @@ const indexOfScalar = std.mem.indexOfScalar;
 const isLower = std.ascii.isLower;
 
 /// The headers the file reads: `windows.h`, and the headers it leaves out that declare what `win32.zig` uses - the
-/// file dialogs, XInput, the audio endpoints and their client, DPI, multimedia threads.
+/// file dialogs, XInput, HID devices, the audio endpoints and their client, DPI, multimedia threads.
 const reference: []const u8 =
     \\#define COBJMACROS 1
     \\#include <windows.h>
@@ -36,6 +36,9 @@ const reference: []const u8 =
     \\#include <shellscalingapi.h>
     \\#include <xinput.h>
     \\#include <hidusage.h>
+    \\#include <winioctl.h>
+    \\#include <hidsdi.h>
+    \\#include <hidclass.h>
     \\#include <mmsystem.h>
     \\#include <mmdeviceapi.h>
     \\#include <audioclient.h>
@@ -67,6 +70,8 @@ const FieldTwin = struct {
 ///
 ///     vtable                       every COM interface's first field, the headers' `lpVtbl`
 ///     RAWINPUT.mouse               the mouse's member of the headers' union `data`
+///     RID_DEVICE_INFO.info         the room of a nameless union of what a mouse, a keyboard and a HID device say,
+///                                  compared as its largest member, `keyboard`
 ///     DEVMODEW.dmPrinterOrDisplay  the room of a nameless union of the printer's fields and the display's, no C
 ///                                  name of its size: its offset is the display's first field's, and the next
 ///                                  field's offset bounds it
@@ -75,14 +80,15 @@ const FieldTwin = struct {
 const fields_by_hand = [_]FieldTwin{
     .{ .structure = null, .zig = "vtable", .c = .{ .name = "lpVtbl" } },
     .{ .structure = "RAWINPUT", .zig = "mouse", .c = .{ .name = "data.mouse" } },
+    .{ .structure = "RID_DEVICE_INFO", .zig = "info", .c = .{ .name = "keyboard" } },
     .{ .structure = "DEVMODEW", .zig = "dmPrinterOrDisplay", .c = .{ .name = "dmPosition", .compares_size = false } },
     .{ .structure = "DISPLAYCONFIG_MODE_INFO", .zig = "mode", .c = .{ .name = "targetMode" } },
 };
 
 /// Structures whose headers gather fields into a nameless member, which an initializer counts as one field: their
 /// field count is not checked, only each field by name (`MONITORINFOEXW` is a nameless `MONITORINFO` and `szDevice`
-/// in the headers, five fields in `win32.zig`).
-const structures_with_nameless_members = [_][]const u8{"MONITORINFOEXW"};
+/// in the headers, five fields in `win32.zig`; `OVERLAPPED` nests its two offsets beside a pointer).
+const structures_with_nameless_members = [_][]const u8{ "MONITORINFOEXW", "OVERLAPPED" };
 
 fn isListed(comptime list: []const []const u8, comptime name: []const u8) bool {
     for (list) |listed| {

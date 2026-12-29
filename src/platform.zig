@@ -12,6 +12,7 @@ const host = @import("host.zig");
 const native_window = @import("native_window.zig");
 
 pub const contract = @import("platform/contract.zig");
+const gamepads = @import("gamepads.zig");
 pub const template = @import("platform/template.zig");
 /// The browser's platform, built only for WebAssembly.
 pub const web = @import("platform/web.zig");
@@ -38,6 +39,7 @@ pub const current = switch (host.kind) {
 
 test {
     _ = contract;
+    _ = gamepads;
     _ = template;
     _ = headless;
     _ = unwritten;

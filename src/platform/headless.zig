@@ -44,6 +44,7 @@ const AudioRenderTiming = contract.AudioRenderTiming;
 pub const audio_output_kind: AudioOutputKind = .pull_on_main_thread;
 const GamepadSlot = contract.GamepadSlot;
 const Gamepad = contract.Gamepad;
+const gamepad_slots = contract.gamepad_slots;
 const Rumble = contract.Rumble;
 
 /// Standard error, each line prefixed with its level (`console.zig`).
@@ -588,31 +589,26 @@ pub fn writeAudioCapture(io: Io, path: []const u8) !void {
     try capture_file.writeStreamingAll(io, sliceAsBytes(audio_output.played_samples.items));
 }
 
-/// The gamepads a run's script holds: none until it connects one (`setScriptedGamepad`).
-const scripted_slot_count: usize = 4;
-// lint:off module-var: the gamepads the run's script holds, by slot
-var scripted_gamepads: [scripted_slot_count]?Gamepad = @splat(null);
+// lint:off module-var: the gamepads the run's script holds, by slot - none until it connects one
+var scripted_gamepads: [gamepad_slots]?Gamepad = @splat(null);
 // lint:off module-var: the last rumble each slot was asked for, kept for a run to read back
-var scripted_rumbles: [scripted_slot_count]?Rumble = @splat(null);
+var scripted_rumbles: [gamepad_slots]?Rumble = @splat(null);
 
 /// Connects, changes or - with null - disconnects the gamepad in a slot, as a run's script says.
 pub fn setScriptedGamepad(slot: GamepadSlot, pad: ?Gamepad) void {
-    if (slot < scripted_slot_count) {
+    if (slot < gamepad_slots) {
         scripted_gamepads[slot] = pad;
     }
 }
 
-/// The gamepad a run's script holds in a slot; null for none.
-pub fn gamepad(slot: GamepadSlot) ?Gamepad {
-    if (slot >= scripted_slot_count) {
-        return null;
-    }
-    return scripted_gamepads[slot];
+/// The gamepads a run's script holds, by slot.
+pub fn gamepads() [gamepad_slots]?Gamepad {
+    return scripted_gamepads;
 }
 
 /// Nothing to shake: the rumble asked for is kept (`lastRumble`) and said in the log, for a run to see.
 pub fn setGamepadRumble(slot: GamepadSlot, rumble: Rumble) void {
-    if (slot < scripted_slot_count) {
+    if (slot < gamepad_slots) {
         scripted_rumbles[slot] = rumble;
     }
     var line_bytes: [96]u8 = undefined;
@@ -625,9 +621,12 @@ pub fn setGamepadRumble(slot: GamepadSlot, rumble: Rumble) void {
     console.log(.info, line);
 }
 
+/// Nothing shakes, and a script's gamepads hold no device.
+pub fn stopGamepads() void {}
+
 /// The last rumble a slot was asked for.
 pub fn lastRumble(slot: GamepadSlot) ?Rumble {
-    if (slot >= scripted_slot_count) {
+    if (slot >= gamepad_slots) {
         return null;
     }
     return scripted_rumbles[slot];

@@ -33,6 +33,7 @@ const native_input = @import("native_input.zig");
 const host = @import("host.zig");
 const contract = @import("platform/contract.zig");
 const console = @import("platform/console.zig");
+const gamepads = @import("gamepads.zig");
 const zm = @import("zm");
 const _f32 = zm._f32;
 const native_os = @import("native_os.zig");
@@ -781,9 +782,6 @@ pub const script = struct {
 
     pub const CaptureAudioError = error{ NotHeadless, WriteFailed };
 
-    /// The gamepad slots a script plays, as the contract's platforms have them.
-    pub const scripted_gamepad_slots: usize = 4;
-
     /// Whether a script read from a file is followed as it grows (`ScriptFile`): the `ZIMR_FOLLOW` setting, given and
     /// not "0". A session's caller sets it; a replay of the session's transcript, without it, ends where the file ends.
     pub fn isFollowing() bool {
@@ -884,9 +882,10 @@ pub const script = struct {
         capture: CaptureFunction,
         replies: *Io.Writer,
         person: native_input.ScriptedPerson = .{},
-        /// The gamepads the script holds, by slot: connected by `gamepad_connect`, changed by `gamepad_button` and
-        /// `gamepad_axis`, emptied by `gamepad_disconnect` - each change handed to the loop whole (`Loop.set_gamepad`).
-        gamepads: [scripted_gamepad_slots]?contract.Gamepad = @splat(null),
+        /// The gamepads the script holds, by slot: connected by `gamepad_connect`, changed by `gamepad_kind`,
+        /// `gamepad_button` and `gamepad_axis`, emptied by `gamepad_disconnect` - each change handed to the loop whole
+        /// (`Loop.set_gamepad`).
+        gamepads: [contract.gamepad_slots]?contract.Gamepad = @splat(null),
         outcome: Outcome = .{},
         line_number: usize = 0,
         /// Set when the loop can draw no more: the rest of the script is not run.
@@ -970,7 +969,12 @@ pub const script = struct {
                 .sync => |token| session.reply("synced {s}", .{token}),
                 .quit => {},
                 .move, .press, .release, .wheel, .key_down, .key_up, .text, .paste => session.deliverInput(command),
-                .gamepad_connect, .gamepad_disconnect, .gamepad_button, .gamepad_axis => session.playGamepad(command),
+                .gamepad_connect,
+                .gamepad_disconnect,
+                .gamepad_kind,
+                .gamepad_button,
+                .gamepad_axis,
+                => session.playGamepad(command),
             }
         }
 
@@ -990,37 +994,33 @@ pub const script = struct {
         }
 
         /// Plays a gamepad command: connects a gamepad - every button up, the sticks centred - empties a slot, or
-        /// changes a button or an axis of a connected one; then hands the slot's gamepad to the loop. A slot past the
-        /// four, or a change to an empty slot, fails the line.
+        /// changes the kind, a button or an axis of a connected one; then hands the slot's gamepad to the loop. A slot
+        /// past the last, or a change to an empty slot, fails the line.
         fn playGamepad(session: *Session, command: native_input.Command) void {
             const slot: contract.GamepadSlot = switch (command) {
                 .gamepad_connect, .gamepad_disconnect => |command_slot| command_slot,
+                .gamepad_kind => |kind_value| kind_value.slot,
                 .gamepad_button => |button_value| button_value.slot,
                 .gamepad_axis => |axis_value| axis_value.slot,
                 else => unreachable,
             };
-            if (slot >= scripted_gamepad_slots) {
-                session.fail("gamepad slot {d}: there are {d} slots", .{ slot, scripted_gamepad_slots });
+            if (slot >= contract.gamepad_slots) {
+                session.fail("gamepad slot {d}: there are {d} slots", .{ slot, contract.gamepad_slots });
                 return;
             }
-            switch (command) {
-                .gamepad_connect => session.gamepads[slot] = .{ .buttons = .initFill(0), .axes = .initFill(0) },
-                .gamepad_disconnect => session.gamepads[slot] = null,
-                .gamepad_button => |button_value| {
-                    const pad: *contract.Gamepad = if (session.gamepads[slot]) |*connected| connected else {
-                        session.fail("gamepad slot {d} has no gamepad: connect one first", .{slot});
-                        return;
-                    };
-                    pad.buttons.set(button_value.button, button_value.value);
-                },
-                .gamepad_axis => |axis_value| {
-                    const pad: *contract.Gamepad = if (session.gamepads[slot]) |*connected| connected else {
-                        session.fail("gamepad slot {d} has no gamepad: connect one first", .{slot});
-                        return;
-                    };
-                    pad.axes.set(axis_value.axis, axis_value.value);
-                },
-                else => unreachable,
+            if (command == .gamepad_connect) {
+                session.gamepads[slot] = .{ .id = @as(u32, slot) + 1 };
+            } else if (session.gamepads[slot]) |*pad| {
+                switch (command) {
+                    .gamepad_disconnect => session.gamepads[slot] = null,
+                    .gamepad_kind => |kind_value| pad.kind = kind_value.kind,
+                    .gamepad_button => |button_value| pad.buttons.set(button_value.button, button_value.value),
+                    .gamepad_axis => |axis_value| pad.axes.set(axis_value.axis, axis_value.value),
+                    else => unreachable,
+                }
+            } else if (command != .gamepad_disconnect) {
+                session.fail("gamepad slot {d} has no gamepad: connect one first", .{slot});
+                return;
             }
             session.loop.set_gamepad(slot, session.gamepads[slot]);
         }
@@ -1619,16 +1619,16 @@ fn requestWindowPaste(receive_event: EventFunction) void {
     window.requestPaste();
 }
 
-/// A gamepad slot as a script in a window plays it: untouched - the real gamepad, read through XInput - or the
-/// script's, connected or empty, which the platform answers with instead (`scriptedGamepad`), so that a script runs
-/// alike in a window and headless.
+/// A gamepad slot as a script in a window plays it: untouched - the real gamepad - or the script's, connected or empty,
+/// which the platform answers with instead (`withScriptedGamepads`), so that a script runs alike in a window and
+/// headless.
 const ScriptedSlot = union(enum) {
     real,
     scripted: ?contract.Gamepad,
 };
 
 // lint:off module-var: the gamepad slots a script in a window has taken over, by slot
-var scripted_slots: [script.scripted_gamepad_slots]ScriptedSlot = @splat(.real);
+var scripted_slots: [contract.gamepad_slots]ScriptedSlot = @splat(.real);
 
 /// A window's sound goes to its device: there is no run's own sound to capture.
 fn captureWindowAudio(io: Io, path: []const u8) script.CaptureAudioError!void {
@@ -1644,15 +1644,46 @@ fn setWindowGamepad(slot: contract.GamepadSlot, pad: ?contract.Gamepad) void {
     }
 }
 
-/// The slot as a script plays it, or null for a slot no script has taken over - read through XInput.
-pub fn scriptedGamepad(slot: contract.GamepadSlot) ?ScriptedSlot {
-    if (slot >= scripted_slots.len) {
-        return null;
+/// Room for what the environment says of gamepads: Steam lists every one it knows.
+// lint:off module-var: the environment's lists, read once and kept for the whole run
+var ignored_gamepads: [16 * 1024]u8 = undefined;
+// lint:off module-var: as above
+var excepted_gamepads: [16 * 1024]u8 = undefined;
+// lint:off module-var: the environment's word on gamepads, once it was read
+var gamepad_filter: ?gamepads.Filter = null;
+
+/// Which gamepads the environment lets in: one that Steam reads for the app stays out, or it would be there twice.
+pub fn gamepadFilter() *const gamepads.Filter {
+    if (gamepad_filter == null) {
+        const ignored: ?[]const u8 =
+            native_os.environmentVariable("SDL_GAMECONTROLLER_IGNORE_DEVICES", &ignored_gamepads);
+        const excepted: ?[]const u8 =
+            native_os.environmentVariable("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", &excepted_gamepads);
+        var answer: [8]u8 = undefined;
+        const steams: ?[]const u8 =
+            native_os.environmentVariable("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", &answer);
+        gamepad_filter = .{
+            .ignored = ignored orelse "",
+            .excepted = excepted orelse "",
+            .has_steams = eql(u8, steams orelse "", "1"),
+        };
     }
-    return switch (scripted_slots[slot]) {
-        .real => null,
-        .scripted => scripted_slots[slot],
-    };
+    return &gamepad_filter.?;
+}
+
+/// The gamepads of a platform with a window: its real ones, with the script's in the slots that a script has taken
+/// over.
+pub fn withScriptedGamepads(
+    real: [contract.gamepad_slots]?contract.Gamepad,
+) [contract.gamepad_slots]?contract.Gamepad {
+    var slots: [contract.gamepad_slots]?contract.Gamepad = real;
+    for (&slots, &scripted_slots) |*slot, scripted_slot| {
+        switch (scripted_slot) {
+            .real => {},
+            .scripted => |pad| slot.* = pad,
+        }
+    }
+    return slots;
 }
 
 /// Waiting for a followed script's next line in a window: the window's messages are handled - it stays alive, and a

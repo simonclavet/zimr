@@ -2883,91 +2883,145 @@ const ZimrWgpu = struct {
         page_audio.stop();
     }
 
-    /// Reads the page's gamepads, `navigator.getGamepads()`, or null when the page may not. A browser without the
-    /// Gamepad API has no `getGamepads`. A page in a frame whose permissions policy does not allow the "gamepad"
-    /// feature - an embedding viewer's sandboxed frame, say - gets a SecurityError from it instead: such a page has no
-    /// gamepads to read, so it sees none, and the console says why, once.
-    const gamepad_reader_program: []const u8 =
-        \\if (!navigator.getGamepads) {
-        \\    return null;
-        \\}
-        \\try {
-        \\    return navigator.getGamepads();
-        \\} catch (error) {
-        \\    if (!globalThis.__zimrGamepadsRefusalReported) {
-        \\        globalThis.__zimrGamepadsRefusalReported = true;
-        \\        console.warn('zimr: no gamepads - this page may not read them: ' + error.message);
+    /// The page's gamepads, as an object with four functions, made once and kept on `globalThis` (`pageGamepads`).
+    ///
+    /// `read` writes every gamepad into the module's memory in one call, so that a frame does not cross over for each
+    /// button: `platform/web.zig`'s record of 32-bit floats, one after the other. A gamepad's index in the browser's
+    /// list stays its own while it is connected; the second number of the record changes when another one, whose id is
+    /// another, has taken the index over. `id` gives that text, `shake` runs the motors - in Firefox the only one it
+    /// knows - and `system` tells by which of its ways the browser numbers what it does not know.
+    ///
+    /// A browser without the Gamepad API has no `getGamepads`. A page in a frame whose permissions policy does not
+    /// allow the "gamepad" feature - an embedding viewer's sandboxed frame, say - gets a SecurityError from it: it
+    /// sees none, and the console says why, once.
+    const gamepad_program: []const u8 =
+        \\const ids = [];
+        \\const numbers = [];
+        \\let lastNumber = 0;
+        \\let hasComplained = false;
+        \\const list = () => {
+        \\    if (!navigator.getGamepads) {
+        \\        return [];
         \\    }
-        \\    return null;
-        \\}
+        \\    try {
+        \\        return navigator.getGamepads();
+        \\    } catch (error) {
+        \\        if (!hasComplained) {
+        \\            hasComplained = true;
+        \\            console.warn('zimr: no gamepads - this page may not read them: ' + error.message);
+        \\        }
+        \\        return [];
+        \\    }
+        \\};
+        \\const ignoreRefusal = (promise) => {
+        \\    if (promise && typeof promise.catch === 'function') {
+        \\        promise.catch(() => {});
+        \\    }
+        \\};
+        \\return {
+        \\    read(memory, address, room, buttonRoom, axisRoom) {
+        \\        const headLength = 5;
+        \\        const length = headLength + buttonRoom + axisRoom;
+        \\        const pads = list();
+        \\        let count = 0;
+        \\        for (let index = 0; index < pads.length && count < room; index++) {
+        \\            const pad = pads[index];
+        \\            if (!pad || !pad.connected) {
+        \\                ids[index] = undefined;
+        \\                continue;
+        \\            }
+        \\            if (ids[index] !== pad.id) {
+        \\                ids[index] = pad.id;
+        \\                numbers[index] = ++lastNumber;
+        \\            }
+        \\            const record = new Float32Array(memory.buffer, address + count * length * 4, length);
+        \\            const buttonCount = Math.min(pad.buttons.length, buttonRoom);
+        \\            const axisCount = Math.min(pad.axes.length, axisRoom);
+        \\            record.fill(0);
+        \\            record.set([index, numbers[index], pad.mapping === 'standard' ? 1 : 0, buttonCount, axisCount]);
+        \\            for (let at = 0; at < buttonCount; at++) {
+        \\                const button = pad.buttons[at];
+        \\                record[headLength + at] = button.value || (button.pressed ? 1 : 0);
+        \\            }
+        \\            for (let at = 0; at < axisCount; at++) {
+        \\                record[headLength + buttonRoom + at] = pad.axes[at] || 0;
+        \\            }
+        \\            count++;
+        \\        }
+        \\        return count;
+        \\    },
+        \\    id(index) {
+        \\        return ids[index] || '';
+        \\    },
+        \\    shake(index, strong, weak, milliseconds) {
+        \\        const pad = list()[index];
+        \\        const both = pad && pad.vibrationActuator;
+        \\        const one = pad && pad.hapticActuators && pad.hapticActuators[0];
+        \\        const longest = 5000;
+        \\        const duration = Math.min(milliseconds, longest);
+        \\        if (both && both.playEffect) {
+        \\            const effect = { duration, strongMagnitude: strong, weakMagnitude: weak };
+        \\            ignoreRefusal(duration > 0 ? both.playEffect('dual-rumble', effect) : both.reset());
+        \\        } else if (one && one.pulse) {
+        \\            ignoreRefusal(one.pulse(Math.max(strong, weak), duration));
+        \\        }
+        \\    },
+        \\    system() {
+        \\        const agent = navigator.userAgent;
+        \\        const words = [/Windows/, /Macintosh|iPhone|iPad/, /Linux|CrOS|X11/];
+        \\        return /Android/.test(agent) ? 4 : words.findIndex((word) => word.test(agent)) + 1;
+        \\    },
+        \\};
     ;
 
-    /// The page's gamepads as a list (`gamepad_reader_program`), or null when it has none to read. The reader is made
-    /// once and kept on `globalThis`.
-    fn gamepadList() Value {
-        var reader: Value = global().get("__zimrReadGamepads");
-        if (!reader.truthy()) {
-            reader = global().get("Function").new(.{str(gamepad_reader_program)});
-            global().set("__zimrReadGamepads", reader);
+    /// The page's gamepads (`gamepad_program`).
+    fn pageGamepads() Value {
+        var gamepads: Value = global().get("__zimrGamepads");
+        if (!gamepads.truthy()) {
+            gamepads = global().get("Function").new(.{str(gamepad_program)}).call("call", .{global()});
+            global().set("__zimrGamepads", gamepads);
         }
-        return reader.call("call", .{global()});
+        return gamepads;
     }
 
-    /// The gamepad in a slot (`navigator.getGamepads()[slot]`), written into the module's memory at `out`: its 17
-    /// buttons' values - the standard gamepad's order - then its 4 axes, as floats; 1 when there is one, 0 for an
-    /// empty slot. The list can be shorter than the slot, or hold null there.
-    fn jsGamepadState(slot: f64, out: f64) f64 {
-        const pads: Value = gamepadList();
-        if (pads.isNull() or slot >= pads.getNum("length")) {
-            return 0;
-        }
-        const pad: Value = pads.at(@trunc(slot));
-        if (pad.isNull() or js_to_num(pad.get("connected").h) == 0) {
-            return 0;
-        }
-        const memory: Value = g.boot.module_exports.get("memory").get("buffer");
-        const values: Value = global().get("Float32Array").new(.{ memory, num(out), num(21) });
-        const buttons: Value = pad.get("buttons");
-        const button_count: f64 = buttons.getNum("length");
-        var index: u32 = 0;
-        while (index < 17) : (index += 1) {
-            const position: f64 = @floatFromInt(index);
-            const value: f64 = if (position < button_count) buttons.at(index).getNum("value") else 0;
-            _ = values.call("fill", .{ num(value), num(position), num(position + 1) });
-        }
-        const axes: Value = pad.get("axes");
-        const axis_count: f64 = axes.getNum("length");
-        index = 0;
-        while (index < 4) : (index += 1) {
-            const position: f64 = @floatFromInt(index);
-            const value: f64 = if (position < axis_count) js_to_num(axes.at(index).h) else 0;
-            _ = values.call("fill", .{ num(value), num(17 + position), num(18 + position) });
-        }
-        return 1;
+    /// Writes the page's gamepads into the module's memory at `out`, `room` of them at most, each a record with room
+    /// for so many buttons and axes; returns how many there are.
+    fn jsGamepadsRead(
+        out: f64,
+        room: f64,
+        button_room: f64,
+        axis_room: f64,
+    ) f64 {
+        const memory: Value = g.boot.module_exports.get("memory");
+        const count: Value = pageGamepads().call(
+            "read",
+            .{ memory, num(out), num(room), num(button_room), num(axis_room) },
+        );
+        return js_to_num(count.h);
     }
 
-    /// A dual rumble on the gamepad in a slot (`vibrationActuator.playEffect("dual-rumble", ...)`): the heavy motor at
-    /// `strong`, the light one at `weak`, for `milliseconds`. Nothing happens without a gamepad there, or one without
-    /// haptics.
-    fn jsGamepadVibrate(slot: f64, strong: f64, weak: f64, milliseconds: f64) f64 {
-        const pads: Value = gamepadList();
-        if (pads.isNull() or slot >= pads.getNum("length")) {
-            return 0;
-        }
-        const pad: Value = pads.at(@trunc(slot));
-        if (pad.isNull()) {
-            return 0;
-        }
-        const actuator: Value = pad.get("vibrationActuator");
-        if (actuator.isNull()) {
-            return 0;
-        }
-        const effect: Value = global().get("Object").new(.{});
-        effect.set("duration", num(milliseconds));
-        effect.set("strongMagnitude", num(strong));
-        effect.set("weakMagnitude", num(weak));
-        _ = actuator.call("playEffect", .{ str("dual-rumble"), effect });
-        return 1;
+    /// Writes what the browser calls the gamepad at `index`, as UTF-8, cut to `out_cap` bytes; returns its length.
+    fn jsGamepadId(index: f64, out_ptr: f64, out_cap: f64) f64 {
+        const bytes: Value = g.wgpu.text_encoder.call("encode", .{pageGamepads().call("id", .{num(index)})});
+        const length: f64 = @min(bytes.getNum("length"), out_cap);
+        _ = modBytes(out_ptr, length).call("set", .{bytes.call("subarray", .{ num(0), num(length) })});
+        return length;
+    }
+
+    /// A dual rumble on the gamepad at `index`: the heavy motor at `strong`, the light one at `weak`, for
+    /// `milliseconds`, 0 to stop both. Nothing happens on a gamepad without motors.
+    fn jsGamepadShake(
+        index: f64,
+        strong: f64,
+        weak: f64,
+        milliseconds: f64,
+    ) void {
+        _ = pageGamepads().call("shake", .{ num(index), num(strong), num(weak), num(milliseconds) });
+    }
+
+    /// The system that the browser runs on, as `gamepads.zig`'s `PageSystem` numbers it.
+    fn jsGamepadSystem() f64 {
+        return js_to_num(pageGamepads().call("system", .{}).h);
     }
 
     fn jsRtcClose(handle: f64) void {
@@ -7109,8 +7163,10 @@ const ZimrBoot = struct {
                     dom.set("js_get_dpi_scale", funcNum(&ZimrWgpu.jsGetDpiScale));
                     dom.set("js_screen_width", funcNum(&ZimrWgpu.jsScreenWidth));
                     dom.set("js_screen_height", funcNum(&ZimrWgpu.jsScreenHeight));
-                    dom.set("js_gamepad_state", funcNum(&ZimrWgpu.jsGamepadState));
-                    dom.set("js_gamepad_vibrate", funcNum(&ZimrWgpu.jsGamepadVibrate));
+                    dom.set("js_gamepads_read", funcNum(&ZimrWgpu.jsGamepadsRead));
+                    dom.set("js_gamepad_id", funcNum(&ZimrWgpu.jsGamepadId));
+                    dom.set("js_gamepad_shake", funcNum(&ZimrWgpu.jsGamepadShake));
+                    dom.set("js_gamepad_system", funcNum(&ZimrWgpu.jsGamepadSystem));
                     dom.set("js_audio_output_stop", funcNum(&ZimrWgpu.jsAudioOutputStop));
                     dom.set("js_audio_output_show_diagnostics", funcNum(&ZimrWgpu.jsAudioOutputShowDiagnostics));
                     dom.set(

@@ -15,6 +15,8 @@
 const std = @import("std");
 const platform = @import("platform.zig");
 const contract = @import("platform/contract.zig");
+const gamepads = @import("gamepads.zig");
+const GamepadKind = contract.GamepadKind;
 const ArrayList = std.ArrayList;
 const bufPrint = std.fmt.bufPrint;
 const eql = std.mem.eql;
@@ -1228,7 +1230,7 @@ pub const input = struct {
     pub const max_key_pressed_queue: usize = 16;
     pub const max_char_pressed_queue: usize = 16;
     pub const max_mouse_buttons: usize = 8;
-    pub const max_gamepads: usize = 4;
+    pub const max_gamepads: usize = contract.gamepad_slots;
     pub const max_gamepad_buttons: usize = 32;
     pub const max_gamepad_axes: usize = 8;
 
@@ -1326,17 +1328,19 @@ pub const input = struct {
         current_cursor: MouseCursor = .default,
     };
 
-    /// Gamepad sub-state.  Gamepad support is stubbed in this phase
-    /// the storage layout is right but the JS side hasn't wired the
-    /// `gamepadconnected` events yet.  Tracking as a Phase 11 cleanup;
-    /// `isGamepadAvailable` will keep returning false until then.
-    const Gamepad = struct {
-        ready: [max_gamepads]bool = @splat(false),
-        current_button: [max_gamepads][max_gamepad_buttons]u8 = @splat(@splat(0)),
-        previous_button: [max_gamepads][max_gamepad_buttons]u8 = @splat(@splat(0)),
-        axis: [max_gamepads][max_gamepad_axes]f32 = @splat(@splat(0)),
-        axis_count: [max_gamepads]u8 = @splat(0),
-        last_button_pressed: i32 = 0,
+    /// One gamepad as the app's questions see it: a plain value. A part of an app that has an `InputState` of its own -
+    /// one player at a shared screen - gets its gamepad by a copy, as the number 0 of that state.
+    pub const GamepadState = struct {
+        /// Who is in the slot (`contract.Gamepad.id`), in this frame and in the one before; 0 for nobody.
+        id: u32 = 0,
+        previous_id: u32 = 0,
+        kind: GamepadKind = .other,
+        /// Whether each button is down, by its number in `GamepadButton`, in this frame and in the one before.
+        buttons: [max_gamepad_buttons]bool = @splat(false),
+        previous_buttons: [max_gamepad_buttons]bool = @splat(false),
+        axes: [max_gamepad_axes]f32 = @splat(0),
+        /// What it is called, ended by a zero.
+        name: [contract.Gamepad.name_room + 1]u8 = @splat(0),
     };
 
     /// Maximum simultaneous touch points tracked.  10 is enough for
@@ -1412,7 +1416,7 @@ pub const input = struct {
     pub const InputState = struct {
         keyboard: Keyboard = .{},
         mouse: Mouse = .{},
-        gamepad: Gamepad = .{},
+        gamepads: [max_gamepads]GamepadState = @splat(.{}),
         touch: Touch = .{},
         motion: Motion = .{},
         paste: Paste = .{},
@@ -1803,9 +1807,9 @@ pub const input = struct {
             }
         }
 
-        // Gamepad button history.
-        inline for (0..max_gamepads) |i| {
-            @memcpy(&state.gamepad.previous_button[i], &state.gamepad.current_button[i]);
+        for (&state.gamepads) |*pad| {
+            pad.previous_buttons = pad.buttons;
+            pad.previous_id = pad.id;
         }
     }
 
@@ -2492,10 +2496,9 @@ pub const input = struct {
         try expectEqual(@as(i32, 0), getTouchPointCount(&state));
     }
 
-    // ===========================================================================
-    // Gamepad query API - stubs returning safe defaults.  Wire-up in
-    // Phase 11 cleanup once an example needs gamepad support.
-    // ===========================================================================
+    // =========================================================================== Gamepad questions. A gamepad is asked
+    // for by its slot, from 0 to `max_gamepads` - 1; a slot that is empty, or none, answers as a gamepad does that
+    // nobody touches. ===========================================================================
 
     /// Where each of the contract's gamepad buttons - the W3C standard gamepad's, by position - sits among raylib's
     /// (`GamepadButton`): the face buttons are raylib's right face, the d-pad its left face, the shoulders and
@@ -2523,7 +2526,7 @@ pub const input = struct {
         .{ .contract = .guide, .raylib = .middle },
     };
 
-    /// The gamepad in a slot as the platform reads it this frame (`platform.current.gamepad`), written into the input
+    /// The gamepad in a slot as the platform reads it this frame (`platform.current.gamepads`), written into the input
     /// state - null empties the slot. Each button lands at raylib's number (`gamepad_button_places`), down from half
     /// its travel, which matters for the analog triggers; the sticks are axes 0 to 3, and the triggers also axes 4 and
     /// 5, from 0 released to 1 pressed.
@@ -2535,36 +2538,77 @@ pub const input = struct {
         if (slot >= max_gamepads) {
             return;
         }
-        const pad: platform.contract.Gamepad = read orelse {
-            state.gamepad.ready[slot] = false;
-            @memset(&state.gamepad.current_button[slot], 0);
-            @memset(&state.gamepad.axis[slot], 0);
-            state.gamepad.axis_count[slot] = 0;
-            return;
-        };
-        state.gamepad.ready[slot] = true;
+        const pad: *GamepadState = &state.gamepads[slot];
+        const before: GamepadState = pad.*;
+        pad.* = .{ .previous_buttons = before.previous_buttons, .previous_id = before.previous_id };
+        const shown: platform.contract.Gamepad = read orelse return;
+        pad.id = @max(shown.id, 1);
+        pad.kind = shown.kind;
         for (gamepad_button_places) |place| {
             const button_index: usize = @intCast(@backingInt(place.raylib));
-            const is_down: bool = pad.buttons.get(place.contract) >= 0.5;
-            state.gamepad.current_button[slot][button_index] = if (is_down) 1 else 0;
+            pad.buttons[button_index] = shown.buttons.get(place.contract) >= 0.5;
         }
-        state.gamepad.axis[slot][0] = pad.axes.get(.left_x);
-        state.gamepad.axis[slot][1] = pad.axes.get(.left_y);
-        state.gamepad.axis[slot][2] = pad.axes.get(.right_x);
-        state.gamepad.axis[slot][3] = pad.axes.get(.right_y);
-        state.gamepad.axis[slot][4] = pad.buttons.get(.left_trigger);
-        state.gamepad.axis[slot][5] = pad.buttons.get(.right_trigger);
-        state.gamepad.axis_count[slot] = 6;
+        pad.axes[0] = shown.axes.get(.left_x);
+        pad.axes[1] = shown.axes.get(.left_y);
+        pad.axes[2] = shown.axes.get(.right_x);
+        pad.axes[3] = shown.axes.get(.right_y);
+        pad.axes[4] = shown.buttons.get(.left_trigger);
+        pad.axes[5] = shown.buttons.get(.right_trigger);
+        const name: []const u8 = shown.name();
+        @memcpy(pad.name[0..name.len], name);
+    }
+
+    /// The gamepad in a slot, for a question about it: an untouched one for a slot that there is not.
+    fn gamepadIn(state: *const InputState, gamepad: i32) *const GamepadState {
+        const nobody: GamepadState = .{};
+        return if (gamepad >= 0 and gamepad < max_gamepads) &state.gamepads[@intCast(gamepad)] else &nobody;
     }
 
     pub fn isGamepadAvailable(
         state: *const InputState,
         gamepad: i32,
     ) bool {
-        if (gamepad < 0 or gamepad >= max_gamepads) {
-            return false;
+        return gamepadIn(state, gamepad).id != 0;
+    }
+
+    /// True for the one frame in which a gamepad came to the slot: it was plugged in, switched on, or there at the
+    /// start.
+    pub fn hasGamepadArrived(state: *const InputState, gamepad: i32) bool {
+        const pad: *const GamepadState = gamepadIn(state, gamepad);
+        return pad.id != 0 and pad.id != pad.previous_id;
+    }
+
+    /// True for the one frame in which the gamepad of the slot went: it was unplugged, switched off, or its battery is
+    /// empty. When it comes back it gets its slot again, unless another took it.
+    pub fn hasGamepadLeft(state: *const InputState, gamepad: i32) bool {
+        const pad: *const GamepadState = gamepadIn(state, gamepad);
+        return pad.previous_id != 0 and pad.id != pad.previous_id;
+    }
+
+    /// Who the gamepad in a slot is: a number that is the same again when it comes back, also in another slot and by
+    /// cable instead of radio, as far as the system can tell; 0 for an empty slot.
+    pub fn getGamepadId(state: *const InputState, gamepad: i32) u32 {
+        return gamepadIn(state, gamepad).id;
+    }
+
+    /// What the gamepad in a slot is: an Xbox, a PlayStation or a Switch gamepad of one kind, or another maker's.
+    pub fn getGamepadKind(state: *const InputState, gamepad: i32) GamepadKind {
+        return gamepadIn(state, gamepad).kind;
+    }
+
+    /// What is printed on a button of the gamepad in a slot, for a hint on the screen: `.right_face_down` is "A" on an
+    /// Xbox gamepad, "Cross" on a PlayStation's, "B" on a Switch's. Empty for a button that it does not have.
+    pub fn getGamepadButtonName(
+        state: *const InputState,
+        gamepad: i32,
+        button: @import("types.zig").GamepadButton,
+    ) []const u8 {
+        for (gamepad_button_places) |place| {
+            if (place.raylib == button) {
+                return gamepads.buttonName(gamepadIn(state, gamepad).kind, place.contract);
+            }
         }
-        return state.gamepad.ready[@intCast(gamepad)];
+        return "";
     }
 
     pub fn isGamepadButtonDown(
@@ -2572,10 +2616,7 @@ pub const input = struct {
         gamepad: i32,
         button: @import("types.zig").GamepadButton,
     ) bool {
-        if (gamepad < 0 or gamepad >= max_gamepads) {
-            return false;
-        }
-        return state.gamepad.current_button[@intCast(gamepad)][@intCast(@backingInt(button))] != 0;
+        return gamepadIn(state, gamepad).buttons[@intCast(@backingInt(button))];
     }
 
     pub fn isGamepadButtonPressed(
@@ -2583,12 +2624,9 @@ pub const input = struct {
         gamepad: i32,
         button: @import("types.zig").GamepadButton,
     ) bool {
-        if (gamepad < 0 or gamepad >= max_gamepads) {
-            return false;
-        }
-        const g: usize = @intCast(gamepad);
-        const b: usize = @intCast(@backingInt(button));
-        return state.gamepad.previous_button[g][b] == 0 and state.gamepad.current_button[g][b] != 0;
+        const pad: *const GamepadState = gamepadIn(state, gamepad);
+        const index: usize = @intCast(@backingInt(button));
+        return pad.buttons[index] and !pad.previous_buttons[index];
     }
 
     /// True for one frame when the button transitions from pressed to released.
@@ -2597,12 +2635,9 @@ pub const input = struct {
         gamepad: i32,
         button: @import("types.zig").GamepadButton,
     ) bool {
-        if (gamepad < 0 or gamepad >= max_gamepads) {
-            return false;
-        }
-        const g: usize = @intCast(gamepad);
-        const b: usize = @intCast(@backingInt(button));
-        return state.gamepad.previous_button[g][b] != 0 and state.gamepad.current_button[g][b] == 0;
+        const pad: *const GamepadState = gamepadIn(state, gamepad);
+        const index: usize = @intCast(@backingInt(button));
+        return !pad.buttons[index] and pad.previous_buttons[index];
     }
 
     /// True if the button is currently NOT pressed.
@@ -2612,26 +2647,27 @@ pub const input = struct {
         gamepad: i32,
         button: @import("types.zig").GamepadButton,
     ) bool {
-        if (gamepad < 0 or gamepad >= max_gamepads) {
-            return true; // out-of-range -> up
-        }
-        return state.gamepad.current_button[@intCast(gamepad)][@intCast(@backingInt(button))] == 0;
+        return !isGamepadButtonDown(state, gamepad, button);
     }
 
-    /// Returns the index of the last-pressed gamepad button (across all
-    /// connected gamepads), or `null` if no button is currently pressed.
-    /// `null` replaces the old `0` sentinel which collided with the real
-    /// `@import("types.zig").GamepadButton.unknown` value (raylib used 0 here even though it's
-    /// a legitimate enum tag).
+    /// The button of one gamepad that went down in this frame, or null: how somebody says "I want to play". A stick is
+    /// no button, so one that is worn and never quite at rest says nothing here.
+    pub fn getGamepadPress(state: *const InputState, gamepad: i32) ?@import("types.zig").GamepadButton {
+        for (gamepad_button_places) |place| {
+            if (isGamepadButtonPressed(state, gamepad, place.raylib)) {
+                return place.raylib;
+            }
+        }
+        return null;
+    }
+
+    /// The button that is down on any gamepad, the first gamepad's first; null when none is.
     // lint:off dead-code: raylib input parity
     pub fn getGamepadButtonPressed(state: *const InputState) ?@import("types.zig").GamepadButton {
-        for (0..max_gamepads) |g| {
-            if (!state.gamepad.ready[g]) {
-                continue;
-            }
-            for (0..max_gamepad_buttons) |b| {
-                if (state.gamepad.current_button[g][b] != 0) {
-                    return @fromBackingInt(@intCast(b));
+        for (&state.gamepads) |*pad| {
+            for (pad.buttons, 0..) |is_down, index| {
+                if (is_down) {
+                    return @fromBackingInt(@intCast(index));
                 }
             }
         }
@@ -2643,59 +2679,30 @@ pub const input = struct {
         gamepad: i32,
         axis: @import("types.zig").GamepadAxis,
     ) f32 {
-        if (gamepad < 0 or gamepad >= max_gamepads) {
-            return 0;
-        }
-        return state.gamepad.axis[@intCast(gamepad)][@intCast(@backingInt(axis))];
+        return gamepadIn(state, gamepad).axes[@intCast(@backingInt(axis))];
     }
 
-    /// Number of axes the gamepad reports.  We always allocate
-    /// `MAX_GAMEPAD_AXES` slots in the input state but a Web Gamepad API
-    /// device might report fewer - the surplus stay at 0.0.  For now we
-    /// just return `MAX_GAMEPAD_AXES` if the gamepad is connected,
-    /// matching what the JS host populates.  Future work: track per-pad
-    /// axis count via a separate state field.
+    /// How many axes a gamepad has: the two sticks' four and the two triggers, the same for every one; 0 for none.
     // lint:off dead-code: raylib input parity
     pub fn getGamepadAxisCount(
         state: *const InputState,
         gamepad: i32,
     ) i32 {
-        if (gamepad < 0 or gamepad >= max_gamepads) {
-            return 0;
-        }
-        if (!state.gamepad.ready[@intCast(gamepad)]) {
-            return 0;
-        }
-        return max_gamepad_axes;
+        return if (isGamepadAvailable(state, gamepad)) 6 else 0;
     }
 
-    /// Return a static name string for the gamepad, or `null` if not
-    /// connected.  In a browser environment the Gamepad API exposes
-    /// `gamepad.id` (a free-form string); for now we return a generic
-    /// "Gamepad N" placeholder.  Future work: pass the JS-side id through
-    /// to wasm via a string pool.
-    // lint:off dead-code: raylib input parity
+    /// What the gamepad in a slot is called, "PS5 Controller" or its maker's own name for it; null for an empty slot.
+    /// It is good for as long as the input state is.
     pub fn getGamepadName(
         state: *const InputState,
         gamepad: i32,
     ) ?[*:0]const u8 {
-        if (gamepad < 0 or gamepad >= max_gamepads) {
-            return null;
-        }
-        if (!state.gamepad.ready[@intCast(gamepad)]) {
-            return null;
-        }
-        return switch (gamepad) {
-            0 => "Gamepad 0",
-            1 => "Gamepad 1",
-            2 => "Gamepad 2",
-            3 => "Gamepad 3",
-            else => "Gamepad",
-        };
+        const pad: *const GamepadState = gamepadIn(state, gamepad);
+        return if (pad.id != 0) @ptrCast(&pad.name) else null;
     }
 
-    /// A dual rumble on `gamepad` (0 to MAX_GAMEPADS - 1), through the platform (`setGamepadRumble`): `left_motor` the
-    /// heavy motor, `right_motor` the light one, each 0 to 1, for `duration` seconds. Nothing happens for a slot
+    /// A dual rumble on `gamepad` (0 to `max_gamepads` - 1), through the platform (`setGamepadRumble`): `left_motor`
+    /// the heavy motor, `right_motor` the light one, each 0 to 1, for `duration` seconds. Nothing happens for a slot
     /// without a gamepad, or a gamepad without motors.
     pub fn setGamepadVibration(
         state: *const InputState,
@@ -2704,10 +2711,7 @@ pub const input = struct {
         right_motor: f32,
         duration: f32,
     ) void {
-        if (gamepad < 0 or gamepad >= max_gamepads) {
-            return;
-        }
-        if (!state.gamepad.ready[@intCast(gamepad)]) {
+        if (!isGamepadAvailable(state, gamepad)) {
             return;
         }
         // In f64, which holds the largest u32 exactly - an f32 cannot - so the clamp below is exact.
@@ -3589,13 +3593,52 @@ pub const input = struct {
     }
 
     // ===========================================================================
-    // Gamepad stubs
+    // Gamepads
     // ===========================================================================
 
-    test "gamepad: not available before connection event" {
+    test "gamepad: comes, is pressed, is named by its kind, and leaves, each told for one frame" {
         var state: InputState = .{};
-        try expect(!isGamepadAvailable(&state, 0));
         try expect(!isGamepadAvailable(&state, 1));
+        try expect(getGamepadName(&state, 1) == null);
+        var pad: platform.contract.Gamepad = .{ .kind = .playstation_5, .id = 77 };
+        pad.setName("PS5 Controller");
+        setGamepad(&state, 1, pad);
+        try expect(isGamepadAvailable(&state, 1) and hasGamepadArrived(&state, 1));
+        try expect(!hasGamepadLeft(&state, 1) and getGamepadPress(&state, 1) == null);
+        try expect(getGamepadId(&state, 1) == 77 and getGamepadKind(&state, 1) == .playstation_5);
+        try expect(eql(u8, std.mem.span(getGamepadName(&state, 1).?), "PS5 Controller"));
+        try expect(eql(u8, getGamepadButtonName(&state, 1, .right_face_down), "Cross"));
+        try expect(eql(u8, getGamepadButtonName(&state, 0, .unknown), ""));
+        _testEndFrame(&state);
+
+        // A stick that drifts is no press; a trigger is one from half its way on.
+        pad.axes.set(.left_x, 0.2);
+        pad.buttons.set(.right_trigger, 0.4);
+        setGamepad(&state, 1, pad);
+        try expect(!hasGamepadArrived(&state, 1) and getGamepadPress(&state, 1) == null);
+        try expect(getGamepadAxisMovement(&state, 1, .left_x) == 0.2);
+        _testEndFrame(&state);
+        pad.buttons.set(.right_trigger, 0.6);
+        setGamepad(&state, 1, pad);
+        try expect(getGamepadPress(&state, 1) == .right_trigger_2);
+        try expect(isGamepadButtonPressed(&state, 1, .right_trigger_2));
+        _testEndFrame(&state);
+        setGamepad(&state, 1, pad);
+        try expect(getGamepadPress(&state, 1) == null and isGamepadButtonDown(&state, 1, .right_trigger_2));
+
+        // One player's own state, in which this gamepad is number 0.
+        var own_state: InputState = .{};
+        own_state.gamepads[0] = state.gamepads[1];
+        try expect(isGamepadButtonDown(&own_state, 0, .right_trigger_2));
+        _testEndFrame(&state);
+
+        // It goes, and what was held comes up.
+        setGamepad(&state, 1, null);
+        try expect(hasGamepadLeft(&state, 1) and !isGamepadAvailable(&state, 1));
+        try expect(isGamepadButtonReleased(&state, 1, .right_trigger_2));
+        _testEndFrame(&state);
+        setGamepad(&state, 1, null);
+        try expect(!hasGamepadLeft(&state, 1));
     }
 
     test "gamepad: out-of-range returns safe defaults" {
@@ -3603,6 +3646,9 @@ pub const input = struct {
         try expect(!isGamepadAvailable(&state, -1));
         try expect(!isGamepadAvailable(&state, 999));
         try expect(!isGamepadButtonDown(&state, -1, .unknown));
+        try expect(isGamepadButtonUp(&state, max_gamepads, .middle));
+        try expect(getGamepadPress(&state, 999) == null);
+        try expect(!hasGamepadArrived(&state, 999) and !hasGamepadLeft(&state, 999));
         try expect(getGamepadAxisMovement(&state, 0, .left_x) == 0);
     }
 

@@ -22,6 +22,7 @@ const AudioRenderCallback = contract.AudioRenderCallback;
 pub const audio_output_kind: AudioOutputKind = .pull_on_audio_thread;
 const GamepadSlot = contract.GamepadSlot;
 const Gamepad = contract.Gamepad;
+const gamepad_slots = contract.gamepad_slots;
 const Rumble = contract.Rumble;
 
 pub fn now() u64 {
@@ -159,15 +160,18 @@ pub fn stopAudio() void {
     @compileError("template platform: `stopAudio` is not written");
 }
 
-pub fn gamepad(slot: GamepadSlot) ?Gamepad {
-    _ = slot;
-    @compileError("template platform: `gamepad` is not written");
+pub fn gamepads() [gamepad_slots]?Gamepad {
+    @compileError("template platform: `gamepads` is not written");
 }
 
 pub fn setGamepadRumble(slot: GamepadSlot, rumble: Rumble) void {
     _ = slot;
     _ = rumble;
     @compileError("template platform: `setGamepadRumble` is not written");
+}
+
+pub fn stopGamepads() void {
+    @compileError("template platform: `stopGamepads` is not written");
 }
 
 pub fn log(level: std.log.Level, text: []const u8) void {

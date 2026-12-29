@@ -27,6 +27,7 @@ const AudioOutputKind = contract.AudioOutputKind;
 const AudioRenderCallback = contract.AudioRenderCallback;
 const GamepadSlot = contract.GamepadSlot;
 const Gamepad = contract.Gamepad;
+const gamepad_slots = contract.gamepad_slots;
 const Rumble = contract.Rumble;
 
 /// How this platform's output would get its frames (`contract.AudioOutputKind`): a native device asks for them.
@@ -204,16 +205,19 @@ pub fn stopAudio() void {
     refuse("stopAudio");
 }
 
-pub fn gamepad(slot: GamepadSlot) ?Gamepad {
-    _ = slot;
-    refuse("gamepad");
-    return null;
+pub fn gamepads() [gamepad_slots]?Gamepad {
+    refuse("gamepads");
+    return @splat(null);
 }
 
 pub fn setGamepadRumble(slot: GamepadSlot, rumble: Rumble) void {
     _ = slot;
     _ = rumble;
     refuse("setGamepadRumble");
+}
+
+pub fn stopGamepads() void {
+    // None was ever opened: the program ends as it should.
 }
 
 pub fn log(level: std.log.Level, text: []const u8) void {
