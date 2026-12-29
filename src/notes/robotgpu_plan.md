@@ -2394,15 +2394,19 @@ THE WHOLE
      half the lead his and at most two weights 0.76, at 6 cm, and 66 % of the first second. A wider one only lets him
      fall back. It goes backwards too (`Help.pastBackward`), for who learns inside the force.
   u  THE FORCE TURNS HIM HARDER THAN IT PULLS HIM, and no measure had said so (`Fleet.helped_turns`): as hard as his
-     weight on a lever of 0.8 m. Its spring of 10 Hz may be one of 4 and he is as upright as before. At 2 Hz the game's
-     own network is low for a fifth of the time and last night's quick one, who falls less by himself, for a twentieth.
-     So that is the setting in which a walker's own balance shows in the game, and the trial that the measure keeps
-     (`robot_walker`'s `measured_ways`).
+     weight on a lever of 0.8 m. Its spring of 10 Hz may be one of 4 and he is as upright as before, turned by 0.50 m.
+     At 2 Hz he has to stand up by himself, and the measure keeps that trial (`robot_walker`'s `measured_ways`).
   v  AT ITS LIMIT A FORCE TEACHES NOTHING. Inside a force of at most his weight, behind a leader who starts with 30
      m/s^2, he learned to walk on whole steps and hardly to start: at every start the force stands at its limit, and its
      price has no slope there. Inside the whole force, four weights, he learned the best start of the night, 55 % of the
      first second where he leads for 47 to 51, and lost his balance. So the last hour has the whole force for half of
      them (`13_half_in_the_whole_force.zon`).
+  w  HOW HE IS HELD DECIDES, NOT WHICH NETWORK HOLDS HIM. At most twice his weight, the free play and half the lead his
+     bring each of six networks from 1.08 to 1.25 of his weight down to 0.75 to 0.84. With the turn at 4 Hz the game's
+     own is pulled and turned by 37 % less than today, and it is the cleanest of the six there: the nearest pose, the
+     least turn, the slowest feet. TWO GUESSES OF MINE WERE WRONG: that a walker whom the examiner calls steady stands
+     up better where he is turned softly (30 falls or 157, low 4.6 or 4.2 % of the time), and that his balance would
+     show once his joints were his own (with none of their aim his leader's the game's own is low 11 % for 6.5).
 
 ## 5. The day
 

@@ -570,8 +570,42 @@ under a metre):
 | 2 | 0.66, 27.7, 19.3 | 0.62, 23.6, 4.8 |
 | 1.5 | 0.59, 36.3, 35.6 | 0.69, 37.3, 31.7 |
 
-**HERE A STEADY WALKER PAYS.** Turned at 2 Hz he has to stand up by himself, and the network that falls less by itself is
-low a quarter as often. In no other measure of the game's setting had it been the better one.
+At 4 Hz he is as upright as at 10. At 2 he has to stand up by himself.
+
+THE WAY OF HOLDING HIM THAT IS WORTH TAKING, all of it together: at most twice his weight, the free play, half the lead
+his, the turn at 4 Hz. Beside it his joints: in the game half of their aim is his leader's (`Help.joints_share`), and one
+could think that a balance of his own shows only once they are his own. 567 s a row, the game's own network:
+
+| The turn's spring | half of his joints' aim his leader's, as the game does | a quarter | none |
+|---|---|---|---|
+| 10 Hz | turned by 0.67 m, pose 13.1 cm away, feet 74 cm/s, low 0.0 % | 0.81, 18.4, 96, 0.0 | 0.99, 26.1, 111, 0.2 |
+| **4** | **0.50, 14.1, 76, 0.0** | 0.62, 19.9, 103, 0.1 | 0.73, 27.5, 120, 3.8 |
+| 2 | 0.54, 22.9, 106, 6.5 | 0.64, 31.8, 144, 21.9 | 0.47, 30.4, 109, 11.1 |
+
+- **THE TURN AT 4 HZ COSTS NOTHING**: the pull stays at 0.76, he at 6 cm. Pull and turn are both 37 % less than as the
+  game holds him today, 1.21 and 0.79 m.
+- **HIS JOINTS KEEP THEIR HALF.** With less of it he is no more upright, his feet slide more, and the force has more to
+  mend. Last night's quick one the same: low 3.0, 4.6 and 2.4 % at 2 Hz.
+
+SIX NETWORKS, HELD IN FOUR WAYS (`measured_ways`, main's test `networks measured`; 945 s each, the laptop's). Under each
+way: the pull, of his weight; the turn; his pose from his leader's; how fast his feet slide.
+
+| Network | as the game holds him | free play, 2 weights, half the lead | that, turned at 2 Hz: low |
+|---|---|---|---|
+| **the game's own, night 20** | 1.21, 0.79 m, 13.6 cm, 89 cm/s | **0.76, 0.67 m, 13.1 cm, 73 cm/s** | 6.8 % |
+| last night's quick one | 1.25, 0.84, 15.1, 100 | 0.84, 0.78, 15.0, 94 | 3.2 |
+| the night's quickest, `try_28` at 1,200 | 1.25, 0.85, 15.8, 115 | 0.82, 0.76, 16.1, 102 | 4.2 |
+| the game's walker, `09`, its last | 1.19, 0.86, 14.8, 125 | 0.79, 0.77, 15.0, 100 | 4.6 |
+| inside the whole force, `11` at 960 | 1.08, 0.86, 16.2, 132 | 0.75, 0.77, 16.0, 99 | 13.9 |
+| half inside a weak force, `12`, its last | 1.12, 0.81, 14.9, 115 | 0.79, 0.76, 15.5, 93 | 4.7 |
+
+- **HOW HE IS HELD DECIDES, NOT WHICH NETWORK HOLDS HIM.** The free play and half the lead bring each of the six to 0.75
+  to 0.84 of his weight, and make them alike.
+- **HELD THAT WAY THE GAME'S OWN IS THE CLEANEST TO LOOK AT**, the nearest pose, the least turn, the slowest feet. So the
+  game keeps its network, and changes how it holds him.
+- **WHAT THE EXAMINER CALLS STEADY IS NOT SEEN HERE.** `09`'s last falls 30 times for the quickest one's 157, and turned
+  softly they are low as often, 4.6 and 4.2 %. Being low comes in few long moments, so 3 to 5 % is one number. Only who
+  leaned on the force, `11`, is surely worse.
 
 WHO HAS A START OF HIS OWN shows only where he leads. With his weight at most and all of the lead his, the first second
 over all, and straight on:
