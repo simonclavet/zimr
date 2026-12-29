@@ -16,9 +16,10 @@
             },
             // Theirs who go by themselves; whom the force takes along gets none of it.
             .pushes_share = 0.33,
-            // The game's force on the land. His leader waits for nobody here.
+            // The game's force on the land, but at most his weight, not four times it: at a start that is not enough,
+            // and he has to push. His leader waits for nobody here.
             .taken_along = .{
-                .most_share = 4,
+                .most_share = 1,
                 .joints_share = 0.5,
                 .none_under = -10,
                 .all_over = -9,

@@ -446,6 +446,47 @@ game's:
    capsule goes, by up to 30 m/s². So here 30 for 20, half of its weight for each missing m/s, and he gets nothing of
    that push.
 
+HOW IT WENT, from the last network of the game's walker, at the full rate:
+
+| Round | in the game's force, 4 weights | 1 weight | by himself, handed his leader's motion |
+|---|---|---|---|
+| where he began | pulled by 1.23, 7.5 cm away, pose 15.1 cm from his leader's | 1.09, 22.1 cm | 30 falls, 5 without the keys |
+| 480 | 1.14, 7.0 cm, 16.1 cm | 1.07, 21.5 cm | 2,500, 2,193 |
+| 960 | 1.08, 7.0 cm, 16.2 cm | 1.04, 20.7 cm | 3,509, 3,128 |
+| the game's own, night 20 | 1.21, 7.9 cm, 13.6 cm | 1.09, 21.5 cm | |
+
+- **THE PULL FALLS, FOR THE FIRST TIME**: by 0.15 of his weight, seen at two rounds, and most of it straight on, where it
+  went from 0.90 to 0.72. In the lessons its eased square went from 0.56 to 0.31. A price on the thing itself does what
+  no speed, no push and no land had done.
+- **HIS FEET SLIDE A THIRD AS MUCH** under the force: what their sliding costs went from 1.29 in the first ten rounds to
+  0.42. That is how the walkers from before go in the game.
+- **AND HE HAS UNLEARNED TO KEEP HIS BALANCE**, in ten minutes: without the force he falls every two or three seconds. The
+  force also turns him, by a spring of 10 Hz, and that had no price: it holds him upright for nothing.
+
+A WEAK FORCE IS ENOUGH, asked of the examiner with the trainer's own `--course-help` (his leader speeds up by 12 m/s²; no
+share of his joints, no push, 16 characters). ON THE FLAT FLOOR, five sticks:
+
+| Walker | at most | first second of the four hard sticks | who fell | the force used, of his weight |
+|---|---|---|---|---|
+| the game's walker, 2,880 | a quarter of his weight | 30.0 | nobody of 80 | 24 to 25 % |
+| | his weight | 50.5 | nobody | 43 to 80 % |
+| | four times his weight | 52.8 | nobody | 45 to 104 % |
+| the game's own, night 20 | a quarter | 24.0 | a fall every 7 to 45 s | |
+| | his weight | 39.5 | a fall every 17 to 41 s, two sticks none | 74 to 88 % |
+
+ON HILLS OF 33 CM, a fall every so many seconds behind the gentle stick, the wild one and the keys:
+
+| At most | the game's walker, 2,880 | taught inside the force, 480 and 960 | the game's own |
+|---|---|---|---|
+| nothing | 8.7, 6.4, 4.9 | | 11.5, 4.3, 3.5 |
+| a quarter of his weight | 80, 23, 11 | 74, 40, 22 and 79, 35, 24 | 24, 7, 6 |
+| half | 99, 50, 16 | 209, 58, 28 | 35, 9, 6 |
+| his weight | 75, 48, 26 | 128, 109, 58 and 175, 104, 29 | 45, 10, 10 |
+
+SO THE LAST LESSON, `12_half_by_themselves.zon`: a force of at most his weight, for at a start that is not enough and he
+has to push; and it takes only every second twenty of them along (`Help.taken_share`), the others go by themselves as in
+`09`. One network plays both and is not told which. It begins from `09`'s last network again.
+
 THE BARS OF THE LAND, written before it ran:
 
 1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls it less than the present one, 1.20 of

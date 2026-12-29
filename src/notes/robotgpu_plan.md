@@ -2368,6 +2368,19 @@ THE WHOLE
      pull, so none could change it. Now the fleet takes him along in training as the game does, the force goes backwards
      with the decision (`robot_track.Help.giveBackward`: its pull, its turn and its hold on his joints' aim), and what
      it pulls with has a price, `AuxWeights.pull`: its square in weights, a line past `Help.pull_bound`.
+  q  HE WHO LEARNS INSIDE THE FORCE ALONE LEANS ON IT. With all of them taken along, by up to four times their weight,
+     the pull fell for the first time, from 1.23 over 1.14 to 1.08 of his weight at rounds 480 and 960, and his feet
+     slid a third as much. And without the force he fell every three seconds after ten minutes, and every two after
+     twenty. Its pull had a price, its turn had none: a spring of 10 Hz on his hips' frame keeps him upright for
+     nothing. So a force that takes along takes only some of a fleet (`Help.taken_share`, by twenties: every twenty has
+     the whole spread of the land), and one network has to do both. A price on the turn, its couple's square, is the
+     other way, not tried.
+  r  A WEAK FORCE IS ENOUGH FOR HIM WHO KEEPS HIS BALANCE, found by the laptop's session with the trainer's own
+     `--course-help`. Behind a leader who speeds up by 12 m/s^2, with at most his weight, o's walker never falls on a
+     flat floor, makes 50.5 of the 52.8 that four times his weight give him, and stands within 2 to 4 cm; with a quarter
+     of his weight he still never falls. The game's own falls every 7 to 45 s with that quarter. On hills of 33 cm he
+     stays up five to nine times as long with his weight as without. So what a game's force needs to be strong for is
+     the capsule, which speeds up by 30 m/s^2, three times his weight, and not his balance.
 
 ## 5. The day
 
