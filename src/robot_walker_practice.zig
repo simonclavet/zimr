@@ -91,7 +91,8 @@ pub const SmallGame = struct {
     capsule: Capsule = .{ .place = .{ 0, 0, 0 } },
     /// How steep the last metre and a half went up.
     grade: f32 = 0,
-    /// Who leads the capsule, if anybody does (`Walker.leadCapsule`).
+    /// Who has a say in where the capsule goes, by his own settings (`Walker.leadCapsule`). Without him it goes as it
+    /// is asked, which only a walker whose `leads_share` is 0 reckons with.
     walker: ?*const Walker = null,
 
     /// Level land; stairs up along x, two blocks deep each, a landing, and as many down; a ledge across x, so many
@@ -215,6 +216,11 @@ pub const Measures = struct {
     turn_sum: f64 = 0,
     /// How hard the ground pushed him up at most in one step.
     most_borne: f32 = 0,
+    /// HOW HARD HE LANDS: how many times his weight the ground bears as it meets him after a step without it, summed
+    /// over those landings; and what it bore the frame before.
+    landing_sum: f64 = 0,
+    landings: u32 = 0,
+    borne_before: f32 = 1,
     apart_sum: f64 = 0,
     most_apart: f32 = 0,
     /// How fast his feet go over the ground that they touch, summed over those that touch it (`track.QualityStep`),
@@ -255,7 +261,14 @@ pub const Measures = struct {
         measures.pull_sum += _f64(walker.pulledBy());
         measures.most_pull = @max(measures.most_pull, walker.pulledBy());
         measures.turn_sum += _f64(walker.turnedBy());
-        measures.most_borne = @max(measures.most_borne, walker.borneByGround());
+        const borne: f32 = walker.borneByGround();
+        measures.most_borne = @max(measures.most_borne, borne);
+        const has_landed: bool = measures.borne_before < 0.05 and borne > 0.05;
+        if (has_landed) {
+            measures.landing_sum += _f64(borne);
+            measures.landings += 1;
+        }
+        measures.borne_before = borne;
         measures.apart_sum += _f64(fleet.poseApart(0));
         measures.most_apart = @max(measures.most_apart, fleet.poseApart(0));
         measures.slide_sum += _f64(fleet.quality[0].slip_speed_sum);
@@ -275,6 +288,8 @@ pub const Measures = struct {
         measures.most_pull = @max(measures.most_pull, more.most_pull);
         measures.turn_sum += more.turn_sum;
         measures.most_borne = @max(measures.most_borne, more.most_borne);
+        measures.landing_sum += more.landing_sum;
+        measures.landings += more.landings;
         measures.apart_sum += more.apart_sum;
         measures.most_apart = @max(measures.most_apart, more.most_apart);
         measures.slide_sum += more.slide_sum;
@@ -290,6 +305,11 @@ pub const Measures = struct {
         measures.decide_milliseconds += more.decide_milliseconds;
         measures.longest_milliseconds = @max(measures.longest_milliseconds, more.longest_milliseconds);
         measures.decisions += more.decisions;
+    }
+
+    /// As how many times his weight the ground meets him, on average, when he has been off it.
+    pub fn landsWith(measures: Measures) f64 {
+        return measures.landing_sum / _f64(@max(measures.landings, 1));
     }
 
     /// All of it as one line of text, in `buffer`.
@@ -312,11 +332,14 @@ pub const Measures = struct {
             100 * measures.leader_away_sum / frames,
             100 * measures.most_leader_away,
         });
-        try text.print("pulled {d:.2} {d:4.1}, turned {d:.2} m, borne {d:4.1}; apart {d:4.1} cm {d:3.0}; ", .{
+        try text.print("pulled {d:.2} {d:4.1}, turned {d:.2} m, borne {d:4.1}, lands with {d:.1}; ", .{
             measures.pull_sum / frames,
             measures.most_pull,
             measures.turn_sum / frames,
             measures.most_borne,
+            measures.landsWith(),
+        });
+        try text.print("apart {d:4.1} cm {d:3.0}; ", .{
             100 * measures.apart_sum / frames,
             100 * measures.most_apart,
         });
