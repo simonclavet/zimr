@@ -2496,8 +2496,13 @@ THE WHOLE
   o  NOBODY HAD TOLD HIM THAT HE WAS SLOW. His leader goes as the keys say, and waits for his body; so where the body
      lags, it lags for good. `Settings.asks_more_share`: his leader hears on top of the keys what his body has lacked of
      their speed over the last third of a second, 1.5 m/s at most. With at most his weight to draw him along he then
-     goes 0.42 m/s otherwise than asked for 0.55, and makes 59 % of the first second for 55; but he runs more risks, low
-     for 1.8 % of the time for 0.1. Twice that share is no better. Without any force he only falls.
+     goes 0.44 m/s otherwise than asked for 0.55, and makes 59 % of the first second for 55; but he is low for 1.8 % of
+     the time for 0.1. All of that comes from the run: at the walk he is a quarter more exact, 0.32 for 0.44, and never
+     low; at the run he does all he can already, gains nothing and falls. So nobody asks him to go faster than 6 m/s
+     (`fastest_mps`): low for 0.6 %. Twice that share is no better, and without any force he only falls.
+  p  WHAT TEACHES HIM NOTHING MORE. Practice with the leader who asks for more, or without him: the same after 12
+     minutes. Practice with half the help that keeps him upright (1 Hz): there he lies for 7 % of the time after it, and
+     for 8 % after practice in the other holds alone.
 
 ## 5. The day
 

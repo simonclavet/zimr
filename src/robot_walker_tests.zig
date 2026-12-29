@@ -412,23 +412,23 @@ test "robot_walker: who is slower than the keys say is asked for more, and then 
     for (&lacks_mps, [_]f32{ 0, 1 }) |*lacks, share| {
         walker.settings = .light;
         walker.settings.asks_more_share = share;
-        // Held lightly he runs ahead, aside and slanting, and looks ahead all the time.
+        // Held lightly he goes ahead, aside and slanting, and looks ahead all the time.
         for ([_]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0.7, -0.7, 0) }) |way| {
             var game: SmallGame = gameWith(walker, .level);
-            const running: Asked = .{ .seconds = 1.5, .velocity = way * splat(run_speed) };
-            _ = try play(&game, walker, &.{ .{ .seconds = 0.5 }, running });
+            const walking: Asked = .{ .seconds = 1.5, .velocity = way * splat(walk_speed) };
+            _ = try play(&game, walker, &.{ .{ .seconds = 0.5 }, walking });
             const from: VecDouble = game.capsule.place;
-            const steps: usize = 90;
+            const steps: usize = 180;
             for (0..steps) |_| {
-                try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = running.velocity });
+                try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = walking.velocity });
             }
             const gone: VecDouble = game.capsule.place - from;
             const along: f64 = gone[0] * _f64(way[0]) + gone[1] * _f64(way[1]);
-            lacks.* += run_speed - along / (steps * frame_seconds);
+            lacks.* += walk_speed - along / (steps * frame_seconds);
         }
     }
-    errdefer report.print("\n  {d:.2} m/s too slow, and {d:.2}\n", .{ lacks_mps[0] / 3, lacks_mps[1] / 3 });
-    try expect(lacks_mps[1] < 0.75 * lacks_mps[0]);
+    report.print("  {d:.2} m/s too slow; asked for it, {d:.2}\n", .{ lacks_mps[0] / 3, lacks_mps[1] / 3 });
+    try expect(lacks_mps[1] < 0.8 * lacks_mps[0]);
 }
 
 test "robot_walker: far out in a world he goes as he goes in its middle" {

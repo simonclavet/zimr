@@ -191,8 +191,12 @@ pub const Settings = struct {
     /// HE IS ASKED FOR MORE WHERE HE IS SLOWER THAN THE KEYS SAY (`Walker.noteWhatHeLacks`): on top of them his leader
     /// hears so many times what his body has lacked of their speed lately, and this many m/s at most. At 0 his leader
     /// goes as fast as the keys say, and he behind it as fast as he can keep up, which may be slower for good.
+    ///
+    /// But nobody asks him to go faster than `fastest_mps` for it. At a walk he can always do a little more; at a run
+    /// he does all he can already, and whoever asked for more then had no more of it and made him fall.
     asks_more_share: f32 = 0,
     asks_more_mps: f32 = 1.5,
+    fastest_mps: f32 = 6,
     /// THE LEASH between the two (`robot_track.Help.Leash`): how long it is, in metres, how softly it brakes, and the
     /// most it pulls him by, as a share of his weight.
     leash_metres: f32 = 0.6,
@@ -1148,7 +1152,8 @@ pub const Walker = struct {
         const goes_somewhere: bool = length3(wanted) > 0;
         if (goes_somewhere) {
             const more: Vec = walker.lacks_velocity * splat(settings.asks_more_share);
-            wanted += clampLength2(more, 0, settings.asks_more_mps);
+            const fastest_mps: f32 = @max(length3(wanted), settings.fastest_mps);
+            wanted = clampLength2(wanted + clampLength2(more, 0, settings.asks_more_mps), 0, fastest_mps);
         }
         return .{
             .velocity = toMotions(wanted),

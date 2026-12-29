@@ -161,6 +161,7 @@ const Args = struct {
     @"--run": []const u8 = "",
     @"--measure": []const u8 = "",
     @"--threads": u32 = 14,
+    @"--minutes": f32 = 0,
 };
 
 const args_cli: cli.Config(Args) = .{
@@ -174,6 +175,9 @@ const args_cli: cli.Config(Args) = .{
                 "the game's own",
         },
         .@"--threads" = .{ .description = "how many threads the walkers play on" },
+        .@"--minutes" = .{
+            .description = "how long he practises, for whoever knows it only as the run begins; 0: as walker.zon says",
+        },
     },
 };
 
@@ -1039,7 +1043,10 @@ pub fn main(init: std.process.Init) !u8 {
         return 1;
     }
     try native_os.makeFolder(io, folder);
-    const settings: Settings = try readSettings(gpa, arena, io, folder) orelse return 1;
+    var settings: Settings = try readSettings(gpa, arena, io, folder) orelse return 1;
+    if (arguments.@"--minutes" > 0) {
+        settings.minutes = arguments.@"--minutes";
+    }
     if (problemWith(settings)) |problem| {
         say(io, "refused: {s}", .{problem});
         return 1;
