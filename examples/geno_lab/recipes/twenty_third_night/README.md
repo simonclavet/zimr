@@ -69,6 +69,62 @@ off harder himself if he is given less than he gets at play? At 23:18, when the 
 eighth had not begun, it was made the seventh's with less push, so that it tries what the night would play: it goes in
 if its number is 2 points or more over the seventh's, and he falls no more than half as often again as that one.
 
+## The trials, read at 23:40
+
+Judged by the examiner on Simon's own takes, 32 characters a stick. A trial's number is the mean of the four first
+seconds beside it; his leader's is 54.
+
+| Trial | its number | wild | turned back | facing held | keys | falls, all five sticks | behind the keys: a fall every | the speed asked, once under way |
+|---|---|---|---|---|---|---|---|---|
+| last night's quick walker, untrained | 32.5 | 55 % | 12 % | 28 % | 35 % | 77 | 11.9 s | 91 % |
+| `try_1_speeds` | 35.3 | 56 % | 18 % | 31 % | 36 % | 95 | 10.5 s | 87 % |
+| `try_2_asked` | 37.8 | 56 % | 21 % | 34 % | 40 % | 110 | 9.2 s | 85 % |
+| `try_3_free` | 38.3 | 55 % | 22 % | 35 % | 41 % | 103 | 9.4 s | 86 % |
+| `try_4_pace` | 36.5 | 54 % | 19 % | 34 % | 39 % | 74 | 16.3 s | 85 % |
+| `try_5_harder` | 37.5 | 55 % | 22 % | 35 % | 38 % | 95 | 11.9 s | 85 % |
+| `try_6_push` | 33.5 | 55 % | 14 % | 28 % | 37 % | 86 | 10.3 s | 89 % |
+| `try_7_pull` | 40.0 | 56 % | 27 % | 37 % | 40 % | 157 | 7.5 s | 83 % |
+| `try_8_less_push` | 42.0 | 57 % | 28 % | 39 % | 44 % | 235 | 7.4 s | 84 % |
+
+- **HIS HIPS' PULL IS WHAT HELPS**: to the speed asked and at once, 2.5 points; three times as hard, 2.3 more, and by the
+  rule that goes in, narrowly. It has a price after 120 rounds: he falls 1.4 times as often, and goes at 92 % of the
+  speed asked once under way, for 97.
+- **TORQUE AND TREMBLING AT NO PRICE** bring half a point, and he spends hardly more. So what he pays now does not hold
+  him back, and the price stays at last night's quarter.
+- **TAKES PLAYED 40 % FASTER** make him no quicker, as the leader alone had said. But he is steadier at a game's speeds:
+  a fall every 16 s for 9. Worth another look once he goes at them.
+- **A LEADER OF 20 m/s²** makes his steps longer behind all five sticks (2.01 m for 1.84 behind the wild one) and his
+  first second no better: he does not follow what he cannot do.
+- **ALL OF THE PUSH** makes him lean on it: judged with half, as everybody, he makes less of the first second than any
+  other trial.
+- **HALF AS MUCH PUSH, AND HE PUSHES OFF HARDER HIMSELF**: the eighth is the quickest of all behind each of the four
+  sticks, though what he is lent as he learns, 0.05 of his weight for each missing m/s, is half of last night's. The
+  price is again his feet: 235 falls for the seventh's 157, and now behind the gentle stick too, where 8 of 32 fell.
+
+THE EIGHTH GOES IN, and stands exactly on both bars: 2.0 points over the seventh, 1.4998 times its falls. Two narrow
+steps make a wide one: beside the second trial he is 4.3 points quicker and falls 2.1 times as often. What speaks for it
+beside the rule is what a short trial can foretell, seen last night: the trial that was chosen then fell every 920, 447,
+191 and 799 s after 120 rounds, and four hours later not one of 128 fell; but its first seconds, -1 and 21 % where a run
+is turned back and where the facing is held, stayed as they were, -1 and 20. So the quicker one is taken, and the hours
+are for his feet.
+
+THE WAY BACK, written before the night ran: if at half past three he falls more often than last night's quick walker,
+the second run gets half of the push again.
+
+## What the night plays
+
+`01_quicker.zon` is the eighth trial, without its end. What is new in it beside last night's quick run:
+
+| In the recipe | last night | tonight | |
+|---|---|---|---|
+| `task.stream.player.most_speed` | 4.5 | 7 | m/s, the most that the stick asks for |
+| `task.stream.balance.most_acceleration` | 5.92 | 12 | m/s², how quickly his leader changes speed |
+| `task.stream.balance.help_share_per_speed` | 0.1 | 0.2 | of his weight for each missing m/s: his leader's push |
+| `task.stream.pushes_share` | 1 | 0.25 | how much of that push he gets himself |
+| `aux.root_velocity` | 1 | 3 | how hard his hips are pulled to a speed |
+| `aux.root_velocity_asked` | 0 | 1 | and to which: 1 is the speed asked, 0 his leader's of that moment |
+
+
 ## The bars of the night, written before it ran
 
 The last network of each run, judged by the examiner, 32 characters, beside last night's quick walker judged so too:
