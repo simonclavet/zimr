@@ -304,6 +304,26 @@ pub fn mouseButtonFromDomButton(dom_button: i32) i32 {
     };
 }
 
+/// One button of a mouse that went down or came up while another one was held.
+pub const ChordedButton = struct { dom_button: i32, is_down: bool };
+
+/// What a `pointermove` says of the buttons. A browser sends `pointerdown` for the first button that goes down and
+/// `pointerup` for the last one that comes up. Whatever happens to the others in between comes as a `pointermove`
+/// that names the button that changed (`PointerEvent.button`, -1 where none did) and all that are down now
+/// (`PointerEvent.buttons`, a bit for each). The bits have an order of their own: left 1, right 2, middle 4, then
+/// Back 8 and Forward 16.
+pub fn chordedButton(dom_button: i32, dom_buttons_down: u32) ?ChordedButton {
+    const bit: u32 = switch (dom_button) {
+        DomButton.main => 1,
+        DomButton.secondary => 2,
+        DomButton.auxiliary => 4,
+        DomButton.fourth => 8,
+        DomButton.fifth => 16,
+        else => return null,
+    };
+    return .{ .dom_button = dom_button, .is_down = dom_buttons_down & bit != 0 };
+}
+
 // ===== tests =====
 
 const expectEqual = std.testing.expectEqual;
@@ -519,4 +539,14 @@ test "dom_input: every raylib key has exactly one DOM code, except Android's fou
         errdefer std.log.warn("dom_input: code \"{s}\" is in {d} rows", .{ dom_key.dom_code, rows_with_code });
         try expectEqual(@as(usize, 1), rows_with_code);
     }
+}
+
+test "dom_input: a second button that changes while the first is held comes out of a pointermove" {
+    // The right button is held. The wheel is pressed, then the right button comes up, then the mouse only moves.
+    try expectEqual(ChordedButton{ .dom_button = 1, .is_down = true }, chordedButton(1, 2 | 4).?);
+    try expectEqual(ChordedButton{ .dom_button = 2, .is_down = false }, chordedButton(2, 4).?);
+    try expectEqual(@as(?ChordedButton, null), chordedButton(-1, 4));
+    // The left button goes down and up beside it.
+    try expectEqual(ChordedButton{ .dom_button = 0, .is_down = true }, chordedButton(0, 1 | 4).?);
+    try expectEqual(ChordedButton{ .dom_button = 0, .is_down = false }, chordedButton(0, 4).?);
 }
