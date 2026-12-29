@@ -487,6 +487,51 @@ SO THE LAST LESSON, `12_half_by_themselves.zon`: a force of at most his weight, 
 has to push; and it takes only every second twenty of them along (`Help.taken_share`), the others go by themselves as in
 `09`. One network plays both and is not told which. It begins from `09`'s last network again.
 
+HOW IT WENT, handed his leader's motion:
+
+| Round | flat floor: its number, falls, without the keys | hills of 33 cm, his weight at most: gentle, wild, keys | the game's setting: pulled, feet slide |
+|---|---|---|---|
+| the game's walker's last, where he began | 32.0, 30, 5 | 111, 54, 21 s | 1.19, 125 cm/s |
+| 480, the full rate | 31.0, 85, 25 | 243, 113, 27 s | 1.19, 131 cm/s |
+| 960, the full rate | 30.0, 94, 34 | 928, 99, 31 s | 1.16, 118 cm/s |
+
+## What makes the force in the game weak: who leads
+
+A game's capsule speeds up by up to 30 m/s², and the body has to be where the capsule is. Shoes push it along by about
+its weight, 10 m/s². So the rest is the force's, however well he walks, and no training can take it away. But the game
+has a second order for the two (`robot_walker.Settings.leads_share`): at 1 the capsule goes where his body goes, and the
+keys only tell him where to.
+
+The game's own network in the game's setting, 945 s a row (main's test `networks measured`, and a private grid of the
+same). THE FIRST SECOND is what the player gives for it: of what each new wish asks for in its first second, how much of
+the way the capsule makes, and the camera with it.
+
+| At most | he leads by | the first second | the force pulls, of his weight | from the capsule | his feet slide |
+|---|---|---|---|---|---|
+| 4 weights, as the game does | 0 | 82 % | 1.21 | 7.9 cm | 89 cm/s |
+| | 0.25 | 78 | 1.09 | 6.6 | 83 |
+| | 0.5 | 73 | 1.01 | 6.5 | 80 |
+| | 0.75 | 71 | 0.97 | 7.5 | 75 |
+| | 1 | 71 | 0.98 | 8.5 | 79 |
+| 2 weights | 0.25 | 75 | 1.03 | 8.2 | 80 |
+| | 0.5 | 69 | 0.97 | 6.4 | 76 |
+| | 0.75 | 67 | 0.93 | 7.1 | 75 |
+| | 1 | 66 | 0.92 | 8.4 | 73 |
+| his weight | 0 | 82 | 1.09 | 21.5 | 88 |
+| | 0.25 | 63 | 0.86 | 18.6 | 71 |
+| | 0.5 | 54 | 0.76 | 9.6 | 67 |
+| | 0.75 | 50 | 0.74 | 6.4 | 63 |
+| | 1 | 49 | 0.74 | 7.5 | 64 |
+| half of it | 1 | 31 | 0.49 | 6.4 | 55 |
+
+- **HALF A LEAD IS WORTH IT**: 9 points of the first second for a fifth of the pull. A whole one gives no more.
+- **A SLOWER CAPSULE IS NOT**: the keys leading, 25, 20, 15 and 12 m/s² for 30 make 81, 78, 73 and 69 % and leave the
+  pull at 1.20, 1.20, 1.13 and 1.12. Half a lead makes the same 73 % with 1.01.
+- **A WEAK FORCE NEEDS HIM IN THE LEAD.** With his weight at most and the keys in the lead he is 22 cm behind; in the lead
+  he is as near as ever.
+- **THERE HIS OWN START COUNTS**, for the first time: with his weight at most and he in the lead the game's own network
+  makes 49 %, last night's quick one 41, `12` at 960 50.
+
 THE BARS OF THE LAND, written before it ran:
 
 1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls it less than the present one, 1.20 of

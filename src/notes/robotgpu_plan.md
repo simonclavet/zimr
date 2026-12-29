@@ -2379,8 +2379,14 @@ THE WHOLE
      `--course-help`. Behind a leader who speeds up by 12 m/s^2, with at most his weight, o's walker never falls on a
      flat floor, makes 50.5 of the 52.8 that four times his weight give him, and stands within 2 to 4 cm; with a quarter
      of his weight he still never falls. The game's own falls every 7 to 45 s with that quarter. On hills of 33 cm he
-     stays up five to nine times as long with his weight as without. So what a game's force needs to be strong for is
-     the capsule, which speeds up by 30 m/s^2, three times his weight, and not his balance.
+     stays up five to nine times as long with his weight as without.
+  s  WHO LEADS DECIDES HOW HARD A GAME'S FORCE PULLS (`robot_walker.Settings.leads_share`). A capsule that the keys lead
+     speeds up by three times what shoes can push, and no lesson takes that away; a slower one, 12 m/s^2 for 30, leaves
+     the pull where it was, 1.12 for 1.21. With the capsule half his, 1.01, and the player makes 73 % of the way asked
+     in the first second of a wish for 82; with at most his weight and he in the lead, 0.74 and 49 %. With his weight at
+     most and the keys in the lead he is 22 cm behind; in the lead as near as ever. So the measure tells the first
+     second beside the pull (`Measures.first_seconds_sum`): one can always be bought with the other. And only there does
+     a walker's own quick start reach the player's hand.
 
 ## 5. The day
 
