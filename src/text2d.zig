@@ -650,6 +650,13 @@ fn unloadTexture(texture: Texture) void {
 /// be rasterized on demand. Owned by the `Font` (`Font.face`, read it with
 /// `fontFace`); freed by `unloadFontOwned` / `unloadFont`.
 pub const FontFace = struct {
+    /// One glyph resolved from a `FontFace` or one of its attached fallback faces.
+    pub const ResolvedGlyph = struct {
+        face: *const FontFace,
+        glyph_id: truetype.GlyphIndex,
+        advance_units: i16,
+    };
+
     /// Keys this face's glyphs in the shared atlas. A counter, never an address:
     /// an unloaded face's glyphs stay cached until the atlas starts over, and a
     /// new face allocated at the same address must not find them.
@@ -658,19 +665,58 @@ pub const FontFace = struct {
     /// theirs as soon as `loadFont` returns.
     ttf_bytes: []u8,
     tt: truetype.Font,
-    /// Per glyph SLOT (index into `Font.glyphs`): the TTF glyph and its advance
-    /// in font units. By slot, not codepoint, so a codepoint the font was not
-    /// loaded with falls back to '?' exactly as it does on the baked path.
+    /// Fast-path table for the pre-baked glyph slots (`Font.glyphs`): avoids `cmap`
+    /// binary search for common ASCII and Latin-1 characters. Empty on fallback faces.
     glyph_ids: []truetype.GlyphIndex,
     advance_units: []i16,
     /// Ascent, and ascent - descent (what `scaleForPixelHeight` divides by, so
     /// sizes here mean what they mean for the baked atlas), in font units.
     ascent_units: f32,
     height_units: f32,
+    /// '?' glyph in this face, used when no face in the chain carries a codepoint.
+    fallback_glyph_id: truetype.GlyphIndex = .notdef,
+    fallback_advance_units: i16 = 0,
+    /// Optional next face consulted when this face lacks a codepoint (owned; freed by `destroyFontFace`).
+    fallback: ?*FontFace = null,
 
     /// Font units -> pixels, for text `size` pixels tall.
     pub fn pixelsPerUnit(face: *const FontFace, size: f32) f32 {
         return size / face.height_units;
+    }
+
+    /// Resolve `codepoint` against this face's fast-path slot table, then lazily through this face's `cmap`
+    /// and any attached fallback faces. Falls back to `'?'` when no face carries `codepoint`. Zero allocations.
+    pub fn resolveGlyph(
+        face: *const FontFace,
+        font: Font,
+        codepoint: u21,
+        slot: usize,
+    ) ResolvedGlyph {
+        if (slot < face.glyph_ids.len and font.glyphs != null) {
+            if (@as(u21, @intCast(font.glyphs[slot].value)) == codepoint and face.glyph_ids[slot] != .notdef) {
+                return .{
+                    .face = face,
+                    .glyph_id = face.glyph_ids[slot],
+                    .advance_units = face.advance_units[slot],
+                };
+            }
+        }
+        var current: ?*const FontFace = face;
+        while (current) |candidate| : (current = candidate.fallback) {
+            const gid: truetype.GlyphIndex = candidate.tt.codepointGlyphIndex(codepoint);
+            if (gid != .notdef) {
+                return .{
+                    .face = candidate,
+                    .glyph_id = gid,
+                    .advance_units = candidate.tt.glyphHMetrics(gid).advance_width,
+                };
+            }
+        }
+        return .{
+            .face = face,
+            .glyph_id = face.fallback_glyph_id,
+            .advance_units = face.fallback_advance_units,
+        };
     }
 };
 
@@ -681,6 +727,9 @@ pub fn fontFace(font: Font) ?*FontFace {
 }
 
 pub fn destroyFontFace(gpa: Allocator, face: *FontFace) void {
+    if (face.fallback) |next_face| {
+        destroyFontFace(gpa, next_face);
+    }
     gpa.free(face.advance_units);
     gpa.free(face.glyph_ids);
     gpa.free(face.ttf_bytes);
@@ -1544,6 +1593,8 @@ pub fn createFontFace(
         advance.* = tt.glyphHMetrics(glyph_id.*).advance_width;
     }
     const vm: truetype.VerticalMetrics = tt.verticalMetrics();
+    const fallback_glyph_id: truetype.GlyphIndex = tt.codepointGlyphIndex('?');
+    const fallback_advance_units: i16 = tt.glyphHMetrics(fallback_glyph_id).advance_width;
     face.* = .{
         .id = next_font_face_id,
         .ttf_bytes = owned_bytes,
@@ -1552,9 +1603,28 @@ pub fn createFontFace(
         .advance_units = advance_units,
         .ascent_units = _f32(vm.ascent),
         .height_units = _f32(vm.ascent) - _f32(vm.descent),
+        .fallback_glyph_id = fallback_glyph_id,
+        .fallback_advance_units = fallback_advance_units,
     };
     next_font_face_id += 1;
     return face;
+}
+
+/// Attach a fallback TTF/OTF face to the end of `font`'s face chain. Any codepoint missing from the primary face
+/// (and earlier fallbacks) is resolved lazily from `ttf_bytes` and rasterized on demand into the shared glyph atlas.
+/// Owned by `font` and freed automatically by `unloadFont` / `unloadFontOwned`. No-op on baked-only fonts.
+pub fn addFontFallback(
+    gpa: Allocator,
+    font: Font,
+    ttf_bytes: []const u8,
+) !void {
+    const root_face: *FontFace = fontFace(font) orelse return;
+    const extra: *FontFace = try createFontFace(gpa, ttf_bytes, &.{});
+    var tail: *FontFace = root_face;
+    while (tail.fallback) |next_face| {
+        tail = next_face;
+    }
+    tail.fallback = extra;
 }
 
 /// Largest size a glyph is rasterized at, in device px; bigger text is drawn
@@ -1599,10 +1669,12 @@ pub fn cachedGlyph(
     const shift_x: f32 = _f32(key.phase) / 4.0;
     const scale: f32 = face.pixelsPerUnit(size_px);
     atlas.coverage.clearRetainingCapacity();
+    const raw_glyph_id: u16 = @intCast(key.slot);
+    const glyph_id: truetype.GlyphIndex = @fromBackingInt(@intCast(raw_glyph_id));
     const bitmap: truetype.GlyphBitmap = face.tt.glyphBitmapSubpixel(
         gpa,
         &atlas.coverage,
-        face.glyph_ids[key.slot],
+        glyph_id,
         scale,
         scale,
         shift_x,
@@ -1792,10 +1864,11 @@ const GlyphRun = struct {
         return run;
     }
 
-    /// Pen advance for glyph `slot`, in draw units (spacing not included).
-    fn advance(run: *const GlyphRun, slot: usize) f32 {
+    /// Pen advance for `codepoint` / `slot`, in draw units (spacing not included).
+    fn advance(run: *const GlyphRun, codepoint: u21, slot: usize) f32 {
         if (run.face) |face| {
-            return _f32(face.advance_units[slot]) * face.pixelsPerUnit(run.font_size);
+            const resolved: FontFace.ResolvedGlyph = face.resolveGlyph(run.font, codepoint, slot);
+            return _f32(resolved.advance_units) * resolved.face.pixelsPerUnit(run.font_size);
         }
         const scale: f32 = run.font_size / _f32(run.font.baseSize);
         const glyph: GlyphInfo = run.font.glyphs[slot];
@@ -1818,13 +1891,15 @@ const GlyphRun = struct {
             drawBakedCodepoint(gl, run.font, codepoint, pen, run.font_size, run.tint);
             return;
         }
-        const face: *const FontFace = run.face orelse {
+        const root_face: *const FontFace = run.face orelse {
             drawBakedCodepoint(gl, run.font, codepoint, pen, run.font_size, run.tint);
             return;
         };
+        const resolved: FontFace.ResolvedGlyph = root_face.resolveGlyph(run.font, codepoint, slot);
+        const face: *const FontFace = resolved.face;
         var key: glyph_atlas.Key = .{
             .face_id = face.id,
-            .slot = @intCast(slot),
+            .slot = @backingInt(resolved.glyph_id),
             .size_quarters = run.size_quarters,
             .phase = 0,
         };
@@ -1934,7 +2009,7 @@ pub fn drawWithFont(
                 const glyph_pos: Vec2 = .{ position[0] + off_x, position[1] + off_y };
                 run.drawGlyph(gl, dc.codepoint, idx, glyph_pos);
             }
-            off_x += run.advance(idx) + spacing;
+            off_x += run.advance(dc.codepoint, idx) + spacing;
         }
         i += dc.bytes;
     }
@@ -2072,28 +2147,30 @@ pub fn drawCodepoints(
                 const glyph_pos: Vec2 = .{ position[0] + off_x, position[1] + off_y };
                 run.drawGlyph(gl, cp, idx, glyph_pos);
             }
-            off_x += run.advance(idx) + spacing;
+            off_x += run.advance(cp, idx) + spacing;
         }
     }
 }
 
 // Measurement (no alloc)
-/// One glyph's advance BEFORE scaling to the requested size: font units for a
-/// font with a face (exact at any size - the drawn advance is the same number),
-/// baked-atlas pixels otherwise (the measure path's historical rule: an image
-/// font with no advance measures its rect plus its offset).
-fn unscaledAdvance(
+/// One glyph's scaled pen advance in logical pixels: exact from the resolved TTF face (primary or fallback) when
+/// present, baked-atlas pixels otherwise.
+fn scaledAdvance(
     font: Font,
     face: ?*const FontFace,
+    codepoint: u21,
     slot: usize,
+    font_size: f32,
 ) f32 {
     if (face) |f| {
-        return _f32(f.advance_units[slot]);
+        const resolved: FontFace.ResolvedGlyph = f.resolveGlyph(font, codepoint, slot);
+        return _f32(resolved.advance_units) * resolved.face.pixelsPerUnit(font_size);
     }
+    const scale: f32 = font_size / _f32(font.baseSize);
     if (font.glyphs[slot].advanceX > 0) {
-        return _f32(font.glyphs[slot].advanceX);
+        return _f32(font.glyphs[slot].advanceX) * scale;
     }
-    return font.recs[slot].width + _f32(font.glyphs[slot].offsetX);
+    return (font.recs[slot].width + _f32(font.glyphs[slot].offsetX)) * scale;
 }
 
 /// Measure the width x height (px) of a string with explicit
@@ -2115,7 +2192,6 @@ pub fn measureWithFont(
         return result;
     }
     const face: ?*const FontFace = fontFace(font);
-    const scale: f32 = if (face) |f| f.pixelsPerUnit(font_size) else font_size / _f32(font.baseSize);
     var width: f32 = 0;
     var temp_width: f32 = 0;
     var height: f32 = font_size;
@@ -2128,7 +2204,7 @@ pub fn measureWithFont(
         const idx: usize = getGlyphIndex(font, dc.codepoint);
         i += dc.bytes;
         if (dc.codepoint != '\n') {
-            width += unscaledAdvance(font, face, idx);
+            width += scaledAdvance(font, face, dc.codepoint, idx, font_size);
         } else {
             if (temp_width < width) {
                 temp_width = width;
@@ -2144,7 +2220,7 @@ pub fn measureWithFont(
     if (temp_width < width) {
         temp_width = width;
     }
-    result[0] = temp_width * scale + _f32(temp_byte_counter - 1) * spacing;
+    result[0] = temp_width + _f32(temp_byte_counter - 1) * spacing;
     result[1] = height;
     return result;
 }
@@ -2192,7 +2268,6 @@ pub fn measureCodepoints(
         return result;
     }
     const face: ?*const FontFace = fontFace(font);
-    const scale: f32 = if (face) |f| f.pixelsPerUnit(font_size) else font_size / _f32(font.baseSize);
     var width: f32 = 0;
     var temp_width: f32 = 0;
     var height: f32 = font_size;
@@ -2202,7 +2277,7 @@ pub fn measureCodepoints(
         const idx: usize = getGlyphIndex(font, cp);
         if (cp != '\n') {
             glyph_counter += 1;
-            width += unscaledAdvance(font, face, idx);
+            width += scaledAdvance(font, face, cp, idx, font_size);
         } else {
             if (temp_width < width) {
                 temp_width = width;
@@ -2218,7 +2293,7 @@ pub fn measureCodepoints(
     if (temp_width < width) {
         temp_width = width;
     }
-    result[0] = temp_width * scale + _f32(temp_glyph_counter - 1) * spacing;
+    result[0] = temp_width + _f32(temp_glyph_counter - 1) * spacing;
     result[1] = height;
     return result;
 }
@@ -2666,7 +2741,6 @@ pub fn measureTextCodepoints(
         return result;
     }
     const face: ?*const FontFace = fontFace(font);
-    const scale: f32 = if (face) |f| f.pixelsPerUnit(fontSize) else fontSize / _f32(font.baseSize);
     var width: f32 = 0;
     var temp_width: f32 = 0;
     var height: f32 = fontSize;
@@ -2677,7 +2751,7 @@ pub fn measureTextCodepoints(
         const idx: usize = getGlyphIndex(font, cp);
         if (cp != '\n') {
             glyph_counter += 1;
-            width += unscaledAdvance(font, face, idx);
+            width += scaledAdvance(font, face, cp, idx, fontSize);
         } else {
             if (temp_width < width) {
                 temp_width = width;
@@ -2693,7 +2767,7 @@ pub fn measureTextCodepoints(
     if (temp_width < width) {
         temp_width = width;
     }
-    result[0] = temp_width * scale + _f32(temp_glyph_counter - 1) * spacing;
+    result[0] = temp_width + _f32(temp_glyph_counter - 1) * spacing;
     result[1] = height;
     return result;
 }

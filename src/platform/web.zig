@@ -144,6 +144,11 @@ pub fn pageAddress(buffer: []u8) []const u8 {
     return buffer[0..dom.page_address(buffer)];
 }
 
+/// `navigator.languages[0]` (or `navigator.language`), written into `buffer`.
+pub fn preferredLanguage(buffer: []u8) []const u8 {
+    return buffer[0..dom.preferred_language(buffer)];
+}
+
 /// `window.open`, in a new tab.
 pub fn openUrl(url: []const u8) void {
     dom.open_url(url);
@@ -385,6 +390,7 @@ comptime {
     _ = &setClipboardText;
     _ = &openUrl;
     _ = &pageAddress;
+    _ = &preferredLanguage;
     _ = &loadValue;
     _ = &saveValue;
     _ = &removeValue;

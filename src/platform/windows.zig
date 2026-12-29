@@ -158,6 +158,11 @@ pub fn pageAddress(buffer: []u8) []const u8 {
     return buffer[0..0];
 }
 
+/// The user's default Windows locale as a BCP-47 tag (e.g. `"fr-CA"`, `"en-US"`), or empty.
+pub fn preferredLanguage(buffer: []u8) []const u8 {
+    return win32.userLocaleName(buffer);
+}
+
 /// Opens a web address in the default browser. Only `http:`, `https:` and `mailto:` addresses are opened: the
 /// shell's `open` would also start programs and open files, which a browser's `window.open` never does. An address
 /// longer than 2047 UTF-16 units, or not UTF-8, is left unopened too.

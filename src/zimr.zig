@@ -302,6 +302,7 @@ pub const genMeshDodecahedron = @import("draw3d.zig").genMeshDodecahedron;
 pub const genMeshIcosphere = @import("draw3d.zig").genMeshIcosphere;
 pub const genMeshRock = @import("draw3d.zig").genMeshRock;
 pub const serialize = @import("serialize.zig");
+pub const i18n = @import("i18n.zig");
 // Mesh-ops toolkit (compose + edit any types.Mesh).
 pub const meshMerge = @import("draw3d.zig").meshMerge;
 pub const meshTranslate = @import("draw3d.zig").meshTranslate;
@@ -974,6 +975,7 @@ pub const endTextureMode = wgpu_app.endTextureMode;
 pub const Font = wgpu_app.Font;
 pub const loadFont = wgpu_app.loadFont;
 pub const loadFontEx = wgpu_app.loadFontEx;
+pub const addFontFallback = wgpu_app.addFontFallback;
 /// raylib `LoadFontEx` semantics: ONE point-sampled atlas at `size`, magnified
 /// for bigger text. Only for when that magnified look is the point; ordinary
 /// text uses `loadFont`, which rasterizes at the drawn size.
@@ -1064,6 +1066,7 @@ pub const keepAwake = wgpu_app.keepAwake;
 pub const runWhileHidden = wgpu_app.runWhileHidden;
 pub const openUrl = wgpu_app.openUrl;
 pub const pageAddress = wgpu_app.pageAddress;
+pub const preferredLanguage = wgpu_app.preferredLanguage;
 pub const setClipboardText = wgpu_app.setClipboardText;
 pub const userfile = wgpu_app.userfile;
 pub const http_fetch = web.http_fetch;

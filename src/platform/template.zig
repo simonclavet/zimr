@@ -97,6 +97,11 @@ pub fn pageAddress(buffer: []u8) []const u8 {
     @compileError("template platform: `pageAddress` is not written");
 }
 
+pub fn preferredLanguage(buffer: []u8) []const u8 {
+    _ = buffer;
+    @compileError("template platform: `preferredLanguage` is not written");
+}
+
 pub fn openUrl(url: []const u8) void {
     _ = url;
     @compileError("template platform: `openUrl` is not written");

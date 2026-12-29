@@ -4352,11 +4352,8 @@ pub const truetype = struct {
         const cmap_tables_len = readInt(u16, bytes[cmap + 2 ..][0..2], .big);
         const index_map: u32 = im: {
             var i: u16 = cmap_tables_len;
-            while (true) {
+            while (i > 0) {
                 i -= 1;
-                if (i == 0) {
-                    return error.IndexMapMissing;
-                }
                 const encoding_record: u32 = cmap + 4 + 8 * i;
                 const platform_id = readInt(u16, bytes[encoding_record..][0..2], .big);
                 switch (platform_id) {
@@ -4378,6 +4375,7 @@ pub const truetype = struct {
                     else => continue,
                 }
             }
+            return error.IndexMapMissing;
         };
 
         const head: u32 = table_offsets[@backingInt(TableId.head)];
