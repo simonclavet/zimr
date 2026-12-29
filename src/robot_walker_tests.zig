@@ -51,6 +51,7 @@ const tau = zm.tau;
 const degFromRad = zm.degFromRad;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _i32 = zm._i32;
 
 const Asked = practice.Asked;
 const Column = robot_ground.Column;
@@ -187,6 +188,49 @@ test "robot_walker: at something that he does not feel he stays with the capsule
         report.print("\n  he stands {d:.2} m from it\n", .{away});
     }
     try expect(away < 0.25);
+}
+
+/// LEVEL LAND WITH A WALL ACROSS THE WAY, two metres ahead, and a gap in it as wide as one column: what the game's slim
+/// capsule walks through. `heights` holds it.
+const gap_land_bits: u5 = 6;
+const GapHeights = [1 << (2 * gap_land_bits)]f32;
+fn landWithAGap(
+    heights: *GapHeights,
+    blocks: i32,
+    deep: i32,
+) SmallGame.Land {
+    const side: i32 = 1 << gap_land_bits;
+    for (heights, 0..) |*height, index| {
+        const along: i32 = _i32(index) & (side - 1);
+        const across: i32 = _i32(index) >> gap_land_bits;
+        const is_the_wall: bool = along >= 6 and along < 6 + deep and across != 0;
+        height.* = if (is_the_wall) _f32(SmallGame.block) * _f32(blocks) else 0;
+    }
+    return .{ .hills = .{ .side_bits = gap_land_bits, .heights = heights } };
+}
+
+test "robot_walker: where the capsule fits between two walls he does too, though his shoulders are wider" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    var heights: GapHeights = undefined;
+    const Gap = struct { blocks: i32, deep: i32, speed: f32 };
+    const two_trunks: Gap = .{ .blocks = 9, .deep = 1, .speed = walk_speed };
+    const lane_between_rocks: Gap = .{ .blocks = 9, .deep = 4, .speed = walk_speed };
+    const stones_to_his_knees: Gap = .{ .blocks = 2, .deep = 1, .speed = walk_speed };
+    const at_a_run: Gap = .{ .blocks = 9, .deep = 1, .speed = run_speed };
+    for ([_]Gap{ two_trunks, lane_between_rocks, stones_to_his_knees, at_a_run }) |gap| {
+        var game: SmallGame = gameWith(walker, landWithAGap(&heights, gap.blocks, gap.deep));
+        walker.end();
+        const ahead: Asked = .{ .seconds = 1.5 + 6 / gap.speed, .velocity = vec(gap.speed, 0, 0) };
+        const measures: Measures = try play(&game, walker, &.{ .{ .seconds = 0.5 }, ahead });
+        errdefer printRow(measures, "through a gap one column wide");
+        if (report.requested()) {
+            printRow(measures, "through a gap one column wide");
+        }
+        // The gap lies two metres on. Held there he was half a metre behind.
+        try expect(game.capsule.place[0] > 5);
+        try expect(measures.most_away < 0.35);
+    }
 }
 
 test "robot_walker: he jumps against a wall and comes down at its foot, where the capsule is" {

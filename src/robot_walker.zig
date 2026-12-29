@@ -1034,6 +1034,44 @@ pub const Walker = struct {
                 }
             }
         }
+        walker.openGaps(under);
+    }
+
+    /// WHERE THE CAPSULE FITS BETWEEN TWO WALLS, HE DOES TOO: two walls with one open column between them, beside each
+    /// other or askew, are none to him. A game's capsule is a little slimmer than a column, so that its player walks
+    /// between two trunks that stand one cube apart. His shoulders are wider than that, and his swinging arms are twice
+    /// as wide: he stopped before such a gap, and the capsule, which he half leads, half a metre in it. Now he goes
+    /// through as over open land, with his elbows in the wood. What closes the gap at its end stays a wall.
+    fn openGaps(walker: *Walker, under: Column) void {
+        const walls: [land_count]bool = walker.walls;
+        const reach: i32 = told_columns;
+        var y: i32 = -reach;
+        while (y <= reach) : (y += 1) {
+            var x: i32 = -reach;
+            while (x <= reach) : (x += 1) {
+                const one: Column = .{ under[0] + x, under[1] + y };
+                if (!walls[windowIndex(one)]) {
+                    continue;
+                }
+                for ([2]usize{ 0, 1 }) |axis| {
+                    for ([3]i32{ -1, 0, 1 }) |askew| {
+                        var before_one: Column = one;
+                        before_one[axis] += 1;
+                        var before_other: Column = before_one;
+                        before_other[1 - axis] += askew;
+                        var other: Column = before_other;
+                        other[axis] += 1;
+                        const is_told: bool = @abs(other[0] - under[0]) <= reach and @abs(other[1] - under[1]) <= reach;
+                        const is_a_gap: bool = is_told and walls[windowIndex(other)] and
+                            !walls[windowIndex(before_one)] and !walls[windowIndex(before_other)];
+                        if (is_a_gap) {
+                            walker.walls[windowIndex(one)] = false;
+                            walker.walls[windowIndex(other)] = false;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Whether he is on top of a wall: the capsule has left it, and he comes after.
