@@ -12069,7 +12069,11 @@ test "robot_geno: a force that takes him along, backwards - its pull, its turn, 
     var at_the_limit: robot_track.Help = all;
     at_the_limit.most_share = 0.2;
     at_the_limit.lever = 100;
-    for ([_]robot_track.Help{ pull, turn, joints, all, at_the_limit }) |help| {
+    // With a free play he is past it, 9 cm away for 5, and goes faster or slower than his leader than it lets him.
+    var free: robot_track.Help = pull;
+    free.rest_metres = 0.05;
+    free.rest_speed = 0.1;
+    for ([_]robot_track.Help{ pull, turn, joints, all, at_the_limit, free }) |help| {
         const within: f32 = if (help.joints_share > 0) 1.0e-2 else 5.0e-3;
         try expectDecisionBackward(.{ .help = help, .away = away, .within = within });
     }

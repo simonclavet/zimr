@@ -768,6 +768,12 @@ pub const Help = struct {
     /// HOW MUCH OF THE PULL GOES UP AND DOWN: at 1 all that its spring asks for, and his hips are as high as the
     /// reference's; at 0 none, it only takes him along the floor, and his own legs carry him.
     lifts_share: f32 = 1,
+    /// A FREE PLAY ALONG THE FLOOR: no further than this from his place, in metres, and no faster or slower than his
+    /// leader by more than that, in m/s, the pull asks for nothing; past them, for what is past them. In each step
+    /// everybody's hips speed up and slow down, and no two in the same moment. So a pull that holds the one to the
+    /// speed of the other works against the gait itself.
+    rest_metres: f32 = 0,
+    rest_speed: f32 = 0,
     /// How far his joints aim at the reference's pose instead of at his network's: 0, he moves himself; 1, his joints
     /// play what the reference does, and of his network only how stiff his limbs are is left.
     joints_share: f32 = 0,
@@ -843,7 +849,32 @@ pub const Help = struct {
         pulled: f32 = 0,
         /// HOW HARD IT TURNED HIM: on a lever this long, in metres, his own weight would turn him as hard.
         turned: f32 = 0,
+        /// Along the floor, the way to his place from where he will be at the step's end, and how much slower than his
+        /// leader he goes: what the free play was taken from.
+        away: Vec = vec_zero,
+        slower: Vec = vec_zero,
     };
+
+    /// WHAT OF `way` IS PAST A FREE PLAY that is `rest` wide all round: nothing within it.
+    fn past(way: Vec, rest: f32) Vec {
+        const metres: f32 = length3(way);
+        return way * splat(@max(metres - rest, 0) / @max(metres, 1.0e-6));
+    }
+
+    /// And backwards: the cotangent `past_bar` of what is past it, as that of `way`. Outward all of it counts; across,
+    /// as much as is left of the way.
+    fn pastBackward(way: Vec, rest: f32, past_bar: Vec) Vec {
+        if (rest == 0) {
+            return past_bar;
+        }
+        const metres: f32 = length3(way);
+        if (metres <= rest) {
+            return vec_zero;
+        }
+        const left_share: f32 = 1 - rest / metres;
+        const outward: Vec = way / splat(metres);
+        return past_bar * splat(left_share) + outward * splat((1 - left_share) * dot3(outward, past_bar));
+    }
 
     pub fn isOn(help: Help) bool {
         return help.holds() or help.leaders_share > 0;
@@ -941,8 +972,23 @@ pub const Help = struct {
     ) f32 {
         const frequencies: [6]f32 = @as([3]f32, @splat(help.frequency)) ++ @as([3]f32, @splat(help.turning_frequency));
         const own_speeds: []const f32 = d.joint_velocities[0..6];
+        var ways: [6]f32 = apart[0..6].*;
+        var speeds: [6]f32 = speed[0..6].*;
+        const own_velocity: Vec = vec(own_speeds[0], own_speeds[1], 0);
+        const goes_on: Vec = own_velocity * splat(m.opt.timestep);
+        const away: Vec = vec(ways[0], ways[1], 0) - goes_on;
+        const slower: Vec = vec(speeds[0], speeds[1], 0) - own_velocity;
+        const has_free_play: bool = help.rest_metres > 0 or help.rest_speed > 0;
+        if (has_free_play) {
+            const way: Vec = goes_on + past(away, help.rest_metres);
+            const speed_asked: Vec = own_velocity + past(slower, help.rest_speed);
+            inline for (0..2) |axis| {
+                ways[axis] = way[axis];
+                speeds[axis] = speed_asked[axis];
+            }
+        }
         var asked: [6]f32 = undefined;
-        for (&asked, frequencies, apart[0..6], speed[0..6], own_speeds) |*rate, hertz, way, asked_speed, own_speed| {
+        for (&asked, frequencies, ways, speeds, own_speeds) |*rate, hertz, way, asked_speed, own_speed| {
             rate.* = rbt.stableSpringAccelToward(way, own_speed, asked_speed, hertz, 1, m.opt.timestep);
         }
         asked[2] *= help.lifts_share;
@@ -978,6 +1024,8 @@ pub const Help = struct {
             .turned_away = vec(apart[3], apart[4], apart[5]),
             .pulled = pulled / weight,
             .turned = length3(couple) * turn_share / weight,
+            .away = away,
+            .slower = slower,
         };
         // THE LEASH takes away in one step what is too much of his centre's speed as the pull leaves it.
         var leashed: f32 = 0;
@@ -1117,16 +1165,22 @@ pub const Help = struct {
             out_position_bar[3 + axis] += turned_bar[axis];
         }
         // What the springs ask is straight in how far he is and in how fast he goes: their slopes are what they ask for
-        // one of each alone.
+        // one of each alone. Along the floor that is what is past the free play, and there the way counts from where he
+        // will be at the step's end.
         const dt: f32 = m.opt.timestep;
         var error_bar: rbt.JointVelocity = .{};
+        const by_way: f32 = rbt.stableSpringAccelToward(1, 0, 0, help.frequency, 1, dt);
+        const by_faster: f32 = rbt.stableSpringAccelToward(0, 0, 1, help.frequency, 1, dt);
+        const floor_bar: Vec = vec(pull_bar[0], pull_bar[1], 0);
+        const away_bar: Vec = pastBackward(given.away, help.rest_metres, floor_bar) * splat(by_way);
+        const slower_bar: Vec = pastBackward(given.slower, help.rest_speed, floor_bar) * splat(by_faster);
         inline for (0..3) |axis| {
-            const lifted: f32 = if (axis == 2) help.lifts_share else 1;
-            const by_way: f32 = rbt.stableSpringAccelToward(1, 0, 0, help.frequency, 1, dt);
-            const by_speed: f32 = rbt.stableSpringAccelToward(0, 1, 0, help.frequency, 1, dt);
+            const lifted: f32 = help.lifts_share * pull_bar[2];
+            const way_bar: f32 = if (axis == 2) lifted * by_way else away_bar[axis];
+            const speed_bar: f32 = if (axis == 2) lifted * by_faster else slower_bar[axis];
             // The way to his leader is as much shorter as he is further on.
-            out_position_bar[axis] -= lifted * by_way * pull_bar[axis];
-            out_velocity_bar[axis] += lifted * by_speed * pull_bar[axis];
+            out_position_bar[axis] -= way_bar;
+            out_velocity_bar[axis] -= dt * way_bar + speed_bar;
             const turned_by_way: f32 = rbt.stableSpringAccelToward(1, 0, 0, help.turning_frequency, 1, dt);
             const turned_by_speed: f32 = rbt.stableSpringAccelToward(0, 1, 0, help.turning_frequency, 1, dt);
             error_bar.numbers[axis] = turned_by_way * turn_bar[axis];
@@ -14554,6 +14608,25 @@ test "robot_track: a leash slows only those who part, comes to its end without p
             try expect(comes_nearer_to_its_end);
         }
         try expectApproxEqAbs(leash.metres, way, 0.001);
+    }
+}
+
+test "robot_track: a free play asks for nothing within it, for the rest past it, and goes backwards" {
+    const rest: f32 = 0.5;
+    try expectEqual(0, length3(Help.past(vec(0.3, -0.3, 0), rest)));
+    try expectEqual(0, length3(Help.pastBackward(vec(0.3, -0.3, 0), rest, vec(1, 2, 0))));
+    const past: Vec = Help.past(vec(3, -4, 0), rest);
+    try expectApproxEqAbs(0, length3(past - vec(2.7, -3.6, 0)), 1.0e-6);
+    // Without one all of it counts, from standing still too.
+    try expectEqual(0, length3(Help.pastBackward(vec_zero, 0, vec(1, 2, 0)) - vec(1, 2, 0)));
+    // Backwards against central differences, near its edge and far from it.
+    const past_bar: Vec = vec(0.7, -1.3, 0);
+    for ([_]Vec{ vec(0.4, 0.4, 0), vec(-1.2, 0.5, 0), vec(3, -4, 0) }) |way| {
+        const bar: Vec = Help.pastBackward(way, rest, past_bar);
+        for ([_]Vec{ vec(0.01, 0, 0), vec(0, 0.01, 0) }) |step| {
+            const changed: Vec = Help.past(way + step, rest) - Help.past(way - step, rest);
+            try expectApproxEqAbs(0.5 * dot3(changed, past_bar), dot3(step, bar), 1.0e-5);
+        }
     }
 }
 
