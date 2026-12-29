@@ -191,6 +191,44 @@ rate falls early.
 - **FEET THAT MAY NOT SLIDE** slide less, by a tenth to a fifth, and he pays for it with speed and shorter steps.
 - **TAKES 40 % FASTER** bring nothing here either.
 
+## Stopped a third time at 2:10: at the full rate he drifts
+
+`03_small_steps.zon` from the twenty-second's network, judged by the same examiner:
+
+| Round | its number | falls | without the keys | the gentle stick: a step | work a kilogram and metre | the spring of a leg on the floor |
+|---|---|---|---|---|---|---|
+| 0, the twenty-second trial's | 38.0 | 85 | 30 | 1.76 m | 7.1 J | 6.3 Hz |
+| 480 | 44.5 | 174 | 47 | 1.63 m | 8.5 J | 6.9 Hz |
+| 960 | 44.3 | 305 | 174 | 1.31 m | 10.8 J | 7.7 Hz |
+
+He is no quicker after twenty minutes than after ten, and falls almost twice as often: short quick steps, as in the first
+run that was stopped. THE TRAINING DOES NOT SEE IT. Its own falls stay where they were, 14 a round and then 13, for its
+players ask mostly for what he cannot do anyway: three of their twenty rows, straight on, turned and turned back at 4.9
+to 7 m/s, are fallen in every ten seconds from the first round to the last, and half of all draws go by falls. The
+length of a step of the learner's is fixed, whatever the slopes are, so what the lesson does not hold it carries about.
+
+DOES A FALLING LEARNING RATE BRING HIM BACK? The twenty-eighth trial (`try_28_settle.zon`) went on from round 480 for 24
+minutes, the rate falling to a tenth in its first 21:
+
+| Round | the rate | its number | falls | without the keys | the gentle stick: a step | the spring of a leg on the floor |
+|---|---|---|---|---|---|---|
+| 0, the third recipe's 480 | whole | 44.5 | 174 | 47 | 1.63 m | 6.9 Hz |
+| 240 |  | 45.3 | 201 | 93 | 1.56 m | 6.8 Hz |
+| 480 | half | 47.3 | 258 | 131 | 1.54 m | 7.1 Hz |
+| 960 | a tenth | 46.8 | 207 | 114 | 1.50 m | 7.5 Hz |
+| 1,200 | a tenth | 48.8 | 184 | 89 | 1.51 m | 7.6 Hz |
+
+IT DOES, AND HE GETS QUICKER BY IT. At half the rate he still drifts, only slower. Once the rate is at its tenth he falls
+less and less, in the training too, 12 times a round, then 9, and it was still going down when the trial ended. His first
+second is the highest of the night, 48.8 where his leader makes 54, and turned back he is as quick as his leader. His
+weak places: a fall every 8 s behind the game's keys, every 20 s turned back, every 41 s behind the wild stick.
+
+So what makes him drift is what the learner's steps carry about, and a full rate for hours does harm. The twenty-ninth
+trial (`try_29_low_rate.zon`) goes on from here at a tenth of the rate, beside the run on the land: how far does it go?
+
+So a recipe is not judged once but twice, some hundred rounds apart, and what counts is what the second says beside the
+first.
+
 ## The bars of the night, written before it ran
 
 The last network of each run, judged by the examiner, 32 characters, beside last night's quick walker judged so too:
@@ -235,6 +273,27 @@ last night's quick one and its first):
   kg m², every 81 s with 0.5 and 36.4 Hz, every 21 s with 0.5 and 60 Hz: his joints tremble more, for the heavy
   flywheels had also smoothed what his network asks. So the trial (`try_24_light.zon`) takes 0.5 and 36.4 Hz.
 
+## What else the force in the game pulls against
+
+Eighteen networks are pulled by 1.18 to 1.27 of his weight in the game's setting, the quick ones and the slow ones, in a
+heavy body and in a light one. What does change the pull (private builds, the same three networks):
+
+| The capsule speeds up by at most | 90 % of the run's speed after | pulled on level land | on stairs and hills |
+|---|---|---|---|
+| 30 m/s², the game's | 0.25 s | 1.13 | 1.29 |
+| 20 |  | 1.20 | 1.31 |
+| 12, the leader's of these lessons | 0.47 s | 1.15 | 1.21 |
+| 8 | 0.7 s | 1.02 | 1.15 |
+| 5 | 1.1 s | 0.90 | 1.07 |
+
+- **A SLOWER START** helps from 8 m/s² down, by a tenth, and by a fifth at 5; a light body changes these by 0.05 at most.
+- **A WEAKER FORCE** does not: at most one weight in place of four, and he is pulled by 1.08 to 1.11 (for 1.21 to 1.25),
+  but 21 to 22 cm from the capsule in place of 8. Main's own test (`networks measured`, 945 s each: the game's network,
+  last night's quick one, the seventeenth and the twenty-second trial, the third recipe's round 480).
+- **A FREE PLAY** of 5 cm and 0.8 m/s, within which the force does nothing: 1.07 for 1.20 on all of it, 8.3 cm for 7.9.
+- Main's own test with the game's present network in a light body: 0.5 kg m² at 60 Hz 1.22 and 7.9 cm, at 36.4 Hz 1.24
+  and 7.7 cm, in its own body 1.21 and 7.9 cm. So the light body can come into the game before any new network does.
+
 ## The second half of the night: onto the land
 
 The game still plays the network of the twentieth night, for that one knows the land. Played in the game's own setting
@@ -251,8 +310,10 @@ at most), last night's two do no better, though on a flat floor, by themselves, 
 strength on the land. With all of it, at 903efd7: 1.52, 1.63 and 1.59 of his weight; without the capsule's limit, an hour
 before that: 1.57, 1.68 and 1.71.)
 
-So the second half (`02_on_the_land.zon`, planned from half past three; played, with the third recipe's pull and step,
-as `04_on_the_land.zon` or, in the light body, `05_on_the_land_light.zon`) takes the walker onto hills of cubes. The
+So the second half (`02_on_the_land.zon`, planned from half past three; played as `05_on_the_land_light.zon`, in the
+light body, or, if that one does not hold, as `04_on_the_land.zon`) takes the walker onto hills of cubes. Both have the
+first trial's lesson and not the third recipe's: his hips are pulled to his leader's speed, as last night, for whoever
+is pulled to the speed asked has drifted each time. And nobody asks for more than 6.5 m/s, for the game asks for 6.16. The
 steps under him grow from nothing, as fast as he keeps his feet (`robot_stream.Growth`), a quarter of the characters stay
 on the flat floor, and the speeds, the leader and the push are the first half's. HE HAS NEVER BEEN TOLD HOW THE GROUND
 LIES: his network gets the 35 inputs for it with weights of 0 (`Run.groundUnseenBy`), so that he begins as the walker he
