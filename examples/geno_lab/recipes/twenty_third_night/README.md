@@ -494,6 +494,15 @@ HOW IT WENT, handed his leader's motion:
 | the game's walker's last, where he began | 32.0, 30, 5 | 111, 54, 21 s | 1.19, 125 cm/s |
 | 480, the full rate | 31.0, 85, 25 | 243, 113, 27 s | 1.19, 131 cm/s |
 | 960, the full rate | 30.0, 94, 34 | 928, 99, 31 s | 1.16, 118 cm/s |
+| 1,920, the rate just falling | 29.5, 110, 34 | 619, 162, 26 s | 1.13, 119 cm/s |
+
+- **THE HALVING KEEPS HIS BALANCE** where 11 lost it in ten minutes, though he falls a third more than `09` at his age.
+- **A WEAK FORCE IS ALL HE NEEDS ON THE GAME'S STEPS**: with his weight at most he falls every few minutes behind a stick.
+- **THE PULL SINKS SLOWLY**, and his own start comes slowly, for at every start a force of at most his weight stands at
+  its limit, and what stands still costs the same whatever he does. `11`, inside the whole force, had a start (below).
+
+SO THE LAST HOUR, `13_half_in_the_whole_force.zon`: the same with the game's limit of four times his weight, from this
+one's last network, from 6:52 on.
 
 ## What makes the force in the game weak: who leads
 
@@ -529,8 +538,52 @@ the way the capsule makes, and the camera with it.
   pull at 1.20, 1.20, 1.13 and 1.12. Half a lead makes the same 73 % with 1.01.
 - **A WEAK FORCE NEEDS HIM IN THE LEAD.** With his weight at most and the keys in the lead he is 22 cm behind; in the lead
   he is as near as ever.
-- **THERE HIS OWN START COUNTS**, for the first time: with his weight at most and he in the lead the game's own network
-  makes 49 %, last night's quick one 41, `12` at 960 50.
+
+A FREE PLAY IN THE PULL (`robot_track.Help.rest_metres`, `rest_speed`): so near his place, and so nearly as fast as his
+leader, the force does nothing; past that it pulls for what is past it. For in each step everybody's hips speed up and
+slow down, and no two in the same moment. The same network, 945 s a row:
+
+| At most | he leads by | the free play | the first second | the force pulls | from the capsule |
+|---|---|---|---|---|---|
+| 4 weights | 0 | none, as the game does | 82 % | 1.21 | 7.9 cm |
+| | 0 | 5 cm, 0.4 m/s | 82 | 1.07 | 8.9 |
+| | 0 | 5 cm, 0.8 m/s | 82 | 1.01 | 10.0 |
+| | 0 | 10 cm, 1.2 m/s | 82 | 0.99 | 12.0 |
+| | 0 | 15 cm, 1.6 m/s | 82 | 0.97 | 13.8 |
+| 2 weights | 0.25 | 5 cm, 0.8 m/s | 73 | 0.85 | 9.5 |
+| | 0.5 | 5 cm, 0.8 m/s | 66 | **0.76** | 6.0 |
+| | 0.5 | 10 cm, 1.2 m/s | 62 | 0.72 | 6.9 |
+
+So with a free play, at most twice his weight and half the lead his, he is pulled as little as with his weight at most
+and all of the lead, and the player makes 66 % of his first second for 49.
+
+THE FORCE ALSO TURNS HIM, by a spring of 10 Hz on his hips, and nobody had measured how hard: as his own weight would on
+a lever of 0.79 m. What a softer one leaves of him, 567 s a row, the keys leading, at most 4 weights (low: his head is
+under a metre):
+
+| The turn's spring | the game's own: turned by, his pose from his leader's, low | last night's quick one |
+|---|---|---|
+| 10 Hz, as the game does | 0.79 m, 13.7 cm, 0.0 % | 0.85 m, 15.2 cm, 0.0 % |
+| 6 | 0.69, 14.2, 0.1 | 0.75, 15.5, 0.0 |
+| 4 | 0.62, 15.5, 0.4 | 0.66, 16.1, 0.0 |
+| 3 | 0.59, 17.5, 1.1 | 0.63, 17.6, 0.2 |
+| 2 | 0.66, 27.7, 19.3 | 0.62, 23.6, 4.8 |
+| 1.5 | 0.59, 36.3, 35.6 | 0.69, 37.3, 31.7 |
+
+**HERE A STEADY WALKER PAYS.** Turned at 2 Hz he has to stand up by himself, and the network that falls less by itself is
+low a quarter as often. In no other measure of the game's setting had it been the better one.
+
+WHO HAS A START OF HIS OWN shows only where he leads. With his weight at most and all of the lead his, the first second
+over all, and straight on:
+
+| Network | all of it | straight on |
+|---|---|---|
+| the game's own, night 20 | 49 % | 50 % |
+| last night's quick one | 41 | 38 |
+| the night's quickest on the flat floor, `try_28` at 1,200 | 48 | 53 |
+| the game's walker, `09`, its last | 47 | 39 |
+| `12` at 480, 960, 1,920 | 48, 50, 51 | 36, 38, 48 |
+| **`11`, inside the whole force, at 960** | **55** | **59** |
 
 THE BARS OF THE LAND, written before it ran:
 

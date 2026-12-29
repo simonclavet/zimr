@@ -2387,6 +2387,22 @@ THE WHOLE
      most and the keys in the lead he is 22 cm behind; in the lead as near as ever. So the measure tells the first
      second beside the pull (`Measures.first_seconds_sum`): one can always be bought with the other. And only there does
      a walker's own quick start reach the player's hand.
+  t  A FREE PLAY IN THE PULL COSTS THE PLAYER NOTHING (`track.Help.rest_metres`, `rest_speed`): so near his place and so
+     nearly as fast as his leader the force does nothing, past that it pulls for what is past it. For within each step
+     everybody's hips speed up and slow down, and no two in the same moment, and a damper that holds the one to the
+     other's speed works against the gait. With 5 cm and 0.8 m/s 1.01 of his weight for 1.21, at 10 cm for 7.9; with
+     half the lead his and at most two weights 0.76, at 6 cm, and 66 % of the first second. A wider one only lets him
+     fall back. It goes backwards too (`Help.pastBackward`), for who learns inside the force.
+  u  THE FORCE TURNS HIM HARDER THAN IT PULLS HIM, and no measure had said so (`Fleet.helped_turns`): as hard as his
+     weight on a lever of 0.8 m. Its spring of 10 Hz may be one of 4 and he is as upright as before. At 2 Hz the game's
+     own network is low for a fifth of the time and last night's quick one, who falls less by himself, for a twentieth.
+     So that is the setting in which a walker's own balance shows in the game, and the trial that the measure keeps
+     (`robot_walker`'s `measured_ways`).
+  v  AT ITS LIMIT A FORCE TEACHES NOTHING. Inside a force of at most his weight, behind a leader who starts with 30
+     m/s^2, he learned to walk on whole steps and hardly to start: at every start the force stands at its limit, and its
+     price has no slope there. Inside the whole force, four weights, he learned the best start of the night, 55 % of the
+     first second where he leads for 47 to 51, and lost his balance. So the last hour has the whole force for half of
+     them (`13_half_in_the_whole_force.zon`).
 
 ## 5. The day
 
