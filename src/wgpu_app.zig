@@ -4574,6 +4574,14 @@ pub fn addFontFallback(
     return text2d.addFontFallback(gpa, font, ttf_bytes);
 }
 
+pub const ScriptHint = platform.contract.ScriptHint;
+
+/// Set the regional script hint on `font` so OS/browser CJK fallback glyphs select the exact regional form
+/// (Mainland SC, Taiwan TC, Hong Kong TC, Japanese, or Korean) for Han-unified codepoints.
+pub fn setFontScriptHint(font: Font, script: ScriptHint) void {
+    text2d.setFontScriptHint(font, script);
+}
+
 /// Release a font COMPLETELY: free its CPU glyph/rec arrays AND its GPU atlas
 /// (texture + material bind group), recycling the registry slot.
 ///

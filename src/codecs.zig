@@ -4293,13 +4293,59 @@ pub const truetype = struct {
         unicode_full = 10,
     };
 
+    /// Number of font faces in `bytes`: `numFonts` for a TrueType Collection (`"ttcf"`), `1` for a single TTF/OTF,
+    /// or `0` when `bytes` is too short to hold a header.
+    pub fn fontCount(bytes: []const u8) u32 {
+        if (bytes.len < 12) {
+            return 0;
+        }
+        if (eql(u8, bytes[0..4], "ttcf")) {
+            return readInt(u32, bytes[8..12], .big);
+        }
+        return 1;
+    }
+
     pub fn load(bytes: []const u8) !TrueType {
+        return loadFace(bytes, 0);
+    }
+
+    /// Parse face `face_index` from a single TTF/OTF (`face_index == 0`) or a TrueType Collection (`.ttc`,
+    /// `0 <= face_index < fontCount(bytes)`). Table directory offsets in a `.ttc` are file-relative, matching
+    /// standalone TTF/OTF parsing.
+    pub fn loadFace(bytes: []const u8, face_index: u32) !TrueType {
+        if (bytes.len < 12) {
+            return error.MissingRequiredTable;
+        }
+        const sfnt_offset: usize = blk: {
+            if (eql(u8, bytes[0..4], "ttcf")) {
+                const num_fonts: u32 = readInt(u32, bytes[8..12], .big);
+                if (face_index >= num_fonts) {
+                    return error.InvalidFaceIndex;
+                }
+                const entry_off: usize = 12 + @as(usize, face_index) * 4;
+                if (entry_off + 4 > bytes.len) {
+                    return error.InvalidFaceIndex;
+                }
+                break :blk readInt(u32, bytes[entry_off..][0..4], .big);
+            }
+            if (face_index != 0) {
+                return error.InvalidFaceIndex;
+            }
+            break :blk 0;
+        };
+        if (sfnt_offset + 12 > bytes.len) {
+            return error.MissingRequiredTable;
+        }
+
         // Find tables.
         var table_offsets: [@typeInfo(TableId).@"enum".field_names.len]u32 = @splat(0);
-        const tables_len = readInt(u16, bytes[4..][0..2], .big);
+        const tables_len: u16 = readInt(u16, bytes[sfnt_offset + 4 ..][0..2], .big);
+        if (sfnt_offset + 12 + @as(usize, tables_len) * 16 > bytes.len) {
+            return error.MissingRequiredTable;
+        }
         var cff: u32 = 0;
         for (0..tables_len) |i| {
-            const loc: usize = 12 + 16 * i;
+            const loc: usize = sfnt_offset + 12 + 16 * i;
             const id: TableId = switch (readInt(u32, bytes[loc..][0..4], native_endian)) {
                 TableId.cmap.asInt() => .cmap,
                 TableId.loca.asInt() => .loca,
@@ -4349,33 +4395,42 @@ pub const truetype = struct {
         const glyphs_len: u16 = if (maxp == 0) 0xffff else readInt(u16, bytes[maxp + 4 ..][0..2], .big);
 
         const cmap: u32 = table_offsets[@backingInt(TableId.cmap)];
-        const cmap_tables_len = readInt(u16, bytes[cmap + 2 ..][0..2], .big);
+        const cmap_tables_len: u16 = readInt(u16, bytes[cmap + 2 ..][0..2], .big);
         const index_map: u32 = im: {
+            var best_map: ?u32 = null;
+            var best_rank: u8 = 0;
             var i: u16 = cmap_tables_len;
             while (i > 0) {
                 i -= 1;
                 const encoding_record: u32 = cmap + 4 + 8 * i;
-                const platform_id = readInt(u16, bytes[encoding_record..][0..2], .big);
-                switch (platform_id) {
-                    @backingInt(PlatformId.microsoft) => switch (readInt(
-                        u16,
-                        bytes[encoding_record + 2 ..][0..2],
-                        .big,
-                    )) {
-                        @backingInt(MicrosoftEncodingId.unicode_bmp),
-                        @backingInt(MicrosoftEncodingId.unicode_full),
-                        => {
-                            break :im cmap + readInt(u32, bytes[encoding_record + 4 ..][0..4], .big);
-                        },
-                        else => continue,
-                    },
-                    @backingInt(PlatformId.unicode) => {
-                        break :im cmap + readInt(u32, bytes[encoding_record + 4 ..][0..4], .big);
-                    },
-                    else => continue,
+                const platform_id: u16 = readInt(u16, bytes[encoding_record..][0..2], .big);
+                const encoding_id: u16 = readInt(u16, bytes[encoding_record + 2 ..][0..2], .big);
+                const is_unicode_record: bool = switch (platform_id) {
+                    @backingInt(PlatformId.microsoft) => encoding_id == @backingInt(MicrosoftEncodingId.unicode_bmp) or
+                        encoding_id == @backingInt(MicrosoftEncodingId.unicode_full),
+                    @backingInt(PlatformId.unicode) => true,
+                    else => false,
+                };
+                if (!is_unicode_record) {
+                    continue;
+                }
+                const sub_off: u32 = cmap + readInt(u32, bytes[encoding_record + 4 ..][0..4], .big);
+                if (@as(usize, sub_off) + 2 > bytes.len) {
+                    continue;
+                }
+                const sub_fmt: u16 = readInt(u16, bytes[sub_off..][0..2], .big);
+                const rank: u8 = switch (sub_fmt) {
+                    12, 13 => 3,
+                    4 => 2,
+                    0, 6 => 1,
+                    else => 0,
+                };
+                if (rank > best_rank) {
+                    best_rank = rank;
+                    best_map = sub_off;
                 }
             }
-            return error.IndexMapMissing;
+            break :im best_map orelse return error.IndexMapMissing;
         };
 
         const head: u32 = table_offsets[@backingInt(TableId.head)];

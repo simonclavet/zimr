@@ -150,6 +150,7 @@ Each is a function in `contract.zig`; each platform module provides it or declar
 | `setTitle(text)` | `document.title` | `SetWindowTextW` |
 | `pageAddress(buffer)` | `location.href` | empty |
 | `preferredLanguage(buffer)` | `navigator.languages[0]` / `navigator.language` | `GetUserDefaultLocaleName` / `LC_ALL`,`LC_MESSAGES`,`LANG` |
+| `rasterizeFallbackGlyph(cp, size_px, script, coverage)` | lazy 2D `<canvas>` with OS regional CJK font stacks + O(1) advance cache | null (native targets parse OS TTF/TTC fonts directly in `system_font.zig`) |
 | `fullscreenWay()` | `fullscreenEnabled`, or a web app of its own (`display-mode: standalone`), which has it always | on request |
 | `requestFullscreen(on)` | `requestFullscreen`, from the next user gesture | borderless over the window's monitor; the previous placement restored |
 | `setCursor(Cursor)` | the canvas's CSS `cursor` | `SetCursor` with `IDC_*`, kept by `WM_SETCURSOR` |

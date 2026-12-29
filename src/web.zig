@@ -370,6 +370,14 @@ pub const dom = struct {
     extern "dom" fn js_fullscreen_way() u32;
     extern "dom" fn js_page_address(out_ptr: [*]u8, out_cap: usize) usize;
     extern "dom" fn js_preferred_language(out_ptr: [*]u8, out_cap: usize) usize;
+    extern "dom" fn js_rasterize_fallback_glyph(
+        codepoint: u32,
+        size_px: f32,
+        script_hint: u32,
+        out_metrics_ptr: [*]i32,
+        out_alpha_ptr: [*]u8,
+        out_alpha_cap: usize,
+    ) u32;
     extern "dom" fn js_open_url(ptr: [*]const u8, len: usize) void;
     extern "dom" fn js_take_screenshot(name_ptr: [*]const u8, name_len: usize) void;
 
@@ -402,6 +410,26 @@ pub const dom = struct {
     /// `navigator.languages[0]` (or `navigator.language`) written into `out`: its length, or 0 where it does not fit.
     pub fn preferred_language(out: []u8) usize {
         return js_preferred_language(out.ptr, out.len);
+    }
+
+    /// Rasterize (or measure when `out_alpha.len == 0`) one Unicode codepoint using the browser's 2D canvas and
+    /// regional OS fonts. Writes `[width, height, off_x, off_y, advance_q16]` into `out_metrics`; returns true on
+    /// success.
+    pub fn rasterize_fallback_glyph(
+        codepoint: u21,
+        size_px: f32,
+        script_hint: u8,
+        out_metrics: *[5]i32,
+        out_alpha: []u8,
+    ) bool {
+        return js_rasterize_fallback_glyph(
+            codepoint,
+            size_px,
+            script_hint,
+            out_metrics,
+            out_alpha.ptr,
+            out_alpha.len,
+        ) != 0;
     }
 
     /// `window.open(url, '_blank', 'noopener,noreferrer')`.

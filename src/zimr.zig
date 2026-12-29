@@ -976,6 +976,8 @@ pub const Font = wgpu_app.Font;
 pub const loadFont = wgpu_app.loadFont;
 pub const loadFontEx = wgpu_app.loadFontEx;
 pub const addFontFallback = wgpu_app.addFontFallback;
+pub const ScriptHint = wgpu_app.ScriptHint;
+pub const setFontScriptHint = wgpu_app.setFontScriptHint;
 /// raylib `LoadFontEx` semantics: ONE point-sampled atlas at `size`, magnified
 /// for bigger text. Only for when that magnified look is the point; ordinary
 /// text uses `loadFont`, which rasterizes at the drawn size.

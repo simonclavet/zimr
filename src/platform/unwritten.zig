@@ -134,6 +134,19 @@ pub fn preferredLanguage(buffer: []u8) []const u8 {
     return buffer[0..0];
 }
 
+pub fn rasterizeFallbackGlyph(
+    codepoint: u21,
+    size_px: f32,
+    script: contract.ScriptHint,
+    coverage: []u8,
+) ?contract.FallbackGlyph {
+    _ = codepoint;
+    _ = size_px;
+    _ = script;
+    _ = coverage;
+    return null;
+}
+
 pub fn openUrl(url: []const u8) void {
     _ = url;
     refuse("openUrl");

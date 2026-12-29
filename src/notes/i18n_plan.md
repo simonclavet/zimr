@@ -1,6 +1,6 @@
 # Translation & Multilingual Text Plan (`i18n_plan.md`)
 
-**Status:** All 5 decisions locked — awaiting Simon's final confirmation and explicit go before implementation.
+**Status:** Milestone 1 (English + French, `zimr` `5a748081` + `JustHike` `27031e2`) landed; Milestone 2 (platform CJK fallback rasterization + `.ttc`, CJK kinsoku wrapping, all 23 L1 languages) complete and verified on `neon1_i18n_m2`.
 **Scope:** Reusable translation utility + multilingual text/font/locale upgrades in `zimr`, and the hardcoded table layout + call-site API for `JustHike` (22+ languages, including Simplified Chinese, Traditional Chinese TW/HK, Japanese, Korean, Russian, Ukrainian, Vietnamese, Greek, and Western/Central/Northern European languages).
 
 ---
