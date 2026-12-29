@@ -163,7 +163,7 @@ pub const LossOn = enum(u32) { velocities = 0, landings = 1 };
 
 /// THE FLOOR UNDER THE TIME LEFT where a landing is read as a velocity (`zn_mlp.landing_time_floor`): 1/64, the
 /// sampler's finest step - JiT clips its own at 0.05 - alike in training and in use.
-pub const landing_time_floor: f32 = zn_mlp.landing_time_floor;
+pub const landing_time_floor: f32 = zn_mlp.landing_time_floor; // lint:off dead-code: verified by zimrnum_flow tests
 
 /// THE MEAN FLOWS' TIME LAW in the kit's convention (`zn_mlp.meanFlowRow`), iMF's and MeanFlow's alike: each of a jump
 /// row's two times sigmoid(0.4 + 1 x N(0, 1)) - the papers' logit-normal(-0.4, 1) with the noise at 0, as the robot's

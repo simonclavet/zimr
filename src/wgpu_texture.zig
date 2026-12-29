@@ -19,7 +19,6 @@
 // and let the engine fill in sane defaults.
 
 const std = @import("std");
-const gpu = @import("gpu.zig");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const Allocator = std.mem.Allocator;
@@ -436,35 +435,6 @@ pub const WgpuRenderTexture = struct {
         self.* = .{};
     }
 };
-
-// ============================================================================
-// SECTION 3 - bind group construction helpers
-// ============================================================================
-
-/// Build a bind group entries blob for a (UBO, texture, sampler)
-/// material-style binding.  Convention from D6: binding 0 = UBO,
-/// binding 1 = texture, binding 2 = sampler.
-pub fn encodeMaterialBindGroupEntries(
-    gpa: Allocator,
-    ubo: wgpu.BufferHandle,
-    ubo_size: u64,
-    texture: WgpuTexture,
-) ![]u8 {
-    return gpu.encodeBindGroupEntries(gpa, &.{
-        .{
-            .binding = 0,
-            .resource = .{ .buffer = .{ .handle = ubo, .size = ubo_size } },
-        },
-        .{
-            .binding = 1,
-            .resource = .{ .texture_view = texture.view },
-        },
-        .{
-            .binding = 2,
-            .resource = .{ .sampler = texture.sampler },
-        },
-    });
-}
 
 // ============================================================================
 // Tests

@@ -521,7 +521,7 @@ pub const CWColormap: c_ulong = 1 << 13;
 pub const AllocNone: c_int = 0;
 
 // Focus: why focus moved, and where it goes when the window it was given goes away.
-pub const NotifyNormal: c_int = 0;
+pub const NotifyNormal: c_int = 0; // lint:off dead-code: X11 <X11/X.h> focus notify constant
 pub const NotifyGrab: c_int = 1;
 pub const NotifyUngrab: c_int = 2;
 pub const RevertToParent: c_int = 2;

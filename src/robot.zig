@@ -8285,11 +8285,6 @@ pub const SearchLine = struct {
     pub fn at(line: SearchLine, alpha: f32) LinePoint {
         return linePointAt(line, line.rowCount(), line.inertia_slope, line.inertia_half_curvature, alpha);
     }
-
-    /// The size of the slope's terms at alpha = 0 (`lineSlopeSize`).
-    fn slopeSize(line: SearchLine) f32 {
-        return lineSlopeSize(line, line.rowCount(), line.inertia_slope);
-    }
 };
 
 /// What Newton's line search found: the step length, how much the cost falls there, whether it closed in on the
@@ -8341,7 +8336,7 @@ fn isInBracket(end: LinePoint, candidate: LinePoint) bool {
 ///
 /// The search stops when a candidate converges, when neither end moves, or when an end is already within the
 /// tolerance on the side that lowers the cost; the better end that lowered the cost is the step. In f32 the slope is
-/// only known to its own rounding - eight epsilons of the size of its terms (`SearchLine.slopeSize`) - so the
+/// only known to its own rounding - eight epsilons of the size of its terms (`lineSlopeSize`) - so the
 /// acceptance tolerance is never below that, and a start whose slope is below it is already the line's lowest point.
 ///
 /// * WHY A STATE AND NOT A LOOP: evaluating a point is a pass over the rows, and who makes it differs - `searchLine`

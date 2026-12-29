@@ -23,7 +23,7 @@ const splat2 = zm.splat2;
 const life_rules = @import("life_rules.zig");
 const most_kinds = life_rules.most_kinds;
 /// For whoever has only the kernels.
-pub const packPair = life_rules.packPair;
+pub const packPair = life_rules.packPair; // lint:off dead-code: re-exported for kernel host tests
 const pullAt = life_rules.pullAt;
 
 /// What the buffers have room for.

@@ -25,7 +25,7 @@ pub const SND_PCM_NONBLOCK: c_int = 1;
 pub const SND_PCM_ACCESS_RW_INTERLEAVED: c_int = 3;
 pub const SND_PCM_FORMAT_FLOAT_LE: c_int = 14;
 pub const SND_PCM_STATE_PREPARED: c_int = 2;
-pub const SND_PCM_STATE_RUNNING: c_int = 3;
+pub const SND_PCM_STATE_RUNNING: c_int = 3; // lint:off dead-code: ALSA <alsa/pcm.h> state constant
 
 /// `-EAGAIN` on Linux (non-blocking write when the ring buffer is momentarily full).
 pub const err_again: c_int = -11;

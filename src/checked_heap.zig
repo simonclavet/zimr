@@ -881,6 +881,7 @@ pub const allocator: Allocator = .{
 };
 
 /// The heap's counts now.
+// lint:off dead-code: public heap diagnostic API
 pub fn currentCounts() Counts {
     the_heap.lock();
     defer the_heap.unlock();

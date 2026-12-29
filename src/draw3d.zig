@@ -4231,22 +4231,6 @@ pub fn unloadMaterial(
 
 const errors = @import("errors.zig");
 
-const z = struct {
-    pub const Ray = zm.Ray;
-    pub const RayCollision = zm.RayCollision;
-    pub const BoundingBox = types.BoundingBox;
-    pub const Mesh = types.Mesh;
-    pub const Material = types.Material;
-    pub const MaterialMap = types.MaterialMap;
-    pub const MaterialMapIndex = types.MaterialMapIndex;
-    pub const Model = types.Model;
-    pub const ModelAnimation = types.ModelAnimation;
-    pub const Shader = types.Shader;
-    pub const Image = types.Image;
-    pub const Texture = types.Texture;
-    pub const Rectangle = types.Rectangle;
-};
-
 inline fn v3ToZm(v: Vec) Vec {
     return v; // Vec IS Vec post-Z4 wave 2
 }
@@ -4339,17 +4323,10 @@ const codecs = @import("codecs.zig");
 const Ray = zm.Ray;
 const RayCollision = zm.RayCollision;
 const BoundingBox = types.BoundingBox;
-const Image = types.Image;
 const Model = types.Model;
 const MaterialMapIndex = types.MaterialMapIndex;
 const ModelAnimation = types.ModelAnimation;
 const Texture = types.Texture;
-
-pub const FlatMeshArrays = struct {
-    verts: []f32,
-    norms: []f32,
-    texs: []f32,
-};
 
 /// Debug guard for the pbr3d front-face convention. A mesh fed to the pbr3d
 /// renderer (which culls `.back`) is FRONT-facing when a triangle's winding
@@ -4360,7 +4337,7 @@ pub const FlatMeshArrays = struct {
 /// checks the first non-degenerate triangle at generation time, so the smoke
 /// (which runs the example) turns a re-break into a named assert instead of a
 /// phone screenshot. Cheap: one triangle, then returns.
-fn debugCheckPbrWinding( // lint:off unused-global: debug tooling, kept intentionally
+fn debugCheckPbrWinding( // lint:off unused-global,dead-code: debug tooling, kept intentionally
     verts: []const f32,
     norms: []const f32,
     idx: []const u16,
@@ -4880,6 +4857,7 @@ pub fn getRayCollisionMeshBvTree(
 }
 
 /// Get the AABB of a Mesh (walks all vertices).
+// lint:off dead-code: raylib 3D mesh utility parity
 pub fn getMeshBoundingBox(mesh: Mesh) BoundingBox {
     var minv: Vec = vec(0, 0, 0);
     var maxv: Vec = vec(0, 0, 0);
@@ -4917,6 +4895,7 @@ pub fn getMeshBoundingBox(mesh: Mesh) BoundingBox {
 
 /// Animation matches a model when their bone counts agree. The
 /// keyframe transforms themselves are then applied per-bone.
+// lint:off dead-code: raylib 3D animation utility parity
 pub fn isModelAnimationValid(model: Model, anim: ModelAnimation) bool {
     return model.skeleton.boneCount == anim.boneCount;
 }
@@ -4926,9 +4905,10 @@ pub fn isModelAnimationValid(model: Model, anim: ModelAnimation) bool {
 /// allocation failure - previously this swallowed the error and
 /// returned an empty slice that was indistinguishable from a
 /// successful zero-byte output.
+// lint:off dead-code: raylib 3D mesh export parity
 pub fn exportMeshAsObj(
     gpa: Allocator,
-    mesh: z.Mesh,
+    mesh: Mesh,
     name: []const u8,
 ) Allocator.Error![]u8 {
     var buf: ArrayList(u8) = .empty;
@@ -5011,8 +4991,9 @@ pub fn exportMeshAsObj(
 /// it by `model.transform`. NOTE: the result only stays correct under
 /// translation + uniform scale; for rotations the axis-aligned box is
 /// no longer tight (raylib has the same caveat).
-pub fn getModelBoundingBox(model: Model) z.BoundingBox {
-    var bounds: z.BoundingBox = .{ .min = vec(0, 0, 0), .max = vec(0, 0, 0) };
+// lint:off dead-code: raylib 3D bounding-box parity
+pub fn getModelBoundingBox(model: Model) BoundingBox {
+    var bounds: BoundingBox = .{ .min = vec(0, 0, 0), .max = vec(0, 0, 0) };
     if (model.meshCount <= 0) {
         return bounds;
     }
@@ -5046,6 +5027,7 @@ pub fn getSphereBoundingBox(center: Vec, radius: f32) BoundingBox {
 
 /// AABB of an axis-aligned cube centered at `center` with full
 /// dimensions `(w, h, d)`.
+// lint:off dead-code: raylib 3D bounding-box parity
 pub fn getCubeBoundingBox(
     center: Vec,
     w: f32,
@@ -5095,6 +5077,7 @@ pub fn getCylinderBoundingBox(
 
 /// Bind a texture to one of the material's map slots
 /// (MATERIAL_MAP_DIFFUSE, MATERIAL_MAP_NORMAL, etc.).
+// lint:off dead-code: raylib 3D material utility parity
 pub fn setMaterialTexture(
     material: *Material,
     map_type: i32,
@@ -5107,6 +5090,7 @@ pub fn setMaterialTexture(
 }
 
 /// Bind a material slot to a specific mesh on a model.
+// lint:off dead-code: raylib 3D material utility parity
 pub fn setModelMeshMaterial(
     model: *Model,
     mesh_id: i32,
@@ -5133,7 +5117,7 @@ pub fn checkCollisionSpheres(
 }
 
 /// AABB-vs-AABB overlap test on three axes.
-pub fn checkCollisionBoxes(box1: z.BoundingBox, box2: z.BoundingBox) bool {
+pub fn checkCollisionBoxes(box1: BoundingBox, box2: BoundingBox) bool {
     if (box1.max[0] < box2.min[0] or box1.min[0] > box2.max[0]) {
         return false;
     }
@@ -5149,7 +5133,7 @@ pub fn checkCollisionBoxes(box1: z.BoundingBox, box2: z.BoundingBox) bool {
 /// AABB-vs-sphere overlap test. Compute the closest point on the box
 /// to the sphere center; collision iff that point is within radius.
 pub fn checkCollisionBoxSphere(
-    box: z.BoundingBox,
+    box: BoundingBox,
     center: Vec,
     radius: f32,
 ) bool {
@@ -5164,6 +5148,7 @@ pub fn checkCollisionBoxSphere(
 /// Convex polygon ("fan" of triangles meeting at center). The mesh is
 /// in the XZ plane with normals pointing +Y, so it can be drawn as a
 /// floor disc. `sides < 3` returns an empty mesh.
+// lint:off dead-code: raylib 3D procedural mesh parity
 pub fn genMeshPoly(
     gpa: Allocator,
     sides: i32,
@@ -5502,6 +5487,7 @@ pub fn genMeshTangents(
     mesh.tangents = tangents.ptr;
 }
 
+// lint:off dead-code: raylib 3D glTF model loader parity
 pub fn loadModelFromMemory(
     gpa: Allocator,
     bytes: []const u8,
@@ -5695,6 +5681,7 @@ pub fn unloadModel(
 /// the same thing for animation purposes.
 /// Caller MUST free with `unloadModelAnimations(gpa, slice)` using
 /// the same allocator.
+// lint:off dead-code: raylib 3D glTF animation loader parity
 pub fn loadModelAnimations(
     gpa: Allocator,
     bytes: []const u8,
@@ -5997,6 +5984,7 @@ pub fn updateModelAnimation(
 
 /// Free a model-animation slice and all its owned keyframe poses.
 /// Pass the same allocator used for `loadModelAnimations`.
+// lint:off dead-code: raylib 3D glTF animation loader parity
 pub fn unloadModelAnimations(
     gpa: Allocator,
     animations: []ModelAnimation,
@@ -6031,6 +6019,7 @@ pub fn unloadModelAnimations(
 /// agree on bone topology (same skeleton).  If they don't, bones
 /// past `min(animA.boneCount, animB.boneCount)` get only the animA
 /// contribution.
+// lint:off dead-code: raylib 3D animation blending parity
 pub fn updateModelAnimationBlend(
     gl: anytype,
     gpa: Allocator,
@@ -6122,9 +6111,10 @@ pub fn updateModelAnimationBlend(
 /// formats.  Supported formats: GRAYSCALE, GRAY_ALPHA, R5G5B5A1,
 /// R5G6B5, R4G4B4A4, R8G8B8, R8G8B8A8.  16-bit and 32-bit float
 /// formats are not supported.
+// lint:off dead-code: raylib image pixel unpacking parity
 pub fn loadImageColors(
     gpa: Allocator,
-    image: z.Image,
+    image: types.Image,
 ) Allocator.Error![]Color {
     if (image.width <= 0 or image.height <= 0 or image.data == null) {
         return &[_]Color{};
@@ -6261,17 +6251,6 @@ pub const pbr3d = struct {
     const Backend = gpu_iface.WgpuBackend;
     const GpuFrame = gpu.GpuFrame;
 
-    // On-page diagnostics: the wgpu JS bridge maps `dom.js_log` to the browser
-    // console (and the standalone mirrors the console into an on-page pane), so
-    // this is how the wasm reports what it actually did -- the same channel the
-    // WebGL bridge used. No-op on native so host tests / lint stay clean.
-    const dom = struct {
-        extern "dom" fn js_log(
-            level: u32,
-            ptr: [*]const u8,
-            len: usize,
-        ) void;
-    };
     fn pageLog(comptime fmt: []const u8, args: anytype) void {
         if (comptime !log_pbr3d) {
             return;

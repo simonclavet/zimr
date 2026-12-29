@@ -16,7 +16,6 @@ const _f32 = zm._f32;
 const acosRad = zm.acosRad;
 const floatEps = zm.floatEps;
 const isFinite = zm.isFinite;
-const pi = zm.pi;
 const _usize = zm._usize;
 /// One turn in 36 steps, which is what this constant always meant.
 const seg_step36: f32 = 1.0 / 36.0;
@@ -136,6 +135,7 @@ pub const ShapesTextureState = struct {
 
 /// Set the texture and source rectangle used to draw shapes. Useful for
 /// applying a custom atlas tile (e.g. an SDF mask) to filled shapes.
+// lint:off dead-code: raylib 2D shapes texture parity
 pub fn setShapesTexture(
     state: *ShapesTextureState,
     texture: Texture,
@@ -151,11 +151,13 @@ pub fn setShapesTexture(
 }
 
 /// Get the current shapes texture.
+// lint:off dead-code: raylib 2D shapes texture parity
 pub fn getShapesTexture(state: *const ShapesTextureState) Texture {
     return state.texture;
 }
 
 /// Get the source rectangle of the current shapes texture.
+// lint:off dead-code: raylib 2D shapes texture parity
 pub fn getShapesTextureRectangle(state: *const ShapesTextureState) Rectangle {
     return state.source;
 }
@@ -167,6 +169,7 @@ pub fn getShapesTextureRectangle(state: *const ShapesTextureState) Rectangle {
 // drawSpline* functions added in Step 7.
 
 /// Linear interpolation. Equivalent to `lerp(start, end, t)` per coordinate.
+// lint:off dead-code: raylib 2D spline math parity
 pub fn getSplinePointLinear(
     startPos: Vec2,
     endPos: Vec2,
@@ -213,6 +216,7 @@ pub fn getSplinePointCatmullRom(
 
 /// Quadratic Bezier point. Curve passes through `startPos` at t=0 and
 /// `endPos` at t=1; `controlPos` shapes the curvature.
+// lint:off dead-code: raylib 2D spline math parity
 pub fn getSplinePointBezierQuad(
     startPos: Vec2,
     controlPos: Vec2,
@@ -250,12 +254,14 @@ pub fn getSplinePointBezierCubic(
 // Collision detection
 /// Test if a point lies inside a rectangle (inclusive on top/left, exclusive
 /// on bottom/right per the original - we use `<=` for parity with raylib).
+// lint:off dead-code: raylib 2D collision parity
 pub fn checkCollisionPointRec(point: Vec2, rec: Rectangle) bool {
     return (point[0] >= rec.x) and (point[0] < (rec.x + rec.width)) and
         (point[1] >= rec.y) and (point[1] < (rec.y + rec.height));
 }
 
 /// Test if a point lies inside a circle.
+// lint:off dead-code: raylib 2D collision parity
 pub fn checkCollisionPointCircle(
     point: Vec2,
     center: Vec2,
@@ -268,6 +274,7 @@ pub fn checkCollisionPointCircle(
 
 /// Test if a point lies inside (or on the edge of) a triangle. Uses the
 /// barycentric-coordinate sign test - robust for any triangle winding.
+// lint:off dead-code: raylib 2D collision parity
 pub fn checkCollisionPointTriangle(
     point: Vec2,
     p1: Vec2,
@@ -287,6 +294,7 @@ pub fn checkCollisionPointTriangle(
 /// Test if a point lies inside a polygon. Uses the Jordan-curve ray-cast
 /// algorithm: count how many polygon edges the half-line going right from
 /// `point` crosses; odd -> inside, even -> outside.
+// lint:off dead-code: raylib 2D collision parity
 pub fn checkCollisionPointPoly(
     point: Vec2,
     points: []const Vec2,
@@ -309,6 +317,7 @@ pub fn checkCollisionPointPoly(
 }
 
 /// Test if two axis-aligned rectangles overlap.
+// lint:off dead-code: raylib 2D collision parity
 pub fn checkCollisionRecs(rec1: Rectangle, rec2: Rectangle) bool {
     return (rec1.x < (rec2.x + rec2.width) and (rec1.x + rec1.width) > rec2.x) and
         (rec1.y < (rec2.y + rec2.height) and (rec1.y + rec1.height) > rec2.y);
@@ -358,6 +367,7 @@ pub fn checkCollisionCircleRec(
 }
 
 /// Test if a circle overlaps a line segment.
+// lint:off dead-code: raylib 2D collision parity
 pub fn checkCollisionCircleLine(
     center: Vec2,
     radius: f32,
@@ -398,6 +408,7 @@ pub fn checkCollisionCircleLine(
 /// don't intersect.  Replaces raylib's `(bool, *Vec2)` shape with a
 /// single typed-optional return - the caller naturally gets the point
 /// from `if (checkCollisionLines(...)) |hit| { ... }`.
+// lint:off dead-code: raylib 2D collision parity
 pub fn checkCollisionLines(
     startPos1: Vec2,
     endPos1: Vec2,
@@ -425,6 +436,7 @@ pub fn checkCollisionLines(
 }
 
 /// Test if a point lies on a line within `threshold` pixels (Euclidean).
+// lint:off dead-code: raylib 2D collision parity
 pub fn checkCollisionPointLine(
     point: Vec2,
     p1: Vec2,
@@ -454,6 +466,7 @@ pub fn checkCollisionPointLine(
 
 /// Get the rectangle representing the overlap between two rectangles.
 /// Returns a zero-size rectangle when there's no overlap.
+// lint:off dead-code: raylib 2D collision parity
 pub fn getCollisionRec(rec1: Rectangle, rec2: Rectangle) Rectangle {
     var overlap: Rectangle = .{ .x = 0, .y = 0, .width = 0, .height = 0 };
     const left: f32 = if (rec1.x > rec2.x) rec1.x else rec2.x;
@@ -524,39 +537,8 @@ fn emitTexturedQuad(
     gl.setTexture(0);
 }
 
-/// Draw a single pixel using a Vec2 position.
-pub fn drawPixelV(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    position: Vec2,
-    color: Color,
-) void {
-    requireGl(gl);
-    emitTexturedQuad(
-        gl,
-        shapes_state,
-        .{ position[0], position[1] },
-        .{ position[0], position[1] + 1 },
-        .{ position[0] + 1, position[1] + 1 },
-        .{ position[0] + 1, position[1] },
-        color,
-    );
-}
-
-/// Draw a single pixel (1x1 textured quad). The integer overload forwards
-/// to the float version.
-pub fn drawPixel(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    posX: i32,
-    posY: i32,
-    color: Color,
-) void {
-    requireGl(gl);
-    drawPixelV(gl, shapes_state, .{ @floatFromInt(posX), @floatFromInt(posY) }, color);
-}
-
 /// Draw a 1px line using GL lines. For thicker lines see `drawLineThick`.
+// lint:off dead-code: used by wgpu_gl.zig thin-line regression tests
 pub fn drawLine(
     gl: anytype,
     startPosX: i32,
@@ -570,21 +552,6 @@ pub fn drawLine(
     gl.color4ub(color.r, color.g, color.b, color.a);
     gl.vertex2f(@floatFromInt(startPosX), @floatFromInt(startPosY));
     gl.vertex2f(@floatFromInt(endPosX), @floatFromInt(endPosY));
-    gl.end();
-}
-
-/// Draw a 1px line between two Vec2 endpoints.
-pub fn drawLineV(
-    gl: anytype,
-    startPos: Vec2,
-    endPos: Vec2,
-    color: Color,
-) void {
-    requireGl(gl);
-    gl.begin(.lines);
-    gl.color4ub(color.r, color.g, color.b, color.a);
-    gl.vertex2f(startPos[0], startPos[1]);
-    gl.vertex2f(endPos[0], endPos[1]);
     gl.end();
 }
 
@@ -714,45 +681,6 @@ pub fn drawRectanglePro(
     emitTexturedQuad(gl, shapes_state, top_left, bottom_left, bottom_right, top_right, color);
 }
 
-/// Draw a filled rectangle from a position and a size.
-pub fn drawRectangleV(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    position: Vec2,
-    size: Vec2,
-    color: Color,
-) void {
-    requireGl(gl);
-    drawRectanglePro(
-        gl,
-        shapes_state,
-        .{ .x = position[0], .y = position[1], .width = size[0], .height = size[1] },
-        .{ 0, 0 },
-        0.0,
-        color,
-    );
-}
-
-/// Draw a filled rectangle. Integer overload forwards to the float version.
-pub fn drawRectangle(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    posX: i32,
-    posY: i32,
-    width: i32,
-    height: i32,
-    color: Color,
-) void {
-    requireGl(gl);
-    drawRectangleV(
-        gl,
-        shapes_state,
-        .{ @floatFromInt(posX), @floatFromInt(posY) },
-        .{ @floatFromInt(width), @floatFromInt(height) },
-        color,
-    );
-}
-
 /// Draw a filled rectangle from a Rectangle struct.
 pub fn drawRectangleRec(
     gl: anytype,
@@ -831,102 +759,12 @@ pub fn drawTriangleLines(
     gl.end();
 }
 
-/// Draw a single triangle whose three vertices each carry their own
-/// colour, with linear interpolation across the face by the GPU.  The
-/// CPU-side equivalent (writes into an `Image`) is `imageDrawTriangleGradient`
-/// in the textures namespace.
-/// Goes through the rlgl batch path - three `rlColor4ub`/`rlVertex2f`
-/// pairs inside a single `rlBegin(RL_TRIANGLES)` scope.  No batch
-/// flush.  Degenerate (collinear) input is silently accepted; the GPU
-/// rasterises zero pixels.
-pub fn drawTriangleGradient(
-    gl: anytype,
-    v1: Vec2,
-    v2: Vec2,
-    v3: Vec2,
-    c1: Color,
-    c2: Color,
-    c3: Color,
-) void {
-    requireGl(gl);
-    // Bind the white texture: the batch keeps whatever texture was bound last
-    // (a glyph page after text), and an untextured shape sampling that draws
-    // transparent.
-    gl.setTexture(0);
-    gl.begin(.triangles);
-    gl.color4ub(c1.r, c1.g, c1.b, c1.a);
-    gl.vertex2f(v1[0], v1[1]);
-    gl.color4ub(c2.r, c2.g, c2.b, c2.a);
-    gl.vertex2f(v2[0], v2[1]);
-    gl.color4ub(c3.r, c3.g, c3.b, c3.a);
-    gl.vertex2f(v3[0], v3[1]);
-    gl.end();
-}
-
-test "drawTriangleGradient: doesn't trap with valid input" {
-    var gl: TestGl = .{};
-    // rlgl is no-op on host; this just verifies the call path
-    // compiles and reaches rlEnd without trapping.
-    const v1: Vec2 = .{ 0, 0 };
-    const v2: Vec2 = .{ 100, 0 };
-    const v3: Vec2 = .{ 50, 100 };
-    const red: Color = .{ .r = 255, .g = 0, .b = 0, .a = 255 };
-    const green: Color = .{ .r = 0, .g = 255, .b = 0, .a = 255 };
-    const blue: Color = .{ .r = 0, .g = 0, .b = 255, .a = 255 };
-    drawTriangleGradient(&gl, v1, v2, v3, red, green, blue);
-}
-
-test "drawTriangleGradient: doesn't trap with degenerate (collinear) input" {
-    var gl: TestGl = .{};
-    // All three vertices on the same horizontal line.  Zero area;
-    // the GPU rasterises nothing, but the call must still complete.
-    const v1: Vec2 = .{ 0, 50 };
-    const v2: Vec2 = .{ 100, 50 };
-    const v3: Vec2 = .{ 200, 50 };
-    const c: Color = .{ .r = 128, .g = 128, .b = 128, .a = 255 };
-    drawTriangleGradient(&gl, v1, v2, v3, c, c, c);
-}
-
 // Step 3: multi-vertex draws
 //
-// Triangle fan, ellipses (filled + lines), regular polygons (filled +
-// lines), circle gradient. All emit at most 360/10 = 36 segments on
+// Ellipses (filled + lines), regular polygons (filled + lines),
+// circle gradient. All emit at most 360/10 = 36 segments on
 // fixed-tessellation paths; arc functions with caller-controlled segment
 // counts come in Step 4.
-
-/// Draw a triangle fan: a series of triangles all sharing `points[0]` as a
-/// common vertex, fanning out around it. `points` must contain at least 3
-/// points.
-pub fn drawTriangleFan(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    points: []const Vec2,
-    color: Color,
-) void {
-    requireGl(gl);
-    if (points.len < 3) {
-        return;
-    }
-    gl.setTexture(shapes_state.texture.id);
-    const uv: ShapesUV = shapesUv(shapes_state);
-    gl.begin(.quads);
-    gl.color4ub(color.r, color.g, color.b, color.a);
-    for (1..points.len - 1) |i| {
-        // One quad per fan triangle: corners (center, p[i], p[i+1], p[i+1]).
-        // The duplicated p[i+1] collapses the quad into a triangle while
-        // keeping the QUADS primitive count consistent for batching.
-        gl.texCoord2f(uv.u0, uv.v0);
-        gl.vertex2f(points[0][0], points[0][1]);
-        gl.texCoord2f(uv.u0, uv.v1);
-        gl.vertex2f(points[i][0], points[i][1]);
-        gl.texCoord2f(uv.u1, uv.v1);
-        gl.vertex2f(points[i + 1][0], points[i + 1][1]);
-        gl.texCoord2f(uv.u1, uv.v0);
-        gl.vertex2f(points[i + 1][0], points[i + 1][1]);
-    }
-    gl.end();
-    gl.setTexture(0);
-}
 
 /// Draw a filled ellipse using a Vec2 center.
 pub fn drawEllipseV(
@@ -937,7 +775,8 @@ pub fn drawEllipseV(
     color: Color,
 ) void {
     requireGl(gl);
-    // White texture, as in drawTriangleGradient.
+    // White texture: untextured shapes bind texture 0 so they don't sample a
+    // stale glyph atlas bound by an earlier text draw.
     gl.setTexture(0);
     gl.begin(.triangles);
     var i: i32 = 0;
@@ -950,20 +789,6 @@ pub fn drawEllipseV(
         gl.vertex2f(center[0] + cosTurns(a0_turns) * radiusH, center[1] + sinTurns(a0_turns) * radiusV);
     }
     gl.end();
-}
-
-/// Draw a filled ellipse (axis-aligned, no rotation). The integer overload
-/// forwards to the float version.
-pub fn drawEllipse(
-    gl: anytype,
-    centerX: i32,
-    centerY: i32,
-    radiusH: f32,
-    radiusV: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    drawEllipseV(gl, .{ @floatFromInt(centerX), @floatFromInt(centerY) }, radiusH, radiusV, color);
 }
 
 /// Draw an ellipse outline using a Vec2 center.
@@ -985,19 +810,6 @@ pub fn drawEllipseLinesV(
         gl.vertex2f(center[0] + cosTurns(a0_turns) * radiusH, center[1] + sinTurns(a0_turns) * radiusV);
     }
     gl.end();
-}
-
-/// Draw an ellipse outline. Integer overload.
-pub fn drawEllipseLines(
-    gl: anytype,
-    centerX: i32,
-    centerY: i32,
-    radiusH: f32,
-    radiusV: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    drawEllipseLinesV(gl, .{ @floatFromInt(centerX), @floatFromInt(centerY) }, radiusH, radiusV, color);
 }
 
 /// Draw a regular polygon (filled). `sides` is clamped to a minimum of 3.
@@ -1074,8 +886,7 @@ pub fn drawPolyLines(
 }
 
 /// Draw a radial gradient circle (inner color at center fading to outer
-/// color at the rim). Tessellated into 36 fixed segments - for finer
-/// control over segment count use `drawCircleSector`.
+/// color at the rim). Tessellated into 36 fixed segments.
 pub fn drawCircleGradient(
     gl: anytype,
     center: Vec2,
@@ -1084,7 +895,6 @@ pub fn drawCircleGradient(
     outer: Color,
 ) void {
     requireGl(gl);
-    // White texture, as in drawTriangleGradient.
     gl.setTexture(0);
     gl.begin(.triangles);
     // 36 segments around the full circle; i is the segment index and
@@ -1103,13 +913,7 @@ pub fn drawCircleGradient(
     gl.end();
 }
 
-// Step 4: arcs - circles, circle sectors, rings
-//
-// All four arc functions (circle sector + lines, ring + lines) share the
-// same setup: validate angles, optionally compute an adaptive segment count
-// so the arc looks smooth at the requested radius, then walk the arc
-// emitting wedge primitives. The plain `drawCircle/V/Lines/LinesV` are thin
-// wrappers that forward to the sector versions with start=0, end=360.
+// Step 4: arcs - circle sector lines, circle lines, ring lines
 
 /// Maximum chord error rate (in pixels) the adaptive tessellation aims for.
 /// Smaller -> more segments -> smoother arc. 0.5 px is raylib's default and
@@ -1138,77 +942,6 @@ fn adaptiveArcSegments(
     const th_turns: f32 = turnsFromRad(acosRad(2.0 * (ratio * ratio) - 1.0));
     const adaptive: i32 = @trunc((end_turns - start_turns) * @ceil(1.0 / th_turns));
     return if (adaptive <= 0) min_segments else adaptive;
-}
-
-/// Draw a circle sector - a wedge of a circle from `start_turns` to
-/// `end_turns` (radians). `segments` is a hint; the actual count may be
-/// raised if too few are requested for a smooth-looking arc at this
-/// radius.
-pub fn drawCircleSector(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    center: Vec2,
-    radius_in: f32,
-    start_turns: f32,
-    end_turns: f32,
-    segments_in: i32,
-    color: Color,
-) void {
-    requireGl(gl);
-    var start: f32 = start_turns;
-    var end: f32 = end_turns;
-    if (start == end) {
-        return;
-    }
-    var radius: f32 = radius_in;
-    if (radius <= 0) {
-        radius = 0.1; // avoid div-by-zero in the segment math
-    }
-    if (end < start) {
-        swap(f32, &start, &end);
-    }
-
-    const segments: i32 = adaptiveArcSegments(start, end, radius, segments_in);
-    const step_turns: f32 = (end - start) / _f32(segments);
-    var angle_turns: f32 = start;
-
-    gl.setTexture(shapes_state.texture.id);
-    const uv: ShapesUV = shapesUv(shapes_state);
-    gl.begin(.quads);
-    // Each quad covers TWO arc segments (saves one vertex per segment).
-    const pairs: i32 = @divFloor(segments, 2);
-    for (0..@intCast(pairs)) |_| {
-        gl.color4ub(color.r, color.g, color.b, color.a);
-        const a0_turns: f32 = angle_turns;
-        const a1_turns: f32 = (angle_turns + step_turns);
-        const a2_turns: f32 = (angle_turns + step_turns * 2.0);
-        gl.texCoord2f(uv.u0, uv.v0);
-        gl.vertex2f(center[0], center[1]);
-        gl.texCoord2f(uv.u1, uv.v0);
-        gl.vertex2f(center[0] + cosTurns(a2_turns) * radius, center[1] + sinTurns(a2_turns) * radius);
-        gl.texCoord2f(uv.u1, uv.v1);
-        gl.vertex2f(center[0] + cosTurns(a1_turns) * radius, center[1] + sinTurns(a1_turns) * radius);
-        gl.texCoord2f(uv.u0, uv.v1);
-        gl.vertex2f(center[0] + cosTurns(a0_turns) * radius, center[1] + sinTurns(a0_turns) * radius);
-        angle_turns += step_turns * 2.0;
-    }
-    // Odd-segment leftover: emit a single wedge as a quad with one vertex
-    // duplicated at the center.
-    if (@mod(segments, 2) == 1) {
-        gl.color4ub(color.r, color.g, color.b, color.a);
-        const a0_turns: f32 = angle_turns;
-        const a1_turns: f32 = (angle_turns + step_turns);
-        gl.texCoord2f(uv.u0, uv.v0);
-        gl.vertex2f(center[0], center[1]);
-        gl.texCoord2f(uv.u1, uv.v1);
-        gl.vertex2f(center[0] + cosTurns(a1_turns) * radius, center[1] + sinTurns(a1_turns) * radius);
-        gl.texCoord2f(uv.u0, uv.v1);
-        gl.vertex2f(center[0] + cosTurns(a0_turns) * radius, center[1] + sinTurns(a0_turns) * radius);
-        gl.texCoord2f(uv.u1, uv.v0);
-        gl.vertex2f(center[0], center[1]);
-    }
-    gl.end();
-    gl.setTexture(0);
 }
 
 /// Draw a circle sector outline: the curved arc plus two radial cap lines
@@ -1262,32 +995,8 @@ pub fn drawCircleSectorLines(
     gl.end();
 }
 
-/// Draw a filled circle from a Vec2 center.
-pub fn drawCircleV(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    center: Vec2,
-    radius: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    drawCircleSector(gl, shapes_state, center, radius, 0, 1.0, 36, color);
-}
-
-/// Draw a filled circle (full 360 deg sector with 36 segments).
-pub fn drawCircle(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    centerX: i32,
-    centerY: i32,
-    radius: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    drawCircleV(gl, shapes_state, .{ @floatFromInt(centerX), @floatFromInt(centerY) }, radius, color);
-}
-
 /// Draw a circle outline as 36 line segments around the perimeter.
+// lint:off dead-code: used by wgpu_gl.zig thin-line regression tests
 pub fn drawCircleLinesV(
     gl: anytype,
     center: Vec2,
@@ -1305,82 +1014,6 @@ pub fn drawCircleLinesV(
         gl.vertex2f(center[0] + cosTurns(a1_turns) * radius, center[1] + sinTurns(a1_turns) * radius);
     }
     gl.end();
-}
-
-/// Draw a circle outline (integer overload).
-pub fn drawCircleLines(
-    gl: anytype,
-    centerX: i32,
-    centerY: i32,
-    radius: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    drawCircleLinesV(gl, .{ @floatFromInt(centerX), @floatFromInt(centerY) }, radius, color);
-}
-
-/// Draw a filled ring (annulus) between two radii. If `innerRadius <= 0`
-/// this collapses to a `drawCircleSector` call. `end_turns < start_turns`
-/// is silently swapped; `outerRadius < innerRadius` is also swapped.
-pub fn drawRing(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    center: Vec2,
-    innerRadius_in: f32,
-    outerRadius_in: f32,
-    start_turns: f32,
-    end_turns: f32,
-    segments_in: i32,
-    color: Color,
-) void {
-    requireGl(gl);
-    var inner: f32 = innerRadius_in;
-    var outer: f32 = outerRadius_in;
-    var start: f32 = start_turns;
-    var end: f32 = end_turns;
-    if (start == end) {
-        return;
-    }
-    if (outer < inner) {
-        swap(f32, &outer, &inner);
-        if (outer <= 0) {
-            outer = 0.1;
-        }
-    }
-    if (end < start) {
-        swap(f32, &start, &end);
-    }
-
-    const segments: i32 = adaptiveArcSegments(start, end, outer, segments_in);
-    if (inner <= 0) {
-        // Collapse to a sector if there's no hole.
-        drawCircleSector(gl, shapes_state, center, outer, start, end, segments, color);
-        return;
-    }
-
-    const step_turns: f32 = (end - start) / _f32(segments);
-    var angle_turns: f32 = start;
-
-    gl.setTexture(shapes_state.texture.id);
-    const uv: ShapesUV = shapesUv(shapes_state);
-    gl.begin(.quads);
-    for (0..@intCast(segments)) |_| {
-        gl.color4ub(color.r, color.g, color.b, color.a);
-        const a0_turns: f32 = angle_turns;
-        const a1_turns: f32 = (angle_turns + step_turns);
-        // Each quad spans one segment, with corners on both radii.
-        gl.texCoord2f(uv.u0, uv.v1);
-        gl.vertex2f(center[0] + cosTurns(a0_turns) * outer, center[1] + sinTurns(a0_turns) * outer);
-        gl.texCoord2f(uv.u0, uv.v0);
-        gl.vertex2f(center[0] + cosTurns(a0_turns) * inner, center[1] + sinTurns(a0_turns) * inner);
-        gl.texCoord2f(uv.u1, uv.v0);
-        gl.vertex2f(center[0] + cosTurns(a1_turns) * inner, center[1] + sinTurns(a1_turns) * inner);
-        gl.texCoord2f(uv.u1, uv.v1);
-        gl.vertex2f(center[0] + cosTurns(a1_turns) * outer, center[1] + sinTurns(a1_turns) * outer);
-        angle_turns += step_turns;
-    }
-    gl.end();
-    gl.setTexture(0);
 }
 
 /// Draw a ring outline: outer arc + inner arc + two radial cap lines.
@@ -1447,139 +1080,10 @@ pub fn drawRingLines(
     gl.end();
 }
 
-// Step 5: line variants + gradients + line rectangles + thick poly outline
-/// Number of subdivisions per spline segment for `drawLineBezier`. Matches
-/// raylib's default; bigger means smoother curves but more vertices.
+// Step 5: gradients + line rectangles + thick poly outline
+/// Number of subdivisions per spline segment. Matches raylib's default;
+/// bigger means smoother curves but more vertices.
 const spline_segment_divisions: i32 = 24;
-
-/// Cubic ease-in-out - value `t` in [0, d] eased between [b, b+c]. Used by
-/// drawLineBezier to compute the y-position of each curve sample. Matches
-/// the static helper of the same name in rshapes.c.
-fn easeCubicInOut(t_in: f32, b: f32, c: f32, d: f32) f32 {
-    var t: f32 = t_in / (0.5 * d);
-    if (t < 1.0) {
-        return 0.5 * c * t * t * t + b;
-    }
-    t -= 2.0;
-    return 0.5 * c * (t * t * t + 2.0) + b;
-}
-
-/// Draw a polyline through `points`. Each consecutive pair becomes a line.
-pub fn drawLineStrip(
-    gl: anytype,
-    points: []const Vec2,
-    color: Color,
-) void {
-    requireGl(gl);
-    if (points.len < 2) {
-        return;
-    }
-    gl.begin(.lines);
-    gl.color4ub(color.r, color.g, color.b, color.a);
-    for (0..points.len - 1) |i| {
-        gl.vertex2f(points[i][0], points[i][1]);
-        gl.vertex2f(points[i + 1][0], points[i + 1][1]);
-    }
-    gl.end();
-}
-
-/// Draw a thick line that bows along a cubic-eased curve from `startPos` to
-/// `endPos`. Despite the name this is NOT a Bezier - only the y-axis is
-/// eased; the x-axis is linear. Matches raylib's behaviour for backward
-/// compatibility.
-pub fn drawLineBezier(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    startPos: Vec2,
-    endPos: Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    var previous: Vec2 = startPos;
-    var current: Vec2 = .{ 0, 0 };
-
-    // Triangle-strip edge ribbon: 2 vertices per sample + 2 for the start.
-    // The loop below fills every entry (indices 0..N-1) before the strip
-    // is drawn, so leaving them undefined here is safe.
-    const N: usize = 2 * _usize(spline_segment_divisions) + 2;
-    var points: [N]Vec2 = undefined;
-
-    for (1..(spline_segment_divisions + 1)) |i| {
-        current[1] = easeCubicInOut(
-            @floatFromInt(i),
-            startPos[1],
-            endPos[1] - startPos[1],
-            @floatFromInt(spline_segment_divisions),
-        );
-        current[0] = previous[0] + (endPos[0] - startPos[0]) / _f32(spline_segment_divisions);
-
-        const dy: f32 = current[1] - previous[1];
-        const dx: f32 = current[0] - previous[0];
-        const size: f32 = 0.5 * thick / @sqrt(dx * dx + dy * dy);
-
-        if (i == 1) {
-            // Seed both edges of the strip at the start.
-            points[0] = .{ previous[0] + dy * size, previous[1] - dx * size };
-            points[1] = .{ previous[0] - dy * size, previous[1] + dx * size };
-        }
-
-        const idx: usize = 2 * i;
-        points[idx + 1] = .{ current[0] - dy * size, current[1] + dx * size };
-        points[idx] = .{ current[0] + dy * size, current[1] - dx * size };
-        previous = current;
-    }
-
-    drawTriangleStrip(gl, shapes_state, &points, color);
-}
-
-/// Draw a line as a series of dashes. `dashSize` and `spaceSize` are in
-/// pixels along the line. If the line is too short to fit one dash, falls
-/// back to a solid line.
-pub fn drawLineDashed(
-    gl: anytype,
-    startPos: Vec2,
-    endPos: Vec2,
-    dashSize: i32,
-    spaceSize: i32,
-    color: Color,
-) void {
-    requireGl(gl);
-    const dx: f32 = endPos[0] - startPos[0];
-    const dy: f32 = endPos[1] - startPos[1];
-    const line_length: f32 = @sqrt(dx * dx + dy * dy);
-    const dash_size_f: f32 = _f32(dashSize);
-    const space_size_f: f32 = _f32(spaceSize);
-
-    if (line_length < (dash_size_f + space_size_f) or dashSize <= 0) {
-        drawLineV(gl, startPos, endPos, color);
-        return;
-    }
-
-    const inv_len: f32 = 1.0 / line_length;
-    const dir_x: f32 = dx * inv_len;
-    const dir_y: f32 = dy * inv_len;
-
-    var current_pos: Vec2 = startPos;
-    var traveled: f32 = 0;
-
-    gl.begin(.lines);
-    gl.color4ub(color.r, color.g, color.b, color.a);
-    while (traveled < line_length) {
-        var dash_end_dist: f32 = traveled + dash_size_f;
-        if (dash_end_dist > line_length) {
-            dash_end_dist = line_length;
-        }
-        const dash_end_x: f32 = startPos[0] + dash_end_dist * dir_x;
-        const dash_end_y: f32 = startPos[1] + dash_end_dist * dir_y;
-        gl.vertex2f(current_pos[0], current_pos[1]);
-        gl.vertex2f(dash_end_x, dash_end_y);
-        traveled = dash_end_dist + space_size_f;
-        current_pos[0] = startPos[0] + traveled * dir_x;
-        current_pos[1] = startPos[1] + traveled * dir_y;
-    }
-    gl.end();
-}
 
 /// Draw a four-corner gradient rectangle. Each corner gets its own color;
 /// GL interpolates linearly across the quad.
@@ -1617,65 +1121,10 @@ pub fn drawRectangleGradientEx(
     gl.setTexture(0);
 }
 
-/// Draw a vertical-gradient rectangle (top color -> bottom color).
-pub fn drawRectangleGradientV(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    posX: i32,
-    posY: i32,
-    width: i32,
-    height: i32,
-    top: Color,
-    bottom: Color,
-) void {
-    requireGl(gl);
-    drawRectangleGradientEx(
-        gl,
-        shapes_state,
-        .{
-            .x = @floatFromInt(posX),
-            .y = @floatFromInt(posY),
-            .width = @floatFromInt(width),
-            .height = @floatFromInt(height),
-        },
-        top,
-        bottom,
-        bottom,
-        top,
-    );
-}
-
-/// Draw a horizontal-gradient rectangle (left color -> right color).
-pub fn drawRectangleGradientH(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    posX: i32,
-    posY: i32,
-    width: i32,
-    height: i32,
-    left: Color,
-    right: Color,
-) void {
-    requireGl(gl);
-    drawRectangleGradientEx(
-        gl,
-        shapes_state,
-        .{
-            .x = @floatFromInt(posX),
-            .y = @floatFromInt(posY),
-            .width = @floatFromInt(width),
-            .height = @floatFromInt(height),
-        },
-        left,
-        left,
-        right,
-        right,
-    );
-}
-
 /// Draw a 1px rectangle outline. Uses the current modelview transform's
 /// scale to nudge each line in by half a pixel - this avoids the line
 /// disappearing when the rectangle is rendered at a fractional scale.
+// lint:off dead-code: used by wgpu_gl.zig thin-line regression tests
 pub fn drawRectangleLines(
     gl: anytype,
     posX: i32,
@@ -1708,54 +1157,6 @@ pub fn drawRectangleLines(
     gl.vertex2f(x + x_offset, y + h - y_offset);
     gl.vertex2f(x + x_offset, y + y_offset);
     gl.end();
-}
-
-/// Draw a thick rectangle outline. `lineThick` is the border thickness in
-/// pixels; if it's larger than half the rectangle's smaller dimension,
-/// it's clamped to fit.
-pub fn drawRectangleLinesThick(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    rec: Rectangle,
-    lineThick_in: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    var lineThick: f32 = lineThick_in;
-    // Clamp lineThick so the four border rectangles don't overlap into the
-    // interior when the border would otherwise cover the whole shape.
-    if (lineThick > rec.width or lineThick > rec.height) {
-        if (rec.width >= rec.height) {
-            lineThick = rec.height / 2;
-        } else {
-            lineThick = rec.width / 2;
-        }
-    }
-
-    const top = Rectangle{ .x = rec.x, .y = rec.y, .width = rec.width, .height = lineThick };
-    const bottom = Rectangle{
-        .x = rec.x,
-        .y = rec.y - lineThick + rec.height,
-        .width = rec.width,
-        .height = lineThick,
-    };
-    const left = Rectangle{
-        .x = rec.x,
-        .y = rec.y + lineThick,
-        .width = lineThick,
-        .height = rec.height - lineThick * 2.0,
-    };
-    const right = Rectangle{
-        .x = rec.x - lineThick + rec.width,
-        .y = rec.y + lineThick,
-        .width = lineThick,
-        .height = rec.height - lineThick * 2.0,
-    };
-
-    drawRectangleRec(gl, shapes_state, top, color);
-    drawRectangleRec(gl, shapes_state, bottom, color);
-    drawRectangleRec(gl, shapes_state, left, color);
-    drawRectangleRec(gl, shapes_state, right, color);
 }
 
 /// Draw a thick polygon outline. Implemented as a ring of trapezoidal
@@ -1804,572 +1205,8 @@ pub fn drawPolyLinesThick(
     gl.setTexture(0);
 }
 
-// Step 6: rounded rectangles
-//
-// Rounded rectangles are split into 9 regions: 4 corner arcs + 4 edge
-// rectangles + 1 center rectangle. The geometry is identical for the
-// filled and outline-with-thickness variants - just the corner-arc
-// rendering changes.
-
-/// Draw a filled rectangle with rounded corners. `roundness` is in [0, 1]:
-/// 0 = sharp corners, 1 = corner radius equal to half the shorter side.
-/// `segments` is a hint for corner-arc tessellation; minimum effective
-/// value is 4.
-pub fn drawRectangleRounded(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    rec: Rectangle,
-    roundness_in: f32,
-    segments_in: i32,
-    color: Color,
-) void {
-    requireGl(gl);
-    if (roundness_in <= 0.0) {
-        drawRectangleRec(gl, shapes_state, rec, color);
-        return;
-    }
-    var roundness: f32 = roundness_in;
-    if (roundness >= 1.0) {
-        roundness = 1.0;
-    }
-    const radius: f32 = if (rec.width > rec.height)
-        (rec.height * roundness) / 2.0
-    else
-        (rec.width * roundness) / 2.0;
-    if (radius <= 0.0) {
-        return;
-    }
-
-    var segments: i32 = segments_in;
-    if (segments < 4) {
-        const ratio: f32 = 1.0 - smooth_circle_error_rate / radius;
-        // `acos` returns radians, so the count it feeds is converted to turns once here.
-        const th_turns: f32 = turnsFromRad(acosRad(2.0 * (ratio * ratio) - 1.0));
-        segments = @trunc(@ceil(1.0 / th_turns) / 4.0);
-        if (segments <= 0) {
-            segments = 4;
-        }
-    }
-    // A quarter turn, split across the corner's segments.
-    const step_turns: f32 = 0.25 / _f32(segments);
-
-    // Twelve geometry anchor points. See ASCII sketch in rshapes.c for
-    // reference; P0..P7 lie on the rectangle's outer rounded perimeter,
-    // P8..P11 are the four arc-center points (matched 1:1 with `centers`).
-    const point: [12]Vec2 = .{
-        .{ rec.x + radius, rec.y },
-        .{ rec.x + rec.width - radius, rec.y },
-        .{ rec.x + rec.width, rec.y + radius },
-        .{ rec.x + rec.width, rec.y + rec.height - radius },
-        .{ rec.x + rec.width - radius, rec.y + rec.height },
-        .{ rec.x + radius, rec.y + rec.height },
-        .{ rec.x, rec.y + rec.height - radius },
-        .{ rec.x, rec.y + radius },
-        .{ rec.x + radius, rec.y + radius },
-        .{ rec.x + rec.width - radius, rec.y + radius },
-        .{ rec.x + rec.width - radius, rec.y + rec.height - radius },
-        .{ rec.x + radius, rec.y + rec.height - radius },
-    };
-    const centers: [4]Vec2 = .{ point[8], point[9], point[10], point[11] };
-    const angles: [4]f32 = .{ pi, pi * 1.5, 0.0, pi * 0.5 };
-
-    gl.setTexture(shapes_state.texture.id);
-    const uv: ShapesUV = shapesUv(shapes_state);
-    gl.begin(.quads);
-
-    // Four corner arcs. Each quad covers two segments (sector-style) plus
-    // an odd-leftover wedge.
-    for (0..4) |k| {
-        var angle_turns: f32 = angles[k];
-        const c: Vec2 = centers[k];
-        const pairs: i32 = @divFloor(segments, 2);
-        for (0..@intCast(pairs)) |_| {
-            gl.color4ub(color.r, color.g, color.b, color.a);
-            const a0_turns: f32 = angle_turns;
-            const a1_turns: f32 = (angle_turns + step_turns);
-            const a2_turns: f32 = (angle_turns + step_turns * 2.0);
-            gl.texCoord2f(uv.u0, uv.v0);
-            gl.vertex2f(c[0], c[1]);
-            gl.texCoord2f(uv.u1, uv.v0);
-            gl.vertex2f(c[0] + cosTurns(a2_turns) * radius, c[1] + sinTurns(a2_turns) * radius);
-            gl.texCoord2f(uv.u1, uv.v1);
-            gl.vertex2f(c[0] + cosTurns(a1_turns) * radius, c[1] + sinTurns(a1_turns) * radius);
-            gl.texCoord2f(uv.u0, uv.v1);
-            gl.vertex2f(c[0] + cosTurns(a0_turns) * radius, c[1] + sinTurns(a0_turns) * radius);
-            angle_turns += step_turns * 2.0;
-        }
-        if (@mod(segments, 2) == 1) {
-            gl.color4ub(color.r, color.g, color.b, color.a);
-            const a0_turns: f32 = angle_turns;
-            const a1_turns: f32 = (angle_turns + step_turns);
-            gl.texCoord2f(uv.u0, uv.v0);
-            gl.vertex2f(c[0], c[1]);
-            gl.texCoord2f(uv.u1, uv.v1);
-            gl.vertex2f(c[0] + cosTurns(a1_turns) * radius, c[1] + sinTurns(a1_turns) * radius);
-            gl.texCoord2f(uv.u0, uv.v1);
-            gl.vertex2f(c[0] + cosTurns(a0_turns) * radius, c[1] + sinTurns(a0_turns) * radius);
-            gl.texCoord2f(uv.u1, uv.v0);
-            gl.vertex2f(c[0], c[1]);
-        }
-    }
-
-    // Five rectangles between the corner arcs (top, right, bottom, left,
-    // middle). Each is one quad emitted in TL/BL/BR/TR winding order.
-    const FillRect = struct {
-        fn go(
-            gl_inner: anytype,
-            uv0: ShapesUV,
-            c: Color,
-            p0: Vec2,
-            p1: Vec2,
-            p2: Vec2,
-            p3: Vec2,
-        ) void {
-            gl_inner.color4ub(c.r, c.g, c.b, c.a);
-            gl_inner.texCoord2f(uv0.u0, uv0.v0);
-            gl_inner.vertex2f(p0[0], p0[1]);
-            gl_inner.texCoord2f(uv0.u0, uv0.v1);
-            gl_inner.vertex2f(p1[0], p1[1]);
-            gl_inner.texCoord2f(uv0.u1, uv0.v1);
-            gl_inner.vertex2f(p2[0], p2[1]);
-            gl_inner.texCoord2f(uv0.u1, uv0.v0);
-            gl_inner.vertex2f(p3[0], p3[1]);
-        }
-    }.go;
-    FillRect(gl, uv, color, point[0], point[8], point[9], point[1]);
-    FillRect(gl, uv, color, point[2], point[9], point[10], point[3]);
-    FillRect(gl, uv, color, point[11], point[5], point[4], point[10]);
-    FillRect(gl, uv, color, point[7], point[6], point[11], point[8]);
-    FillRect(gl, uv, color, point[8], point[11], point[10], point[9]);
-
-    gl.end();
-    gl.setTexture(0);
-}
-
-/// Draw a thick outline of a rounded rectangle. When `lineThick <= 1`, GL
-/// lines are used; otherwise the outline is built from quads (4 corner
-/// arcs + 4 edge rectangles).
-pub fn drawRectangleRoundedLinesThick(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    rec: Rectangle,
-    roundness_in: f32,
-    segments_in: i32,
-    lineThick_in: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    var lineThick: f32 = lineThick_in;
-    if (lineThick < 0) {
-        lineThick = 0;
-    }
-    if (roundness_in <= 0.0) {
-        // No rounding - fall back to the regular thick-line rectangle.
-        drawRectangleLinesThick(
-            gl,
-            shapes_state,
-            .{
-                .x = rec.x - lineThick,
-                .y = rec.y - lineThick,
-                .width = rec.width + 2 * lineThick,
-                .height = rec.height + 2 * lineThick,
-            },
-            lineThick,
-            color,
-        );
-        return;
-    }
-    var roundness: f32 = roundness_in;
-    if (roundness >= 1.0) {
-        roundness = 1.0;
-    }
-    const radius: f32 = if (rec.width > rec.height)
-        (rec.height * roundness) / 2.0
-    else
-        (rec.width * roundness) / 2.0;
-    if (radius <= 0.0) {
-        return;
-    }
-
-    var segments: i32 = segments_in;
-    if (segments < 4) {
-        const ratio: f32 = 1.0 - smooth_circle_error_rate / radius;
-        // `acos` returns radians, so the count it feeds is converted to turns once here.
-        const th_turns: f32 = turnsFromRad(acosRad(2.0 * (ratio * ratio) - 1.0));
-        segments = @trunc(@ceil(1.0 / th_turns) / 2.0);
-        if (segments <= 0) {
-            segments = 4;
-        }
-    }
-    // A quarter turn, split across the corner's segments.
-    const step_turns: f32 = 0.25 / _f32(segments);
-    const outer: f32 = radius + lineThick;
-    const inner: f32 = radius;
-
-    // Sixteen anchor points; the half-pixel offsets nudge edges to the
-    // pixel center so the outline doesn't bleed at integer coords. See
-    // sketch in rshapes.c.
-    const point: [16]Vec2 = .{
-        .{ rec.x + inner + 0.5, rec.y - lineThick + 0.5 }, // P0
-        .{ rec.x + rec.width - inner - 0.5, rec.y - lineThick + 0.5 }, // P1
-        .{ rec.x + rec.width + lineThick - 0.5, rec.y + inner + 0.5 }, // P2
-        .{ rec.x + rec.width + lineThick - 0.5, rec.y + rec.height - inner - 0.5 }, // P3
-        .{ rec.x + rec.width - inner - 0.5, rec.y + rec.height + lineThick - 0.5 }, // P4
-        .{ rec.x + inner + 0.5, rec.y + rec.height + lineThick - 0.5 }, // P5
-        .{ rec.x - lineThick + 0.5, rec.y + rec.height - inner - 0.5 }, // P6
-        .{ rec.x - lineThick + 0.5, rec.y + inner + 0.5 }, // P7
-        .{ rec.x + inner + 0.5, rec.y + 0.5 }, // P8
-        .{ rec.x + rec.width - inner - 0.5, rec.y + 0.5 }, // P9
-        .{ rec.x + rec.width - 0.5, rec.y + inner + 0.5 }, // P10
-        .{ rec.x + rec.width - 0.5, rec.y + rec.height - inner - 0.5 }, // P11
-        .{ rec.x + rec.width - inner - 0.5, rec.y + rec.height - 0.5 }, // P12
-        .{ rec.x + inner + 0.5, rec.y + rec.height - 0.5 }, // P13
-        .{ rec.x + 0.5, rec.y + rec.height - inner - 0.5 }, // P14
-        .{ rec.x + 0.5, rec.y + inner + 0.5 }, // P15
-    };
-    const centers: [4]Vec2 = .{
-        .{ rec.x + inner + 0.5, rec.y + inner + 0.5 },
-        .{ rec.x + rec.width - inner - 0.5, rec.y + inner + 0.5 },
-        .{ rec.x + rec.width - inner - 0.5, rec.y + rec.height - inner - 0.5 },
-        .{ rec.x + inner + 0.5, rec.y + rec.height - inner - 0.5 },
-    };
-    const angles: [4]f32 = .{ pi, pi * 1.5, 0.0, pi * 0.5 };
-
-    if (lineThick > 1.0) {
-        gl.setTexture(shapes_state.texture.id);
-        const uv: ShapesUV = shapesUv(shapes_state);
-        gl.begin(.quads);
-        // Four corner arcs, each as a band of trapezoidal quads.
-        for (0..4) |k| {
-            var angle_turns: f32 = angles[k];
-            const c: Vec2 = centers[k];
-            for (0..@intCast(segments)) |_| {
-                gl.color4ub(color.r, color.g, color.b, color.a);
-                const a0_turns: f32 = angle_turns;
-                const a1_turns: f32 = (angle_turns + step_turns);
-                gl.texCoord2f(uv.u0, uv.v0);
-                gl.vertex2f(c[0] + cosTurns(a0_turns) * inner, c[1] + sinTurns(a0_turns) * inner);
-                gl.texCoord2f(uv.u1, uv.v0);
-                gl.vertex2f(c[0] + cosTurns(a1_turns) * inner, c[1] + sinTurns(a1_turns) * inner);
-                gl.texCoord2f(uv.u1, uv.v1);
-                gl.vertex2f(c[0] + cosTurns(a1_turns) * outer, c[1] + sinTurns(a1_turns) * outer);
-                gl.texCoord2f(uv.u0, uv.v1);
-                gl.vertex2f(c[0] + cosTurns(a0_turns) * outer, c[1] + sinTurns(a0_turns) * outer);
-                angle_turns += step_turns;
-            }
-        }
-        // Four edge rectangles of the band.
-        const edge = struct {
-            fn go(
-                gl_inner: anytype,
-                uv0: ShapesUV,
-                c: Color,
-                p0: Vec2,
-                p1: Vec2,
-                p2: Vec2,
-                p3: Vec2,
-            ) void {
-                gl_inner.color4ub(c.r, c.g, c.b, c.a);
-                gl_inner.texCoord2f(uv0.u0, uv0.v0);
-                gl_inner.vertex2f(p0[0], p0[1]);
-                gl_inner.texCoord2f(uv0.u0, uv0.v1);
-                gl_inner.vertex2f(p1[0], p1[1]);
-                gl_inner.texCoord2f(uv0.u1, uv0.v1);
-                gl_inner.vertex2f(p2[0], p2[1]);
-                gl_inner.texCoord2f(uv0.u1, uv0.v0);
-                gl_inner.vertex2f(p3[0], p3[1]);
-            }
-        }.go;
-        edge(gl, uv, color, point[0], point[8], point[9], point[1]); // top
-        edge(gl, uv, color, point[2], point[10], point[11], point[3]); // right
-        edge(gl, uv, color, point[13], point[5], point[4], point[12]); // bottom
-        edge(gl, uv, color, point[15], point[7], point[6], point[14]); // left
-        gl.end();
-        gl.setTexture(0);
-    } else {
-        // Thin (1px) outline: just GL_LINES. Four corner arcs + four
-        // straight cap segments connecting them.
-        gl.begin(.lines);
-        for (0..4) |k| {
-            var angle_turns: f32 = angles[k];
-            const c: Vec2 = centers[k];
-            for (0..@intCast(segments)) |_| {
-                gl.color4ub(color.r, color.g, color.b, color.a);
-                const a0_turns: f32 = angle_turns;
-                const a1_turns: f32 = (angle_turns + step_turns);
-                gl.vertex2f(c[0] + cosTurns(a0_turns) * outer, c[1] + sinTurns(a0_turns) * outer);
-                gl.vertex2f(c[0] + cosTurns(a1_turns) * outer, c[1] + sinTurns(a1_turns) * outer);
-                angle_turns += step_turns;
-            }
-        }
-        var i: usize = 0;
-        while (i < 8) : (i += 2) {
-            gl.color4ub(color.r, color.g, color.b, color.a);
-            gl.vertex2f(point[i][0], point[i][1]);
-            gl.vertex2f(point[i + 1][0], point[i + 1][1]);
-        }
-        gl.end();
-    }
-}
-
-/// Draw a 1px outline of a rounded rectangle.
-pub fn drawRectangleRoundedLines(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    rec: Rectangle,
-    roundness: f32,
-    segments: i32,
-    color: Color,
-) void {
-    requireGl(gl);
-    drawRectangleRoundedLinesThick(gl, shapes_state, rec, roundness, segments, 1.0, color);
-}
-
-// Step 7: spline drawing
-//
-// Each spline-segment draw walks the curve in spline_segment_divisions+1
-// steps, computes a perpendicular offset (`dy*size, -dx*size` and its
-// mirror) at every step_turns, fills a 2-vertex-wide ribbon in points[], and
-// hands it to drawTriangleStrip. The multi-segment drawSpline* variants
-// chain segment draws and add round caps via drawCircleV.
-
 /// Buffer size for one segment's strip ribbon.
 const spline_ribbon_size: usize = 2 * _usize(spline_segment_divisions) + 2;
-
-/// Draw a single thick line segment (no curve). Equivalent to drawLineThick;
-/// duplicated here for API symmetry with the other drawSplineSegment* fns.
-pub fn drawSplineSegmentLinear(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    p1: Vec2,
-    p2: Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    const dx: f32 = p2[0] - p1[0];
-    const dy: f32 = p2[1] - p1[1];
-    const len: f32 = @sqrt(dx * dx + dy * dy);
-    if (len <= 0 or thick <= 0) {
-        return;
-    }
-    const scale: f32 = thick / (2 * len);
-    const rx: f32 = -scale * dy;
-    const ry: f32 = scale * dx;
-    const strip = [_]Vec2{
-        .{ p1[0] - rx, p1[1] - ry },
-        .{ p1[0] + rx, p1[1] + ry },
-        .{ p2[0] - rx, p2[1] - ry },
-        .{ p2[0] + rx, p2[1] + ry },
-    };
-    drawTriangleStrip(gl, shapes_state, &strip, color);
-}
-
-/// Draw a thick polyline by chaining `drawSplineSegmentLinear` segments.
-pub fn drawSplineLinear(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    points: []const Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    if (points.len < 2) {
-        return;
-    }
-    // Non-mitered fallback (SUPPORT_SPLINE_MITERS is not defined in our
-    // config). Each segment is drawn independently; the seams will appear
-    // at sharp corners but are visually fine for typical use.
-    for (0..points.len - 1) |i| {
-        drawSplineSegmentLinear(gl, shapes_state, points[i], points[i + 1], thick, color);
-    }
-}
-
-/// Draw a thick B-spline curve (uniform cubic). Requires at least 4 points.
-pub fn drawSplineBasis(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    points: []const Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    if (points.len < 4) {
-        return;
-    }
-    var current: Vec2 = .{ 0, 0 };
-    var next_turns: Vec2 = .{ 0, 0 };
-    var dx: f32 = 0;
-    var dy: f32 = 0;
-    var size: f32 = 0;
-    var vertices: [spline_ribbon_size]Vec2 = undefined;
-
-    for (0..points.len - 3) |i| {
-        const p1: Vec2 = points[i];
-        const p2: Vec2 = points[i + 1];
-        const p3: Vec2 = points[i + 2];
-        const p4: Vec2 = points[i + 3];
-
-        const a0_turns: f32 = (-p1[0] + 3.0 * p2[0] - 3.0 * p3[0] + p4[0]) / 6.0;
-        const a1_turns: f32 = (3.0 * p1[0] - 6.0 * p2[0] + 3.0 * p3[0]) / 6.0;
-        const a2_turns: f32 = (-3.0 * p1[0] + 3.0 * p3[0]) / 6.0;
-        const a3: f32 = (p1[0] + 4.0 * p2[0] + p3[0]) / 6.0;
-        const b0: f32 = (-p1[1] + 3.0 * p2[1] - 3.0 * p3[1] + p4[1]) / 6.0;
-        const b1: f32 = (3.0 * p1[1] - 6.0 * p2[1] + 3.0 * p3[1]) / 6.0;
-        const b2: f32 = (-3.0 * p1[1] + 3.0 * p3[1]) / 6.0;
-        const b3: f32 = (p1[1] + 4.0 * p2[1] + p3[1]) / 6.0;
-
-        current[0] = a3;
-        current[1] = b3;
-        if (i == 0) {
-            drawCircleV(gl, shapes_state, current, thick / 2.0, color);
-        }
-
-        if (i > 0) {
-            // Reuse the dy/dx/size from the previous segment's last sample
-            // so the ribbon-start vertices line up across segment seams.
-            vertices[0] = .{ current[0] + dy * size, current[1] - dx * size };
-            vertices[1] = .{ current[0] - dy * size, current[1] + dx * size };
-        }
-
-        for (1..spline_segment_divisions + 1) |j| {
-            const t: f32 = _f32(j) / _f32(spline_segment_divisions);
-            next_turns[0] = a3 + t * (a2_turns + t * (a1_turns + t * a0_turns));
-            next_turns[1] = b3 + t * (b2 + t * (b1 + t * b0));
-            dy = next_turns[1] - current[1];
-            dx = next_turns[0] - current[0];
-            size = 0.5 * thick / @sqrt(dx * dx + dy * dy);
-            if (i == 0 and j == 1) {
-                vertices[0] = .{ current[0] + dy * size, current[1] - dx * size };
-                vertices[1] = .{ current[0] - dy * size, current[1] + dx * size };
-            }
-            const k: usize = 2 * j;
-            vertices[k + 1] = .{ next_turns[0] - dy * size, next_turns[1] + dx * size };
-            vertices[k] = .{ next_turns[0] + dy * size, next_turns[1] - dx * size };
-            current = next_turns;
-        }
-        drawTriangleStrip(gl, shapes_state, &vertices, color);
-    }
-    drawCircleV(gl, shapes_state, current, thick / 2.0, color);
-}
-
-/// Draw a thick Catmull-Rom spline through `points` (curve passes through
-/// each control point except the first and last). Requires at least 4 points.
-pub fn drawSplineCatmullRom(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    points: []const Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    if (points.len < 4) {
-        return;
-    }
-    var current: Vec2 = points[1];
-    var next_turns: Vec2 = .{ 0, 0 };
-    var dx: f32 = 0;
-    var dy: f32 = 0;
-    var size: f32 = 0;
-    var vertices: [spline_ribbon_size]Vec2 = undefined;
-    drawCircleV(gl, shapes_state, current, thick / 2.0, color);
-
-    for (0..points.len - 3) |i| {
-        const p1: Vec2 = points[i];
-        const p2: Vec2 = points[i + 1];
-        const p3: Vec2 = points[i + 2];
-        const p4: Vec2 = points[i + 3];
-
-        if (i > 0) {
-            vertices[0] = .{ current[0] + dy * size, current[1] - dx * size };
-            vertices[1] = .{ current[0] - dy * size, current[1] + dx * size };
-        }
-        for (1..spline_segment_divisions + 1) |j| {
-            const t: f32 = _f32(j) / _f32(spline_segment_divisions);
-            const q0: f32 = (-1.0 * t * t * t) + (2.0 * t * t) + (-1.0 * t);
-            const q1: f32 = (3.0 * t * t * t) + (-5.0 * t * t) + 2.0;
-            const q2: f32 = (-3.0 * t * t * t) + (4.0 * t * t) + t;
-            const q3: f32 = t * t * t - t * t;
-            next_turns[0] = 0.5 * (p1[0] * q0 + p2[0] * q1 + p3[0] * q2 + p4[0] * q3);
-            next_turns[1] = 0.5 * (p1[1] * q0 + p2[1] * q1 + p3[1] * q2 + p4[1] * q3);
-            dy = next_turns[1] - current[1];
-            dx = next_turns[0] - current[0];
-            size = 0.5 * thick / @sqrt(dx * dx + dy * dy);
-            if (i == 0 and j == 1) {
-                vertices[0] = .{ current[0] + dy * size, current[1] - dx * size };
-                vertices[1] = .{ current[0] - dy * size, current[1] + dx * size };
-            }
-            const k: usize = 2 * j;
-            vertices[k + 1] = .{ next_turns[0] - dy * size, next_turns[1] + dx * size };
-            vertices[k] = .{ next_turns[0] + dy * size, next_turns[1] - dx * size };
-            current = next_turns;
-        }
-        drawTriangleStrip(gl, shapes_state, &vertices, color);
-    }
-    drawCircleV(gl, shapes_state, current, thick / 2.0, color);
-}
-
-/// Draw a single quadratic Bezier segment (3 points: anchor, control, anchor).
-pub fn drawSplineSegmentBezierQuadratic(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    p1: Vec2,
-    c2: Vec2,
-    p3: Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    const inv_div: f32 = 1.0 / _f32(spline_segment_divisions);
-    var previous: Vec2 = p1;
-    var current: Vec2 = .{ 0, 0 };
-    var points: [spline_ribbon_size]Vec2 = undefined;
-
-    for (1..(spline_segment_divisions + 1)) |i| {
-        const t: f32 = inv_div * _f32(i);
-        const a: f32 = pow(1.0 - t, 2.0);
-        const b: f32 = 2.0 * (1.0 - t) * t;
-        const c: f32 = pow(t, 2.0);
-        current[1] = a * p1[1] + b * c2[1] + c * p3[1];
-        current[0] = a * p1[0] + b * c2[0] + c * p3[0];
-        const dy: f32 = current[1] - previous[1];
-        const dx: f32 = current[0] - previous[0];
-        const size: f32 = 0.5 * thick / @sqrt(dx * dx + dy * dy);
-        if (i == 1) {
-            points[0] = .{ previous[0] + dy * size, previous[1] - dx * size };
-            points[1] = .{ previous[0] - dy * size, previous[1] + dx * size };
-        }
-        const k: usize = 2 * i;
-        points[k + 1] = .{ current[0] - dy * size, current[1] + dx * size };
-        points[k] = .{ current[0] + dy * size, current[1] - dx * size };
-        previous = current;
-    }
-    drawTriangleStrip(gl, shapes_state, &points, color);
-}
-
-/// Draw a quadratic Bezier curve chain. Each consecutive triple is
-/// `[anchor, control, anchor]`; the curve passes through each anchor.
-/// Requires at least 3 points.
-pub fn drawSplineBezierQuadratic(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    points: []const Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    if (points.len < 3) {
-        return;
-    }
-    // Each curve segment consumes 2 points (anchor, control) plus
-    // shares the next_turns anchor - so segment k uses points[2k, 2k+1, 2k+2].
-    // Loop until we no longer have a full triple of points.
-    const n_segs: usize = @divFloor(points.len - 1, 2);
-    for (0..n_segs) |k| {
-        const i: usize = k * 2;
-        drawSplineSegmentBezierQuadratic(gl, shapes_state, points[i], points[i + 1], points[i + 2], thick, color);
-    }
-}
 
 /// Draw a single cubic Bezier segment (4 points: anchor, control, control, anchor).
 pub fn drawSplineSegmentBezierCubic(
@@ -2407,126 +1244,6 @@ pub fn drawSplineSegmentBezierCubic(
         points[k + 1] = .{ current[0] - dy * size, current[1] + dx * size };
         points[k] = .{ current[0] + dy * size, current[1] - dx * size };
         previous = current;
-    }
-    drawTriangleStrip(gl, shapes_state, &points, color);
-}
-
-/// Draw a cubic Bezier curve chain. Each consecutive quad is
-/// `[anchor, control, control, anchor]`; the curve passes through each
-/// anchor. Requires at least 4 points.
-pub fn drawSplineBezierCubic(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    points: []const Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    if (points.len < 4) {
-        return;
-    }
-    // Segment k uses points[3k, 3k+1, 3k+2, 3k+3].  Loop until we
-    // no longer have a full quadruple.
-    const n_segs: usize = @divFloor(points.len - 1, 3);
-    for (0..n_segs) |k| {
-        const i: usize = k * 3;
-        drawSplineSegmentBezierCubic(
-            gl,
-            shapes_state,
-            points[i],
-            points[i + 1],
-            points[i + 2],
-            points[i + 3],
-            thick,
-            color,
-        );
-    }
-}
-
-/// Draw a single B-spline segment (4 control points -> 1 curve segment).
-pub fn drawSplineSegmentBasis(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    p1: Vec2,
-    p2: Vec2,
-    p3: Vec2,
-    p4: Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    const inv_div: f32 = 1.0 / _f32(spline_segment_divisions);
-    var current: Vec2 = .{ 0, 0 };
-    var next_turns: Vec2 = .{ 0, 0 };
-    var points: [spline_ribbon_size]Vec2 = undefined;
-
-    const a0_turns: f32 = (-p1.x + 3.0 * p2.x - 3.0 * p3.x + p4.x) / 6.0;
-    const a1_turns: f32 = (3.0 * p1.x - 6.0 * p2.x + 3.0 * p3.x) / 6.0;
-    const a2_turns: f32 = (-3.0 * p1.x + 3.0 * p3.x) / 6.0;
-    const a3: f32 = (p1.x + 4.0 * p2.x + p3.x) / 6.0;
-    const b0: f32 = (-p1.y + 3.0 * p2.y - 3.0 * p3.y + p4.y) / 6.0;
-    const b1: f32 = (3.0 * p1.y - 6.0 * p2.y + 3.0 * p3.y) / 6.0;
-    const b2: f32 = (-3.0 * p1.y + 3.0 * p3.y) / 6.0;
-    const b3: f32 = (p1.y + 4.0 * p2.y + p3.y) / 6.0;
-    current.x = a3;
-    current.y = b3;
-
-    for (0..(spline_segment_divisions + 1)) |i| {
-        const t: f32 = inv_div * _f32(i);
-        next_turns.x = a3 + t * (a2_turns + t * (a1_turns + t * a0_turns));
-        next_turns.y = b3 + t * (b2 + t * (b1 + t * b0));
-        const dy: f32 = next_turns.y - current.y;
-        const dx: f32 = next_turns.x - current.x;
-        const size: f32 = 0.5 * thick / @sqrt(dx * dx + dy * dy);
-        if (i == 1) {
-            points[0] = .{ current.x + dy * size, current.y - dx * size };
-            points[1] = .{ current.x - dy * size, current.y + dx * size };
-        }
-        const k: usize = 2 * i;
-        points[k + 1] = .{ next_turns.x - dy * size, next_turns.y + dx * size };
-        points[k] = .{ next_turns.x + dy * size, next_turns.y - dx * size };
-        current = next_turns;
-    }
-    drawTriangleStrip(gl, shapes_state, &points, color);
-}
-
-/// Draw a single Catmull-Rom segment (4 control points -> 1 curve segment;
-/// curve passes through p2 at t=0 and p3 at t=1).
-pub fn drawSplineSegmentCatmullRom(
-    gl: anytype,
-    shapes_state: *const ShapesTextureState,
-    p1: Vec2,
-    p2: Vec2,
-    p3: Vec2,
-    p4: Vec2,
-    thick: f32,
-    color: Color,
-) void {
-    requireGl(gl);
-    const inv_div: f32 = 1.0 / _f32(spline_segment_divisions);
-    var current: Vec2 = p1;
-    var next_turns: Vec2 = .{ 0, 0 };
-    var points: [spline_ribbon_size]Vec2 = undefined;
-
-    for (0..(spline_segment_divisions + 1)) |i| {
-        const t: f32 = inv_div * _f32(i);
-        const q0: f32 = (-1.0 * t * t * t) + (2.0 * t * t) + (-1.0 * t);
-        const q1: f32 = (3.0 * t * t * t) + (-5.0 * t * t) + 2.0;
-        const q2: f32 = (-3.0 * t * t * t) + (4.0 * t * t) + t;
-        const q3: f32 = t * t * t - t * t;
-        next_turns.x = 0.5 * (p1.x * q0 + p2.x * q1 + p3.x * q2 + p4.x * q3);
-        next_turns.y = 0.5 * (p1.y * q0 + p2.y * q1 + p3.y * q2 + p4.y * q3);
-        const dy: f32 = next_turns.y - current.y;
-        const dx: f32 = next_turns.x - current.x;
-        const size: f32 = 0.5 * thick / @sqrt(dx * dx + dy * dy);
-        if (i == 1) {
-            points[0] = .{ current.x + dy * size, current.y - dx * size };
-            points[1] = .{ current.x - dy * size, current.y + dx * size };
-        }
-        const k: usize = 2 * i;
-        points[k + 1] = .{ next_turns.x - dy * size, next_turns.y + dx * size };
-        points[k] = .{ next_turns.x + dy * size, next_turns.y - dx * size };
-        current = next_turns;
     }
     drawTriangleStrip(gl, shapes_state, &points, color);
 }
@@ -2838,7 +1555,6 @@ test "getCollisionRec is symmetric in argument order" {
 // ===========================================================================
 
 const test_red: Color = .{ .r = 255, .g = 0, .b = 0, .a = 255 };
-const test_green: Color = .{ .r = 0, .g = 255, .b = 0, .a = 255 };
 
 test "drawTriangleStrip: too-short slice is a silent no-op" {
     var gl: TestGl = .{};
@@ -2871,79 +1587,6 @@ test "drawTriangleStrip: 4 vertices is the smallest valid input" {
     };
     drawTriangleStrip(&gl, &shapes_state, &four, test_red);
     // No assertion - just verifying no panic on the boundary case.
-}
-
-test "drawTriangleFan: too-short slice is a silent no-op" {
-    var gl: TestGl = .{};
-    const shapes_state: ShapesTextureState = .{};
-    drawTriangleFan(&gl, &shapes_state, &.{}, test_red);
-    const one: [1]Vec2 = .{.{ 0, 0 }};
-    drawTriangleFan(&gl, &shapes_state, &one, test_red);
-}
-
-test "drawLineStrip: less than 2 points is a silent no-op" {
-    var gl: TestGl = .{};
-    drawLineStrip(&gl, &.{}, test_red);
-    const one: [1]Vec2 = .{.{ 5, 5 }};
-    drawLineStrip(&gl, &one, test_red);
-}
-
-test "drawLineStrip: 2 points is the smallest valid input" {
-    var gl: TestGl = .{};
-    const two: [2]Vec2 = .{ .{ 0, 0 }, .{ 10, 10 } };
-    drawLineStrip(&gl, &two, test_green);
-}
-
-test "drawSplineLinear: less than 2 points is a no-op" {
-    var gl: TestGl = .{};
-    const shapes_state: ShapesTextureState = .{};
-    drawSplineLinear(&gl, &shapes_state, &.{}, 2.0, test_red);
-    const one: [1]Vec2 = .{.{ 0, 0 }};
-    drawSplineLinear(&gl, &shapes_state, &one, 2.0, test_red);
-}
-
-test "drawSplineBasis: less than 4 points is a no-op" {
-    var gl: TestGl = .{};
-    const shapes_state: ShapesTextureState = .{};
-    drawSplineBasis(&gl, &shapes_state, &.{}, 2.0, test_red);
-    const three: [3]Vec2 = .{
-        .{ 0, 0 },
-        .{ 1, 0 },
-        .{ 0, 1 },
-    };
-    drawSplineBasis(&gl, &shapes_state, &three, 2.0, test_red);
-}
-
-test "drawSplineCatmullRom: less than 4 points is a no-op" {
-    var gl: TestGl = .{};
-    const shapes_state: ShapesTextureState = .{};
-    drawSplineCatmullRom(&gl, &shapes_state, &.{}, 2.0, test_red);
-    const three: [3]Vec2 = .{
-        .{ 0, 0 },
-        .{ 1, 0 },
-        .{ 0, 1 },
-    };
-    drawSplineCatmullRom(&gl, &shapes_state, &three, 2.0, test_red);
-}
-
-test "drawSplineBezierQuadratic: less than 3 points is a no-op" {
-    var gl: TestGl = .{};
-    const shapes_state: ShapesTextureState = .{};
-    drawSplineBezierQuadratic(&gl, &shapes_state, &.{}, 2.0, test_red);
-    const two: [2]Vec2 = .{ .{ 0, 0 }, .{ 1, 0 } };
-    drawSplineBezierQuadratic(&gl, &shapes_state, &two, 2.0, test_red);
-}
-
-test "drawSplineBezierCubic: less than 4 points is a no-op" {
-    var gl: TestGl = .{};
-    const shapes_state: ShapesTextureState = .{};
-    drawSplineBezierCubic(&gl, &shapes_state, &.{}, 2.0, test_red);
-    const three: [3]Vec2 = .{
-        .{ 0, 0 },
-        .{ 1, 0 },
-        .{ 0, 1 },
-    };
-    drawSplineBezierCubic(&gl, &shapes_state, &three, 2.0, test_red);
 }
 
 test "checkCollisionPointPoly: empty slice returns false" {

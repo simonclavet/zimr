@@ -2107,7 +2107,7 @@ pub const ProblemFamily = struct {
     difficulty: u32 = 0,
 
     /// The moves of the correct line before the family's first step: 0 for the problem as published.
-    pub fn firstStart(family: ProblemFamily) u8 {
+    fn firstStart(family: ProblemFamily) u8 {
         return family.starts[0].moves;
     }
 
@@ -9058,14 +9058,12 @@ const variant: goban.AppVariant = .{
 <tr><td><code>FamilyStart</code></td><td>A start of a family's ladder (the section's lesson): the moves of the correct line before it, and which of its two puzzles goban_problems_tool's test of interest kept - <code>own</code>, black to play the problem as published from there, and <code>twin</code>, the move given to the other side and the colours swapped.</td></tr>
 <tr><td><code>ProblemFamily</code></td><td>A published problem and the starts along its correct line that set puzzles worth asking (the section's lesson: puzzle ladders, <code>FamilyStart</code>).</td></tr>
 <tr><td><code>problem_families</code></td><td>goban's published problems, by level, with their later starts, the converter's <code>from-move</code> files: the index's entries, their levels read from their names.</td></tr>
-<tr><td><code>familyNamed</code></td><td>The published problem named <code>name</code> - <code>ggg-easy-01.sgf</code> - found at compile time: a name that is not one fails the build.</td></tr>
 <tr><td><code>PuzzleStep</code></td><td>One step of a problem's ladder (the section's lesson): the position after <code>start_moves</code> of its correct line, black to play the problem as published - or, a twin, the position with the move given to the other side and the colours swapped, so that black plays the other task: a kill problem's twin is a life problem, and the other way round.</td></tr>
 <tr><td><code>familySteps</code></td><td>The steps of <code>family</code>'s ladder (<code>FamilyStart</code>), from its first start - the full problem for a published one - to the last: the first oriented <code>first_is_twin</code>, each after it the other way from the one before - the kinds alternating - when that puzzle was kept, the same way when only that one was.</td></tr>
 <tr><td><code>Puzzle</code></td><td>A puzzle: the problem a ladder's step sets, and its book - the published tree from the step's start on, or none for a twin, whose side the book does not play.</td></tr>
 <tr><td><code>puzzleAt</code></td><td>The puzzle of <code>step</code> in the ladder of <code>base</code> (the section's lesson): the base problem's position after the step's moves of <code>correct_line</code>, played in <code>scratch</code>; for a twin, the colours swapped, the target's with them, and the kind turned.</td></tr>
 <tr><td><code>kill_problem_sgfs</code></td><td>goban's kill problems (<code>problems/</code>, whose SOURCE.md says where they come from, made by goban_problems_tool.zig): SGF texts, each with its target marked, embedded only in a program that uses them - the ones as published first, then those made from them: later starts along their correct lines, and the colour-swapped twins of life problems.</td></tr>
 <tr><td><code>life_problem_sgfs</code></td><td>goban's life problems: black to play and save one black stone, the target, which a square marks.</td></tr>
-<tr><td><code>problem_sgfs</code></td><td>Every one of goban's problems: the kill problems, then the life problems.</td></tr>
 <tr><td><code>alternating_problem_sgfs</code></td><td>goban's problems with kill and life in turn while both last, the rest of the longer list after.</td></tr>
 <tr><td><code>PlayoutKind</code></td><td>How a playout chooses its moves (the section's lesson).</td></tr>
 <tr><td><code>MoveChoice</code></td><td>How a search's move is chosen from the root's children (the section's lesson).</td></tr>

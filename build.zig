@@ -14420,7 +14420,10 @@ pub fn build(b: *std.Build) void {
             "src/kompute.zig",
             "src/zimrphysics.zig",
             "src/net_core.zig",
+            "src/forest_light.zig",
             "src/forest_light_land.zig",
+            "src/raytracer.zig",
+            "src/robotgpu_host.zig",
             "src/i18n.zig",
             "src/shader_interface.zig",
             "src/shader_builtins.zig",
@@ -14429,6 +14432,7 @@ pub fn build(b: *std.Build) void {
             "src/land_map.zig",
             "src/flat_meshes.zig",
             "src/sw_runtime.zig",
+            "tools/gen_shader_externs.zig",
             "build.zig",
         };
         const entry_roots = [_][]const u8{
@@ -14475,15 +14479,19 @@ pub fn build(b: *std.Build) void {
         }
         // Alternate build-selected size-profile modules copied beside `zn_mlp.zig` / `robotgpu.zig`.
         const size_profile_roots = [_][]const u8{
+            "src/gpu/zn_mlp_sizes.zig",
             "src/gpu/zn_mlp_sizes_imaginer.zig",
             "src/gpu/zn_mlp_sizes_lab.zig",
             "src/gpu/zn_mlp_sizes_trainer.zig",
             "src/gpu/zn_mlp_sizes_trainer_portable.zig",
             "src/gpu/zn_mlp_sizes_walker.zig",
             "src/gpu/zn_mlp_sizes_walker_portable.zig",
+            "src/robotgpu_sizes.zig",
             "src/robotgpu_sizes_bench.zig",
             "src/robotgpu_sizes_page.zig",
+            "src/robotgpu_sizes_portable.zig",
             "src/robotgpu_sizes_test.zig",
+            "src/robotgpu_sizes_window.zig",
         };
         for (size_profile_roots) |sp| {
             common_roots.appendSlice(b.allocator, b.fmt("api {s}\n", .{sp})) catch @panic("OOM");
@@ -14541,7 +14549,7 @@ pub fn build(b: *std.Build) void {
             common_roots.appendSlice(b.allocator, b.fmt("entry {s}\n", .{hk.source})) catch @panic("OOM");
             common_roots.appendSlice(
                 b.allocator,
-                b.fmt("module {s}={s}\n", .{ hk.import_name, hk.source }),
+                b.fmt("module {s}={s}\n", .{ hk.import_name, hk.twin orelse hk.source }),
             ) catch @panic("OOM");
             if (hk.twin) |twin| {
                 common_roots.appendSlice(b.allocator, b.fmt("test {s}\n", .{twin})) catch @panic("OOM");
@@ -14555,7 +14563,8 @@ pub fn build(b: *std.Build) void {
                     eql(u8, file, "tools/import_graph.zig") or
                     eql(u8, file, "tools/line_diff.zig") or
                     eql(u8, file, "tools/stale_pointers.zig") or
-                    eql(u8, file, "tools/file_descriptions.zig");
+                    eql(u8, file, "tools/file_descriptions.zig") or
+                    eql(u8, file, "tools/gen_shader_externs.zig");
                 if (!is_lib_tool) {
                     common_roots.appendSlice(b.allocator, b.fmt("entry {s}\n", .{file})) catch @panic("OOM");
                 }

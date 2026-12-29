@@ -73,6 +73,7 @@ pub fn noiseIsOffered(along: particles.Along) bool {
 }
 
 /// Whether `time` is one of the board's 64ths, where the chord's end snaps.
+// lint:off dead-code: verified by zimrnum_flow tests
 pub fn isOnTheSixtyFourths(time: f64) bool {
     const steps: f64 = time * chord_end_steps;
     return steps == @round(steps);

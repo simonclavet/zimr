@@ -12045,6 +12045,7 @@ pub const CpuTwin = struct {
     /// The tracking task's clip `clip` world `world` follows, and the frame of it the world is at: its playhead begun
     /// at the frame, at the clip's own speed (`robot.ReferencePlayhead`), the clip where it was captured and no blend -
     /// the host's `Sim.setWorldClip`, on the twin.
+    // lint:off dead-code: CpuTwin reference oracle for GPU parity tests
     pub fn setWorldClip(twin: CpuTwin, world: u32, clip: u32, frame: u32) void {
         assertf(clip < twin.counts.clip_count, @src(), "setWorldClip: clip {d} of {d}", .{
             clip,
@@ -12082,6 +12083,7 @@ pub const CpuTwin = struct {
 
     /// THE TRACKING TASK's SETTINGS for the twin's worlds, all of them (`TrackingSettings`): the uniform's, then the
     /// judgement's weights in the model's table.
+    // lint:off dead-code: CpuTwin reference oracle for GPU parity tests
     pub fn setTracking(twin: CpuTwin, settings: TrackingSettings) !void {
         // A curriculum needs bins: without them the starts would fall back to uniform while the fleet's follow it.
         if (settings.curriculum == .enabled and twin.counts.curriculum_bin_total == 0) {
@@ -12098,6 +12100,7 @@ pub const CpuTwin = struct {
     /// THE HOST's WAY ORDERS CARRIED OUT ON THE TWIN, between two decisions - the host's `Sim.giveWays`: each order's
     /// numbers stored in its world's arrays (`WayOrderNumbers`), then every world's order carried out and cleared
     /// (`ways_program`, `begin_ways`).
+    // lint:off dead-code: CpuTwin reference oracle for GPU parity tests
     pub fn giveWays(twin: CpuTwin, orders: []const WorldWayOrder) void {
         const integers: WorldIntegersLayout = twin.layout.world_u;
         const state: WorldStateLayout = twin.layout.world_f;
@@ -12122,6 +12125,7 @@ pub const CpuTwin = struct {
     /// return, softmax share, long-run weight and failure rate, and each clip's mixture as running sums (robot_track's
     /// `Fleet.startBinRunningSums`), no ending counted - once, before the first decision. From then on the twin keeps
     /// them itself (`curriculum_round`).
+    // lint:off dead-code: CpuTwin reference oracle for GPU parity tests
     pub fn setStartBins(twin: CpuTwin, given: StartBins) void {
         const bins: HostWindowLayout = twin.layout.io;
         for (given.returns, 0..) |bin_return, index| {
@@ -12146,6 +12150,7 @@ pub const CpuTwin = struct {
     }
 
     /// The policy's normaliser (`feature_means`, `feature_spreads`): one mean and one spread per feature.
+    // lint:off dead-code: CpuTwin reference oracle for GPU parity tests
     pub fn setFeatureNormalizer(
         twin: CpuTwin,
         means: []const f32,
@@ -12168,6 +12173,7 @@ pub const CpuTwin = struct {
     /// THE DECISION's ACTION on the twin (`give_program`), after the policy's choice: the exploration, at the
     /// decision's clock - the decision about to be stepped, taken here so its draws cannot be made at a stale number
     /// - then the action filter into `actions`.
+    // lint:off dead-code: CpuTwin reference oracle for GPU parity tests
     pub fn giveActions(twin: CpuTwin, clock: DecisionClock) void {
         clock.applyTo(&g.P.options);
         twin.runProgram(&give_program);
@@ -12176,6 +12182,7 @@ pub const CpuTwin = struct {
     /// ONE WHOLE DECISION on the twin, as the fleet's `step` is one: the physics steps (`runDecision`), the judgement
     /// (`runDecisionEnd`), then the restarts and the pushes (`runResets`, at `clock`). A world is compared with the
     /// fleet's only between whole decisions - in between, one side may have restarted or pushed and the other not yet.
+    // lint:off dead-code: CpuTwin reference oracle for GPU parity tests
     pub fn stepDecision(twin: CpuTwin, physics_steps: u32, clock: DecisionClock) void {
         twin.runDecision(physics_steps);
         twin.runDecisionEnd();
@@ -12230,6 +12237,7 @@ pub const CpuTwin = struct {
 
     /// ONE WHOLE RECORDED DECISION on the twin: `stepDecision`'s, its physics steps recorded at the window's decision
     /// `recorded_decision` (`runRecordedDecision`).
+    // lint:off dead-code: CpuTwin reference oracle for GPU parity tests
     pub fn stepRecordedDecision(
         twin: CpuTwin,
         physics_steps: u32,
@@ -12261,6 +12269,7 @@ pub const CpuTwin = struct {
     /// its choice's gradient kept (`keep_choice_gradient_program`) - and each world put back where it stood
     /// (`restore_window_stood_program`). Every decision of `walk` recorded, its end measured, in a record of
     /// `physics_steps` steps a decision. The choices' gradients are left in `window_choice_gradients`.
+    // lint:off dead-code: CpuTwin reference oracle for GPU parity tests
     pub fn runWindowBackward(twin: CpuTwin, physics_steps: u32, walk: WindowWalk) void {
         requireWindowRecorded(twin.counts, walk);
         walk.applyTo(&g.P.options);

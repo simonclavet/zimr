@@ -26,18 +26,6 @@ const _f32 = zm._f32;
 const clamp = zm.clamp;
 const ceilPowerOfTwo = zm.ceilPowerOfTwo;
 const _i32 = zm._i32;
-const _usize = zm._usize;
-// GL-retirement P5d: the GL texture bridge is gone.  Font GPU residency
-// on the wgpu path comes from WgpuGl registration (FontCache's
-// ensureUploaded feeds the atlas PIXELS to the renderer, which assigns
-// its own ids).  `Font.texture.id` from the bake pipeline is therefore
-// vestigial; this stub returns a nonzero sentinel so the legacy
-// upload-failed checks stay inert.  (Atlas bilinear filtering - the old
-// rlTextureParameters tail - is the renderer's sampler config now; see
-// the TextureRef-bilinear item in the improvement queue.)
-fn cpuAtlasTextureId() u32 {
-    return 1;
-}
 
 const Allocator = std.mem.Allocator;
 const types = @import("types.zig");
@@ -50,14 +38,8 @@ const platform = @import("platform.zig");
 const system_font = @import("system_font.zig");
 pub const ScriptHint = platform.contract.ScriptHint;
 
-// Re-export the truetype + rectpack imports so tests and downstream
-// callers can reach them via `s.truetype` / `s.rectpack`
-// without a separate import statement.
-pub const truetype_mod = truetype;
-pub const rectpack_mod = rectpack;
 const z = struct {
     pub const Rectangle = types.Rectangle;
-    pub const Texture = types.Texture;
     pub const Image = types.Image;
     pub const Font = types.Font;
     pub const GlyphInfo = types.GlyphInfo;
@@ -66,7 +48,6 @@ const z = struct {
 const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const Rectangle = z.Rectangle;
-const Texture = z.Texture;
 const Font = z.Font;
 const GlyphInfo = z.GlyphInfo;
 const Image = z.Image;
@@ -94,56 +75,10 @@ var warned_text_no_font: bool = false;
 // web/gl which only compile under wasm.  Gate the import: on host
 // targets, route to a host-side stub the test binary defines.
 
-// `getFontDefault` is the public accessor for the default font. The actual data + upload logic live at the bottom
-// of this file (under "Default bitmap font" - was previously font_default.zig). Fonts upload wherever GPU calls
+// `getFontDefault` is the public accessor for the default font. Fonts upload wherever GPU calls
 // reach a device - the browser's WebGPU or the native Vulkan host (`host.has_gpu`). Host tests have no GPU: there
 // `getFontDefault` returns a zero-init Font and the upload is skipped, and drawing is a no-op anyway.
 const has_gpu: bool = host.has_gpu;
-pub const glyph_count: i32 = 224;
-
-/// Per-glyph pixel widths.  raylib indexes from codepoint 32 (' ') through
-/// 32+224-1 = 255.  Glyph `i` covers codepoint `32 + i`.
-pub const chars_width: [224]u8 = .{
-    3, 1, 4, 6, 5, 7, 6, 2, 3, 3, 5, 5, 2, 4, 1, 7, 5, 2, 5, 5, 5, 5, 5, 5, 5, 5, 1, 1, 3, 4, 3, 6,
-    7, 6, 6, 6, 6, 6, 6, 6, 6, 3, 5, 6, 5, 7, 6, 6, 6, 6, 6, 6, 7, 6, 7, 7, 6, 6, 6, 2, 7, 2, 3, 5,
-    2, 5, 5, 5, 5, 5, 4, 5, 5, 1, 2, 5, 2, 5, 5, 5, 5, 5, 5, 5, 4, 5, 5, 5, 5, 5, 5, 3, 1, 3, 4, 4,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 5, 5, 5, 7, 1, 5, 3, 7, 3, 5, 4, 1, 7, 4, 3, 5, 3, 3, 2, 5, 6, 1, 2, 2, 3, 5, 6, 6, 6, 6,
-    6, 6, 6, 6, 6, 6, 7, 6, 6, 6, 6, 6, 3, 3, 3, 3, 7, 6, 6, 6, 6, 6, 6, 5, 6, 6, 6, 6, 6, 6, 4, 6,
-    5, 5, 5, 5, 5, 5, 9, 5, 5, 5, 5, 5, 2, 2, 3, 3, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3, 5,
-};
-
-pub const glyph_height: i32 = 10;
-
-const total_glyph_bytes: usize = blk: {
-    var sum: usize = 0;
-    for (chars_width) |w| {
-        sum += @as(usize, w) * @as(usize, glyph_height) * 4;
-    }
-    break :blk sum;
-};
-
-pub const atlas_size: i32 = 128;
-
-/// Default-font cache state.  Lazy-init: `globalDefaultFont().loaded` flips to true on
-/// first `getFontDefault` call.  All buffers are static-size so the
-/// struct is large (~99KB) but we only ever have one instance.
-/// The four heavy buffers needed by the raylib bitmap font path
-/// (`loadFontRaylibBitmap`).  Heap-allocated on demand so that
-/// FontCache instances using the TTF path (the default since the
-/// font-default arc) don't carry ~114 KB of vestigial inline
-/// storage.  Previously these were `[N]u8 = undefined` fields on
-/// FontCache itself, but each FontCache instance forced a const
-/// "default-value template" into the wasm data section - two
-/// FontCache instances (Runtime.Drawing + State) produced two
-/// ~114 KB zero blobs in the binary.  Promoting to a heap pointer
-/// drops both templates entirely.
-pub const FontCacheBuffers = struct {
-    glyphs_buf: [glyph_count]GlyphInfo = undefined,
-    recs_buf: [glyph_count]Rectangle = undefined,
-    glyph_pixels: [total_glyph_bytes]u8 = undefined,
-    atlas_pixels: [atlas_size * atlas_size * 4]u8 = undefined,
-};
 
 pub const FontCache = struct {
     loaded: bool = false,
@@ -155,11 +90,6 @@ pub const FontCache = struct {
         .recs = null,
         .glyphs = null,
     },
-    /// Bitmap-path storage.  Null for the default TTF path
-    /// (which heap-allocates atlases internally).  Lazily
-    /// allocated by `loadFontRaylibBitmap`; freed by
-    /// `unloadFontRaylibBitmap`.
-    buffers: ?*FontCacheBuffers = null,
 };
 
 /// Return the default-font `Font` from `state`.  Pure read
@@ -177,29 +107,6 @@ pub fn getFontDefault(state: *const FontCache) Font {
     }
     return zeroes(Font);
 }
-
-/// Errors returned by `loadFontFromTtfData`.
-pub const LoadFontError = error{
-    /// `bakeFontAtlas` returned `error.NoCodepoints` - empty
-    /// codepoint slice.  Pass at least one codepoint or use
-    /// `default_codepoints_ascii`.
-    NoCodepoints,
-    /// `bakeFontAtlas` returned `error.AtlasOverflow` - at least
-    /// one glyph was wider than the auto-suggested atlas width.
-    /// Try a smaller `font_size` or fewer codepoints.
-    AtlasOverflow,
-    /// GPU texture upload failed (returned id == 0).  In a real
-    /// browser this means the WebGL context refused the upload
-    /// most often format-related.  Host builds always hit this
-    /// path because there's no GPU; not a bug there.
-    GpuUploadFailed,
-    /// `truetype.loadFontFromTtf` rejected the input bytes - could
-    /// be a malformed file, an unsupported table layout, an
-    /// unsupported CFF variant, etc.  All upstream parser errors
-    /// collapse into this single variant rather than leaking the
-    /// internal error names through the public surface.
-    TtfParseFailed,
-} || Allocator.Error;
 
 // ===========================================================================
 // Text -> Image rasterization (moved from image_mod.zig, structure-plan S0):
@@ -458,177 +365,6 @@ pub fn bakeFontAtlas(
     };
 }
 
-/// Load a custom font from in-memory TTF/OTF bytes.  Combines:
-///   1. `truetype.loadFontFromTtf` - parse the table directory.
-///   2. `bakeFontAtlas` - rasterize requested codepoints + pack
-///      into a CPU atlas image_mod.
-///   3. GPU upload via `rlgl.fwd.rlLoadTexture`.
-///   4. Free the CPU atlas image; the GPU keeps the only copy.
-/// Returns a `Font` shaped like raylib's, which means the
-/// existing `drawTextEx` / `measureTextWithFont` / `unloadFont`
-/// all-work-unchanged path is the immediate consumer.
-pub fn loadFontFromTtfData(
-    gpa: Allocator,
-    ttf_bytes: []const u8,
-    font_size: i32,
-    codepoints: []const u21,
-    padding: i32,
-) LoadFontError!Font {
-    // Step 1: parse the TTF.  Any upstream parser error collapses
-    // into TtfParseFailed; OOM passes through.
-    const tt: truetype.Font = truetype.loadFontFromTtf(gpa, ttf_bytes) catch |err| {
-        if (err == error.OutOfMemory) {
-            return error.OutOfMemory;
-        }
-        return error.TtfParseFailed;
-    };
-
-    // Step 2: bake the atlas.  Catch the baker's narrower error set
-    // and re-cast into our LoadFontError union.
-    const atlas: FontAtlas = bakeFontAtlas(gpa, &tt, font_size, codepoints, padding) catch |err| switch (err) {
-        error.NoCodepoints => return error.NoCodepoints,
-        error.AtlasOverflow => return error.AtlasOverflow,
-        error.OutOfMemory => return error.OutOfMemory,
-    };
-    // From this point we own atlas.image / atlas.glyphs / atlas.recs.
-    // If anything below fails we must release them all.
-    errdefer {
-        unloadImage(gpa, atlas.image);
-        gpa.free(atlas.glyphs);
-        gpa.free(atlas.recs);
-    }
-
-    // Step 3: upload the atlas to the GPU.  `bakeFontAtlas`
-    // produces an RGBA8 buffer (4 bytes per pixel, R/G/B = 255,
-    // A = glyph coverage) which matches the textured-quad
-    // shader's "white-on-transparent, alpha = mask" shape.
-    // `rlgl.fwd.rlLoadTexture` returns 0 on host (no GPU) and
-    // on real-browser-upload-failed - both produce the same
-    // surface error.
-    const tex_id: u32 = cpuAtlasTextureId();
-    if (tex_id == 0) {
-        return error.GpuUploadFailed;
-    }
-
-    // Bilinear filtering on the atlas.  The default `rlLoadTexture`
-    // path binds NEAREST (raylib's pixel-art default) which is fine
-    // for sprites with hard pixel edges but produces stair-step
-    // aliasing on text - every non-integer scale lands on glyph
-    // edges and the sub-pixel selection turns into ugly diagonal
-    // steps.  LINEAR averages the 4 nearest texels per sample, so
-    // glyph edges blend smoothly across pixel boundaries.  Pairs
-    // with the 2x oversample done by `loadFontDefault`: the atlas
-    // has more glyph data than the display needs, and the
-    // bilinear filter does the actual downsample.
-    // (GL bilinear setup removed in P5d - see header note on the stub.)
-
-    // Step 4: free the CPU image - GPU has the pixels now.  We
-    // explicitly DON'T free atlas.glyphs / atlas.recs here; they
-    // transfer ownership into the returned Font.
-    unloadImage(gpa, atlas.image);
-
-    // Step 5: assemble the Font.  Note the shape match with
-    // existing unloadFont expectations:
-    //   - glyphs[*c] gpa-allocated, freed via freeMany
-    //   - recs[*c] gpa-allocated, freed via freeMany
-    //   - texture.id valid GPU id, released via unloadTexture
-    return .{
-        .baseSize = atlas.base_size,
-        .glyphCount = @intCast(atlas.glyphs.len),
-        .glyphPadding = atlas.glyph_padding,
-        .texture = .{
-            .id = tex_id,
-            .width = atlas.image.width,
-            .height = atlas.image.height,
-            .mipmaps = 1,
-            .format = atlas.image.format,
-        },
-        .recs = atlas.recs.ptr,
-        .glyphs = atlas.glyphs.ptr,
-    };
-}
-
-/// Eagerly bake the default-font atlas into `state`.  Called
-/// Eager-load **zimr's branded default font** - Atkinson
-/// Hyperlegible Mono, regular weight, baked at 16 px,
-/// ASCII codepoints 32-127.  Allocates an atlas image and
-/// glyph data via `gpa`, uploads the atlas to the GPU as a
-/// texture, populates `state.font`.  Idempotent - second
-/// call returns immediately because `state.loaded` is true.
-/// `state` is the user's owned `FontCache`, typically zero-
-/// initialised on the user's `State` struct and threaded
-/// here from `initState`.  Per the thin-frame principle
-/// (see `src/notes/thin-frame-plan.md`), zimr does not own
-/// the cache.
-/// Errors:
-///   - `error.OutOfMemory` - allocator failed during parse
-///     or atlas bake.
-///   - `error.TtfParseFailed` - should not happen for the
-///     embedded Atkinson bytes (they're shipped and verified
-///     in this codebase), but the error path exists.
-///   - `error.AtlasOverflow` - codepoints + padding don't
-///     fit in the chosen atlas size.
-///   - `error.GpuUploadFailed` - `rlLoadTexture` returned 0
-///     (no GPU on host builds; real wasm-side failure
-///     elsewhere).
-/// On non-wasm host builds this is a no-op that returns
-/// success - `rlLoadTexture` is a host stub that returns 0,
-/// which would surface as `GpuUploadFailed`, so we short-
-/// circuit at the top to keep host examples allocator-free.
-/// Reads: `atkinson_mono_ttf` (compile-time constant).
-/// Mutates: `state.*` (sets `loaded`, installs the live
-///                     `Font` struct including its GPU
-///                     texture id and allocator-owned
-///                     `glyphs` / `recs` slices).
-/// Step turn-335 (font-default sweep, Option A): bake `ttf_bytes`
-/// into `state` as the active font.  This is the explicit form
-/// the old `loadFontDefault` papered over - the user brings
-/// their own TTF, picks their own bake size and codepoint
-/// coverage, and gets a font cache ready for `u.text` and
-/// `drawText`.
-/// `ttf_bytes`: TTF/OTF byte slice.  Typically the result of
-/// `@embedFile("path/to/font.ttf")` at the call site.
-/// `bake_size`: atlas rasterization size in pixels.  Use 2x
-/// your typical render size for crisp downscaling (e.g. 32
-/// for a UI rendering text at 14-16 px).
-/// `codepoints`: which characters to include in the atlas.
-/// `default_codepoints_ascii` covers printable ASCII (32-126).
-/// `oversample`: anti-aliasing oversample.  1 = none.
-/// Idempotent guarded by `state.loaded` - second call no-ops
-/// rather than re-baking + leaking the previous atlas.  If
-/// the user wants to replace the font, they call `unloadFont`
-/// first or manage their own cache.
-/// On non-wasm host builds: no-op + success (returns without
-/// allocating).  `rlLoadTexture` is a host stub returning 0,
-/// which would surface as `GpuUploadFailed`; we short-circuit
-/// at the top to keep host examples allocator-free.  Host
-/// PNG screenshots therefore CAN'T render text - separate
-/// concern, see `src/notes/font-default-plan.md`.
-pub fn loadFontFromTtfBytes(
-    gpa: Allocator,
-    state: *FontCache,
-    ttf_bytes: []const u8,
-    bake_size: i32,
-    codepoints: []const u21,
-    oversample: u8,
-) LoadFontError!void {
-    if (state.loaded) {
-        return;
-    }
-    if (comptime !has_gpu) {
-        return;
-    }
-    const font: Font = try loadFontFromTtfData(
-        gpa,
-        ttf_bytes,
-        bake_size,
-        codepoints,
-        oversample,
-    );
-    state.font = font;
-    state.loaded = true;
-}
-
 /// Free per-glyph CPU images (reverse of `loadFontData`).  Empty
 /// slice is a no-op.  Pass the same allocator used to create the
 /// glyph images.
@@ -644,14 +380,9 @@ pub fn unloadFontData(
     }
 }
 
-fn unloadTexture(texture: Texture) void {
-    // GL-retirement P5d: no GPU-side unload - the renderer owns residency.
-    _ = texture;
-}
-
 /// A font's outlines plus the metrics layout needs, kept alive so its glyphs can
 /// be rasterized on demand. Owned by the `Font` (`Font.face`, read it with
-/// `fontFace`); freed by `unloadFontOwned` / `unloadFont`.
+/// `fontFace`); freed by `unloadFontOwned`.
 pub const FontFace = struct {
     /// One glyph resolved from a `FontFace` or one of its attached fallback faces.
     pub const ResolvedGlyph = struct {
@@ -744,36 +475,6 @@ pub fn destroyFontFace(gpa: Allocator, face: *FontFace) void {
     gpa.destroy(face);
 }
 
-/// Free GPU + CPU memory for a Font.  No-op if the font is the
-/// rlgl default (which is owned by `App.create` / `App.destroy`).
-/// Pass the same allocator used to load the font.
-/// Reads: `font_cache.font.texture.id` (used to recognise the
-/// default font and skip its teardown).
-/// Mutates: nothing in zimr state - frees `font.glyphs` /
-/// `font.recs` from `gpa` and the font's GL texture via JS bridge.
-pub fn unloadFont(
-    gpa: Allocator,
-    font_cache: *const FontCache,
-    font: Font,
-) void {
-    // Don't unload the default font - same texture id check raylib uses.
-    const default_font: Font = getFontDefault(font_cache);
-    if (font.texture.id == default_font.texture.id) {
-        return;
-    }
-    if (font.glyphs != null and font.glyphCount > 0) {
-        const n: usize = @intCast(font.glyphCount);
-        unloadFontData(gpa, font.glyphs[0..n]);
-    }
-    unloadTexture(font.texture);
-    if (font.recs != null) {
-        allocator_mod.freeMany(gpa, font.recs, @intCast(font.glyphCount));
-    }
-    if (fontFace(font)) |face| {
-        destroyFontFace(gpa, face);
-    }
-}
-
 /// Free the CPU-side glyph data of a loaded (non-default) font: the per-glyph
 /// atlas bitmaps + the glyph/rec arrays. Safe for any font returned by `loadFont`
 /// (which is never the default, so no font_cache is needed to guard it). The
@@ -798,361 +499,6 @@ pub fn unloadFontOwned(gpa: Allocator, font: Font) void {
     }
 }
 
-/// Tear down `state.font` - free its GPU texture and the
-/// allocator-owned glyph data.  Resets `state.loaded` to
-/// false so a subsequent `loadFontFromTtfBytes` call will
-/// re-bake.  No-op when nothing's loaded.
-/// On non-wasm host builds: no-op (the load path was a
-/// no-op too).
-pub fn unloadFontCache(gpa: Allocator, state: *FontCache) void {
-    if (!state.loaded) {
-        return;
-    }
-    if (comptime !has_gpu) {
-        return;
-    }
-    const font: Font = state.font;
-    state.loaded = false;
-    state.font = .{
-        .baseSize = 0,
-        .glyphCount = 0,
-        .glyphPadding = 0,
-        .texture = .{ .id = 0, .width = 0, .height = 0, .mipmaps = 0, .format = 0 },
-        .recs = null,
-        .glyphs = null,
-    };
-    unloadFont(gpa, state, font);
-}
-
-const core_module = @import("runtime.zig").core;
-
-pub const default_font_data: [512]u32 = .{
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00200020, 0x0001b000, 0x00000000, 0x00000000,
-
-    0x8ef92520, 0x00020a00, 0x7dbe8000, 0x1f7df45f, 0x4a2bf2a0, 0x0852091e, 0x41224000, 0x10041450,
-
-    0x2e292020, 0x08220812, 0x41222000, 0x10041450, 0x10f92020, 0x3efa084c, 0x7d22103c, 0x107df7de,
-
-    0xe8a12020, 0x08220832, 0x05220800, 0x10450410, 0xa4a3f000, 0x08520832, 0x05220400, 0x10450410,
-
-    0xe2f92020, 0x0002085e, 0x7d3e0281, 0x107df41f, 0x00200000, 0x8001b000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xc0000fbe, 0xfbf7e00f, 0x5fbf7e7d, 0x0050bee8,
-
-    0x440808a2, 0x0a142fe8, 0x50810285, 0x0050a048, 0x49e428a2, 0x0a142828, 0x40810284, 0x0048a048,
-
-    0x10020fbe, 0x09f7ebaf, 0xd89f3e84, 0x0047a04f, 0x09e48822, 0x0a142aa1, 0x50810284, 0x0048a048,
-
-    0x04082822, 0x0a142fa0, 0x50810285, 0x0050a248, 0x00008fbe, 0xfbf42021, 0x5f817e7d, 0x07d09ce8,
-
-    0x00008000, 0x00000fe0, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x000c0180,
-
-    0xdfbf4282, 0x0bfbf7ef, 0x42850505, 0x004804bf, 0x50a142c6, 0x08401428, 0x42852505, 0x00a808a0,
-
-    0x50a146aa, 0x08401428, 0x42852505, 0x00081090, 0x5fa14a92, 0x0843f7e8, 0x7e792505, 0x00082088,
-
-    0x40a15282, 0x08420128, 0x40852489, 0x00084084, 0x40a16282, 0x0842022a, 0x40852451, 0x00088082,
-
-    0xc0bf4282, 0xf843f42f, 0x7e85fc21, 0x3e0900bf, 0x00000000, 0x00000004, 0x00000000, 0x000c0180,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x04000402, 0x41482000, 0x00000000, 0x00000800,
-
-    0x04000404, 0x4100203c, 0x00000000, 0x00000800, 0xf7df7df0, 0x514bef85, 0xbefbefbe, 0x04513bef,
-
-    0x14414500, 0x494a2885, 0xa28a28aa, 0x04510820, 0xf44145f0, 0x474a289d, 0xa28a28aa, 0x04510be0,
-
-    0x14414510, 0x494a2884, 0xa28a28aa, 0x02910a00, 0xf7df7df0, 0xd14a2f85, 0xbefbe8aa, 0x011f7be0,
-
-    0x00000000, 0x00400804, 0x20080000, 0x00000000, 0x00000000, 0x00600f84, 0x20080000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xac000000, 0x00000f01, 0x00000000, 0x00000000,
-
-    0x24000000, 0x00000f01, 0x00000000, 0x06000000, 0x24000000, 0x00000f01, 0x00000000, 0x09108000,
-
-    0x24fa28a2, 0x00000f01, 0x00000000, 0x013e0000, 0x2242252a, 0x00000f52, 0x00000000, 0x038a8000,
-
-    0x2422222a, 0x00000f29, 0x00000000, 0x010a8000, 0x2412252a, 0x00000f01, 0x00000000, 0x010a8000,
-
-    0x24fbe8be, 0x00000f01, 0x00000000, 0x0ebe8000, 0xac020000, 0x00000f01, 0x00000000, 0x00048000,
-
-    0x0003e000, 0x00000f00, 0x00000000, 0x00008000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000038, 0x8443b80e, 0x00203a03, 0x02bea080, 0xf0000020, 0xc452208a, 0x04202b02,
-
-    0xf8029122, 0x07f0003b, 0xe44b388e, 0x02203a02, 0x081e8a1c, 0x0411e92a, 0xf4420be0, 0x01248202,
-
-    0xe8140414, 0x05d104ba, 0xe7c3b880, 0x00893a0a, 0x283c0e1c, 0x04500902, 0xc4400080, 0x00448002,
-
-    0xe8208422, 0x04500002, 0x80400000, 0x05200002, 0x083e8e00, 0x04100002, 0x804003e0, 0x07000042,
-
-    0xf8008400, 0x07f00003, 0x80400000, 0x04000022, 0x00000000, 0x00000000, 0x80400000, 0x04000002,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00800702, 0x1848a0c2, 0x84010000, 0x02920921,
-
-    0x01042642, 0x00005121, 0x42023f7f, 0x00291002, 0xefc01422, 0x7efdfbf7, 0xefdfa109, 0x03bbbbf7,
-
-    0x28440f12, 0x42850a14, 0x20408109, 0x01111010, 0x28440408, 0x42850a14, 0x2040817f, 0x01111010,
-
-    0xefc78204, 0x7efdfbf7, 0xe7cf8109, 0x011111f3, 0x2850a932, 0x42850a14, 0x2040a109, 0x01111010,
-
-    0x2850b840, 0x42850a14, 0xefdfbf79, 0x03bbbbf7, 0x001fa020, 0x00000000, 0x00001000, 0x00000000,
-
-    0x00002070, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x08022800, 0x00012283, 0x02430802, 0x01010001, 0x8404147c, 0x20000144, 0x80048404, 0x00823f08,
-
-    0xdfbf4284, 0x7e03f7ef, 0x142850a1, 0x0000210a, 0x50a14684, 0x528a1428, 0x142850a1, 0x03efa17a,
-
-    0x50a14a9e, 0x52521428, 0x142850a1, 0x02081f4a, 0x50a15284, 0x4a221428, 0xf42850a1, 0x03efa14b,
-
-    0x50a16284, 0x4a521428, 0x042850a1, 0x0228a17a, 0xdfbf427c, 0x7e8bf7ef, 0xf7efdfbf, 0x03efbd0b,
-
-    0x00000000, 0x04000000, 0x00000000, 0x00000008, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00200508, 0x00840400, 0x11458122, 0x00014210,
-
-    0x00514294, 0x51420800, 0x20a22a94, 0x0050a508, 0x00200000, 0x00000000, 0x00050000, 0x08000000,
-
-    0xfefbefbe, 0xfbefbefb, 0xfbeb9114, 0x00fbefbe, 0x20820820, 0x8a28a20a, 0x8a289114, 0x3e8a28a2,
-
-    0xfefbefbe, 0xfbefbe0b, 0x8a289114, 0x008a28a2, 0x228a28a2, 0x08208208, 0x8a289114, 0x088a28a2,
-
-    0xfefbefbe, 0xfbefbefb, 0xfa2f9114, 0x00fbefbe, 0x00000000, 0x00000040, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000020, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00210100, 0x00000004, 0x00000000, 0x00000000, 0x14508200, 0x00001402, 0x00000000, 0x00000000,
-
-    0x00000010, 0x00000020, 0x00000000, 0x00000000, 0xa28a28be, 0x00002228, 0x00000000, 0x00000000,
-
-    0xa28a28aa, 0x000022e8, 0x00000000, 0x00000000, 0xa28a28aa, 0x000022a8, 0x00000000, 0x00000000,
-
-    0xa28a28aa, 0x000022e8, 0x00000000, 0x00000000, 0xbefbefbe, 0x00003e2f, 0x00000000, 0x00000000,
-
-    0x00000004, 0x00002028, 0x00000000, 0x00000000, 0x80000000, 0x00003e0f, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-};
-
-pub const chars_divisor: i32 = 1;
-
-/// Force-load the default font.  Idempotent - the `state.loaded` guard
-/// prevents double-init.  Called automatically by `getFontDefault` (above)
-/// and also exposed so the runtime can prime the GPU upload during
-/// App.create.
-/// Bake the default-font atlas into the cache.  Idempotent
-/// if `state.loaded` is already true, returns immediately.
-/// Otherwise: unpacks the 1-bpp font bitmap into RGBA8, uploads
-/// it to the GPU, lays out per-glyph rectangles, and caches
-/// individual glyph CPU bitmaps for `imageDrawTextWithFont`.
-/// Mutates: `state.*` (atlas pixels, glyph buffers, the live
-/// `Font` struct, and the `loaded` flag).
-/// Reads: `tracelog.*` (filter level used by the `traceLog`
-/// emissions on success and on GPU-upload failure).
-/// Side effect: a `rlgl.fwd.rlLoadTexture` JS-bridge call to
-/// upload the atlas; allocates no host memory (all buffers
-/// are statically sized fields of `state`).
-fn loadFontRaylibBitmapImpl(
-    gpa: Allocator,
-    state: *FontCache,
-    tracelog: *const core_module.TraceLogState,
-) !void {
-    if (state.loaded) {
-        return;
-    }
-    // Lazy-allocate the 114 KB bitmap-path scratch.  Leaves the
-    // wasm binary clean for apps using only the TTF path.
-    if (state.buffers == null) {
-        state.buffers = try gpa.create(FontCacheBuffers);
-        state.buffers.?.* = .{};
-    }
-    const bufs: *FontCacheBuffers = state.buffers.?;
-
-    // Unpack the 1-bit-per-pixel font data into RGBA8.  Mirrors the C loop
-    // verbatim: for i = 0 in 32-pixel strides, walk the corresponding u32
-    // word from bit 31 down to bit 0.  Bit set -> opaque white; bit clear
-    // -> transparent white.
-    var counter: usize = 0;
-    var i: usize = 0;
-    const total_pixels: usize = atlas_size * atlas_size;
-    while (i < total_pixels) : (i += 32) {
-        const word: u32 = default_font_data[counter];
-        var j: i32 = 31;
-        while (j >= 0) : (j -= 1) {
-            const px_idx: usize = i + _usize(j);
-            const bit_set: bool = (word & (@as(u32, 1) << @intCast(j))) != 0;
-            const off: usize = px_idx * 4;
-            bufs.atlas_pixels[off + 0] = 0xFF;
-            bufs.atlas_pixels[off + 1] = 0xFF;
-            bufs.atlas_pixels[off + 2] = 0xFF;
-            bufs.atlas_pixels[off + 3] = if (bit_set) 0xFF else 0x00;
-        }
-        counter += 1;
-    }
-
-    // Upload the unpacked atlas to the GPU.
-    _ = atlas_size;
-    const tex_id: u32 = cpuAtlasTextureId();
-    if (tex_id == 0) {
-        core_module.traceLog(tracelog, .err, "FONT: Default font texture upload failed", .{});
-        return;
-    }
-
-    // Lay out glyph rectangles.  Same packing as raylib: glyphs flow
-    // left-to-right with a 1-pixel divisor; wrap to the next row when a
-    // glyph would overrun the atlas width.  All glyphs are 10 pixels tall.
-    var current_line: i32 = 0;
-    var current_pos_x: i32 = chars_divisor;
-    var test_pos_x: i32 = chars_divisor;
-
-    // Running offset into bufs.glyph_pixels - bytes consumed so far.
-    var glyph_byte_off: usize = 0;
-
-    for (0..glyph_count) |k| {
-        bufs.glyphs_buf[k].value = 32 + _i32(k);
-
-        bufs.recs_buf[k][0] = @floatFromInt(current_pos_x);
-        bufs.recs_buf[k][1] = @floatFromInt(chars_divisor + current_line * (glyph_height + chars_divisor));
-        bufs.recs_buf[k].width = @floatFromInt(chars_width[k]);
-        bufs.recs_buf[k].height = @floatFromInt(glyph_height);
-
-        test_pos_x += @as(i32, chars_width[k]) + chars_divisor;
-
-        if (test_pos_x >= atlas_size) {
-            current_line += 1;
-            current_pos_x = 2 * chars_divisor + @as(i32, chars_width[k]);
-            test_pos_x = current_pos_x;
-
-            bufs.recs_buf[k][0] = @floatFromInt(chars_divisor);
-            bufs.recs_buf[k][1] = @floatFromInt(chars_divisor + current_line * (glyph_height + chars_divisor));
-        } else {
-            current_pos_x = test_pos_x;
-        }
-
-        // Default font has no per-glyph offset / advance; rendering uses
-        // the rectangle width as the advance.  (The C original sets these
-        // to 0 and lets `MeasureTextEx` handle advance via the rec width.)
-        bufs.glyphs_buf[k].offsetX = 0;
-        bufs.glyphs_buf[k].offsetY = 0;
-        bufs.glyphs_buf[k].advanceX = 0;
-
-        // Carve a per-glyph CPU bitmap out of `bufs.glyph_pixels` by
-        // copying the glyph's rectangle from `bufs.atlas_pixels`.  This
-        // makes `imageDrawTextWithFont` work for the default font.
-        const gw: usize = @intCast(chars_width[k]);
-        const gh: usize = @intCast(glyph_height);
-        const gbytes: usize = gw * gh * 4;
-        const dst_slice: []u8 = bufs.glyph_pixels[glyph_byte_off .. glyph_byte_off + gbytes];
-        const rx: usize = @trunc(bufs.recs_buf[k][0]);
-        const ry: usize = @trunc(bufs.recs_buf[k][1]);
-        var row: usize = 0;
-        while (row < gh) : (row += 1) {
-            const src_off: usize = ((ry + row) * @as(usize, atlas_size) + rx) * 4;
-            const dst_off: usize = row * gw * 4;
-            @memcpy(dst_slice[dst_off .. dst_off + gw * 4], bufs.atlas_pixels[src_off .. src_off + gw * 4]);
-        }
-        bufs.glyphs_buf[k].image = .{
-            .data = @ptrCast(dst_slice.ptr),
-            .width = chars_width[k],
-            .height = glyph_height,
-            .mipmaps = 1,
-            .format = pixelformat_rgba8,
-        };
-        glyph_byte_off += gbytes;
-    }
-
-    // Populate the Font struct.
-    state.font.baseSize = glyph_height;
-    state.font.glyphCount = glyph_count;
-    state.font.glyphPadding = 0;
-    state.font.texture = .{
-        .id = tex_id,
-        .width = atlas_size,
-        .height = atlas_size,
-        .mipmaps = 1,
-        .format = pixelformat_rgba8,
-    };
-    state.font.recs = @ptrCast(&bufs.recs_buf);
-    state.font.glyphs = @ptrCast(&bufs.glyphs_buf);
-
-    state.loaded = true;
-    core_module.traceLog(tracelog, .info, "FONT: Default font loaded ({d} glyphs)", .{glyph_count});
-}
-
-/// **Legacy alternative:** load the original raylib 8x10
-/// bitmap font as the default.  Available for callers who
-/// want the pixel-perfect retro aesthetic (or who can't
-/// afford the ~34 KB Atkinson TTF in their wasm).  Most code
-/// should use `loadFontDefault(gpa, state)` instead.
-/// Lazily allocates `state.buffers` (~114 KB).  The four big
-/// arrays previously lived inline on FontCache; moving them
-/// behind a pointer dropped ~228 KB of vestigial zero-init
-/// templates from the wasm binary (the TTF path doesn't need
-/// them and didn't use them).
-/// Mutates: `state.*` (atlas, glyphs, font, `loaded` flag).
-/// Without a GPU (host tests) this is a no-op.
-pub fn loadFontRaylibBitmap(gpa: Allocator, state: *FontCache) !void {
-    if (comptime has_gpu) {
-        var default_sink: core_module.TraceLogState = .{};
-        try loadFontRaylibBitmapImpl(gpa, state, &default_sink);
-    }
-}
-
-/// Free the GPU texture backing the default font and reset the
-/// cache to its uninitialized state.  After this call,
-/// `getFontDefault` returns a zero `Font` until `loadFontDefault`
-/// runs again.
-/// Mutates: `state.*` (clears `loaded`, zeroes the live `Font`).
-/// Side effect: a `rlgl.fwd.rlUnloadTexture` JS-bridge call.
-/// No `gl: *GlState` parameter - the texture deletion is
-/// performed by JS directly via the GL texture id, not via any
-/// rlgl batch state.
-pub fn unloadFontRaylibBitmapImpl(gpa: Allocator, state: *FontCache) void {
-    if (!state.loaded) {
-        return;
-    }
-    // GL-retirement P5d: no GPU-side unload - the renderer owns residency.
-    state.font.texture.id = 0;
-    state.font.glyphs = null;
-    state.font.recs = null;
-    state.font.glyphCount = 0;
-    state.loaded = false;
-    if (state.buffers) |bufs| {
-        gpa.destroy(bufs);
-        state.buffers = null;
-    }
-}
-
-/// Pair with `loadFontRaylibBitmap`.  Frees the on-demand
-/// `state.buffers` allocation (the 114 KB block holding the
-/// atlas + glyphs scratch).
-pub fn unloadFontRaylibBitmap(gpa: Allocator, state: *FontCache) void {
-    if (comptime has_gpu) {
-        unloadFontRaylibBitmapImpl(gpa, state);
-    }
-}
 fn rlPushMatrix(gl: anytype) void {
     gl.pushMatrix();
 }
@@ -1221,6 +567,7 @@ pub fn nextCodepoint(s: []const u8) DecodedCodepoint {
 /// Walk backward from byte position `end_offset` (exclusive) to find the
 /// start of the previous codepoint. Returns the decoded codepoint and
 /// its byte length.
+// lint:off dead-code: raylib UTF-8 text parity
 pub fn prevCodepoint(s: []const u8, end_offset: usize) DecodedCodepoint {
     if (end_offset == 0) {
         return .{ .codepoint = 0x3f, .bytes = 1 };
@@ -1262,6 +609,7 @@ pub const Utf8Bytes = struct {
 
 /// Encode one codepoint to UTF-8. Returns by value - caller doesn't need
 /// to allocate or worry about lifetime.
+// lint:off dead-code: raylib UTF-8 text parity
 pub fn encodeCodepoint(codepoint: u21) Utf8Bytes {
     var out = Utf8Bytes{};
     if (codepoint <= 0x7f) {
@@ -1288,6 +636,7 @@ pub fn encodeCodepoint(codepoint: u21) Utf8Bytes {
 
 // Manipulation (allocating - caller owns result)
 /// Convert ASCII letters to upper-case. Caller owns the returned slice.
+// lint:off dead-code: raylib text utility parity
 pub fn upper(allocator: Allocator, s: []const u8) Allocator.Error![]u8 {
     const out: []u8 = try allocator.alloc(u8, s.len);
     for (s, 0..) |c, i| {
@@ -1306,6 +655,7 @@ pub fn lower(allocator: Allocator, s: []const u8) Allocator.Error![]u8 {
 }
 
 /// snake_case -> PascalCase.
+// lint:off dead-code: raylib text utility parity
 pub fn pascal(allocator: Allocator, s: []const u8) Allocator.Error![]u8 {
     if (s.len == 0) {
         return allocator.alloc(u8, 0);
@@ -1339,6 +689,7 @@ pub fn pascal(allocator: Allocator, s: []const u8) Allocator.Error![]u8 {
 }
 
 /// CamelCase -> snake_case.
+// lint:off dead-code: raylib text utility parity
 pub fn snake(allocator: Allocator, s: []const u8) Allocator.Error![]u8 {
     var out = try ArrayList(u8).initCapacity(allocator, s.len * 2);
     defer out.deinit(allocator);
@@ -1356,6 +707,7 @@ pub fn snake(allocator: Allocator, s: []const u8) Allocator.Error![]u8 {
 }
 
 /// snake_case -> camelCase.
+// lint:off dead-code: raylib text utility parity
 pub fn camel(allocator: Allocator, s: []const u8) Allocator.Error![]u8 {
     if (s.len == 0) {
         return allocator.alloc(u8, 0);
@@ -1384,6 +736,7 @@ pub fn camel(allocator: Allocator, s: []const u8) Allocator.Error![]u8 {
 }
 
 /// Strip space characters.
+// lint:off dead-code: raylib text utility parity
 pub fn removeSpaces(
     allocator: Allocator,
     s: []const u8,
@@ -1400,6 +753,7 @@ pub fn removeSpaces(
 
 /// Substring extraction by byte offset and length. Out-of-range
 /// positions return an empty slice; over-long lengths are clamped.
+// lint:off dead-code: raylib text utility parity
 pub fn substring(
     allocator: Allocator,
     s: []const u8,
@@ -1415,6 +769,7 @@ pub fn substring(
 
 /// Replace all occurrences of `search` with `replacement`. Empty
 /// `search` is a no-op (returns a copy of `s`).
+// lint:off dead-code: raylib text utility parity
 pub fn replace(
     allocator: Allocator,
     s: []const u8,
@@ -1457,6 +812,7 @@ pub fn insert(
 
 // Splitting / joining
 /// Split iterator - no allocation. Use this when you can.
+// lint:off dead-code: raylib text utility parity
 pub fn split(
     s: []const u8,
     delimiter: u8,
@@ -1467,6 +823,7 @@ pub fn split(
 /// Allocating split - returns a slice of slices that all reference into
 /// the original `s` (the slices themselves are not duped). Free with
 /// `allocator.free(result)`.
+// lint:off dead-code: raylib text utility parity
 pub fn splitAlloc(
     allocator: Allocator,
     s: []const u8,
@@ -1482,6 +839,7 @@ pub fn splitAlloc(
 }
 
 /// Join a list of slices with `delimiter` between each. Wraps std.mem.join.
+// lint:off dead-code: raylib text utility parity
 pub fn join(
     allocator: Allocator,
     parts: []const []const u8,
@@ -1493,11 +851,13 @@ pub fn join(
 // Search / comparison (no alloc)
 /// Find the first occurrence of `needle` in `haystack`. Returns null if
 /// not found. Wraps `std.mem.indexOf`.
+// lint:off dead-code: raylib text utility parity
 pub fn findIndex(haystack: []const u8, needle: []const u8) ?usize {
     return indexOf(u8, haystack, needle);
 }
 
 /// Wraps `std.mem.eql`. Exists for symmetry with raylib's TextIsEqual.
+// lint:off dead-code: raylib text utility parity
 pub fn isEqual(a: []const u8, b: []const u8) bool {
     return eql(u8, a, b);
 }
@@ -1505,12 +865,14 @@ pub fn isEqual(a: []const u8, b: []const u8) bool {
 // Numeric parsing - returns errors instead of silently sentinel
 /// Parse a base-10 signed integer. Returns ParseIntError on malformed
 /// input. Unlike raylib's TextToInteger, does not silently return 0.
+// lint:off dead-code: raylib text utility parity
 pub fn toInteger(s: []const u8) std.fmt.ParseIntError!i32 {
     return parseInt(i32, s, 10);
 }
 
 /// Parse a float. Wraps `std.fmt.parseFloat`; full IEEE-754 + scientific
 /// notation handling unlike raylib's basic decimal parser.
+// lint:off dead-code: raylib text utility parity
 pub fn toFloat(s: []const u8) std.fmt.ParseFloatError!f32 {
     return parseFloat(f32, s);
 }
@@ -1555,11 +917,13 @@ pub fn getGlyphIndex(font: Font, codepoint: u21) usize {
 }
 
 /// Get glyph metrics for a codepoint.
+// lint:off dead-code: raylib font glyph parity
 pub fn getGlyphInfo(font: Font, codepoint: u21) GlyphInfo {
     return font.glyphs[getGlyphIndex(font, codepoint)];
 }
 
 /// Get the source rectangle of a glyph in the font's atlas texture.
+// lint:off dead-code: raylib font glyph parity
 pub fn getGlyphAtlasRec(font: Font, codepoint: u21) Rectangle {
     return font.recs[getGlyphIndex(font, codepoint)];
 }
@@ -2032,6 +1396,7 @@ const GlyphRun = struct {
 /// font has a face and the backend supports it, else from the baked atlas.
 /// Reads: nothing besides arguments.
 /// Mutates: `gl.*` (rlgl batch - vertices appended).
+// lint:off dead-code: raylib text drawing parity
 pub fn drawCodepoint(
     gl: anytype,
     font: Font,
@@ -2165,6 +1530,7 @@ pub fn draw(
 /// Mutates: `gl.*` - matrix stack push/translate/rotate is
 /// balanced (caller's transform is restored at return); the
 /// rlgl batch is appended via `drawWithFont`.
+// lint:off dead-code: raylib text drawing parity
 pub fn drawPro(
     gl: anytype,
     line_spacing: i32,
@@ -2195,6 +1561,7 @@ pub fn drawPro(
 /// when codepoints contain `'\n'`).
 /// Mutates: `gl.*` (rlgl batch - one quad per renderable
 /// codepoint).
+// lint:off dead-code: raylib text drawing parity
 pub fn drawCodepoints(
     gl: anytype,
     line_spacing: i32,
@@ -2334,6 +1701,7 @@ pub fn measure(
 /// caller already has decoded glyphs (e.g. a layout cache).
 /// Reads: `line_spacing` (px gap between lines, only consulted
 /// when codepoints contain '\n').
+// lint:off dead-code: raylib text measurement parity
 pub fn measureCodepoints(
     line_spacing: i32,
     font: Font,
@@ -2454,6 +1822,7 @@ pub fn measureCodepoints(
 // Zig callers within s.zig use the `*Z`-suffixed helpers above, which
 // take `u21`.
 
+// lint:off dead-code: raylib font validity parity
 pub fn isFontValid(font: Font) bool {
     return isFontValidZ(font);
 }
@@ -2479,6 +1848,7 @@ pub fn isFontValid(font: Font) bool {
 /// Invalid UTF-8 sequences yield a `'?'` (0x3F) replacement codepoint,
 /// matching `nextCodepoint`'s lenient behaviour and what raylib does
 /// at the public boundary.
+// lint:off dead-code: raylib UTF-8 text parity
 pub fn loadCodepoints(
     gpa: Allocator,
     s: []const u8,
@@ -2507,6 +1877,7 @@ pub fn loadCodepoints(
 /// Empty input returns an empty sentinel-terminated slice.
 /// Invalid codepoints (above 0x10FFFF or in the surrogate range)
 /// are emitted as the replacement character (U+FFFD).
+// lint:off dead-code: raylib UTF-8 text parity
 pub fn loadUTF8(
     gpa: Allocator,
     codepoints: []const i32,
@@ -2664,6 +2035,7 @@ pub fn imageDrawTextWithFont(
 /// Reads: `font_cache.font` (the loaded default `Font`).
 /// Mutates: `dst.*` (rasterizes glyphs into the image's pixel
 /// buffer).
+// lint:off dead-code: raylib CPU image text parity
 pub fn imageDrawText(
     dst: *Image,
     font_cache: *const FontCache,
@@ -2690,271 +2062,6 @@ pub fn imageDrawText(
         spacing,
         color,
     );
-}
-
-// ---- DrawFPS - uses Zig formatting instead of textFormat's static buffer
-
-const lime: Color = .{ .r = 0, .g = 158, .b = 47, .a = 255 };
-const orange: Color = .{ .r = 255, .g = 161, .b = 0, .a = 255 };
-const red: Color = .{ .r = 230, .g = 41, .b = 55, .a = 255 };
-
-/// Draw the current FPS at (`pos_x`, `pos_y`).  Color codes:
-///   >= 30 fps  ->  lime    (good)
-///   15-29 fps ->  orange  (warning)
-///   < 15 fps  ->  red     (low)
-/// Uses 20-pixel default font.
-/// Reads `fps.average` (rolling FPS via `core.getFPS`),
-/// `font_cache.font` (default `Font` for the digit glyphs).
-/// Mutates `gl.*` (rlgl batch - one quad per digit + " FPS"
-/// suffix).
-pub fn drawFPS(
-    gl: anytype,
-    font_cache: *const FontCache,
-    fps: *const core_module.FpsState,
-    pos_x: i32,
-    pos_y: i32,
-) void {
-    requireGl(gl);
-    const fps_value: i32 = core_module.getFPS(fps);
-    const color: Color = if (fps_value >= 30) lime else if (fps_value >= 15) orange else red;
-    var buf: [16]u8 = undefined;
-    // raylib's format is "%2i FPS" - 2-wide right-justified integer.
-    const s: [:0]const u8 = std.fmt.bufPrintSentinel(&buf, "{d:>2} FPS", .{fps_value}, 0) catch return;
-    // Default text fns use line_spacing=2 throughout zimr; FPS
-    // is a single-line string so the value never matters.
-    draw(gl, font_cache, 2, s, @intCast(pos_x), @intCast(pos_y), 20, color);
-}
-
-// ---- Drawing
-/// Draw a single codepoint glyph from `font` at `position`.
-/// Wrapper around the lower-level `drawCodepoint` matching
-/// raylib's `DrawTextCodepoint` shape.
-/// Reads `font.glyphs` / `font.recs` (glyph metrics + atlas
-/// rect for the codepoint).
-/// Mutates `gl.*` (rlgl batch - one textured quad).
-pub fn drawTextCodepoint(
-    gl: anytype,
-    font: Font,
-    codepoint: i32,
-    position: Vec2,
-    fontSize: f32,
-    tint: Color,
-) void {
-    requireGl(gl);
-    drawCodepoint(gl, font, @intCast(codepoint), position, fontSize, tint);
-}
-
-// ---- C-shape `[*:0]const u8` draw / measure wrappers DELETED
-// raylib's `DrawText`, `DrawTextEx`, `DrawTextPro`, `MeasureText`,
-// `MeasureTextEx` took a null-terminated C string.  zimr already
-// had Zig-native slice-shape implementations under shorter names
-// (`draw`, `drawWithFont`, `drawPro`, `measure`, `measureWithFont`) - the C-
-// shape variants were thin `[*:0]` -> slice wrappers.
-// Migration cheat sheet:
-//   z.text.drawText("hi", x, y, sz, c)        -> z.text.draw("hi", x, y, sz, c)
-//   z.text.drawTextEx(font, "hi", p, sz, sp, c)-> z.text.drawWithFont(font, "hi", p, sz, sp, c)
-//   z.text.measureText("hi", sz)              -> z.text.measure("hi", sz)
-//   z.text.measureTextWithFont(font, "hi", sz, sp)  -> z.text.measureWithFont(font, "hi", sz, sp)
-// Zig string literals (`"hi"`) coerce to both `[*:0]const u8` and
-// `[]const u8`, so existing call sites with literals just work.
-// For runtime-built strings, you keep the slice you already have
-// and skip the `@ptrCast(buf.ptr)` dance.
-
-/// Draw a slice of decoded codepoints with `font` at `position`,
-/// honouring `\n` (newline advances by `fontSize + line_spacing`).
-/// Pure forwarder over `drawCodepoint` - useful when the caller
-/// already has a decoded codepoint buffer (e.g. shaping output)
-/// and wants to skip the UTF-8 redecoding `drawWithFont` would do.
-/// Reads: `line_spacing` (vertical gap between wrapped lines).
-/// Writes: implicit GL draw state via `drawCodepoint`.
-pub fn drawTextCodepoints(
-    gl: anytype,
-    line_spacing: i32,
-    font: Font,
-    codepoints: []const i32,
-    position: Vec2,
-    fontSize: f32,
-    spacing: f32,
-    tint: Color,
-) void {
-    requireGl(gl);
-    // Inline the loop so we don't have to allocate a u21 buffer.
-    const run: GlyphRun = .init(gl, font, fontSize, tint);
-    var off_y: f32 = 0;
-    var off_x: f32 = 0;
-    for (codepoints) |cp_raw| {
-        const cp: u21 = @intCast(cp_raw);
-        const idx: usize = getGlyphIndex(font, cp);
-        if (cp == '\n') {
-            off_y += fontSize + _f32(line_spacing);
-            off_x = 0;
-        } else {
-            if (cp != ' ' and cp != '\t') {
-                run.drawGlyph(gl, cp, idx, .{ position[0] + off_x, position[1] + off_y });
-            }
-            off_x += run.advance(idx) + spacing;
-        }
-    }
-}
-
-// ---- Measurement
-// C-shape `measureText` / `measureTextWithFont` removed - see deletion
-// marker above.  Use `measure` / `measureWithFont` (slice-shape).
-
-/// Measure rendered dimensions of a slice of decoded codepoints
-/// at `fontSize` and per-glyph `spacing`.  Multi-line strings
-/// (codepoints containing `'\n'`) advance the height by
-/// `fontSize + line_spacing` per newline.
-/// Reads: `line_spacing` (only matters when `codepoints`
-/// contains '\n').
-pub fn measureTextCodepoints(
-    line_spacing: i32,
-    font: Font,
-    codepoints: []const i32,
-    fontSize: f32,
-    spacing: f32,
-) Vec2 {
-    var result: Vec2 = .{ 0, 0 };
-    if (font.texture.id == 0 or codepoints.len == 0) {
-        return result;
-    }
-    const face: ?*const FontFace = fontFace(font);
-    var width: f32 = 0;
-    var temp_width: f32 = 0;
-    var height: f32 = fontSize;
-    var glyph_counter: i32 = 0;
-    var temp_glyph_counter: i32 = 0;
-    for (codepoints) |cp_raw| {
-        const cp: u21 = @intCast(cp_raw);
-        const idx: usize = getGlyphIndex(font, cp);
-        if (cp != '\n') {
-            glyph_counter += 1;
-            width += scaledAdvance(font, face, cp, idx, fontSize);
-        } else {
-            if (temp_width < width) {
-                temp_width = width;
-            }
-            width = 0;
-            glyph_counter = 0;
-            height += fontSize + _f32(line_spacing);
-        }
-        if (temp_glyph_counter < glyph_counter) {
-            temp_glyph_counter = glyph_counter;
-        }
-    }
-    if (temp_width < width) {
-        temp_width = width;
-    }
-    result[0] = temp_width + _f32(temp_glyph_counter - 1) * spacing;
-    result[1] = height;
-    return result;
-}
-
-// ---- Splitting / joining / replacing / inserting REMOVED in Phase D.2
-// raylib's `textSplit`, `textJoin`, `textReplace`, `textInsert`
-// returned pointers into shared module-level static buffers
-// (`split_buffer`, `split_pointers`, `join_buffer`, `text_buffer`).
-// Same multi-app correctness hazard as the case-conversion helpers
-// removed above.  Zero callers in zimr's tree at delete time.
-// Users wanting these reach for `std.mem.split` / `std.mem.join` /
-// `std.mem.replaceOwned` / manual string ops directly.
-
-// ===========================================================================
-// Atlas baker - TrueType glyphs -> packed RGBA8 atlas image
-// ===========================================================================
-// Takes a parsed TrueType font and a list of codepoints to bake,
-// rasterizes each glyph at the requested pixel size, packs the
-// rectangles into a single RGBA8 atlas image, and returns the
-// CPU-side atlas plus parallel arrays of per-glyph metrics
-// (`GlyphInfo`) and atlas source rectangles (`Rectangle`).
-// The output `FontAtlas` matches the shape that `Font` expects
-// `glyphs[i]` and `recs[i]` correspond to `codepoints[i]` in the
-// caller's input order - so wiring it into a `Font` is a
-// trivial copy (Turn 13's job).
-// Pixel format: RGBA8.  Each glyph pixel is `(255, 255, 255, alpha)`
-// where alpha is the rasterizer's grayscale value (0 = transparent,
-// 255 = opaque).  Matches the "white s, alpha mask" pattern that
-// the rest of zimr's draw path expects.
-// Allocation: every output (image, glyphs, recs) is allocated via
-// `gpa`.  Caller owns; deinit via `FontAtlas.deinit(gpa)` or by
-// freeing the constituent pieces individually.
-
-// Internal: per-codepoint metadata captured during the metrics pass
-// and reused during the rasterization pass.
-
-/// raylib-compatible name for `bakeFontAtlas`.  raylib's
-/// `GenImageFontAtlas` returns `(image, recs)` via an out-param;
-/// we return the full `FontAtlas` (image + glyphs + recs +
-/// metadata) which is a strict superset.
-pub fn genImageFontAtlas(
-    gpa: Allocator,
-    font: *const truetype.Font,
-    font_size: i32,
-    codepoints: []const u21,
-    padding: i32,
-) !FontAtlas {
-    return bakeFontAtlas(gpa, font, font_size, codepoints, padding);
-}
-
-test "genImageFontAtlas: signature is reachable as a function pointer" {
-    // Following the convention in text_test.zig: real-data exercise
-    // happens via the wasm example path (text_layout.zig), which the
-    // smoke build runs.  The host test just verifies the public
-    // surface compiles + can be taken by reference.
-    const fn_ptr: @TypeOf(genImageFontAtlas) = genImageFontAtlas;
-    _ = fn_ptr;
-}
-
-// ===========================================================================
-// loadFontFromTtfData - end-to-end: parse TTF -> bake atlas -> upload -> Font
-// ===========================================================================
-// One-call entry point for loading a custom font from in-memory TTF
-// or OTF bytes.  Combines `truetype.loadFontFromTtf`,
-// `bakeFontAtlas`, and a GPU upload via `rlgl.fwd.rlLoadTexture`.
-// Output is a `Font` shaped exactly like raylib's - so
-// `drawTextEx`, `measureTextWithFont`, and `unloadFont` all work
-// unchanged.
-// Memory ownership:
-//   - Caller retains `ttf_bytes`; the parsed Font borrows them and
-//     must be discarded (or `ttf_bytes` kept alive) for as long as
-//     the returned Font is used.  In practice you'd keep an
-//     `@embedFile(...)` or fetched-asset buffer alive for the
-//     lifetime of the Font.
-//   - The returned `Font` owns its `glyphs[]`, `recs[]`, and
-//     GPU `texture`.  Free with `unloadFont(gpa, font)` using the
-//     same allocator.
-//   - The CPU atlas image is freed inside this function after the
-//     GPU upload - only the GPU texture survives.
-// Defaults:
-//   - For convenience, `default_codepoints_ascii` covers ASCII
-//     32..126 (95 glyphs, the printable subset), which matches
-//     raylib's `LoadFont` default.
-
-/// Comptime-baked default codepoint set: ASCII printable range
-/// (space through tilde, 95 codepoints).  Pass to
-/// `loadFontFromTtfData` when you want raylib-compatible default
-/// coverage.
-pub const default_codepoints_ascii: [95]u21 = blk: {
-    var cps: [95]u21 = undefined;
-    for (0..95) |i| {
-        cps[i] = @intCast(32 + i);
-    }
-    break :blk cps;
-};
-
-/// raylib-name alias for `loadFontFromTtfData` - `LoadFontFromMemory`
-/// in raylib's vocabulary.  raylib's signature takes a `fileType`
-/// string (".ttf" / ".otf") that we ignore (we only support TTF /
-/// OTF via stb_truetype anyway).  Provided for callers porting
-/// from raylib who want familiar names.
-pub fn loadFontFromMemory(
-    gpa: Allocator,
-    ttf_bytes: []const u8,
-    font_size: i32,
-    codepoints: []const u21,
-    padding: i32,
-) LoadFontError!Font {
-    return loadFontFromTtfData(gpa, ttf_bytes, font_size, codepoints, padding);
 }
 
 // ===========================================================================
@@ -3422,7 +2529,7 @@ test "bakeFontAtlas: empty codepoints returns NoCodepoints" {
     // any Font methods in this error path, so a zeroed one is fine.
     // (Reaching for codepointGlyphIndex would crash; this test
     // exercises the early-return before that.)
-    var fake_font: truetype_mod.Font = undefined;
+    var fake_font: truetype.Font = undefined;
     const codepoints = [_]u21{};
     const result: anyerror!FontAtlas = bakeFontAtlas(ta, &fake_font, 16, &codepoints, 0);
     try expectError(error.NoCodepoints, result);
@@ -3440,49 +2547,8 @@ test "FontAtlas: deinit signature is reachable" {
     _ = deinit_ptr;
 }
 
-// loadFontFromTtfData - surface-level tests
-// We can verify:
-//   - default_codepoints_ascii has the expected size + content
-//   - LoadFontError union has the expected variants
-//   - The function signature compiles and is reachable
-// Real visual / metric correctness gets verified in Turn 14 when
-// examples/text_layout.zig is updated to load a TTF.
-test "default_codepoints_ascii: covers ASCII 32..126 inclusive" {
-    try expect(default_codepoints_ascii.len == 95);
-    try expect(default_codepoints_ascii[0] == 32);
-    try expect(default_codepoints_ascii[94] == 126);
-    // Spot-check: position 33 should be '!' = 33
-    try expect(default_codepoints_ascii[1] == 33);
-    // Spot-check: position 'A' = 65, index = 65 - 32 = 33
-    try expect(default_codepoints_ascii[33] == 65);
-}
-
-test "loadFontFromTtfData: signature is reachable as a function pointer" {
-    const fn_ptr: @TypeOf(loadFontFromTtfData) = loadFontFromTtfData;
-    _ = fn_ptr;
-}
-
-test "LoadFontError: contains the documented variants" {
-    // Compile-time check - these names must resolve and round-trip
-    // through equality checks.
-    const E = LoadFontError;
-    const v1: E = error.NoCodepoints;
-    const v2: E = error.AtlasOverflow;
-    const v3: E = error.GpuUploadFailed;
-    const v4: E = error.OutOfMemory;
-    const v5: E = error.TtfParseFailed;
-    try expect(v1 == error.NoCodepoints);
-    try expect(v2 == error.AtlasOverflow);
-    try expect(v3 == error.GpuUploadFailed);
-    try expect(v4 == error.OutOfMemory);
-    try expect(v5 == error.TtfParseFailed);
-}
-
 // ===========================================================================
-// unloadFontData / unloadFont / Font.deinit signatures and leak-tightness
-// Added in aggressive sweep along with the [*]->slice migration:
-// `unloadFontData` now takes `[]GlyphInfo`, `Font.deinit` takes a real
-// allocator (was previously broken - wrong arity, never compiled).
+// unloadFontData leak-tightness
 // ===========================================================================
 
 test "unloadFontData: empty slice is a silent no-op" {
@@ -3515,16 +2581,6 @@ test "unloadFontData: frees the slice without leaks" {
     unloadFontData(ta, glyphs);
     // If `unloadFontData` leaks, std.testing.allocator catches it at
     // test-end.  No explicit assertion needed.
-}
-
-test "unloadFont: signature takes allocator + font_cache + font (regression)" {
-    // Compile-time signature check: `unloadFont` must take
-    // `(gpa: Allocator, font_cache: *const FontCache,
-    // font: Font)`.  Catches accidental signature
-    // regressions (the old `Font.deinit(font)` shape was a
-    // never-compiled bug; this is its successor regression).
-    const sig: fn (Allocator, *const FontCache, Font) void = unloadFont;
-    _ = sig;
 }
 
 const errors = @import("errors.zig");
@@ -3586,6 +2642,7 @@ pub fn imageTextWithFont(
 /// when `s` contains '\n').
 /// Empty string returns a 1x1 transparent image (so the result is
 /// always valid for `imageDraw` etc.).
+// lint:off dead-code: raylib CPU image text parity
 pub fn imageText(
     gpa: Allocator,
     font_cache: *const text2d.FontCache,

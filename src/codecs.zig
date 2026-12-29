@@ -780,8 +780,8 @@ pub const png = struct {
         // Decode it back and check we got the same pixels out.
         const decoded: Image = try decode(allocator, png_bytes);
         defer decoded.deinit(allocator);
-        try std.testing.expectEqual(@as(u32, 4), decoded.width);
-        try std.testing.expectEqual(@as(u32, 4), decoded.height);
+        try expectEqual(@as(u32, 4), decoded.width);
+        try expectEqual(@as(u32, 4), decoded.height);
         try bvh_expectEqualSlices(u8, &pixels, decoded.pixels);
     }
 
@@ -807,11 +807,11 @@ pub const png = struct {
         // Check IHDR width/height fields (offsets 16-23 from start of file)
         const w = readInt(u32, png_bytes[16..20], .big);
         const h = readInt(u32, png_bytes[20..24], .big);
-        try std.testing.expectEqual(@as(u32, 7), w);
-        try std.testing.expectEqual(@as(u32, 3), h);
+        try expectEqual(@as(u32, 7), w);
+        try expectEqual(@as(u32, 3), h);
         // bit depth at 24, color type at 25
-        try std.testing.expectEqual(@as(u8, 8), png_bytes[24]);
-        try std.testing.expectEqual(@as(u8, 6), png_bytes[25]);
+        try expectEqual(@as(u8, 8), png_bytes[24]);
+        try expectEqual(@as(u8, 6), png_bytes[25]);
     }
 
     /// Test helper: build a minimal PNG with arbitrary bit_depth, color_type, optional PLTE/tRNS,
@@ -1056,87 +1056,87 @@ pub const png = struct {
     test "decode: 4x4 RGBA - header" {
         const img: Image = try decode(testing_allocator, &png_4x4_rgba);
         defer img.deinit(testing_allocator);
-        try std.testing.expectEqual(@as(u32, 4), img.width);
-        try std.testing.expectEqual(@as(u32, 4), img.height);
-        try std.testing.expectEqual(@as(usize, 64), img.pixels.len); // 4*4*4
+        try expectEqual(@as(u32, 4), img.width);
+        try expectEqual(@as(u32, 4), img.height);
+        try expectEqual(@as(usize, 64), img.pixels.len); // 4*4*4
     }
 
     test "decode: 4x4 RGBA - top-left pixel is red" {
         const img: Image = try decode(testing_allocator, &png_4x4_rgba);
         defer img.deinit(testing_allocator);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[0]); // R
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[1]); // G
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[2]); // B
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[3]); // A
+        try expectEqual(@as(u8, 255), img.pixels[0]); // R
+        try expectEqual(@as(u8, 0), img.pixels[1]); // G
+        try expectEqual(@as(u8, 0), img.pixels[2]); // B
+        try expectEqual(@as(u8, 255), img.pixels[3]); // A
     }
 
     test "decode: 4x4 RGBA - top-right pixel is green" {
         const img: Image = try decode(testing_allocator, &png_4x4_rgba);
         defer img.deinit(testing_allocator);
         // Pixel (3, 0): row 0, col 3 -> byte index (0*4 + 3) * 4 = 12
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[12]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[13]);
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[14]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[15]);
+        try expectEqual(@as(u8, 0), img.pixels[12]);
+        try expectEqual(@as(u8, 255), img.pixels[13]);
+        try expectEqual(@as(u8, 0), img.pixels[14]);
+        try expectEqual(@as(u8, 255), img.pixels[15]);
     }
 
     test "decode: 4x4 RGBA - bottom-left pixel is blue" {
         const img: Image = try decode(testing_allocator, &png_4x4_rgba);
         defer img.deinit(testing_allocator);
         // Pixel (0, 3): row 3, col 0 -> byte (3*4 + 0) * 4 = 48
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[48]);
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[49]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[50]);
+        try expectEqual(@as(u8, 0), img.pixels[48]);
+        try expectEqual(@as(u8, 0), img.pixels[49]);
+        try expectEqual(@as(u8, 255), img.pixels[50]);
     }
 
     test "decode: 4x4 RGBA - bottom-right pixel is white" {
         const img: Image = try decode(testing_allocator, &png_4x4_rgba);
         defer img.deinit(testing_allocator);
         // Pixel (3, 3) -> byte (3*4 + 3) * 4 = 60
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[60]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[61]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[62]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[63]);
+        try expectEqual(@as(u8, 255), img.pixels[60]);
+        try expectEqual(@as(u8, 255), img.pixels[61]);
+        try expectEqual(@as(u8, 255), img.pixels[62]);
+        try expectEqual(@as(u8, 255), img.pixels[63]);
     }
 
     test "decode: 2x2 grayscale expands to RGBA8 with alpha=255" {
         const img: Image = try decode(testing_allocator, &png_2x2_gray);
         defer img.deinit(testing_allocator);
-        try std.testing.expectEqual(@as(u32, 2), img.width);
-        try std.testing.expectEqual(@as(u32, 2), img.height);
-        try std.testing.expectEqual(@as(usize, 16), img.pixels.len); // 2*2*4
+        try expectEqual(@as(u32, 2), img.width);
+        try expectEqual(@as(u32, 2), img.height);
+        try expectEqual(@as(usize, 16), img.pixels.len); // 2*2*4
         // Pixel (0,0) is black -> R=G=B=0, A=255
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[0]);
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[1]);
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[2]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[3]);
+        try expectEqual(@as(u8, 0), img.pixels[0]);
+        try expectEqual(@as(u8, 0), img.pixels[1]);
+        try expectEqual(@as(u8, 0), img.pixels[2]);
+        try expectEqual(@as(u8, 255), img.pixels[3]);
         // Pixel (1,0) is white
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[4]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[5]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[6]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[7]);
+        try expectEqual(@as(u8, 255), img.pixels[4]);
+        try expectEqual(@as(u8, 255), img.pixels[5]);
+        try expectEqual(@as(u8, 255), img.pixels[6]);
+        try expectEqual(@as(u8, 255), img.pixels[7]);
     }
 
     test "decode: 2x2 RGB expands to RGBA8 with alpha=255" {
         const img: Image = try decode(testing_allocator, &png_2x2_rgb);
         defer img.deinit(testing_allocator);
-        try std.testing.expectEqual(@as(u32, 2), img.width);
-        try std.testing.expectEqual(@as(u32, 2), img.height);
+        try expectEqual(@as(u32, 2), img.width);
+        try expectEqual(@as(u32, 2), img.height);
         // Pixel (0,0) is red
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[0]);
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[1]);
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[2]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[3]);
+        try expectEqual(@as(u8, 255), img.pixels[0]);
+        try expectEqual(@as(u8, 0), img.pixels[1]);
+        try expectEqual(@as(u8, 0), img.pixels[2]);
+        try expectEqual(@as(u8, 255), img.pixels[3]);
         // Pixel (1,0) is green
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[4]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[5]);
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[6]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[7]);
+        try expectEqual(@as(u8, 0), img.pixels[4]);
+        try expectEqual(@as(u8, 255), img.pixels[5]);
+        try expectEqual(@as(u8, 0), img.pixels[6]);
+        try expectEqual(@as(u8, 255), img.pixels[7]);
         // Pixel (1,1) is yellow
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[12]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[13]);
-        try std.testing.expectEqual(@as(u8, 0), img.pixels[14]);
-        try std.testing.expectEqual(@as(u8, 255), img.pixels[15]);
+        try expectEqual(@as(u8, 255), img.pixels[12]);
+        try expectEqual(@as(u8, 255), img.pixels[13]);
+        try expectEqual(@as(u8, 0), img.pixels[14]);
+        try expectEqual(@as(u8, 255), img.pixels[15]);
     }
 };
 
@@ -1604,26 +1604,26 @@ pub const gif = struct {
         const alloc = testing_allocator;
         const anim: Anim = try decode(alloc, &tiny_2x2_2f);
         defer anim.deinit(alloc);
-        try std.testing.expectEqual(@as(u32, 2), anim.width);
-        try std.testing.expectEqual(@as(u32, 2), anim.height);
-        try std.testing.expectEqual(@as(u32, 2), anim.frame_count);
-        try std.testing.expectEqual(@as(u16, 100), anim.delays_ms[0]);
+        try expectEqual(@as(u32, 2), anim.width);
+        try expectEqual(@as(u32, 2), anim.height);
+        try expectEqual(@as(u32, 2), anim.frame_count);
+        try expectEqual(@as(u16, 100), anim.delays_ms[0]);
         // frame 0 top-left is red, bottom-right is white.
         const f0: []const u8 = anim.frame(0);
-        try std.testing.expectEqual(@as(u8, 255), f0[0]); // R
-        try std.testing.expectEqual(@as(u8, 0), f0[1]);
-        try std.testing.expectEqual(@as(u8, 0), f0[2]);
-        try std.testing.expectEqual(@as(u8, 255), f0[12]); // last px R
-        try std.testing.expectEqual(@as(u8, 255), f0[13]); // last px G
-        try std.testing.expectEqual(@as(u8, 255), f0[14]); // last px B -> white
+        try expectEqual(@as(u8, 255), f0[0]); // R
+        try expectEqual(@as(u8, 0), f0[1]);
+        try expectEqual(@as(u8, 0), f0[2]);
+        try expectEqual(@as(u8, 255), f0[12]); // last px R
+        try expectEqual(@as(u8, 255), f0[13]); // last px G
+        try expectEqual(@as(u8, 255), f0[14]); // last px B -> white
         // frame 1 top-left is white, bottom-right is red.
         const f1: []const u8 = anim.frame(1);
-        try std.testing.expectEqual(@as(u8, 255), f1[0]);
-        try std.testing.expectEqual(@as(u8, 255), f1[1]);
-        try std.testing.expectEqual(@as(u8, 255), f1[2]);
-        try std.testing.expectEqual(@as(u8, 255), f1[12]); // R
-        try std.testing.expectEqual(@as(u8, 0), f1[13]);
-        try std.testing.expectEqual(@as(u8, 0), f1[14]);
+        try expectEqual(@as(u8, 255), f1[0]);
+        try expectEqual(@as(u8, 255), f1[1]);
+        try expectEqual(@as(u8, 255), f1[2]);
+        try expectEqual(@as(u8, 255), f1[12]); // R
+        try expectEqual(@as(u8, 0), f1[13]);
+        try expectEqual(@as(u8, 0), f1[14]);
     }
 
     test "gif: rejects non-gif signature" {
@@ -4212,9 +4212,9 @@ pub const jpeg = struct {
         };
         const img: Image = try decode(ta, data);
         defer img.deinit(ta);
-        try std.testing.expectEqual(@as(u32, 16), img.width);
-        try std.testing.expectEqual(@as(u32, 16), img.height);
-        try std.testing.expectEqual(@as(usize, 16 * 16 * 4), img.pixels.len);
+        try expectEqual(@as(u32, 16), img.width);
+        try expectEqual(@as(u32, 16), img.height);
+        try expectEqual(@as(usize, 16 * 16 * 4), img.pixels.len);
         // PIL decodes pixel (0,0) as roughly (159, 60, 115) and pixel (1,0)
         // as (148, 65, 133); we tolerate +/-8 since JPEG IDCTs can disagree
         // by a few LSBs at the same quality settings.  The key thing is
@@ -4248,10 +4248,6 @@ pub const jpeg = struct {
 
 pub const truetype = struct {
     const native_endian = builtin.cpu.arch.endian();
-
-    const normalize3 = zm.normalize3;
-    const clamp = zm.clamp;
-    const acosRad = zm.acosRad;
 
     const TrueType = @This();
     // build_options.debug_todo dropped on import - zimr always uses
@@ -6532,23 +6528,23 @@ pub const truetype = struct {
         // Two entries, offset size 7: no CFF index has one, and the whole index reads as empty.
         const bad_size = [_]u8{ 0x00, 0x02, 0x07, 1, 2, 3 };
         var bad_size_buffer: Buf = .init(&bad_size, bad_size.len);
-        try std.testing.expectEqual(@as(u32, 0), bad_size_buffer.cffGetIndex().size);
+        try expectEqual(@as(u32, 0), bad_size_buffer.cffGetIndex().size);
         // Two entries of one byte each, offsets 1, 2, 3 of size 1: the first entry is "a"; entry 5, past the count,
         // is empty rather than a read past the index.
         const index_bytes = [_]u8{ 0x00, 0x02, 0x01, 1, 2, 3, 'a', 'b' };
         const index: Buf = .init(&index_bytes, index_bytes.len);
         const first_entry: Buf = index.cffIndexGet(@fromBackingInt(@intCast(0)));
-        try std.testing.expectEqual(@as(u32, 1), first_entry.size);
-        try std.testing.expectEqual(@as(u8, 'a'), first_entry.data[first_entry.cursor]);
-        try std.testing.expectEqual(@as(u32, 0), index.cffIndexGet(@fromBackingInt(@intCast(5))).size);
+        try expectEqual(@as(u32, 1), first_entry.size);
+        try expectEqual(@as(u8, 'a'), first_entry.data[first_entry.cursor]);
+        try expectEqual(@as(u32, 0), index.cffIndexGet(@fromBackingInt(@intCast(5))).size);
         // Offsets out of order - the second before the first - give an empty entry, not a wrapped length.
         const backwards_bytes = [_]u8{ 0x00, 0x01, 0x01, 3, 1, 'a', 'b' };
         const backwards: Buf = .init(&backwards_bytes, backwards_bytes.len);
-        try std.testing.expectEqual(@as(u32, 0), backwards.cffIndexGet(@fromBackingInt(@intCast(0))).size);
+        try expectEqual(@as(u32, 0), backwards.cffIndexGet(@fromBackingInt(@intCast(0))).size);
         // An offset size of 0, read: 0, and the cursor where it was.
         var reader: Buf = .init(&index_bytes, index_bytes.len);
-        try std.testing.expectEqual(@as(u32, 0), reader.get(0));
-        try std.testing.expectEqual(@as(u32, 0), reader.cursor);
+        try expectEqual(@as(u32, 0), reader.get(0));
+        try expectEqual(@as(u32, 0), reader.cursor);
     }
 
     pub const CharstringCtx = struct {
@@ -7492,7 +7488,7 @@ pub const rectpack = struct {
 // UTF-8 decoder, originally from atman/zg.  See THIRD_PARTY_LICENSES.md.
 // ============================================================================
 
-const bvh_expectEqual = std.testing.expectEqual;
+const bvh_expectEqual = expectEqual;
 
 pub const code_point = struct {
     pub const uoffset = u32;
@@ -7817,8 +7813,8 @@ pub const code_point = struct {
         const res: ?CodePoint = decodeAtIndex(bytes, 0);
 
         if (res) |cp| {
-            try std.testing.expectEqual(@as(u21, 0x1F329), cp.code);
-            try std.testing.expectEqual(4, cp.len);
+            try expectEqual(@as(u21, 0x1F329), cp.code);
+            try expectEqual(4, cp.len);
         } else {
             // shouldn't have failed to return
             try std.testing.expect(false);
@@ -8027,10 +8023,6 @@ pub const code_point = struct {
 
     const testing = std.testing;
     const expect = testing.expect;
-    const expectEqual = testing.expectEqual;
-    const normalize3 = zm.normalize3;
-    const clamp = zm.clamp;
-    const acosRad = zm.acosRad;
 };
 
 // ============================================================================
@@ -12549,8 +12541,8 @@ pub const rgba8 = struct {
         // (0 + 0 + 20 + 20 + 2) / 4 = 10; (40 + 40 + 61 + 61 + 2) / 4 = 51.
         const expected = [_]u8{ 10, 10, 10, 10, 51, 51, 51, 51 };
         try expectEqualSlices(u8, &expected, &half);
-        try std.testing.expectEqual(@as(u32, 1), halvedSide(1));
-        try std.testing.expectEqual(@as(u32, 2), halvedSide(5));
+        try expectEqual(@as(u32, 1), halvedSide(1));
+        try expectEqual(@as(u32, 2), halvedSide(5));
     }
 };
 
@@ -15730,9 +15722,9 @@ pub const obj = struct {
         ;
         var data: Data = try parse(testing_allocator, src);
         defer data.deinit(testing_allocator);
-        try std.testing.expectEqual(@as(usize, 9), data.positions.len);
-        try std.testing.expectEqual(@as(usize, 4), data.tex_coords.len);
-        try std.testing.expectEqual(@as(usize, 3), data.normals.len);
+        try expectEqual(@as(usize, 9), data.positions.len);
+        try expectEqual(@as(usize, 4), data.tex_coords.len);
+        try expectEqual(@as(usize, 3), data.normals.len);
     }
 
     test "face triangulation + dedup" {
@@ -15746,13 +15738,13 @@ pub const obj = struct {
         ;
         var data: Data = try parse(testing_allocator, src);
         defer data.deinit(testing_allocator);
-        try std.testing.expectEqual(@as(usize, 1), data.face_lengths.len);
-        try std.testing.expectEqual(@as(u32, 4), data.face_lengths[0]);
+        try expectEqual(@as(usize, 1), data.face_lengths.len);
+        try expectEqual(@as(u32, 4), data.face_lengths[0]);
 
         var mesh: Mesh = try data.toMesh(testing_allocator);
         defer mesh.deinit(testing_allocator);
-        try std.testing.expectEqual(@as(usize, 4), mesh.vertexCount());
-        try std.testing.expectEqual(@as(usize, 6), mesh.indices.len);
+        try expectEqual(@as(usize, 4), mesh.vertexCount());
+        try expectEqual(@as(usize, 6), mesh.indices.len);
         try std.testing.expect(!mesh.had_normals); // synthesized
         // Synthesized normal points along +Z for this front-facing quad.
         try std.testing.expect(mesh.normals[2] > 0.9);
@@ -15768,14 +15760,14 @@ pub const obj = struct {
         ;
         var data: Data = try parse(testing_allocator, src);
         defer data.deinit(testing_allocator);
-        try std.testing.expectEqual(@as(usize, 3), data.corners.len);
-        try std.testing.expectEqual(@as(u32, 0), data.corners[0].position);
-        try std.testing.expectEqual(@as(?u32, null), data.corners[0].tex_coord);
-        try std.testing.expectEqual(@as(?u32, 0), data.corners[0].normal);
+        try expectEqual(@as(usize, 3), data.corners.len);
+        try expectEqual(@as(u32, 0), data.corners[0].position);
+        try expectEqual(@as(?u32, null), data.corners[0].tex_coord);
+        try expectEqual(@as(?u32, 0), data.corners[0].normal);
 
         var mesh: Mesh = try data.toMesh(testing_allocator);
         defer mesh.deinit(testing_allocator);
-        try std.testing.expectEqual(@as(usize, 3), mesh.vertexCount());
+        try expectEqual(@as(usize, 3), mesh.vertexCount());
         try std.testing.expect(mesh.had_normals);
     }
 };
@@ -15785,7 +15777,7 @@ pub const obj = struct {
 // ============================================================================
 
 const xml_expect = std.testing.expect;
-const xml_expectEqual = std.testing.expectEqual;
+const xml_expectEqual = expectEqual;
 const xml_expectEqualStrings = expectEqualStrings;
 const xml_expectError = expectError;
 
@@ -16000,7 +15992,7 @@ test "xml: deep nesting does not blow anything up" {
 // ============================================================================
 
 const stl_expect = std.testing.expect;
-const stl_expectEqual = std.testing.expectEqual;
+const stl_expectEqual = expectEqual;
 const stl_expectError = expectError;
 const stl_expectApproxEqAbs = expectApproxEqAbs;
 
@@ -21190,7 +21182,7 @@ test "bvh: the encoder rebuilds nesting from parents, not from a depth counter" 
 }
 
 const fbx_expect = std.testing.expect;
-const fbx_expectEqual = std.testing.expectEqual;
+const fbx_expectEqual = expectEqual;
 const fbx_expectError = expectError;
 const fbx_expectEqualSlices = expectEqualSlices;
 const fbx_expectApproxEqAbs = expectApproxEqAbs;
@@ -23280,7 +23272,7 @@ pub const vp8 = struct {
                 assert(v.bits.len == v.probs.len, @src());
                 var decoder: bool_codec.Decoder = .init(v.bytes);
                 for (v.bits, v.probs) |bit, prob| {
-                    try std.testing.expectEqual(bit, decoder.readBool(prob));
+                    try expectEqual(bit, decoder.readBool(prob));
                 }
             }
 
@@ -23324,7 +23316,7 @@ pub const vp8 = struct {
 
                     var decoder: bool_codec.Decoder = .init(encoded);
                     for (bits[0..n], probs[0..n]) |bit, prob| {
-                        try std.testing.expectEqual(bit, decoder.readBool(prob));
+                        try expectEqual(bit, decoder.readBool(prob));
                     }
                 }
             }
@@ -23344,20 +23336,20 @@ pub const vp8 = struct {
                     var full: bool_codec.Decoder = .init(case[1]);
                     for (0..200) |i| {
                         const prob: u8 = @intCast(1 + (i * 97) % 255);
-                        try std.testing.expectEqual(full.readBool(prob), short.readBool(prob));
+                        try expectEqual(full.readBool(prob), short.readBool(prob));
                     }
                 }
             }
 
             test "literal readers decode the header_literals vector" {
                 var dec: bool_codec.Decoder = .init(test_vectors.header_literals.bytes);
-                try std.testing.expectEqual(@as(u7, 90), dec.readLiteral(u7));
-                try std.testing.expectEqual(true, dec.readFlag());
-                try std.testing.expectEqual(@as(i5, 9), dec.readSigned(i5));
-                try std.testing.expectEqual(@as(i7, -37), dec.readSigned(i7));
-                try std.testing.expectEqual(@as(u8, 0xc3), dec.readLiteral(u8));
-                try std.testing.expectEqual(@as(i8, 0), dec.readSigned(i8));
-                try std.testing.expectEqual(false, dec.readFlag());
+                try expectEqual(@as(u7, 90), dec.readLiteral(u7));
+                try expectEqual(true, dec.readFlag());
+                try expectEqual(@as(i5, 9), dec.readSigned(i5));
+                try expectEqual(@as(i7, -37), dec.readSigned(i7));
+                try expectEqual(@as(u8, 0xc3), dec.readLiteral(u8));
+                try expectEqual(@as(i8, 0), dec.readSigned(i8));
+                try expectEqual(false, dec.readFlag());
             }
 
             test "literal round trip for every width, interleaved with other bools" {
@@ -23389,9 +23381,9 @@ pub const vp8 = struct {
                 inline for (1..33) |n| {
                     const T: type = @Int(.unsigned, n);
                     for (Pass.values(T, rnd)) |v| {
-                        try std.testing.expectEqual(v, dec.readLiteral(T));
+                        try expectEqual(v, dec.readLiteral(T));
                         const bit: u1 = rnd.int(u1);
-                        try std.testing.expectEqual(bit, dec.readBool(rnd.intRangeAtMost(u8, 1, 255)));
+                        try expectEqual(bit, dec.readBool(rnd.intRangeAtMost(u8, 1, 255)));
                     }
                 }
             }
@@ -23416,7 +23408,7 @@ pub const vp8 = struct {
                 var dec: bool_codec.Decoder = .init(encoder.flush());
                 inline for (signed_types) |T| {
                     for (Pass.values(T)) |v| {
-                        try std.testing.expectEqual(v, dec.readSigned(T));
+                        try expectEqual(v, dec.readSigned(T));
                     }
                 }
             }
@@ -23427,7 +23419,7 @@ pub const vp8 = struct {
                 encoder.writeLiteral(u4, 0);
                 encoder.writeFlag(true); // "-0": writeSigned never emits it, but a stream can.
                 var dec: bool_codec.Decoder = .init(encoder.flush());
-                try std.testing.expectEqual(@as(i5, 0), dec.readSigned(i5));
+                try expectEqual(@as(i5, 0), dec.readSigned(i5));
             }
         };
 
@@ -23707,15 +23699,15 @@ pub const vp8 = struct {
             defer frame.deinit(testing_allocator);
 
             try frame.ensureSize(testing_allocator, 33, 17);
-            try std.testing.expectEqual(48, frame.width);
-            try std.testing.expectEqual(32, frame.height);
+            try expectEqual(48, frame.width);
+            try expectEqual(32, frame.height);
             const ptr = frame.buffer.ptr;
 
             try frame.ensureSize(testing_allocator, 40, 20);
-            try std.testing.expectEqual(ptr, frame.buffer.ptr);
+            try expectEqual(ptr, frame.buffer.ptr);
 
             try frame.ensureSize(testing_allocator, 176, 144);
-            try std.testing.expectEqual((176 + 64) * (144 + 64) * 3 / 2, frame.buffer.len);
+            try expectEqual((176 + 64) * (144 + 64) * 3 / 2, frame.buffer.len);
         }
 
         test "ref counting and plane layout" {
@@ -23731,11 +23723,11 @@ pub const vp8 = struct {
             try std.testing.expect(frame.isFree());
 
             const all: [3][]u8 = frame.planes();
-            try std.testing.expectEqual(frame.buffer.len, all[0].len + all[1].len + all[2].len);
+            try expectEqual(frame.buffer.len, all[0].len + all[1].len + all[2].len);
 
             const visible: [3][]u8 = frame.visiblePlanes();
-            try std.testing.expectEqual(frame.buffer.ptr + padding * frame.stride() + padding, visible[0].ptr);
-            try std.testing.expectEqual(all[1].ptr + padding / 2 * frame.stride() / 2 + padding / 2, visible[1].ptr);
+            try expectEqual(frame.buffer.ptr + padding * frame.stride() + padding, visible[0].ptr);
+            try expectEqual(all[1].ptr + padding / 2 * frame.stride() / 2 + padding / 2, visible[1].ptr);
         }
 
         test "view exposes visible pixels without taking a reference" {
@@ -23745,10 +23737,10 @@ pub const vp8 = struct {
             frame.ref();
 
             const v: View = frame.view(33, 17);
-            try std.testing.expectEqual(1, frame.ref_count);
-            try std.testing.expectEqual(33, v.width);
-            try std.testing.expectEqual(17, v.height);
-            try std.testing.expectEqual(.{ frame.stride(), frame.stride() / 2, frame.stride() / 2 }, v.strides);
+            try expectEqual(1, frame.ref_count);
+            try expectEqual(33, v.width);
+            try expectEqual(17, v.height);
+            try expectEqual(.{ frame.stride(), frame.stride() / 2, frame.stride() / 2 }, v.strides);
 
             const chroma_width: u32 = @divCeil(v.width, 2);
             const chroma_height: u32 = @divCeil(v.height, 2);
@@ -24264,7 +24256,7 @@ pub const vp8 = struct {
                 for (columns, 0..) |column, c| {
                     const bytes: [len]u8 = column;
                     for (bytes, 0..) |byte, r| {
-                        try std.testing.expectEqual(_u8(r * len + c), byte);
+                        try expectEqual(_u8(r * len + c), byte);
                     }
                 }
             }
@@ -27180,7 +27172,7 @@ pub const vp8 = struct {
             filterSubBlock(16, &pixels, normal_int_limit, normal_edge_limit, normal_hev_thresh);
 
             for (normal_subblock_expected, pixels) |expected, actual| {
-                try std.testing.expectEqual(@as(VecU8, expected), actual);
+                try expectEqual(@as(VecU8, expected), actual);
             }
         }
 
@@ -27189,7 +27181,7 @@ pub const vp8 = struct {
             filterMB(16, &pixels, normal_int_limit, normal_edge_limit, normal_hev_thresh);
 
             for (normal_mb_expected, pixels) |expected, actual| {
-                try std.testing.expectEqual(@as(VecU8, expected), actual);
+                try expectEqual(@as(VecU8, expected), actual);
             }
         }
 
@@ -27198,7 +27190,7 @@ pub const vp8 = struct {
             simpleSegment(&pixels, simple_edge_limit);
 
             for (simple_edge_expected, pixels) |expected, actual| {
-                try std.testing.expectEqual(@as(VecU8, expected), actual);
+                try expectEqual(@as(VecU8, expected), actual);
             }
         }
     };

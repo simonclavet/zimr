@@ -1,3 +1,4 @@
+//! lint:off dead-code: documented @SpirvType spike (see src/notes/spikes/README.md)
 const zm = @import("zm");
 const Vec = zm.Vec;
 

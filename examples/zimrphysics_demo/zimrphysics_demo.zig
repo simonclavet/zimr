@@ -133,33 +133,6 @@ const Scene = enum {
             .stress => "stress (mega scene)",
         };
     }
-    /// Which `zimrphysics` constraint each scene demonstrates (shown in the HUD),
-    /// or "" for the shape/stacking scenes that use no joints.
-    fn constraintNote(self: Scene) []const u8 {
-        return switch (self) {
-            .bridge => "createPointJoint",
-            .chain => "createDistanceJoint",
-            .motor => "createRevoluteJoint",
-            .weld => "createWeldJoint",
-            .slider => "createPrismaticJoint",
-            .pulley => "createPulleyJoint",
-            .ragdoll => "createSwingTwistJoint",
-            .gear => "createGearJoint",
-            .rack_and_pinion => "createRackAndPinionJoint",
-            .path => "createPathJoint",
-            .newtons_cradle => "createDistanceJoint (5 pendulums)",
-            .wrecking_ball => "createDistanceJoint + brick wall",
-            .plinko => "many-body + restitution (bell curve)",
-            .rube_goldberg => "CCD marble + dominoes + chute",
-            .tumbler => "motor hinge + compound drum",
-            .conveyor => "contact surface velocity",
-            .clockwork => "gear train + rack & pinion + motor",
-            .stirrer => "powered swing-twist rotor",
-            .ragdoll_pile => "12-bone swing-twist humanoids",
-            .stress => "blender + galton + pyramid + chain at once",
-            else => "",
-        };
-    }
     fn camDistance(self: Scene) f32 {
         return switch (self) {
             .shapes => 18,

@@ -16,8 +16,6 @@ const wgpu = struct {
     extern "wgpu" fn js_device_get_queue(device: u32) u32;
     extern "wgpu" fn js_get_surface() u32;
     extern "wgpu" fn js_surface_get_current_texture(surface: u32) u32;
-    extern "wgpu" fn js_surface_get_size(surface: u32) u32;
-    extern "wgpu" fn js_now_ms() f64;
     extern "wgpu" fn js_device_create_buffer(
         device: u32,
         size: u64,

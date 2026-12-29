@@ -24,7 +24,7 @@ const sqrt = zm.sqrt;
 const vec = zm.vec;
 
 /// How many cubes a metre has.
-pub const cubes_per_metre: f32 = 3.0;
+pub const cubes_per_metre: f32 = 3.0; // lint:off dead-code: documents forest voxel scale (3 cubes/m)
 
 /// What a cube is made of. The lab's picture has a colour for each (`albedo`).
 pub const Material = enum(u8) {

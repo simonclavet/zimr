@@ -581,18 +581,11 @@ const Im = struct {
     const DrawList = DrawListAdapter;
     const TextureRef = u32;
     const MouseButton = ui.MouseButton;
-    const MouseCursor = ImCursor;
     const Mods = Modifiers;
     const ButtonFlags = ButtonBehaviorOpts;
 
-    inline fn handle(self: Im) ui.Ui {
-        return self.h;
-    }
     inline fn input(self: Im) *const ui.InputSnapshot {
         return &self.h.ctx.input;
-    }
-    fn getStyle(self: Im) *ui.Style {
-        return &self.h.ctx.style;
     }
 
     // ---- Color packing -------------------------------------------------
@@ -632,9 +625,6 @@ const Im = struct {
     fn getID(self: Im, label: []const u8) ID {
         return self.h.getId(label);
     }
-    fn pushID(self: Im, s: []const u8) void {
-        self.h.pushId(s);
-    }
     fn pushIDInt(self: Im, i: i32) void {
         self.h.pushIdInt(i);
     }
@@ -657,9 +647,6 @@ const Im = struct {
     fn skipItems(self: Im) bool {
         return self.h.ctx.current_window == null;
     }
-    fn isItemHovered(self: Im, opts: anytype) bool {
-        return self.h.isItemHovered(opts);
-    }
 
     // ---- Cursor / layout ----------------------------------------------
     fn getCursorScreenPos(self: Im) Vec2 {
@@ -670,9 +657,6 @@ const Im = struct {
     }
     fn getTextLineHeight(self: Im) f32 {
         return self.h.ctx.style.font_size;
-    }
-    fn getContentRegionAvail(self: Im) Vec2 {
-        return self.h.getContentRegionAvail();
     }
     fn calcItemSize(_: Im, s: Vec2, default_w: f32, default_h: f32) Vec2 {
         return .{
@@ -852,18 +836,6 @@ const Im = struct {
     fn isMouseDown(self: Im, btn: MouseButton) bool {
         return btn == .left and self.input().mouse_left_down;
     }
-    fn isMouseReleased(self: Im, btn: MouseButton) bool {
-        return btn == .left and self.input().mouse_left_released;
-    }
-    fn isMouseDoubleClicked(_: Im, _: MouseButton) bool {
-        return false; // ui has no double-click edge (DEVIATION)
-    }
-    fn isMouseDragging(self: Im, btn: MouseButton) bool {
-        return self.h.isMouseDragging(btn, -1);
-    }
-    fn getMouseDragDelta(self: Im, btn: MouseButton) Vec2 {
-        return self.h.getMouseDragDelta(btn, -1);
-    }
     fn getMouseWheel(self: Im) f32 {
         return self.input().mouse_wheel_y;
     }
@@ -878,35 +850,6 @@ const Im = struct {
     }
     fn shiftDown(self: Im) bool {
         return self.h.isShiftDown();
-    }
-    fn isWindowHovered(self: Im, opts: anytype) bool {
-        return self.h.isWindowHovered(opts);
-    }
-
-    const ImCursor = enum {
-        none,
-        arrow,
-        hand,
-        resize_ew,
-        resize_ns,
-        resize_nesw,
-        resize_nwse,
-        resize_all,
-        not_allowed,
-    };
-    fn setMouseCursor(self: Im, c: ImCursor) void {
-        const mapped: ui.MouseCursor = switch (c) {
-            .none => .default,
-            .arrow => .arrow,
-            .hand => .pointing_hand,
-            .resize_ew => .resize_ew,
-            .resize_ns => .resize_ns,
-            .resize_nesw => .resize_nesw,
-            .resize_nwse => .resize_nwse,
-            .resize_all => .resize_all,
-            .not_allowed => .not_allowed,
-        };
-        self.h.setMouseCursor(mapped);
     }
 
     const IO = struct {
@@ -942,47 +885,6 @@ const Im = struct {
             self.ctx.win_scope = null;
         }
     }
-    fn button(self: Im, label: [:0]const u8) bool {
-        return self.h.button(label, .{});
-    }
-    fn buttonEx(self: Im, label: [:0]const u8, sz: Vec2) bool {
-        return self.h.button(label, .{ .size = sz });
-    }
-    fn invisibleButton(self: Im, label: [:0]const u8, sz: Vec2) bool {
-        return self.h.invisibleButton(label, sz);
-    }
-    fn checkbox(self: Im, label: [:0]const u8, v: *bool) bool {
-        return self.h.checkbox(label, v);
-    }
-    fn checkboxFlags(
-        self: Im,
-        label: [:0]const u8,
-        flags: anytype,
-        flag_bit: @TypeOf(flags.*),
-    ) bool {
-        // Emulate ImGui::CheckboxFlags over a bitpack-struct flag set.
-        const B = @typeInfo(@TypeOf(flags.*)).@"struct".backing_integer.?;
-        const f: B = @bitCast(flag_bit);
-        var on: bool = (@as(B, @bitCast(flags.*)) & f) == f;
-        const changed: bool = self.h.checkbox(label, &on);
-        if (changed) {
-            var cur: B = @bitCast(flags.*);
-            if (on) {
-                cur |= f;
-            } else {
-                cur &= ~f;
-            }
-            flags.* = @bitCast(cur);
-        }
-        return changed;
-    }
-    fn radioButton(self: Im, label: [:0]const u8, active: bool) bool {
-        var cur: i32 = if (active) 1 else 0;
-        return self.h.radioButton(label, &cur, 1);
-    }
-    fn selectable(self: Im, label: [:0]const u8, selected: bool) bool {
-        return self.h.selectable(label, selected, .{});
-    }
     fn sliderFloat(
         self: Im,
         label: [:0]const u8,
@@ -992,17 +894,6 @@ const Im = struct {
         _: [:0]const u8,
     ) bool {
         return self.h.slider(label, v, .{ .min = mn, .max = mx });
-    }
-    fn dragFloat(
-        self: Im,
-        label: [:0]const u8,
-        v: *f32,
-        speed: f32,
-        mn: f32,
-        mx: f32,
-        _: [:0]const u8,
-    ) bool {
-        return self.h.drag(label, v, .{ .speed = speed, .min = mn, .max = mx });
     }
     fn colorEdit4(self: Im, label: [:0]const u8, v: *Color) bool {
         var arr: [4]f32 = v.toFloats();
@@ -1033,12 +924,6 @@ const Im = struct {
         }
         return self.h.combo(label, current, bufs[0..n], .{});
     }
-    fn beginCombo(self: Im, label: [:0]const u8, preview: [:0]const u8) bool {
-        return self.h.beginCombo(label, preview, .{});
-    }
-    fn endCombo(self: Im) void {
-        self.h.endCombo();
-    }
     fn text(self: Im, comptime fmt: []const u8, args: anytype) void {
         self.h.text(fmt, args);
     }
@@ -1048,82 +933,9 @@ const Im = struct {
     fn bulletText(self: Im, s: []const u8) void {
         self.h.bulletText("{s}", .{s});
     }
-    fn textColored(self: Im, c: Color, s: []const u8) void {
-        _ = c;
-        self.h.text("{s}", .{s});
-    }
-    fn separatorText(self: Im, s: []const u8) void {
-        self.h.text("{s}", .{s});
-        self.h.separator();
-    }
     fn separator(self: Im) void {
         self.h.separator();
     }
-    fn sameLine(self: Im) void {
-        self.h.sameLine(.{});
-    }
-    fn spacing(self: Im) void {
-        self.h.dummy(.{ 0, 0 });
-    }
-    fn dummy(self: Im, sz: Vec2) void {
-        self.h.dummy(sz);
-    }
-    fn indent(self: Im) void {
-        self.h.indent();
-    }
-    fn unindent(self: Im) void {
-        self.h.unindent();
-    }
-    fn beginGroup(self: Im) void {
-        self.h.beginGroup();
-    }
-    fn endGroup(self: Im) void {
-        self.h.endGroup();
-    }
-    fn pushItemWidth(self: Im, w: f32) void {
-        self.h.pushItemWidth(w);
-    }
-    fn popItemWidth(self: Im) void {
-        self.h.popItemWidth();
-    }
-    fn setNextItemWidth(self: Im, w: f32) void {
-        self.h.setNextItemWidth(w);
-    }
-    fn beginTabBar(self: Im, label: [:0]const u8) bool {
-        return self.h.beginTabBar(label, .{});
-    }
-    fn endTabBar(self: Im) void {
-        self.h.endTabBar();
-    }
-    fn beginTabItem(self: Im, label: [:0]const u8) bool {
-        return self.h.beginTabItem(label, null, .{});
-    }
-    fn endTabItem(self: Im) void {
-        self.h.endTabItem();
-    }
-    fn beginPopup(self: Im, s: [:0]const u8) bool {
-        return self.h.beginPopup(s);
-    }
-    fn endPopup(self: Im) void {
-        self.h.endPopup();
-    }
-    fn openPopup(self: Im, s: [:0]const u8) void {
-        self.h.openPopup(s);
-    }
-    fn beginTooltip(self: Im) void {
-        self.h.beginTooltip();
-    }
-    fn endTooltip(self: Im) void {
-        self.h.endTooltip();
-    }
-
-    // ---- Style push/pop (accepted-and-dropped no-ops, like the 2D port) --
-    fn pushStyleColor(_: Im, _: anytype, _: Color) void {}
-    fn pushStyleColorU32(_: Im, _: anytype, _: ColorU32) void {}
-    fn popStyleColor(_: Im, _: usize) void {}
-    fn pushStyleVarF32(_: Im, _: anytype, _: f32) void {}
-    fn pushStyleVarVec2(_: Im, _: anytype, _: Vec2) void {}
-    fn popStyleVar(_: Im, _: usize) void {}
 };
 
 pub fn Pool(comptime T: type) type {
