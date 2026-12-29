@@ -2286,12 +2286,16 @@ THE WHOLE
      at 3.2 with the facing held. Behind a game's keys (`Stick.keys`) last night's quick walker, who falls every four
      minutes behind the wild stick, falls every twelve seconds. So his player now asks for up to 7 m/s
      (`PlayerSettings.most_speed`).
-  c  HIS HIPS ARE PULLED TO WHAT IS ASKED, AT ONCE (`AuxWeights.root_velocity_asked`), and not to his leader's speed of
-     that moment; and three times as hard. A trial's number, the first second behind four hard sticks, went from 32.5
-     untrained over 35.3 with the new speeds and leader to 37.8 and 40.0 so.
-  d  THE GAME's FORCE DOES NOT DEPEND ON THE NETWORK: in the game's own setting it pulls the twentieth night's by 1.52
-     of his weight, last night's by 1.63 and 1.59. Its spring sets that. What another network can do there is to know
-     the land and the speeds, so the second half of the night goes onto hills of cubes.
+  c  HIS HIPS PULLED TO WHAT IS ASKED, AT ONCE (`AuxWeights.root_velocity_asked`), and not to his leader's speed of that
+     moment; and three times as hard. A trial's number, the first second behind four hard sticks, went from 32.5
+     untrained over 35.3 with the new speeds and leader to 37.8 and 40.0 so. Taken out again: h.
+  d  THE GAME's FORCE HARDLY DEPENDS ON THE NETWORK: in the game's own setting it pulls the twentieth night's by 1.20 of
+     his weight, last night's by 1.29 and 1.25. Straight on at the game's walk it still pulls by 0.65, though he keeps
+     up: along his way it is 0.14 on the mean, and the rest goes to and fro by 0.6 within each step. That is its damper,
+     which holds his hips' speed, swinging by 0.36 m/s, against his leader's, swinging by 0.2. With a free play of 0.8 m/s
+     in it, and of 5 cm in the spring, it pulls by 1.07 in all and by 0.48 straight on, 8.3 cm from the capsule for 7.9
+     (measured in a build of its own; not in the code). What another network can do there is to know the land and the
+     speeds, so the second half of the night goes onto hills of cubes.
   e  A WALKER WHO LEARNED ON A FLOOR GOES ON TO THE LAND (`Run.groundUnseenBy`): the 35 inputs that tell him how the
      ground lies come in with weights of 0. He begins as he was, to the bit.
   f  THE TRAINER HAD BECOME SLOWER, and nobody had noticed. The network's forward on the processor was made quicker for
@@ -2300,8 +2304,20 @@ THE WHOLE
      now (`HostForward.rows_at_once`).
   g  WHO IS LENT LESS PUSHES OFF HARDER HIMSELF. All are judged with the same push. He who learned with twice as much
      makes 33.5, he who learned with just that 37.8; and beside the seventh trial's 40.0 the same recipe with half as
-     much makes 42.0. So the push of the lessons is to be less than the one at play. It costs falls, and those a trial
-     of 120 rounds does not foretell: last night's chosen one fell too, and four hours later not one of 128 did.
+     much makes 42.0. It costs falls, half as many again.
+  h  A PULL THAT NOBODY CAN SATISFY COSTS HIM HIS FEET. The night began at 23:36 with c and with a quarter of the push.
+     Judged after half an hour he was the quickest of all, 47.3, and fell 520 times, for 235 after 120 rounds and 77
+     before: a fall every 5 to 40 s, his steps a third shorter. Stopped at 0:14. Two reasons looked good and were not
+     it, five minutes each. That a moment on his feet earns too little: it cost him 6.8 and `beta` was 4.5, so that 45
+     of 100 earned nothing and a fall cost him half of last night's; but worth 10 he falls as often and is slower. That
+     a round of 1.1 s does not see the fall after its end: with its last five chunks played and not taught
+     (`untaught_chunks`, i 5 of 4.26, tried for the first time) he falls as often. It is the pull itself: the speed
+     asked is there at once and no body has it, so the pull goes on whatever he does, and his balance gives way. A third
+     as hard, he falls half as often; as hard to his leader's speed, which a body reaches by steps, he falls a quarter
+     less often, keeps his long steps and holds his speed. 4.22 had found it on Dec 23. The night goes on so from 0:39,
+     with last night's push. AND THE HOURS DO NOT MEND WHAT A TRIAL SHOWS: behind the four sticks of last night its
+     chosen trial fell 12 times, its hours kept that between 3 and 16, and only the falling rate brought it to 2 and 4;
+     tonight's fell 127 times behind the same four, and half an hour made it 366.
 
 ## 5. The day
 
@@ -2870,3 +2886,8 @@ Since Dec 27. (Until then: git.)
   first. Mended while the trials ran; eight rounds before and after give the same network file, byte for byte. (2) He
   leans on the push he is lent (4.36 g). (3) A trial that a rule keeps out has still said something: the takes played
   40 % faster make him steadier at a game's speeds, a fall every 16 s for 9.
+- Dec 28, 23:36 to Dec 29, 00:39: THE NIGHT STOPPED AND BEGUN AGAIN (4.36 h). Its first run became quicker and fell ever
+  more; four more trials found why, and it goes on with another pull.
+  FOUND ON THE WAY: (1) the run's own judge had another push than the trials' judge, so its first line could not be laid
+  beside theirs: a run is read by the judge that chose it. (2) Two reasons that explained everything were wrong, and a
+  trial of five minutes said so each time. A cause is tried before it is believed.
