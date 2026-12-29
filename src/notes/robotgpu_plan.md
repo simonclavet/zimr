@@ -2450,8 +2450,8 @@ THE WHOLE
   f  A CRITIC OF DIFFERENCES (`twin_critic.zig`). A critic that learns how well things go is right about the land and the
      wish, and what a deed changed is a small difference between two of its words. One that learns from nothing but the
      difference between the two of a pair, by a line in what his network feels before its last layer, solved for and not
-     stepped towards, foretells what becomes of the pair better: 1.6 times the gain. The two are made the same again
-     every four tenths of a second; the first tenth after that is worth the most.
+     stepped towards, foretells what becomes of the pair better: 1.6 times the gain. The two were made the same again
+     every four tenths of a second, since the first tenth after that is worth the most; that was too soon (k).
   g  THE STEP (`last_layer.zig`). The same tries, the same slope, and three ways to go: straight along it, each weight by
      its own noise as Adam does it, or so that he changes the least for what he gains, the natural gradient. True gain of
      one, four and thirty-nine rounds of 2,048 tries, times 1e-5: 245, 421, 709; the same; 314, 569, 1032. Its doubt may
@@ -2466,6 +2466,38 @@ THE WHOLE
      later the next step is worth nothing (`worthOfStep`, "gained" in the trainer's lines), and what is left are many
      small gains under much noise. So he goes on in large steps, and who is judged and kept is his average over the last
      fifth of his rounds (`average_share`), which has the way and little of the noise.
+  k  A CRITIC FROM SHORT STRETCHES HARDLY FEARS A FALL. In two trials of 12 minutes in the cloud, three on the laptop,
+     he learned for five and stood still for seven. At his network of then, 12,160 single tenths changed and watched
+     for 2 s: what the critic says is still to come goes with what comes (0.40 after four tenths of a second, 0.60
+     after eight), and is THREE TIMES TOO SMALL. It had learned from pairs that begin alike every four tenths. What
+     grows between two in the second after that, until one falls, it had never seen. Learned from stretches of 16 tenths
+     the same critic knows as much, and its word comes true by 1.0 to 1.4. So a stretch has 16 tenths now, and he falls
+     every 55 to 80 s in practice where he fell every 24 to 29.
+  l  WHAT LOOKED BETTER ON PAPER WAS WORSE. By the same tries a critic from long stretches, asked about short ones,
+     finds five times as much as one from short ones, checked by a third critic that shares nothing with either: 6.8
+     against 1.2 +- 1.1, times 1e-4. So a trial had a few pairs play long stretches for the critic, and the others begin
+     alike every four tenths. After 12 minutes it stood behind k in every hold, 0.94 a decision for 1.01. A measure at
+     one network does not say how a run goes. It is out again.
+  m  HOW MUCH THERE IS TO GAIN BY LEARNING ALONE. From one and the same moment, 128 pairs with 128 different changes; 73
+     moments without force and 55 held lightly. A fifth to a quarter of the scatter of what comes of it is a straight
+     line in what was changed, so each moment has a best way: a step of one spread along it would bring 0.045 and
+     0.028. 95 % of it is in hips, knees and ankles, and two thirds and more of it in the tenth of the moments before a
+     fall; the best way of one moment says nothing about the best way 2 s later. What a network can learn of that is a
+     rule for many moments: with any number of tries, his last layer finds 0.0018, a line in all that he reads 0.0019,
+     waves in his body's state 0.0028. The rest is no rule. So his last layer is still enough, more tries bring little
+     more, and the big steps are elsewhere: in what he practises (n), and in what he is asked (o).
+  n  WHAT HE PRACTISES IN DECIDES WHAT HE LEARNS. Take away one part of the hold after the other, with the network of k:
+     what turns him upright keeps him from falling, what draws him along gives him his speed. With half of the pull he
+     falls no more often, and is slower: 1.18 m/s off for 0.64. That is what a teacher wants: he lacks something that he
+     can do himself, and failing at it does not throw him down. All of his practice in that hold (`Hold.own_legs`: at
+     most half his weight) made him better in EVERY light hold than practice in three holds at once, and he still gained
+     after 12 minutes. Without any force he learns to be careful instead, since a fall costs him all that follows: 1 m/s
+     where the network that he began with runs at 3.
+  o  NOBODY HAD TOLD HIM THAT HE WAS SLOW. His leader goes as the keys say, and waits for his body; so where the body
+     lags, it lags for good. `Settings.asks_more_share`: his leader hears on top of the keys what his body has lacked of
+     their speed over the last third of a second, 1.5 m/s at most. With at most his weight to draw him along he then
+     goes 0.42 m/s otherwise than asked for 0.55, and makes 59 % of the first second for 55; but he runs more risks, low
+     for 1.8 % of the time for 0.1. Twice that share is no better. Without any force he only falls.
 
 ## 5. The day
 
