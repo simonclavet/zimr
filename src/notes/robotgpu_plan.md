@@ -7,7 +7,10 @@ motion by itself (4.24), has led nobody in training since Dec 25. The twenty-fir
 speed; the first second after a new wish did not come.
 THE TWENTY-SECOND NIGHT (4.35; a target that a body can do, 4.33; limbs from soft to rigid and a price on trembling,
 4.34) gave a walker who does not fall, takes longer steps and spends 40 % less. WHAT IS NEXT: he goes into the game's
-first try. All else that is open: 4.26 i, the one list. THE TWENTY-THIRD (4.36): a game's speeds, harder accelerations.
+first try. All else that is open: 4.26 i, the one list.
+THE TWENTY-THIRD (4.36; its README under `examples/geno_lab/recipes/twenty_third_night`): the quickest walker and the
+steadiest, two networks and not yet one; a light body that lands half as hard; and what makes the game's force strong,
+which is how it holds him (w, x). The game keeps the network of the twentieth night and gets another hold.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -2407,6 +2410,15 @@ THE WHOLE
      least turn, the slowest feet. TWO GUESSES OF MINE WERE WRONG: that a walker whom the examiner calls steady stands
      up better where he is turned softly (30 falls or 157, low 4.6 or 4.2 % of the time), and that his balance would
      show once his joints were his own (with none of their aim his leader's the game's own is low 11 % for 6.5).
+  x  THE LIGHT BODY PAYS IN THAT HOLD (j). Held as the game does it, his feet slide at 114 cm/s in it for 89. In the new
+     hold at 90, he is pulled by 0.78 of his weight, turned by 0.57 m, and the floor's first blow is 2.8 weights at the
+     walk and 3.5 at the run for 5.2 and 7.0. All of it with the network that the game has, untrained for that body.
+     And a slower capsule, Simon's own idea, saves nothing in this hold either: 30 to 15 m/s^2, 0.72 to 0.80, chance.
+  y  THE LAST HOUR BROUGHT NOTHING MORE. Half of them inside the whole force, from v's walker: 53, 52 and 50 % of the
+     first second where he leads, pulled by 1.13, 1.11 and 1.15. A start of his own and a balance of his own are still
+     two walkers, p's and o's. NEXT, on Simon's word: a night inside w's hold with its free play, half of them by
+     themselves, in the light body, with a price on the turn beside the one on the pull, for what has no price he leans
+     on.
 
 ## 5. The day
 
@@ -2988,3 +3000,13 @@ Since Dec 27. (Until then: git.)
   is how it showed. (2) What sounded certain was wrong again: the ground's blow comes down to half, and the force pulls
   as before. (3) What a body is made of belongs into the file of the network that learned it, or the game builds
   another body for it without a word.
+- Dec 29, 02:00 to 08:00: THE SECOND HALF: AS THE GAME PLAYS HIM (4.36 k to y). The light body in ten minutes, the land
+  hardly; then his leader's motion in hand, and the steadiest walker there has been; then inside the game's own force,
+  with a price on its pull, all of them and half of them. And beside the training, in the cloud, what makes that force
+  strong: 71 settings of the hold, played with the network that the game has.
+  FOUND ON THE WAY: (1) What the game never does with him, making up his own next motion, was what every judgement had
+  counted: a judge has to play as the game plays. (2) What a lesson does not price he leans on: the pull had a price,
+  the turn had none, and in ten minutes he could not stand without it. (3) Half a night went into making the pull
+  smaller by lessons, 0.15 of his weight; how the force holds him, asked for the first time at half past six, gave 0.45
+  in an hour. ASK WHAT A NUMBER IS MADE OF BEFORE TEACHING IT AWAY. (4) A bar that a walker meets while everybody can
+  see that he is worse has left something out: the pull says nothing about his pose and his feet.
