@@ -11,7 +11,7 @@
                 .help_share_per_speed = 0.2,
                 .most_acceleration = 12,
             },
-            .pushes_share = 0.5,
+            .pushes_share = 0.25,
             .course_ways = "from_noise",
             // THE LAND: hills of steps, a third of a metre each as the game's. A quarter of the characters stay on a
             // flat floor for good; the steps under the others grow while they go down at most three times as often as
@@ -47,7 +47,7 @@
                 .aux = .{
                     .torque = 0.1,
                     .acceleration = 5.0e-5,
-                    .root_velocity = 1,
+                    .root_velocity = 3,
                     .root_velocity_bound = 0.5,
                     .root_velocity_asked = 1,
                 },
