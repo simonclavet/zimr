@@ -1506,8 +1506,8 @@ test "robot_walker: measured - level land, stairs and hills, at the game's walk 
     }
 }
 
-/// A WAY TO HOLD HIM: the most that the force pulls, a share of his weight, who leads (`Settings.leads_share`), the free
-/// play in its pull (`track.Help.rest_metres`), and how stiffly it turns him, in Hz.
+/// A WAY TO HOLD HIM: the most that the force pulls, a share of his weight, who leads (`Settings.leads_share`), whether
+/// its pull has a free play (`track.Help.rest_metres`), and how stiffly it turns him, in Hz.
 const Held = struct {
     label: []const u8,
     most_share: f32,
