@@ -165,6 +165,8 @@ test {
     refAllDecls(@import("types.zig"));
     refAllDecls(@import("ui.zig"));
     refAllDecls(@import("utils.zig"));
+    refAllDecls(@import("video.zig"));
+    refAllDecls(@import("video.zig").Player);
     // lint:off browser-call: the test root reaches every module, the browser's own included
     refAllDecls(@import("web.zig"));
     refAllDecls(@import("wgpu.zig"));

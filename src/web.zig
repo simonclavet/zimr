@@ -2240,10 +2240,167 @@ pub const LateFile = struct {
     }
 };
 
+// ============================================================================
+// SECTION - video (offscreen <video> -> WebGPU copyExternalImageToTexture)
+// ============================================================================
+
+/// Browser `<video>` streaming bridge backing `z.video.Player` on wasm32.
+/// All calls are safe no-ops on non-wasm host targets so engine modules and
+/// host unit tests compile cleanly without resolving `extern "dom"` symbols.
+pub const video = struct {
+    pub const Handle = u32;
+
+    extern "dom" fn js_video_open_url(
+        url_ptr: [*]const u8,
+        url_len: usize,
+        looping: u32,
+        volume: f32,
+        muted: u32,
+    ) u32;
+    extern "dom" fn js_video_open_mem(
+        bytes_ptr: [*]const u8,
+        bytes_len: usize,
+        looping: u32,
+        volume: f32,
+        muted: u32,
+    ) u32;
+    extern "dom" fn js_video_state(handle: u32) u32;
+    extern "dom" fn js_video_width(handle: u32) u32;
+    extern "dom" fn js_video_height(handle: u32) u32;
+    extern "dom" fn js_video_time_s(handle: u32) f64;
+    extern "dom" fn js_video_duration_s(handle: u32) f64;
+    extern "dom" fn js_video_copy_to_texture(
+        handle: u32,
+        tex_handle: u32,
+        force_copy: u32,
+    ) i32;
+    extern "dom" fn js_video_set_paused(handle: u32, paused: u32) void;
+    extern "dom" fn js_video_set_volume(handle: u32, volume: f32) void;
+    extern "dom" fn js_video_set_muted(handle: u32, muted: u32) void;
+    extern "dom" fn js_video_set_loop(handle: u32, looping: u32) void;
+    extern "dom" fn js_video_seek(handle: u32, time_s: f64) void;
+    extern "dom" fn js_video_close(handle: u32) void;
+
+    pub fn openUrl(
+        url: []const u8,
+        looping: bool,
+        volume: f32,
+        muted: bool,
+    ) Handle {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return 0;
+        }
+        return js_video_open_url(url.ptr, url.len, @intFromBool(looping), volume, @intFromBool(muted));
+    }
+
+    pub fn openMemory(
+        bytes: []const u8,
+        looping: bool,
+        volume: f32,
+        muted: bool,
+    ) Handle {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return 0;
+        }
+        return js_video_open_mem(bytes.ptr, bytes.len, @intFromBool(looping), volume, @intFromBool(muted));
+    }
+
+    pub fn stateCode(handle: Handle) u32 {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return 0;
+        }
+        return js_video_state(handle);
+    }
+
+    pub fn width(handle: Handle) u32 {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return 0;
+        }
+        return js_video_width(handle);
+    }
+
+    pub fn height(handle: Handle) u32 {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return 0;
+        }
+        return js_video_height(handle);
+    }
+
+    pub fn timeSeconds(handle: Handle) f64 {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return 0.0;
+        }
+        return js_video_time_s(handle);
+    }
+
+    pub fn durationSeconds(handle: Handle) f64 {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return 0.0;
+        }
+        return js_video_duration_s(handle);
+    }
+
+    /// Copies the latest decoded `<video>` frame into a WebGPU `rgba8unorm` texture.
+    /// Returns `1` if copied, `0` if unchanged/not ready yet, or `-1` on error.
+    pub fn copyToTexture(
+        handle: Handle,
+        tex_handle: u32,
+        force_copy: bool,
+    ) i32 {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return 0;
+        }
+        return js_video_copy_to_texture(handle, tex_handle, @intFromBool(force_copy));
+    }
+
+    pub fn setPaused(handle: Handle, paused: bool) void {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return;
+        }
+        js_video_set_paused(handle, @intFromBool(paused));
+    }
+
+    pub fn setVolume(handle: Handle, volume: f32) void {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return;
+        }
+        js_video_set_volume(handle, volume);
+    }
+
+    pub fn setMuted(handle: Handle, muted: bool) void {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return;
+        }
+        js_video_set_muted(handle, @intFromBool(muted));
+    }
+
+    pub fn setLooping(handle: Handle, looping: bool) void {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return;
+        }
+        js_video_set_loop(handle, @intFromBool(looping));
+    }
+
+    pub fn seek(handle: Handle, time_s: f64) void {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return;
+        }
+        js_video_seek(handle, time_s);
+    }
+
+    pub fn close(handle: Handle) void {
+        if (comptime !builtin.target.cpu.arch.isWasm()) {
+            return;
+        }
+        js_video_close(handle);
+    }
+};
+
 comptime {
     _ = fetch;
     _ = userfile;
     _ = storage;
     _ = http_fetch;
     _ = LateFile;
+    _ = video;
 }
