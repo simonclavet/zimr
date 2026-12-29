@@ -127,11 +127,11 @@ pub const light_joints: geno.Drive = .{ .flywheels = 0.5, .hertz = 60 };
 /// (examples/geno_lab/recipes/twenty_third_night/README.md, "What makes the force in the game weak"):
 ///
 ///                                                           firm     as he begins
-///     pulled, on average, by so many times his weight       1.21     0.78
+///     pulled, on average, by so many times his weight       1.21     0.84
 ///     the first blow of a foot, at a walk and at a run      5.2, 7.0     2.8, 3.5 times his weight
-///     from the capsule                                      8 cm     6 cm
+///     from the capsule                                      8 cm     7 cm
 ///     of the way that a wish asks for in its first second,
-///     the player makes                                      82 %     66 %
+///     the player makes                                      82 %     70 %
 ///
 /// What makes the difference: a free play for his hips (`letSwing`), half the lead (`leads_share`), and joints that
 /// give way (`drive`). With the last two at their old values, and the free play alone, he is pulled by 1.0 and the
@@ -331,8 +331,9 @@ const jumping_speed: f32 = 2;
 /// Something holds a capsule that goes at less than this share of what it is asked, for longer than so many seconds.
 const goes_nowhere_share: f32 = 0.05;
 const held_after_seconds: f32 = 0.05;
-/// Over about so many seconds it is noted how much slower he goes than is due: about a step of his gait.
-const lacks_for_seconds: f32 = 0.15;
+/// Over about so many seconds it is noted how fast the capsule goes, and how much slower he goes than is due: about a
+/// step of his gait.
+const of_late_seconds: f32 = 0.15;
 
 /// How high his hips are over his soles as he stands, in metres: about.
 const standing_hips: f32 = 0.86;
@@ -393,8 +394,11 @@ pub const Walker = struct {
 
     /// What the game says: its capsule, and the land's tops in its own heights.
     capsule: Capsule = .{ .place = .{ 0, 0, 0 } },
-    /// For how long something has held the capsule along the world's x and along its y (`noteWhatHoldsIt`).
+    /// For how long something has held the capsule along the world's x and along its y; and how fast it was asked to go
+    /// over the ground and went, over about the last `of_late_seconds` (`noteWhatHoldsIt`).
     held_seconds: [2]f32 = .{ 0, 0 },
+    asked_of_late: Vec = vec_zero,
+    went_of_late: Vec = vec_zero,
     /// The speed that is due over the ground by now (`Settings.due_mps2`), and what his body lacks of it, in m/s
     /// (`noteWhatHeLacks`).
     due_velocity: Vec = vec_zero,
@@ -937,6 +941,8 @@ pub const Walker = struct {
         walker.centre_before = walker.centreNow();
         walker.centre_after = walker.centre_before;
         walker.noteCentre();
+        walker.asked_of_late = vec_zero;
+        walker.went_of_late = vec_zero;
         walker.due_velocity = vec_zero;
         walker.lacks_velocity = vec_zero;
         walker.times_begun += 1;
@@ -1138,14 +1144,52 @@ pub const Walker = struct {
     /// WHERE A WALL HOLDS THE CAPSULE, or whatever else does: along an axis of the world, as a world of cubes has its
     /// walls, it is asked to go and does not. One that sets off moves within a frame, by the share that the keys have.
     /// Where he leads altogether it goes nowhere before he does, and this tells nothing.
+    ///
+    /// IT MAY MOVE THERE ALL THE SAME, by some millimetres to and fro in every frame: something draws it in, and the
+    /// wall puts it out again. So this looks at the last step of the gait too, at what it was asked and what it went.
+    /// Without that he was asked on there, and stood 0.2 m to 0.7 m inside of the wall, pulled by all of the force.
     fn noteWhatHoldsIt(walker: *Walker, seconds: f32) void {
         const capsule: Capsule = walker.capsule;
+        const goes: Vec = vec(capsule.velocity[0], capsule.velocity[1], 0);
+        const wanted: Vec = vec(capsule.wanted_velocity[0], capsule.wanted_velocity[1], 0);
+        const by_the_keys: Vec = wanted * splat(1 - walker.settings.leads_share);
         inline for (0..2) |axis| {
-            const goes: f32 = @abs(capsule.velocity[axis]);
-            const by_the_keys: f32 = (1 - walker.settings.leads_share) * @abs(capsule.wanted_velocity[axis]);
-            const is_held: bool = goes < goes_nowhere_share * by_the_keys;
-            walker.held_seconds[axis] = if (is_held) walker.held_seconds[axis] + seconds else 0;
+            // What holds it one way lets it go the other: a new wish begins a new count.
+            const asks_as_before: bool = by_the_keys[axis] * walker.asked_of_late[axis] > 0;
+            if (!asks_as_before) {
+                walker.held_seconds[axis] = 0;
+                walker.asked_of_late[axis] = 0;
+                walker.went_of_late[axis] = 0;
+            }
         }
+        const kept_share: f32 = @exp(-seconds / of_late_seconds);
+        walker.asked_of_late = lerp(by_the_keys, walker.asked_of_late, kept_share);
+        walker.went_of_late = lerp(goes, walker.went_of_late, kept_share);
+        const is_held_now: [2]bool = goesNowhere(by_the_keys, goes, goes_nowhere_share);
+        const was_held_of_late: [2]bool = goesNowhere(
+            walker.asked_of_late,
+            walker.went_of_late,
+            2 * goes_nowhere_share,
+        );
+        for (&walker.held_seconds, is_held_now, was_held_of_late) |*held_seconds, now, of_late| {
+            // One that turns right about goes nowhere for a moment too, over a step. So that counts only a third.
+            const counts: f32 = if (now) 1 else 1.0 / 3.0;
+            held_seconds.* = if (now or of_late) held_seconds.* + counts * seconds else 0;
+        }
+    }
+
+    /// Whether one goes less than a `share` of what it is asked along the world's x and along its y: along both where
+    /// it goes nowhere at all, as between a wall and something that lies across the axes.
+    fn goesNowhere(
+        asked: Vec,
+        goes: Vec,
+        share: f32,
+    ) [2]bool {
+        const nowhere_at_all: bool = length3(goes) < share * length3(asked);
+        return .{
+            nowhere_at_all or @abs(goes[0]) < share * @abs(asked[0]),
+            nowhere_at_all or @abs(goes[1]) < share * @abs(asked[1]),
+        };
     }
 
     /// HOW MUCH SLOWER HE GOES THAN IS DUE (`Settings.due_mps2`), over about a step of his gait, in which his centre of
@@ -1156,7 +1200,7 @@ pub const Walker = struct {
         walker.due_velocity += clampLength2(goes_over, 0, walker.settings.due_mps2 * seconds);
         const his_velocity: Vec = vec(walker.centre_velocity[0], walker.centre_velocity[1], 0);
         const lacks: Vec = if (walker.is_off_the_land) vec_zero else walker.due_velocity - his_velocity;
-        walker.lacks_velocity = lerp(lacks, walker.lacks_velocity, @exp(-seconds / lacks_for_seconds));
+        walker.lacks_velocity = lerp(lacks, walker.lacks_velocity, @exp(-seconds / of_late_seconds));
         inline for (0..2) |axis| {
             if (walker.isHeldAlong(axis)) {
                 walker.lacks_velocity[axis] = 0;

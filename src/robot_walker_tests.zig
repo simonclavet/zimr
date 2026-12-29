@@ -160,6 +160,35 @@ test "robot_walker: against a ledge that the capsule does not step up he stays b
     }
 }
 
+test "robot_walker: at something that he does not feel he stays with the capsule, though it is pushed to and fro" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    var game: SmallGame = gameWith(walker, .level);
+    walker.end();
+    const walking: Asked = .{ .seconds = 1, .velocity = vec(walk_speed, 0, 0) };
+    try goOn(&game, walker, walking);
+    // Two seconds of it. The game takes back each step that the capsule makes, but for 5 mm to and fro: 0.3 m/s.
+    const place: VecDouble = game.capsule.place;
+    var away: f32 = 0;
+    const frames: usize = 120;
+    for (0..frames) |frame| {
+        game.step(walking, false);
+        const is_out: bool = frame % 2 == 0;
+        game.capsule.place = place;
+        game.capsule.place[0] += if (is_out) 0.005 else 0;
+        game.capsule.velocity = vec(if (is_out) 0.3 else -0.3, 0, 0);
+        game.tellLand(walker);
+        try walker.step(game.capsule, frame_seconds);
+        away += if (frame < frames / 2) 0 else walker.metresAway();
+    }
+    away /= _f32(frames / 2);
+    errdefer report.print("\n  he stands {d:.2} m from it\n", .{away});
+    if (report.requested()) {
+        report.print("\n  he stands {d:.2} m from it\n", .{away});
+    }
+    try expect(away < 0.25);
+}
+
 test "robot_walker: he jumps against a wall and comes down at its foot, where the capsule is" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
