@@ -586,7 +586,7 @@ fn memoryToShare(b: *std.Build) ?u64 {
 /// and 16 GB, `test-everything -j8` already took Windows to 48.5 of the 52.5 GB that it gives out there, the browser
 /// and the rest included (Dec 28). Linux and macOS count memory when it is used, so the processors are the only limit
 /// there. A step that really uses more than it claimed still passes, and the build says so: `large_steps` then wants
-/// its name.
+/// its name. The tests claim nothing when they run: the sixteen largest of `test-everything` ask for 3 GB together.
 fn claimMemory(b: *std.Build) void {
     const all_memory: u64 = memoryToShare(b) orelse return;
     var every_step: AutoHashMapUnmanaged(*Step, void) = .empty;
