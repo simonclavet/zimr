@@ -4552,6 +4552,7 @@ pub const Fleet = struct {
         @memset(fleet.pulls, null);
         @memset(fleet.helped_shares, 0);
         @memset(fleet.helped_turns, 0);
+        @memset(fleet.quality, .{});
         @memset(fleet.rise_origins, null);
         @memset(fleet.episode_numbers, 0);
         @memset(fleet.playheads, .{});
