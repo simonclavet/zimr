@@ -522,20 +522,97 @@ const StepKind = union(enum) {
     runs,
 };
 
-/// Every step `root` depends on, at any depth, `root` included.
-fn stepsReachedFrom(gpa: Allocator, root: *Step) AutoHashMapUnmanaged(*Step, void) {
-    var reached: AutoHashMapUnmanaged(*Step, void) = .empty;
+/// Adds every step `root` depends on, at any depth, `root` included. What `reached` holds already is not walked again.
+fn addStepsReachedFrom(
+    gpa: Allocator,
+    reached: *AutoHashMapUnmanaged(*Step, void),
+    root: *Step,
+) void {
     var pending: ArrayList(*Step) = .empty;
     defer pending.deinit(gpa);
     pending.append(gpa, root) catch @panic("oom");
     while (pending.pop()) |reached_step| {
-        const entry: @TypeOf(reached).GetOrPutResult = reached.getOrPut(gpa, reached_step) catch @panic("oom");
+        const entry: AutoHashMapUnmanaged(*Step, void).GetOrPutResult =
+            reached.getOrPut(gpa, reached_step) catch @panic("oom");
         if (entry.found_existing) {
             continue;
         }
         pending.appendSlice(gpa, reached_step.dependencies.items) catch @panic("oom");
     }
+}
+
+/// Every step `root` depends on, at any depth, `root` included.
+fn stepsReachedFrom(gpa: Allocator, root: *Step) AutoHashMapUnmanaged(*Step, void) {
+    var reached: AutoHashMapUnmanaged(*Step, void) = .empty;
+    addStepsReachedFrom(gpa, &reached, root);
     return reached;
+}
+
+/// What a compile takes of a Windows machine's memory at its most (`claimMemory`), as measured beside a whole
+/// `test-everything` from an empty cache (Dec 28): two thirds of its 1,088 compiles stayed under this, and nine in ten
+/// under 1,660 MB.
+const megabyte: u64 = 1 << 20;
+const usual_compile: u64 = 1500 * megabyte;
+/// The steps that take far more: compiles, by the name of the program or the test, and the shader optimizer's runs, by
+/// the name `optimizeSpirv` gives them.
+const large_steps: std.StaticStringMap(u64) = .initComptime(.{
+    .{ "optimize zn_mlp into compute.opt.spv", 7200 * megabyte },
+    .{ "robot_tests", 6700 * megabyte },
+    .{ "launcher", 5200 * megabyte },
+    .{ "geno_trainer", 4500 * megabyte },
+    .{ "vk_host_test", 4200 * megabyte },
+    .{ "robot_walker", 4100 * megabyte },
+    .{ "robot_lab", 4000 * megabyte },
+    .{ "track_train", 3300 * megabyte },
+    .{ "geno_train", 3300 * megabyte },
+    .{ "steered_character_tutorial", 3000 * megabyte },
+    .{ "geno_lab", 2800 * megabyte },
+    .{ "robotgpu_lab", 2800 * megabyte },
+    .{ "optimize robotgpu into compute.opt.spv", 2500 * megabyte },
+    .{ "optimize robotgpu into compute.web.spv", 2500 * megabyte },
+});
+/// The least a compiler takes, for ten lines as for a page's bridge or a kernel.
+const smallest_compile: u64 = 1150 * megabyte;
+
+/// The memory this machine's compiles share by claiming it (`claimMemory`): all of it on Windows, null elsewhere.
+fn memoryToShare(b: *std.Build) ?u64 {
+    const is_windows: bool = b.graph.host.result.os.tag == .windows;
+    return if (is_windows) std.process.totalSystemMemory() catch null else null;
+}
+
+/// LAST IN `build()`: ON WINDOWS EVERY COMPILE CLAIMS THE MEMORY IT TAKES, and the build runner starts only as many at
+/// once as the machine's memory holds. Windows gives out no memory that it could not back, used or not, and refuses the
+/// rest, which ends a compiler; and a compiler asks for two to four times what it uses. On a laptop of 16 processors
+/// and 16 GB, `test-everything -j8` already took Windows to 48.5 of the 52.5 GB that it gives out there, the browser
+/// and the rest included (Dec 28). Linux and macOS count memory when it is used, so the processors are the only limit
+/// there. A step that really uses more than it claimed still passes, and the build says so: `large_steps` then wants
+/// its name.
+fn claimMemory(b: *std.Build) void {
+    const all_memory: u64 = memoryToShare(b) orelse return;
+    var every_step: AutoHashMapUnmanaged(*Step, void) = .empty;
+    defer every_step.deinit(b.allocator);
+    for (b.package.top_level_steps.values()) |top_level| {
+        addStepsReachedFrom(b.allocator, &every_step, &top_level.step);
+    }
+    var steps: AutoHashMapUnmanaged(*Step, void).KeyIterator = every_step.keyIterator();
+    while (steps.next()) |entry| {
+        const step: *Step = entry.*;
+        const claims_already: bool = step.max_rss != 0;
+        if (claims_already) {
+            continue;
+        }
+        // No claim above what the machine has: the runner would refuse to start.
+        if (step.cast(Compile)) |compile| {
+            step.max_rss = @min(all_memory, large_steps.get(compile.name) orelse usual_compile);
+        }
+        if (step.cast(Run)) |run| {
+            const program: ?Run.Arg = if (run.argv.items.len > 0) run.argv.items[0] else null;
+            const is_compiler: bool = program != null and program.? == .bytes and
+                eql(u8, program.?.bytes, b.graph.zig_exe);
+            const usual_run: u64 = if (is_compiler) smallest_compile else 0;
+            step.max_rss = @min(all_memory, large_steps.get(step.name) orelse usual_run);
+        }
+    }
 }
 
 /// `dependant.dependOn(dependency)`, unless it depends on it already.
@@ -11577,6 +11654,15 @@ pub fn build(b: *std.Build) void {
     c2js_diff_cmd.addArg(".zig-cache/c2js-diff");
     // It checks rather than produces, and reads cases a new file can join: it runs every time.
     c2js_diff_cmd.has_side_effects = true;
+    // Each case is a compiler at work, and to this build they are one step: where compiles claim their memory
+    // (`claimMemory`) it claims for all of its own, three fifths of the machine's at most, and runs no more at once.
+    if (memoryToShare(b)) |all_memory| {
+        const core_count: usize = std.Thread.getCpuCount() catch 1;
+        const cases_that_fit: u64 = @max(1, all_memory / 5 * 3 / smallest_compile);
+        const cases_at_once: u64 = @min(core_count, cases_that_fit);
+        c2js_diff_cmd.addArgs(&.{ "--at-once", b.fmt("{d}", .{cases_at_once}) });
+        c2js_diff_cmd.step.max_rss = @min(all_memory, cases_at_once * smallest_compile);
+    }
     // No --known-fail: all four cases that failed on the current Zig's C-backend output (packed_bitcast,
     // packed_struct_wide, arrays_of_structs, odd_width_aggregate) have been fixed in c2js and now pass. The gate is a
     // clean regression gate: ANY failure is a real regression. If a future Zig C-backend change breaks a case, add
@@ -14372,6 +14458,8 @@ pub fn build(b: *std.Build) void {
     // `check` also translates robotgpu's kernels to WGSL (`robotgpu-wgsl`, made with the host tests above), so a kernel
     // the web build could not use fails the check the day it is written.
     b.package.top_level_steps.get("check").?.step.dependOn(&b.package.top_level_steps.get("robotgpu-wgsl").?.step);
-    // LAST OF ALL, once every step exists: each held to its kind and the ladder's rules (`StepRegistry.finish`).
+    // LAST OF ALL, once every step exists: each held to its kind and the ladder's rules (`StepRegistry.finish`), and on
+    // Windows each compile's memory claimed.
     steps.finish();
+    claimMemory(b);
 }

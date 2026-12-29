@@ -1446,8 +1446,16 @@ its Runs are also `test-everything`'s checks, D4), `geno-trainer`, `geno-trainer
   51.4 GB that Windows could give out were taken, 30.3 of them by that run. A nested build is one step to this one,
   however many compilers it starts: from an empty cache the two at once ran 40 zig programs, which took 28.5 GB of a
   machine that has 16. They run one after the other now, each with a third of the processors: at most 9 programs and
-  6.3 GB, 267 s for both. A compiler takes 1.1 GB at the least, even for a program of ten lines, so on that laptop,
-  beside 26 GB of other programs, the whole is run with `-j8`.
+  6.3 GB, 267 s for both.
+  THE WHOLE FROM AN EMPTY CACHE IS GREEN with `-j8` (0cec021b, 18:22 to 19:16, 54 minutes), but it took Windows to 48.5
+  of the 52.5 GB that it gives out there: a compiler takes 1.1 GB at the least, even for a program of ten lines, and
+  `c2js-diff` started 16 at once whatever `-j` said. ON WINDOWS EVERY STEP THAT RUNS A COMPILER CLAIMS ITS MEMORY since
+  then (`claimMemory`), and so do the shader optimizer's largest runs, 6.9 GB for each Vulkan module of the kit: the
+  build runner starts only as many at once as the machine's memory holds, whatever `-j` says. `c2js-diff` runs as many
+  cases as three fifths of it hold: 8 there instead of 16, in the same 66 s. Checked from an empty cache without `-j`:
+  every tool, `c2js-diff`, the launcher and four of the largest examples pass in 382 s, with 22 GB at the most. The
+  whole has not been run that way yet; the compiles of the green run, replayed on 16 processors from the times and the
+  memory recorded beside it, hold 20 GB at the most under the claims and 42 GB without them.
   NOT ZIMR'S: `unable to load "<a file of std>": Unexpected`, now and then, in a compile that passes when it runs again.
   It comes only in programs that the Claude app starts on Windows. They see `AppData\Local` through a redirection, and
   Zig keeps its parsed files there. When several threads open files of that folder by name, Windows answers one opening

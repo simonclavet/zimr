@@ -144,16 +144,29 @@ pub const WgslCorpus = struct {
     }
 };
 
+/// A kernel file's name without its extension - also when a step of the build writes the file, as it does the sized
+/// copies of `zn_mlp.zig` and `robotgpu.zig`: `getDisplayName` calls every such file "generated".
+fn kernelName(kernel: LazyPath) []const u8 {
+    const path: []const u8 = switch (kernel) {
+        .generated => |made| if (made.sub_path.len > 0) made.sub_path else kernel.getDisplayName(),
+        else => kernel.getDisplayName(),
+    };
+    return std.fs.path.stem(path);
+}
+
 /// ONE SPIR-V OPTIMIZATION as a build step: `input` through tools/spirvopt.zig with `passes` (its flags, run in order;
-/// `-O` for its whole preset), written to `output_name` in the step's own directory.
+/// `-O` for its whole preset), written to `output_name` in the step's own directory. The step is named after `kernel`,
+/// the file that `input` was compiled from: zimr's build knows by that name the few that take gigabytes of memory.
 fn optimizeSpirv(
     b: *Build,
     optimizer: *std.Build.Step.Compile,
+    kernel: LazyPath,
     input: LazyPath,
     passes: []const []const u8,
     output_name: []const u8,
 ) LazyPath {
     const optimize_run: *Run = b.addRunArtifact(optimizer);
+    optimize_run.setName(b.fmt("optimize {s} into {s}", .{ kernelName(kernel), output_name }));
     optimize_run.addArgs(passes);
     optimize_run.addFileArg(input);
     optimize_run.addArg("-o");
@@ -1024,11 +1037,11 @@ pub const ShaderPipeline = struct {
         else
             self.spirvopt_vulkan_passes;
         const spv: LazyPath = if (self.spirvopt_exe) |optimizer|
-            optimizeSpirv(b, optimizer, raw_spv, vulkan_passes, "compute.opt.spv")
+            optimizeSpirv(b, optimizer, source, raw_spv, vulkan_passes, "compute.opt.spv")
         else
             raw_spv;
         const web_spv: LazyPath = if (self.spirvopt_exe) |optimizer|
-            optimizeSpirv(b, optimizer, raw_spv, self.spirvopt_web_passes, "compute.web.spv")
+            optimizeSpirv(b, optimizer, source, raw_spv, self.spirvopt_web_passes, "compute.web.spv")
         else
             raw_spv;
         if (self.wgsl_corpus) |corpus| {

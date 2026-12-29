@@ -21,7 +21,8 @@
 //! `--known-fail <name>` marks a case failing for a known upstream reason (a Zig C-backend change c2js has not caught
 //! up with): it reports XFAIL and does not fail the gate, and XPASS once it passes again - time to take it off.
 //!
-//! THE CASES RUN AT ONCE, as many as the machine has cores (std.Io's own task limit). Each case is two compiles and a
+//! THE CASES RUN AT ONCE, as many as the machine has cores, or `--at-once` of them: a case is a compiler at work, and
+//! on Windows the build gives this program only so much of the machine's memory. Each case is two compiles and a
 //! handful of programs, independent of every other case, and one after another a hundred of them left all but one
 //! core idle. Each case writes into a report of its own, printed in case order once every case is done, so the
 //! output reads the same from run to run: a finished report waits only for the reports before it (`Printer`).
@@ -52,6 +53,7 @@ const stem = std.fs.path.stem;
 const trim = std.mem.trim;
 
 const DiffArgs = struct {
+    @"--at-once": u32 = 0,
     @"--known-fail": []const []const u8 = &.{},
     @"--node": []const u8 = "node",
     zig: []const u8,
@@ -64,6 +66,7 @@ const diff_cli: cli.Config(DiffArgs) = .{
     .prog = "c2js_diff",
     .description = "Differential-tests c2js: each case's JavaScript against the native program Zig makes of it.",
     .args = .{
+        .@"--at-once" = .{ .description = "how many cases run at once; 0: as many as the machine has cores" },
         .@"--known-fail" = .{ .description = "a case failing for a known upstream reason: XFAIL, not a failure" },
         .@"--node" = .{ .description = "the node executable" },
         .zig = .{ .description = "the Zig compiler that builds the cases" },
@@ -450,6 +453,21 @@ fn runCheck(printer: *Printer, index: usize) void {
     printer.finished(index);
 }
 
+/// One of the tasks that run the cases: takes the next case that none of them has taken, until there is none left.
+fn runCases(
+    printer: *Printer,
+    next_case: *std.atomic.Value(usize),
+    case_count: usize,
+) void {
+    while (true) {
+        const case_index: usize = next_case.fetchAdd(1, .monotonic);
+        if (case_index >= case_count) {
+            return;
+        }
+        runCheck(printer, case_index);
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     const io: Io = init.io;
     var arena_state: ArenaAllocator = .init(init.gpa);
@@ -496,8 +514,11 @@ pub fn main(init: std.process.Init) !void {
 
     var group: Io.Group = .init;
     const prelude_index: usize = check_count - 1;
-    for (0..prelude_index) |case_index| {
-        group.async(io, runCheck, .{ &printer, case_index });
+    const core_count: usize = std.Thread.getCpuCount() catch 1;
+    const cases_at_once: usize = if (args.@"--at-once" == 0) core_count else args.@"--at-once";
+    var next_case: std.atomic.Value(usize) = .init(0);
+    for (0..cases_at_once) |_| {
+        group.async(io, runCases, .{ &printer, &next_case, prelude_index });
     }
     try group.await(io);
     for (checks[0..differential_paths.len]) |*case| {
