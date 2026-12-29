@@ -1896,6 +1896,18 @@ pub fn mse_value(id: u32) void {
 // hold, at x_off, the actions [rows, out_dim]; at t_off, the old log-probs [rows] then the
 // (normalised) advantages [rows].
 
+/// d loss / d logp for row `r`, whose action is now `logp` likely.
+inline fn ppoSlope(r: u32, logp: f32) f32 {
+    const ratio: f32 = exp(logp - b_acts[params.t_off + r]);
+    const advantage: f32 = b_acts[params.t_off + params.rows + r];
+    const unclipped: f32 = ratio * advantage;
+    const clipped: f32 = clamp(ratio, 1.0 - params.clip, 1.0 + params.clip) * advantage;
+    if (unclipped > clipped) {
+        return 0.0; // the clipped term is the minimum: no gradient through the ratio
+    }
+    return -unclipped / _f32(params.rows);
+}
+
 inline fn ppoLogpGrad(r: u32) f32 {
     const dims: u32 = params.out_dim;
     var logp: f32 = 0.0;
@@ -1906,14 +1918,7 @@ inline fn ppoLogpGrad(r: u32) f32 {
         const z: f32 = (b_acts[params.x_off + at] - b_acts[params.y_off + at]) / exp(log_std);
         logp += -0.5 * z * z - log_std - 0.9189385;
     }
-    const ratio: f32 = exp(logp - b_acts[params.t_off + r]);
-    const advantage: f32 = b_acts[params.t_off + params.rows + r];
-    const unclipped: f32 = ratio * advantage;
-    const clipped: f32 = clamp(ratio, 1.0 - params.clip, 1.0 + params.clip) * advantage;
-    if (unclipped > clipped) {
-        return 0.0; // the clipped term is the minimum: no gradient through the ratio
-    }
-    return -unclipped / _f32(params.rows);
+    return ppoSlope(r, logp);
 }
 
 /// d loss / d mean[r, k]: one thread per (row, action dimension), into dacts[dy_off].
@@ -1943,6 +1948,53 @@ pub fn ppo_logstd_grad(id: u32) void {
         acc += ppoLogpGrad(r) * (z * z - 1.0);
     }
     b_grads[params.w_off + id] = acc;
+}
+
+// THE SAME WHERE ONE CHANCE HOLDS FOR SEVERAL DECISIONS. A row's choice is `count` decisions of out_dim / count
+// numbers, one decision after another. Chance changed a number by the same amount in each of them, spread by the
+// number's own log-std (at params[w_off], a value a number), or not at all where that is `no_chance` or less. So what
+// chance did to a number is its mean over the decisions of action - mean, and that alone is likely or unlikely: a
+// policy that chooses otherwise about anything else is as likely as before, and hears nothing about it.
+
+/// A log-std so small, a spread under 1e-13, stands for a number that chance leaves alone.
+const no_chance: f32 = -30.0;
+
+/// What chance did to number `number` of row `r`'s choice, as the policy stands now.
+inline fn heldDeviation(r: u32, number: u32) f32 {
+    const numbers: u32 = params.out_dim / params.count;
+    var sum: f32 = 0.0;
+    var decision: u32 = 0;
+    while (decision < params.count) : (decision += 1) {
+        const at: u32 = r * params.out_dim + decision * numbers + number;
+        sum += b_acts[params.x_off + at] - b_acts[params.y_off + at];
+    }
+    return sum / _f32(params.count);
+}
+
+/// d loss / d mean[r, k], as `ppo_mean_grad` writes it, where one chance holds for `count` decisions.
+pub fn ppo_held_mean_grad(id: u32) void {
+    if (id >= params.rows * params.out_dim) {
+        return;
+    }
+    const r: u32 = id / params.out_dim;
+    const numbers: u32 = params.out_dim / params.count;
+    const number: u32 = (id % params.out_dim) % numbers;
+    const log_std: f32 = b_params[params.w_off + number];
+    if (log_std <= no_chance) {
+        b_dacts[params.dy_off + id] = 0.0;
+        return;
+    }
+    var logp: f32 = 0.0;
+    var other: u32 = 0;
+    while (other < numbers) : (other += 1) {
+        const other_log_std: f32 = b_params[params.w_off + other];
+        if (other_log_std > no_chance) {
+            const z: f32 = heldDeviation(r, other) / exp(other_log_std);
+            logp += -0.5 * z * z - other_log_std - 0.9189385;
+        }
+    }
+    const share: f32 = heldDeviation(r, number) / (exp(2.0 * log_std) * _f32(params.count));
+    b_dacts[params.dy_off + id] = ppoSlope(r, logp) * share;
 }
 
 /// One parameter's Adam step from its (possibly clipped) gradient: the two running moments, their bias corrections
