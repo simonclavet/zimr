@@ -150,9 +150,9 @@ By the rule the sixteenth goes into the night, with two changes for which the pa
 (the thirteenth brought nothing beside the eighth), and he gets half of the push (the seventh fell 157 times, the eighth
 235).
 
-## What the night plays
+## What the night played next, from 0:39 to 1:15
 
-`01_quicker.zon`, from 0:41. What is new in it beside last night's quick run:
+`01_quicker.zon`. What is new in it beside last night's quick run:
 
 | In the recipe | last night | tonight | |
 |---|---|---|---|
@@ -161,6 +161,35 @@ By the rule the sixteenth goes into the night, with two changes for which the pa
 | `task.stream.balance.help_share_per_speed` | 0.1 | 0.2 | of his weight for each missing m/s: his leader's push |
 | `task.stream.pushes_share` | 1 | 0.5 | how much of that push he gets himself: as much for each m/s as last night |
 | `aux.root_velocity` | 1 | 3 | how hard his hips are pulled to his leader's speed |
+
+## Stopped again at 1:15: a recipe finds its balance in some hundred rounds
+
+Judged after 480 rounds: 39.8, 209 falls. After 1,440: 37.8, 237. So the hours did not move him either way, and by the
+way back that was written before the night the recipe was given up. Last night's quick run, whose networks were judged
+anew, says the same: over three hours its first seconds stayed where they were, and leaving the keys out it fell 8, 17,
+8, 13 and 12 times; 4 times only 1,100 rounds after its learning rate had fallen to a tenth. WHAT A RECIPE CAN DO SHOWS
+WITHIN HALF AN HOUR, AND WHAT MENDS THE FEET IS THE RATE's FALL. So the hours belong to trials of the recipe, and the
+rate falls early.
+
+| Trial | What is new | its number | wild | turned back | facing held | keys | falls | without the keys |
+|---|---|---|---|---|---|---|---|---|
+| `try_17_far` | the second, and the pull on his hips grows up to a gap of 1.5 m/s, not 0.5 | 40.0 | 59 % | 26 % | 35 % | 40 % | 138 | 39 |
+| `try_18_far_leader` | the same, but pulled to his leader's speed of that moment | 35.8 | 58 % | 20 % | 27 % | 38 % | 114 | 30 |
+| `try_21_feet` | the seventeenth, and feet that slide cost five times as much | 36.5 | 53 % | 21 % | 33 % | 39 % | 145 | 41 |
+| `try_22_small_steps` | the seventeenth, and the learner's step is half as long | 38.0 | 57 % | 22 % | 35 % | 38 % | 85 | 30 |
+| `try_23_far_and_pace` | the seventeenth, and the takes play 40 % faster | 37.8 | 56 % | 22 % | 36 % | 37 % | 135 | 44 |
+
+- **PULLED HARD FAR AWAY, GENTLY NEAR IT** (the seventeenth). What his hips' speed costs grows with the square of the gap
+  up to `root_velocity_bound`, and past it in a line. So the pull is a spring near the speed asked, and far from it no
+  stronger than twice the weight times the bound. Three times the weight (the seventh) had made both harder, also the
+  spring that he feels in every step, for his hips swing by a third of a metre a second within each. Three times the
+  bound pulls as hard from far away and leaves him his swing: the seventh's 40.0 again, 138 falls for its 157.
+- **HALF THE LEARNER's STEP** (the twenty-second). His choices swing about the best ones by the length of that step.
+  With `simulator_gradient.target_step` 0.04 for 0.08 every part of his cost is lower after 120 rounds, he falls as
+  seldom as last night's walker, and he is 5.5 points quicker than it. The best trade of all, so the night goes on with
+  it (`03_small_steps.zon`, from 1:43).
+- **FEET THAT MAY NOT SLIDE** slide less, by a tenth to a fifth, and he pays for it with speed and shorter steps.
+- **TAKES 40 % FASTER** bring nothing here either.
 
 ## The bars of the night, written before it ran
 
@@ -174,6 +203,37 @@ The last network of each run, judged by the examiner, 32 characters, beside last
    as long.
 
 What his limbs work and how much they tremble is read and said, but has no bar tonight: Simon asked for acceleration.
+
+## Light flywheels: why he lands so hard, and a body that does not
+
+In the game he comes down hard: at its walk the floor stops him with 4.6 to 5.1 times his weight within the first
+sixtieth of a second, at its run with 6.3 to 6.9; a runner feels 2 to 3. The reason is his body, not his network. In
+every axis of every ball joint turns a flywheel of 2 kg m² (`robot_geno.standing_armature`), put there so that the servo
+can hold him: a joint's torque is what its whole inertia needs for the acceleration its spring asks for. But whoever
+bends a knee turns the flywheel too, and so his leg meets the floor as a pole does. By hand, two bones, 60 kg, a knee
+bent by 20 degrees and a foot that meets the floor at 1 m/s: 6.4 times his weight with these flywheels, 3.3 with a
+twentieth of them.
+
+A recipe can now say how his joints are driven (`Recipe.drive`: how heavy the flywheels are, how fast the springs swing),
+the policy's file keeps it, and the judges, the lab and the game's walker build that body. LAST NIGHT's NETWORKS IN SUCH
+BODIES, UNTRAINED FOR THEM, in the game's setting (three networks, 567 s each: the game's own of the twentieth night,
+last night's quick one and its first):
+
+| Flywheels, springs | the first blow at the walk, weights | at the run | the force pulls, weights | from the capsule |
+|---|---|---|---|---|
+| 2 kg m², 20 Hz: as it was | 5.1, 4.6, 4.5 | 6.7, 6.3, 6.9 | 1.20, 1.24, 1.27 | 7.8, 7.9, 7.7 cm |
+| 1, 37.5 Hz | 3.7, 3.2, 3.2 | 4.5, 5.3, 6.1 | 1.21, 1.22, 1.27 | 7.9, 7.8, 7.9 cm |
+| 0.5, 60 Hz | 3.0, 2.4, 2.5 | 3.9, 4.6, 5.6 | 1.22, 1.26, 1.27 | 8.0, 7.7, 7.8 cm |
+| 0.5, 36.4 Hz | 2.7, 2.3, 2.4 | 3.2, 4.5, 5.4 | 1.24, 1.28, 1.33 | 7.7, 7.5, 7.3 cm |
+| 0.25, 92 Hz | 2.0, 1.7, 2.1 | 2.7, 3.4, 4.5 | 1.26, 1.28, 1.34 | 7.6, 7.6, 7.6 cm |
+
+- **HE LANDS HALF AS HARD** with a quarter of the flywheels, and the springs must be quicker for it: with the old 20 Hz
+  his joints are too weak and the force carries him, with 1.28 to 1.44 of his weight.
+- **THE FORCE PULLS AS MUCH AS BEFORE.** So the blow under his feet is not what it pulls against, as had been thought.
+- **BY HIMSELF HE HAS TO LEARN THE LIGHT BODY.** On the judge's courses, without the game's force (the game's takes, 8
+  characters), last night's quick walker falls behind the run turned back every 200 s in his own body, every 83 s with 1
+  kg m², every 81 s with 0.5 and 36.4 Hz, every 21 s with 0.5 and 60 Hz: his joints tremble more, for the heavy
+  flywheels had also smoothed what his network asks. So the trial (`try_24_light.zon`) takes 0.5 and 36.4 Hz.
 
 ## The second half of the night: onto the land
 
@@ -191,7 +251,8 @@ at most), last night's two do no better, though on a flat floor, by themselves, 
 strength on the land. With all of it, at 903efd7: 1.52, 1.63 and 1.59 of his weight; without the capsule's limit, an hour
 before that: 1.57, 1.68 and 1.71.)
 
-So the second half (`02_on_the_land.zon`, from half past three) takes the first half's walker onto hills of cubes. The
+So the second half (`02_on_the_land.zon`, planned from half past three; played, with the third recipe's pull and step,
+as `04_on_the_land.zon` or, in the light body, `05_on_the_land_light.zon`) takes the walker onto hills of cubes. The
 steps under him grow from nothing, as fast as he keeps his feet (`robot_stream.Growth`), a quarter of the characters stay
 on the flat floor, and the speeds, the leader and the push are the first half's. HE HAS NEVER BEEN TOLD HOW THE GROUND
 LIES: his network gets the 35 inputs for it with weights of 0 (`Run.groundUnseenBy`), so that he begins as the walker he
