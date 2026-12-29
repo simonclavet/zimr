@@ -57,7 +57,6 @@ const track = @import("robot_track.zig");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
-const bufPrint = std.fmt.bufPrint;
 const eql = std.meta.eql;
 
 const Vec = zm.Vec;
@@ -109,35 +108,53 @@ pub const Capsule = struct {
 
 /// JOINTS THAT GIVE WAY, for a network that learned with heavy ones (`Settings.drive`): in each axis of each ball joint
 /// turns a quarter of the usual flywheel, and the springs are three times as quick, for with slower ones the joints are
-/// too weak to hold him. His leg then meets the ground less like a pole: the first blow of a landing is 3.0 times his
-/// weight in place of 5.1 at the walk and 3.9 in place of 6.7 at the run. He is pulled as hard as before and is as near
-/// the capsule, but his feet slide more, at 1.14 m/s in place of 0.89 (Dec 29, 567 s:
+/// too weak to hold him. His leg then meets the ground less like a pole, held as he begins: when he lands, with 3.1
+/// times his weight in place of 3.9 at the walk, and with 3.2 in place of 5.1 at the run (Dec 29, 66 s each). The
+/// hardest steps of all, one in a minute, are no softer. His feet slide at 0.90 m/s in place of 0.76. They do so too
+/// when he is held `firm` on heavy joints; `firm` on light ones they slide at 1.14 (567 s:
 /// examples/geno_lab/recipes/twenty_third_night/README.md, "Light flywheels").
 pub const light_joints: geno.Drive = .{ .flywheels = 0.5, .hertz = 60 };
 
-/// HOW HE IS LED, AND HOW MUCH HE IS HELPED.
+/// HOW HE IS LED, AND HOW MUCH HE IS HELPED: as he begins, as little as keeps him on his way, so that one sees a body
+/// that weighs something. Measured on Dec 28 and 29 with the game's network, 567 s and more of each, at 3.78 and 6.16
+/// m/s over level land, stairs and hills of cubes, with a new wish every second or so
+/// (examples/geno_lab/recipes/twenty_third_night/README.md, "What makes the force in the game weak"):
+///
+///                                                           firm     as he begins
+///     pulled, on average, by so many times his weight       1.21     0.78
+///     the first blow of a foot, at a walk and at a run      5.2, 7.0     2.8, 3.5 times his weight
+///     from the capsule                                      8 cm     6 cm
+///     of the way that a wish asks for in its first second,
+///     the player makes                                      82 %     66 %
+///
+/// What makes the difference: a free play for his hips (`letSwing`), half the lead (`leads_share`), and joints that
+/// give way (`drive`). With the last two at their old values, and the free play alone, he is pulled by 1.0 and the
+/// player loses nothing.
 pub const Settings = struct {
     /// THE HELPING FORCE on the land. It draws him wherever his leader's hips are, however low (`none_under`): nobody
     /// lies down in a game, and up steep stairs a leader's hips are low over the land. IT TAKES HIM ALONG AND HARDLY
     /// LIFTS HIM: of what its spring asks for up and down he gets a fifth, which catches him where he sinks.
     ///
-    /// Measured on Dec 28 at 3.78 and 6.16 m/s over level land, stairs and hills of cubes, 189 s of it, five times
-    /// (this file's measuring test): 8 cm from the capsule on average, 50 at most, never lost, and pulled by 1.2 times
-    /// his weight. With all that the spring asks for it was 1.5 times. With nothing up and down it was 1.1 times, but
-    /// he stumbled on the stairs, and his pose was 18 cm from his leader's in place of 14. While steps still held his
-    /// toes (`robot_ground.Field.wall_grip`) and there was no leash he was 12 cm away; at 3 times his weight he then
-    /// lost the capsule twice in 189 s, and with none under 0.45 m six times.
+    /// Measured on Dec 28 at 3.78 and 6.16 m/s over level land, stairs and hills of cubes, five times 189 s of it, and
+    /// held `firm`: 8 cm from the capsule on average, 50 at most, never lost, and pulled by 1.2 times his weight. With
+    /// all that the spring asks for it was 1.5 times. With nothing up and down it was 1.1 times, but he stumbled on the
+    /// stairs, and his pose was 18 cm from his leader's in place of 14. While steps still held his toes
+    /// (`robot_ground.Field.wall_grip`) and there was no leash he was 12 cm away; at 3 times his weight he then lost
+    /// the capsule twice in 189 s, and with none under 0.45 m six times.
     ///
     /// THE GROUND CARRIES HIM EITHER WAY: from step to step the force lifts him as much as it presses him, on level
     /// land by up to 2.7 times his weight with all of its spring and by up to 0.9 with a fifth. And either way he
     /// LANDS HARD: the ground bears 7 to 10 times his weight as a foot comes down, about three times what a runner's
     /// does, and he is in the air for 57 steps of 100 at 3.78 m/s and for 63 at 6.16 (47 and 61 with all of it).
     help: track.Help = .{
-        .most_share = 4,
+        .most_share = 2,
         .joints_share = 0.5,
+        .turning_frequency = 4,
         .none_under = -10,
         .all_over = -9,
         .lifts_share = 0.2,
+        .rest_metres = 0.05,
+        .rest_speed = swingingSpeed(0.05),
     },
     /// The most it pulls while the capsule jumps, falls, or stands on something that is no land: as a share of his
     /// weight. There it lifts him too, whatever `help` says.
@@ -165,8 +182,8 @@ pub const Settings = struct {
     saving_steps: u32 = 1,
     /// WHO DECIDES WHERE THE PLAYER IS (`Walker.leadCapsule`): at 0 the capsule goes as the keys say, and he comes
     /// after it; at 1 it goes where his body goes, and the keys only tell him where to. Between the two each gives way
-    /// to the other by its share.
-    leads_share: f32 = 0,
+    /// to the other by its share. Over 0 the game must ask `leadCapsule` in each step of its physics.
+    leads_share: f32 = 0.5,
     /// How calmly the capsule comes to him, where he leads: a spring's frequency, in Hz, that never swings past him.
     capsule_comes_hertz: f32 = 1.5,
     /// THE LEASH between the two (`robot_track.Help.Leash`): how long it is, in metres, how softly it brakes, and the
@@ -176,7 +193,21 @@ pub const Settings = struct {
     leash_most_share: f32 = 10,
     /// HOW HIS JOINTS ARE DRIVEN: as in the body that his network learned in (null), or otherwise, as with
     /// `light_joints`. Nobody's joints change while he walks: he is begun again with the new ones, beside the capsule.
-    drive: ?geno.Drive = null,
+    drive: ?geno.Drive = light_joints,
+
+    /// HELD FIRMLY, for a game whose player has to go just as the keys say: they alone lead the capsule, and he is
+    /// drawn after it by up to four times his weight, without a free play, on the joints that his network learned with.
+    pub const firm: Settings = .{
+        .help = .{
+            .most_share = 4,
+            .joints_share = 0.5,
+            .none_under = -10,
+            .all_over = -9,
+            .lifts_share = 0.2,
+        },
+        .leads_share = 0,
+        .drive = null,
+    };
 
     /// GIVES THE PULL A FREE PLAY, in one number (`track.Help.rest_metres`): so far his hips may swing beside their
     /// place before it asks for anything, and as fast as hips go that swing so far with every step, to and fro 2.5
@@ -184,7 +215,12 @@ pub const Settings = struct {
     /// from the capsule in place of 8 (Dec 29, 945 s: examples/geno_lab/recipes/twenty_third_night/README.md).
     pub fn letSwing(settings: *Settings, metres: f32) void {
         settings.help.rest_metres = metres;
-        settings.help.rest_speed = metres * 2.5 * tau;
+        settings.help.rest_speed = swingingSpeed(metres);
+    }
+
+    /// How fast hips go, in m/s, that swing so far to and fro with every step, 2.5 times in a second.
+    fn swingingSpeed(metres: f32) f32 {
+        return metres * 2.5 * tau;
     }
 
     /// How much of what is too fast on the leash the capsule gives up, and not his body: as he leads; and where no
@@ -232,6 +268,10 @@ const most_single_step: f32 = 0.45;
 /// So far over the land, or so fast on its way up, the capsule has left it: in metres, and m/s.
 const off_the_land_metres: f64 = 0.4;
 const jumping_speed: f32 = 2;
+
+/// Something holds a capsule that goes at less than this share of what it is asked, for longer than so many seconds.
+const goes_nowhere_share: f32 = 0.05;
+const held_after_seconds: f32 = 0.05;
 
 /// How high his hips are over his soles as he stands, in metres: about.
 const standing_hips: f32 = 0.86;
@@ -290,6 +330,8 @@ pub const Walker = struct {
 
     /// What the game says: its capsule, and the land's tops in its own heights.
     capsule: Capsule = .{ .place = .{ 0, 0, 0 } },
+    /// For how long something has held the capsule along the world's x and along its y (`noteWhatHoldsIt`).
+    held_seconds: [2]f32 = .{ 0, 0 },
     tops: [land_count]f64 = @splat(0),
     /// The land in his world: as his body meets it, and as his leader treads on it (`layLand`).
     body_tops: [land_count]f32 = @splat(0),
@@ -449,6 +491,7 @@ pub const Walker = struct {
     pub fn step(walker: *Walker, capsule: Capsule, seconds: f32) !void {
         const was_off_the_land: bool = walker.is_off_the_land;
         walker.capsule = capsule;
+        walker.noteWhatHoldsIt(seconds);
         const has_his_joints: bool = eql(walker.wantedDrive(), walker.player.drive);
         const is_behind_it: bool = walker.show != null and has_his_joints and !walker.hasLostIt();
         if (!is_behind_it) {
@@ -500,6 +543,8 @@ pub const Walker = struct {
     /// has slowed down to him.
     ///
     /// THEN THE LEASH, for what of it is the capsule's (`Settings.capsuleGivesUp`).
+    ///
+    /// Where its game has just put the capsule elsewhere he has no say: he is begun again beside it in his next step.
     pub fn leadCapsule(walker: *const Walker, about_to: CapsuleStep) Vec {
         if (walker.show == null) {
             return about_to.keys_velocity;
@@ -509,6 +554,10 @@ pub const Walker = struct {
         const place: Vec = vec(_f32(from_origin[0]), _f32(from_origin[1]), 0);
         const his_velocity: Vec = vec(walker.centre_velocity[0], walker.centre_velocity[1], 0);
         const his_place: Vec = vec(walker.centre[0], walker.centre[1], 0) + his_velocity * splat(about_to.seconds_on);
+        const is_elsewhere: bool = length3(his_place - place) > settings.begins_again_metres;
+        if (is_elsewhere) {
+            return about_to.keys_velocity;
+        }
         var comes_velocity: Vec = about_to.velocity;
         inline for (0..2) |axis| {
             comes_velocity[axis] += about_to.seconds * rbt.stableSpringAccelToward(
@@ -765,11 +814,34 @@ pub const Walker = struct {
         return if (is_over_the_land) .{ .field = steps.field, .place = .{ .base = soles[2] } } else steps;
     }
 
-    /// What the player asks, as his leader hears it.
+    /// WHERE A WALL HOLDS THE CAPSULE, or whatever else does: along an axis of the world, as a world of cubes has its
+    /// walls, it is asked to go and does not. One that sets off moves within a frame, by the share that the keys have.
+    /// Where he leads altogether it goes nowhere before he does, and this tells nothing.
+    fn noteWhatHoldsIt(walker: *Walker, seconds: f32) void {
+        const capsule: Capsule = walker.capsule;
+        inline for (0..2) |axis| {
+            const goes: f32 = @abs(capsule.velocity[axis]);
+            const by_the_keys: f32 = (1 - walker.settings.leads_share) * @abs(capsule.wanted_velocity[axis]);
+            const is_held: bool = goes < goes_nowhere_share * by_the_keys;
+            walker.held_seconds[axis] = if (is_held) walker.held_seconds[axis] + seconds else 0;
+        }
+    }
+
+    /// WHAT THE PLAYER ASKS, AS HIS LEADER HEARS IT: where something holds the capsule, nothing.
+    ///
+    /// Who heard the keys there ran on into the wall, as far as the anchor let him that draws him back: 0.44 m at a
+    /// run, and with half the lead twice that. The force drew his body after him, with up to all its weights, and one
+    /// whose jump had brought him over the wall's edge stood up there until the key was let go.
     fn askedInput(walker: *const Walker) CharacterInput {
         const capsule: Capsule = walker.capsule;
+        var wanted: Vec = vec(capsule.wanted_velocity[0], capsule.wanted_velocity[1], 0);
+        inline for (0..2) |axis| {
+            if (walker.held_seconds[axis] > held_after_seconds) {
+                wanted[axis] = 0;
+            }
+        }
         return .{
-            .velocity = toMotions(vec(capsule.wanted_velocity[0], capsule.wanted_velocity[1], 0)),
+            .velocity = toMotions(wanted),
             .aim_direction = if (capsule.facing) |facing| toMotions(facing) else null,
         };
     }
@@ -959,8 +1031,8 @@ const TestGame = struct {
     capsule: Capsule = .{ .place = .{ 0, 0, 0 } },
     /// How steep the last metre and a half went up.
     grade: f32 = 0,
-    /// Who leads the capsule, if anybody does (`Walker.leadCapsule`).
-    walker: ?*const Walker = null,
+    /// Who has a say in where the capsule goes, by his own settings (`Walker.leadCapsule`).
+    walker: *const Walker,
 
     /// Level land; stairs up along x, two blocks deep each, a landing, and as many down; a ledge across x, so many
     /// blocks high; or a field's hills.
@@ -970,8 +1042,8 @@ const TestGame = struct {
     const soles_grip: f32 = 11.2;
     const most_acceleration: f32 = 30;
 
-    fn beginAt(land: Land, corner: Column, height: f64) TestGame {
-        var game: TestGame = .{ .land = land, .corner = corner, .height = height };
+    fn beginAt(walker: *const Walker, land: Land, corner: Column, height: f64) TestGame {
+        var game: TestGame = .{ .land = land, .corner = corner, .height = height, .walker = walker };
         const x: f64 = block * (_f64(corner[0]) + 0.5);
         const y: f64 = block * (_f64(corner[1]) + 0.5);
         game.capsule = .{ .place = .{ x, y, 0 }, .facing = .{ 1, 0, 0, 0 } };
@@ -1012,14 +1084,12 @@ const TestGame = struct {
         const missing: Vec = capsule.wanted_velocity - level;
         const grip: f32 = if (capsule.is_in_the_air) 3.5 else soles_grip;
         var goes: Vec = level + clampLength2(missing * splat(seconds * grip), 0, most_acceleration * seconds);
-        if (game.walker) |walker| {
-            goes = walker.leadCapsule(.{
-                .place = capsule.place,
-                .velocity = level,
-                .keys_velocity = goes,
-                .seconds = seconds,
-            });
-        }
+        goes = game.walker.leadCapsule(.{
+            .place = capsule.place,
+            .velocity = level,
+            .keys_velocity = goes,
+            .seconds = seconds,
+        });
         var next: VecDouble = capsule.place;
         next[0] += _f64(goes[0] * seconds);
         next[1] += _f64(goes[1] * seconds);
@@ -1075,8 +1145,11 @@ const Measures = struct {
     pull_sum: f64 = 0,
     most_pull: f32 = 0,
     turn_sum: f64 = 0,
-    /// How hard the ground pushed him up at most in one step.
-    most_borne: f32 = 0,
+    /// HOW HARD HE LANDS: how many times his weight the ground bears as it meets him after a step without it, summed
+    /// over those landings; and what it bore the frame before.
+    landing_sum: f64 = 0,
+    landings: u32 = 0,
+    borne_before: f32 = 1,
     apart_sum: f64 = 0,
     most_apart: f32 = 0,
     /// How fast his feet go over the ground that they touch, summed over those that touch it (`track.QualityStep`),
@@ -1115,7 +1188,13 @@ const Measures = struct {
         measures.pull_sum += _f64(walker.pulledBy());
         measures.most_pull = @max(measures.most_pull, walker.pulledBy());
         measures.turn_sum += _f64(walker.turnedBy());
-        measures.most_borne = @max(measures.most_borne, walker.borneByGround());
+        const borne: f32 = walker.borneByGround();
+        const has_landed: bool = measures.borne_before < 0.05 and borne > 0.05;
+        if (has_landed) {
+            measures.landing_sum += _f64(borne);
+            measures.landings += 1;
+        }
+        measures.borne_before = borne;
         measures.apart_sum += _f64(fleet.poseApart(0));
         measures.most_apart = @max(measures.most_apart, fleet.poseApart(0));
         measures.slide_sum += _f64(fleet.quality[0].slip_speed_sum);
@@ -1134,7 +1213,8 @@ const Measures = struct {
         measures.pull_sum += more.pull_sum;
         measures.most_pull = @max(measures.most_pull, more.most_pull);
         measures.turn_sum += more.turn_sum;
-        measures.most_borne = @max(measures.most_borne, more.most_borne);
+        measures.landing_sum += more.landing_sum;
+        measures.landings += more.landings;
         measures.apart_sum += more.apart_sum;
         measures.most_apart = @max(measures.most_apart, more.most_apart);
         measures.slide_sum += more.slide_sum;
@@ -1150,6 +1230,11 @@ const Measures = struct {
         measures.decisions += more.decisions;
     }
 
+    /// As how many times his weight the ground meets him, on average, when he has been off it.
+    fn landsWith(measures: Measures) f64 {
+        return measures.landing_sum / _f64(@max(measures.landings, 1));
+    }
+
     fn print(measures: Measures, label: []const u8) void {
         const frames: f64 = _f64(measures.frames);
         const how_near: []const u8 = "{d:4.1} cm away {d:3.0} most, leader {d:4.1} {d:3.0}; ";
@@ -1162,12 +1247,12 @@ const Measures = struct {
             100 * measures.leader_away_sum / frames,
             100 * measures.most_leader_away,
         });
-        const how_held: []const u8 = "pulled {d:.2} {d:4.1}, turned {d:.2} m, borne {d:4.1}; ";
+        const how_held: []const u8 = "pulled {d:.2} {d:4.1}, turned {d:.2} m, lands with {d:.1}; ";
         report.print(how_held ++ "apart {d:4.1} cm {d:3.0}; feet slide {d:3.0} cm/s, leader's {d:3.0}; ", .{
             measures.pull_sum / frames,
             measures.most_pull,
             measures.turn_sum / frames,
-            measures.most_borne,
+            measures.landsWith(),
             100 * measures.apart_sum / frames,
             100 * measures.most_apart,
             100 * measures.slide_sum / _f64(@max(measures.feet_down, 1)),
@@ -1240,8 +1325,8 @@ const Course = struct {
     const way_labels = [_][]const u8{ "straight on", "turning", "strafing", "jumping" };
     const way_count: usize = way_labels.len;
 
-    /// Played with the walker's own settings: where he leads, the game's capsule goes by him. What each way measured is
-    /// added to `by_way`; all of it together is given back.
+    /// Played with the walker's own settings. What each way measured is added to `by_way`; all of it together is given
+    /// back.
     fn playAll(course: Course, walker: *Walker, by_way: *[way_count]Measures) !Measures {
         const ahead: Vec = vec(course.speed, 0, 0);
         const aside: Vec = vec(0, course.speed, 0);
@@ -1274,8 +1359,7 @@ const Course = struct {
         const ways = [way_count][]const Asked{ &straight, &about, &strafing, &jumping };
         var all: Measures = .{};
         for (ways, by_way) |asked, *of_way| {
-            var game: TestGame = .beginAt(course.land, .{ 0, 0 }, 0);
-            game.walker = walker;
+            var game: TestGame = .beginAt(walker, course.land, .{ 0, 0 }, 0);
             const measures: Measures = try play(&game, walker, asked);
             all.add(measures);
             of_way.add(measures);
@@ -1298,7 +1382,7 @@ test "robot_walker: up and down stairs he stays behind the capsule, upright, and
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
     for ([_]f32{ test_walk, test_run }) |speed| {
-        var game: TestGame = .beginAt(.{ .stairs = 4 }, .{ 0, 0 }, 0);
+        var game: TestGame = .beginAt(walker, .{ .stairs = 4 }, .{ 0, 0 }, 0);
         const seconds: f32 = 11.5 / speed;
         const asked = [_]Asked{ .{ .seconds = 0.5 }, .{ .seconds = seconds, .velocity = vec(speed, 0, 0) } };
         const measures: Measures = try play(&game, walker, &asked);
@@ -1318,7 +1402,7 @@ test "robot_walker: against a ledge that the capsule does not step up he stays b
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
     for ([_]i32{ 2, 5 }) |blocks| {
-        var game: TestGame = .beginAt(.{ .ledge = blocks }, .{ 0, 0 }, 0);
+        var game: TestGame = .beginAt(walker, .{ .ledge = blocks }, .{ 0, 0 }, 0);
         walker.end();
         const running: Asked = .{ .seconds = 1, .velocity = vec(test_run, 0, 0) };
         try goOn(&game, walker, running);
@@ -1345,7 +1429,7 @@ test "robot_walker: he jumps against a wall and comes down at its foot, where th
     defer walker.destroy();
     // A wall just higher than a jump, over whose edge a leg can hang, and one far higher.
     for ([_]i32{ 6, 6, 6, 9 }, [_]f32{ 0.2, 0.3, 0.4, 0.3 }) |blocks, seconds| {
-        var game: TestGame = .beginAt(.{ .ledge = blocks }, .{ 0, 0 }, 0);
+        var game: TestGame = .beginAt(walker, .{ .ledge = blocks }, .{ 0, 0 }, 0);
         walker.end();
         const ahead: Vec = vec(test_run, 0, 0);
         try goOn(&game, walker, .{ .seconds = 0.3 });
@@ -1364,17 +1448,25 @@ test "robot_walker: he walks off a ledge and does not hang on its edge" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
     for ([_]f64{ 4.6, 4.7, 4.8, 4.9 }) |from| {
-        var game: TestGame = .beginAt(.{ .ledge = 5 }, .{ 0, 0 }, 0);
+        var game: TestGame = .beginAt(walker, .{ .ledge = 5 }, .{ 0, 0 }, 0);
         game.capsule.place[0] = from;
         game.capsule.place[2] = game.topAt(TestGame.columnOf(game.capsule.place));
         walker.end();
         try goOn(&game, walker, .{ .seconds = 0.4 });
-        errdefer report.print("\n  from {d:.1} m: {d:.2} m away\n", .{ from, walker.metresAway() });
-        for (0..80) |_| {
+        var most_away: f32 = 0;
+        var most_over: f32 = 0;
+        for (0..120) |_| {
             try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = vec(-test_walk, 0, 0) });
-            try expect(walker.metresAway() < 0.3);
-            try expect(walker.fromCapsule()[2] < 0.25);
+            most_away = @max(most_away, walker.metresAway());
+            most_over = @max(most_over, walker.fromCapsule()[2]);
         }
+        const told: []const u8 = "\n  from {d:.1} m: {d:.2} m away at most, and {d:.2} m too high\n";
+        errdefer report.print(told, .{ from, most_away, most_over });
+        if (report.requested()) {
+            report.print(told, .{ from, most_away, most_over });
+        }
+        try expect(most_away < 0.5);
+        try expect(most_over < 0.25);
         try expect(game.capsule.place[2] == 0);
     }
 }
@@ -1392,11 +1484,10 @@ test "robot_walker: on the leash he keeps near a capsule that turns at a run, an
     defer walker.destroy();
     // Pulled by four times his weight he is braked by the leash. By his weight alone he cannot run so: with half the
     // say the capsule slows down to him.
-    for ([_]f32{ 4, 1 }, [_]f32{ 0, 0.5 }) |most_share, leads_share| {
-        walker.settings = .{ .leads_share = leads_share };
+    for ([_]Settings{ .firm, .{} }, [_]f32{ 4, 1 }) |held, most_share| {
+        walker.settings = held;
         walker.settings.help.most_share = most_share;
-        var game: TestGame = .beginAt(.level, .{ 0, 0 }, 0);
-        game.walker = walker;
+        var game: TestGame = .beginAt(walker, .level, .{ 0, 0 }, 0);
         const measures: Measures = try play(&game, walker, &sharp_turns);
         errdefer measures.print("turns at a run");
         try expectEqual(0, measures.times_begun);
@@ -1411,10 +1502,10 @@ test "robot_walker: over land the force takes him along, hardly lifts him, and l
     const usual: f32 = (Settings{}).help.lifts_share;
     var pulls: [3]f64 = undefined;
     for ([3]f32{ 1, usual, usual }, [3]f32{ 0, 0, 0.05 }, &pulls) |lifts_share, swings_metres, *pull| {
-        walker.settings = .{};
+        walker.settings = .firm;
         walker.settings.help.lifts_share = lifts_share;
         walker.settings.letSwing(swings_metres);
-        var game: TestGame = .beginAt(.level, .{ 0, 0 }, 0);
+        var game: TestGame = .beginAt(walker, .level, .{ 0, 0 }, 0);
         const walking: Asked = .{ .seconds = 4, .velocity = vec(test_walk, 0, 0) };
         const measures: Measures = try play(&game, walker, &.{ .{ .seconds = 0.5 }, walking });
         errdefer measures.print("straight on");
@@ -1435,39 +1526,41 @@ test "robot_walker: over land the force takes him along, hardly lifts him, and l
 test "robot_walker: with light joints the ground meets him more softly, and he has them as soon as they are asked for" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
-    const walking: Asked = .{ .seconds = 4, .velocity = vec(test_walk, 0, 0) };
-    var hardest: [2]f32 = undefined;
-    for ([2]?geno.Drive{ null, light_joints }, &hardest) |drive, *most_borne| {
+    const running: Asked = .{ .seconds = 6, .velocity = vec(test_run, 0, 0) };
+    var lands_with: [2]f64 = undefined;
+    for ([2]?geno.Drive{ null, light_joints }, &lands_with) |drive, *weights| {
         walker.settings = .{ .drive = drive };
-        var game: TestGame = .beginAt(.level, .{ 0, 0 }, 0);
-        const measures: Measures = try play(&game, walker, &.{ .{ .seconds = 0.5 }, walking });
+        var game: TestGame = .beginAt(walker, .level, .{ 0, 0 }, 0);
+        const measures: Measures = try play(&game, walker, &.{ .{ .seconds = 0.5 }, running });
         errdefer measures.print("straight on");
         try expectEqual(0, measures.times_begun);
         try expectEqual(0, measures.low_frames);
-        try expect(measures.most_away < 0.4);
-        most_borne.* = measures.most_borne;
+        // As he sets off at a run he is left behind for a moment, on the leash.
+        try expect(measures.most_away < walker.settings.leash_metres + 0.35);
+        weights.* = measures.landsWith();
         // The joints are changed on his way: he is begun again once, beside the capsule, and goes on.
         walker.settings.drive = if (drive == null) light_joints else null;
-        try goOn(&game, walker, .{ .seconds = 1, .velocity = walking.velocity });
+        try goOn(&game, walker, .{ .seconds = 1, .velocity = running.velocity });
         try expectEqual(2, walker.times_begun);
         try expect(walker.metresAway() < 0.4);
     }
-    const told: []const u8 = "\n  the ground bears {d:.1} of his weight at most, with light joints {d:.1}\n";
-    errdefer report.print(told, .{ hardest[0], hardest[1] });
+    const told: []const u8 = "\n  the ground meets him with {d:.1} times his weight, with light joints {d:.1}\n";
+    errdefer report.print(told, .{ lands_with[0], lands_with[1] });
     if (report.requested()) {
-        report.print(told, .{ hardest[0], hardest[1] });
+        report.print(told, .{ lands_with[0], lands_with[1] });
     }
-    try expect(hardest[1] < 0.8 * hardest[0]);
+    try expect(lands_with[1] < 0.8 * lands_with[0]);
 }
 
 test "robot_walker: where he leads the capsule stays with him, as calm as a walk, and comes where the keys say" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
     for ([_]f32{ 1, 0 }) |most_share| {
-        walker.settings = .{ .leads_share = 1 };
+        // By himself he walks on the joints that he learned with.
+        walker.settings = .firm;
+        walker.settings.leads_share = 1;
         walker.settings.help.most_share = most_share;
-        var game: TestGame = .beginAt(.level, .{ 0, 0 }, 0);
-        game.walker = walker;
+        var game: TestGame = .beginAt(walker, .level, .{ 0, 0 }, 0);
         const walking: Asked = .{ .seconds = 1, .velocity = vec(test_walk, 0, 0) };
         const measures: Measures = try play(&game, walker, &.{ .{ .seconds = 0.5 }, walking, walking });
         errdefer measures.print("led by him");
@@ -1492,7 +1585,7 @@ test "robot_walker: far out in a world he goes as he goes in its middle" {
     const heights = [_]f64{ 0, 1234.5 };
     var hips_from_capsule: [2]Vec = undefined;
     for (&hips_from_capsule, corners, heights) |*from_capsule, corner, height| {
-        var game: TestGame = .beginAt(.{ .stairs = 2 }, corner, height);
+        var game: TestGame = .beginAt(walker, .{ .stairs = 2 }, corner, height);
         _ = try play(&game, walker, &asked);
         from_capsule.* = walker.fromCapsule();
     }
@@ -1504,7 +1597,7 @@ test "robot_walker: far out in a world he goes as he goes in its middle" {
 test "robot_walker: he starts with a key, jumps as the capsule does, and stands beside it wherever it is put" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
-    var game: TestGame = .beginAt(.level, .{ 0, 0 }, 0);
+    var game: TestGame = .beginAt(walker, .level, .{ 0, 0 }, 0);
     _ = try play(&game, walker, &.{.{ .seconds = 0.5 }});
 
     // A third of a second after the key is down he goes at half the speed asked, or faster.
@@ -1544,87 +1637,30 @@ fn measuredCourses(hills: robot_ground.Field) [6]Course {
     };
 }
 
-test "robot_walker: measured - level land, stairs and hills, at the game's walk and run, turns, stops and jumps" {
-    if (!report.requested()) {
-        return error.SkipZigTest;
-    }
-    const gpa: Allocator = testing_allocator;
-    const takes: [7]TakeFile = testTakes();
-    const walker: *Walker = try .create(gpa, assets.geno_policy_ground.bytes(), &takes, .{});
-    defer walker.destroy();
-    const hills: []f32 = try (robot_ground.Hills{}).make(gpa);
-    defer gpa.free(hills);
-    const courses: [6]Course = measuredCourses(.{ .side_bits = 6, .heights = hills });
-    const Way = struct {
-        label: []const u8,
-        leads_share: f32,
-        most_share: f32,
-        lifts_share: f32 = (Settings{}).help.lifts_share,
-    };
-    const ways = [_]Way{
-        .{ .label = "HE FOLLOWS, 4 weights", .leads_share = 0, .most_share = 4 },
-        .{ .label = "HE FOLLOWS, 4, lifted fully", .leads_share = 0, .most_share = 4, .lifts_share = 1 },
-        .{ .label = "HE FOLLOWS, 1 weight", .leads_share = 0, .most_share = 1 },
-        .{ .label = "HE LEADS, 1 weight", .leads_share = 1, .most_share = 1 },
-        .{ .label = "HE LEADS, by himself", .leads_share = 1, .most_share = 0 },
-    };
-    for (ways) |way| {
-        walker.settings = .{ .leads_share = way.leads_share };
-        walker.settings.help.most_share = way.most_share;
-        walker.settings.help.lifts_share = way.lifts_share;
-        report.print("\n", .{});
-        var sum: Measures = .{};
-        for (courses) |course| {
-            var by_way: [Course.way_count]Measures = @splat(.{});
-            const all: Measures = try course.playAll(walker, &by_way);
-            for (by_way, Course.way_labels) |measures, label| {
-                var label_buffer: [64]u8 = undefined;
-                measures.print(try bufPrint(&label_buffer, "{s}, {s}", .{ course.label, label }));
-            }
-            all.print(course.label);
-            sum.add(all);
-        }
-        sum.print(way.label);
-    }
-}
+/// A WAY TO HOLD HIM, by its name in the measuring test.
+const Held = struct { label: []const u8, settings: Settings };
 
-/// A WAY TO HOLD HIM: the most that the force pulls, a share of his weight, who leads (`Settings.leads_share`), whether
-/// its pull has a free play (`track.Help.rest_metres`), and how stiffly it turns him, in Hz.
-const Held = struct {
-    label: []const u8,
-    most_share: f32,
-    leads_share: f32,
-    has_free_play: bool = false,
-    turning_frequency: f32 = (track.Help{}).turning_frequency,
-
-    fn settings(held: Held, waits_share: f32) Settings {
-        var held_so: Settings = .{ .waits_share = waits_share, .leads_share = held.leads_share };
-        held_so.help.most_share = held.most_share;
-        held_so.help.turning_frequency = held.turning_frequency;
-        if (held.has_free_play) {
-            held_so.help.rest_metres = 0.05;
-            held_so.help.rest_speed = 0.8;
-        }
-        return held_so;
-    }
-};
 /// THE LAST ONE IS A TRIAL OF HIS BALANCE, for a turn that soft no longer holds him upright: how much of the time he is
 /// low tells how well he does it himself.
 const measured_ways = [_]Held{
-    .{ .label = "as the game holds him, by at most 4 of his weight", .most_share = 4, .leads_share = 0 },
-    .{ .label = "by at most his weight, and the capsule goes where he goes", .most_share = 1, .leads_share = 1 },
+    .{ .label = "as he begins", .settings = .{} },
+    .{ .label = "as he begins, on the joints that he learned with", .settings = .{ .drive = null } },
+    .{ .label = "firmly", .settings = .firm },
     .{
-        .label = "with a free play, by at most 2 of his weight, half the lead his",
-        .most_share = 2,
-        .leads_share = 0.5,
-        .has_free_play = true,
+        .label = "by at most his weight, and the capsule goes where he goes",
+        .settings = he_leads: {
+            var held: Settings = .{ .leads_share = 1 };
+            held.help.most_share = 1;
+            break :he_leads held;
+        },
     },
     .{
-        .label = "the same, turned softly, at 2 Hz",
-        .most_share = 2,
-        .leads_share = 0.5,
-        .has_free_play = true,
-        .turning_frequency = 2,
+        .label = "as he begins, but turned at 2 Hz",
+        .settings = softly: {
+            var held: Settings = .{};
+            held.help.turning_frequency = 2;
+            break :softly held;
+        },
     },
 };
 
@@ -1642,7 +1678,8 @@ fn measureNetwork(gpa: Allocator, name: []const u8, network: []const u8) !void {
         var by_way: [Course.way_count]Measures = @splat(.{});
         var sum: Measures = .{};
         for ([_]f32{ 0.58, 0.59, 0.6, 0.61, 0.62 }) |waits_share| {
-            walker.settings = held.settings(waits_share);
+            walker.settings = held.settings;
+            walker.settings.waits_share = waits_share;
             for (courses, &by_course) |course, *of_course| {
                 const all: Measures = try course.playAll(walker, &by_way);
                 of_course.add(all);
@@ -1664,7 +1701,7 @@ fn measureNetwork(gpa: Allocator, name: []const u8, network: []const u8) !void {
 /// under the name that its rows are to have. Where the folder is not there, the game's own is measured alone.
 const measured_folder: []const u8 = "zig-out/walkers";
 
-test "robot_walker: networks measured - the game's own and a folder's, held as the game holds him and more loosely" {
+test "robot_walker: networks measured - the game's own and a folder's, held as he begins and in other ways" {
     if (!report.requested()) {
         return error.SkipZigTest;
     }
