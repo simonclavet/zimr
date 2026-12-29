@@ -17,6 +17,7 @@ const _f32 = zm._f32;
 const _f64 = zm._f64;
 const clamp = zm.clamp;
 const expect = std.testing.expect;
+const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 
@@ -170,7 +171,9 @@ test "kit_ppo: a policy that only hears how well it went finds what is wanted, a
     var generator: Random.DefaultPrng = .init(11);
     const random: Random = generator.random();
     const row_count: u32 = 256;
-    const shape: kit_ppo.Shape = smallShape(row_count, 64);
+    // Read as well, and not answered: there the learner measures how far it has gone.
+    const unanswered_count: u32 = 64;
+    const shape: kit_ppo.Shape = smallShape(row_count + unanswered_count, 64);
     const weights: []f32 = try drawWeights(random, shape, gpa);
     defer gpa.free(weights);
     var host: Host = .initCpu();
@@ -178,7 +181,7 @@ test "kit_ppo: a policy that only hears how well it went finds what is wanted, a
     defer learner.deinit();
     const spreads = [3]f32{ 0.3, 0.3, 0.3 };
     learner.setSpreads(&spreads);
-    var rows: [row_count * 7]f32 = undefined;
+    var rows: [(row_count + unanswered_count) * 7]f32 = undefined;
     var choices: [row_count * 3]f32 = undefined;
     var log_probabilities: [row_count]f32 = undefined;
     var advantages: [row_count]f32 = undefined;
@@ -241,10 +244,24 @@ test "kit_ppo: a policy that only hears how well it went finds what is wanted, a
     // No round went much further than it was allowed to.
     try expect(last_studied.change < 0.06);
 
-    // A round in which the critic alone learns leaves the policy as it is.
+    // How far the last one went, by the two policies' own words on the rows that nobody answered.
     const before: []f32 = try gpa.dupe(f32, weights);
     defer gpa.free(before);
     try learner.policyInto(before);
+    var square_sum: f32 = 0;
+    for (row_count..row_count + unanswered_count) |row| {
+        var was: [3]f32 = undefined;
+        var is: [3]f32 = undefined;
+        learner.policy.forwardHost(weights, rows[row * 7 ..][2..7], &scratch, &was);
+        learner.policy.forwardHost(before, rows[row * 7 ..][2..7], &scratch, &is);
+        for (was, is, spreads) |mean_was, mean_is, spread| {
+            const off: f32 = (mean_is - mean_was) / spread;
+            square_sum += 0.5 * off * off;
+        }
+    }
+    try expectApproxEqRel(square_sum / _f32(unanswered_count), last_studied.change, 1e-3);
+
+    // A round in which the critic alone learns leaves the policy as it is.
     var alone: kit_ppo.Settings = settings;
     alone.critic_alone = true;
     _ = try learner.study(.{
@@ -257,4 +274,56 @@ test "kit_ppo: a policy that only hears how well it went finds what is wanted, a
     for (before, weights) |was, is| {
         try expectEqual(was, is);
     }
+}
+
+test "kit_ppo: two batches agree on the way to go where it was better, and not where that was chance" {
+    const gpa: Allocator = testing_allocator;
+    var generator: Random.DefaultPrng = .init(23);
+    const random: Random = generator.random();
+    const row_count: u32 = 512;
+    const shape: kit_ppo.Shape = smallShape(row_count, row_count / 2);
+    const weights: []f32 = try drawWeights(random, shape, gpa);
+    defer gpa.free(weights);
+    var host: Host = .initCpu();
+    const learner: *Learner = try .init(gpa, &host, shape, weights, 1e-3, 3);
+    defer learner.deinit();
+    const spreads = [3]f32{ 0.2, 0.2, 0.2 };
+    learner.setSpreads(&spreads);
+    var rows: [row_count * 7]f32 = undefined;
+    for (&rows) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    var choices: [row_count * 3]f32 = undefined;
+    var log_probabilities: [row_count]f32 = undefined;
+    var better: [row_count]f32 = undefined;
+    var by_chance: [row_count]f32 = undefined;
+    var scratch: [64]f32 = undefined;
+    for (&log_probabilities, &better, &by_chance, 0..) |*log_probability, *advantage, *chance, row| {
+        var means: [3]f32 = undefined;
+        learner.policy.forwardHost(weights, rows[row * 7 ..][2..7], &scratch, &means);
+        const chosen: []f32 = choices[row * 3 ..][0..3];
+        for (chosen, means, spreads) |*choice, mean, spread| {
+            choice.* = mean + spread * random.floatNorm(f32);
+        }
+        log_probability.* = kit_ppo.logProbability(&means, &spreads, chosen);
+        // More of the first number is better, whatever was read.
+        advantage.* = (chosen[0] - means[0]) / spreads[0];
+        chance.* = random.floatNorm(f32);
+    }
+    learner.load(&rows);
+    var agreements: [2]f32 = undefined;
+    for ([2][]const f32{ &better, &by_chance }, &agreements) |advantages, *agreement| {
+        agreement.* = try learner.agreement(.{
+            .choices = &choices,
+            .log_probabilities = &log_probabilities,
+            .advantages = advantages,
+            .returns = &by_chance,
+        }, .{});
+    }
+    errdefer report.print("\n  agree by {d:.3} where it was better, by {d:.3} where chance\n", .{
+        agreements[0],
+        agreements[1],
+    });
+    try expect(agreements[0] > 0.7);
+    try expect(@abs(agreements[1]) < 0.3);
 }

@@ -25,9 +25,11 @@
 //!
 //!     policyInto   the policy's weights                                       to the host, for the next round
 //!
-//! HOW FAST THE POLICY MAY CHANGE is measured, not guessed. After each time over a round it is asked how likely it now
-//! is to do what was done. Where it has changed by more than `Settings.most_change`, its learning rate falls and the
-//! round is over for it; where by much less, the rate grows.
+//! HOW FAST THE POLICY MAY CHANGE is measured, not guessed. A round ends with rows that were read and not answered yet.
+//! The policy is asked about those before it learns, and again after each time over the round. Where it has changed by
+//! more than `Settings.most_change`, its learning rate falls and the round is over for it; where by much less, the rate
+//! grows. (Asked about the rows that it learned from, it would seem to change much more: there it has learned each
+//! row's own chance by heart, `Studied.change_learned`.)
 //!
 //! THE CHANCE's SPREAD IS GIVEN, and nobody learns it: it says how boldly he tries things out, and whoever trains him
 //! chooses that (`setSpreads`).
@@ -45,6 +47,7 @@ const KitLayout = kit_mlp.KitLayout;
 const assertf = zm.assertf;
 const clamp = zm.clamp;
 const _f32 = zm._f32;
+const _f64 = zm._f64;
 const _u32 = zm._u32;
 const tau = zm.tau;
 
@@ -78,11 +81,11 @@ pub const Settings = struct {
     critic_rate: f32 = 5e-4,
     /// The longest that a batch's gradient may be, for each network.
     gradient_clip: f32 = 1,
-    /// HOW MUCH THE POLICY MAY CHANGE IN A ROUND: the mean over what was done of how much likelier the old policy was
-    /// to do it (the Kullback-Leibler divergence).
+    /// HOW MUCH THE POLICY MAY CHANGE IN A ROUND, on rows that it did not learn from: how much less likely, on average,
+    /// it has become to do what the old one would have done (the Kullback-Leibler divergence).
     most_change: f32 = 0.01,
     /// Its learning rate stays between these. Where they are the same, that is the rate.
-    least_rate: f32 = 1e-6,
+    least_rate: f32 = 2e-7,
     most_rate: f32 = 2e-4,
     /// The policy stays as it is, and the critic alone learns.
     critic_alone: bool = false,
@@ -90,11 +93,14 @@ pub const Settings = struct {
 
 /// WHAT A ROUND DID TO THEM.
 pub const Studied = struct {
-    /// How far the policy went from where the round found it, how many times over that took, and its rate now.
+    /// How far the policy went from where the round found it (`Settings.most_change`), how many times over that took,
+    /// and its rate now.
     change: f32 = 0,
     epochs: u32 = 0,
     policy_rate: f32 = 0,
-    /// The share of what was done that is no longer pushed (`Settings.clip`), at the end.
+    /// The same on rows that it learned from, and the share of what was done there that is no longer pushed
+    /// (`Settings.clip`).
+    change_learned: f32 = 0,
     clipped_share: f32 = 0,
 };
 
@@ -123,6 +129,22 @@ pub fn logProbability(
     return log_probability;
 }
 
+/// How far a policy that says `now` is from one that said `before`, for the same rows, where chance changes each number
+/// by its own of `spreads`: `Settings.most_change`, exactly.
+pub fn changeBetween(
+    before: []const f32,
+    now: []const f32,
+    spreads: []const f32,
+) f32 {
+    var squares: f64 = 0;
+    for (before, now, 0..) |was, is, index| {
+        const off: f32 = (is - was) / spreads[index % spreads.len];
+        squares += _f64(off * off);
+    }
+    const rows: f64 = _f64(before.len / spreads.len);
+    return _f32(0.5 * squares / rows);
+}
+
 pub fn KitPpo(comptime M: type) type {
     return struct {
         const Self = @This();
@@ -147,10 +169,14 @@ pub fn KitPpo(comptime M: type) type {
         critic_updates: u32 = 0,
         policy_rate: f32,
         random: Random.DefaultPrng,
-        /// The host's side: the spreads, the order of the rows, and a batch's means as they were read back.
+        /// How many rows the round has, those included that nobody answered.
+        loaded_rows: u32 = 0,
+        /// The host's side: the spreads, the order of the rows, and a batch's means as they were read back, now and
+        /// before the policy learned.
         spreads: []f32,
         order: []f32,
         means: []f32,
+        means_before: []f32,
 
         /// Where a round and a batch lie in the activations.
         const Regions = struct {
@@ -224,6 +250,7 @@ pub fn KitPpo(comptime M: type) type {
             const spreads: []f32 = try arena.alloc(f32, shape.choice_width);
             const order: []f32 = try arena.alloc(f32, shape.most_answers);
             const means: []f32 = try arena.alloc(f32, shape.batch_rows * shape.choice_width);
+            const means_before: []f32 = try arena.alloc(f32, means.len);
             self.* = .{
                 .gpa = gpa,
                 .arena = own_arena,
@@ -243,6 +270,7 @@ pub fn KitPpo(comptime M: type) type {
                 .spreads = spreads,
                 .order = order,
                 .means = means,
+                .means_before = means_before,
             };
             try self.putFirstParameters(policy_weights);
             return self;
@@ -316,13 +344,11 @@ pub fn KitPpo(comptime M: type) type {
 
         // ---- a round ----
 
-        /// A round's rows, all of them.
+        /// A round's rows, all of them: those that were answered, and after them those that were not.
         pub fn load(self: *Self, rows: []const f32) void {
-            const fits: bool = rows.len <= self.shape.most_rows * self.shape.rowWidth();
-            assertf(fits, @src(), "a round of {d} rows, at most {d}", .{
-                rows.len / self.shape.rowWidth(),
-                self.shape.most_rows,
-            });
+            self.loaded_rows = _u32(rows.len / self.shape.rowWidth());
+            const fits: bool = self.loaded_rows <= self.shape.most_rows;
+            assertf(fits, @src(), "a round of {d} rows, at most {d}", .{ self.loaded_rows, self.shape.most_rows });
             self.pipe.uploadAt(.acts, self.at.rows, rows);
         }
 
@@ -362,17 +388,29 @@ pub fn KitPpo(comptime M: type) type {
             self.pipe.uploadAt(.acts, self.at.order, order);
         }
 
-        /// THE ROUND GONE OVER (this file's head): `answers` to the first of the loaded rows.
+        /// THE ROUND GONE OVER (this file's head): `answers` to the first of the loaded rows, and there are more.
         pub fn study(self: *Self, answers: Answers, settings: Settings) !Studied {
             const count: u32 = _u32(answers.returns.len);
             const batch: u32 = self.shape.batch_rows;
             const batches: u32 = count / batch;
-            const fits: bool = batches > 0 and count <= self.shape.most_answers;
-            assertf(fits, @src(), "{d} answers: at least {d}, at most {d}", .{ count, batch, self.shape.most_answers });
+            const fits: bool = batches > 0 and count <= self.shape.most_answers and count < self.loaded_rows;
+            assertf(fits, @src(), "{d} answers to {d} rows: at least {d}, at most {d}", .{
+                count,
+                self.loaded_rows,
+                batch,
+                self.shape.most_answers,
+            });
             self.loadAnswers(answers);
-            const order: []f32 = self.order[0..count];
+            const unanswered: u32 = @min(self.loaded_rows - count, batch);
+            const unanswered_at: u32 = self.at.rows + count * self.shape.rowWidth();
+            const said_before: []f32 = self.means_before[0 .. unanswered * self.shape.choice_width];
+            const says_now: []f32 = self.means[0..said_before.len];
             var studied: Studied = .{ .policy_rate = self.policy_rate };
             var policy_learns: bool = !settings.critic_alone;
+            if (policy_learns) {
+                try self.meansInto(unanswered_at, said_before);
+            }
+            const order: []f32 = self.order[0..count];
             for (0..settings.epochs) |_| {
                 self.random.random().shuffle(f32, order);
                 self.pipe.uploadAt(.acts, self.at.order, order);
@@ -398,13 +436,29 @@ pub fn KitPpo(comptime M: type) type {
                 if (!policy_learns) {
                     continue;
                 }
-                // The last batch is as good as any other to ask how far it has gone.
-                try self.measureChange(answers, order[(batches - 1) * batch ..][0..batch], settings, &studied);
                 studied.epochs += 1;
+                try self.meansInto(unanswered_at, says_now);
+                studied.change = changeBetween(said_before, says_now, self.spreads);
                 policy_learns = self.steerRate(studied.change, settings);
                 studied.policy_rate = self.policy_rate;
             }
+            if (studied.epochs > 0) {
+                // The last batch is as good as any other of those that it learned from.
+                try self.measureLearned(answers, order[(batches - 1) * batch ..][0..batch], settings, &studied);
+            }
             return studied;
+        }
+
+        /// What the policy would do for the loaded rows from `rows_at` on, as many as `out` holds, at most a batch.
+        fn meansInto(self: *Self, rows_at: u32, out: []f32) !void {
+            const rows: u32 = _u32(out.len / self.shape.choice_width);
+            self.pipe.beginRecording();
+            self.policy_pass.forwardRows(self.pipe, rows, rows_at + self.shape.told_width, self.shape.rowWidth());
+            self.pipe.submitRecording();
+            const means_at: u32 = self.policy_pass.outputsOffset();
+            var request: Pipe.RangeRequest(.acts) =
+                try self.pipe.requestRange(self.gpa, .acts, means_at, _u32(out.len));
+            request.wait(out);
         }
 
         /// The learning rate after a time over the round that has changed the policy by `change` in all, and whether it
@@ -488,24 +542,15 @@ pub fn KitPpo(comptime M: type) type {
         /// How far the policy is from the one that acted, by the batch still gathered, whose rows are `order`: into
         /// `studied`. For each thing done, how much likelier the old one was to do it is a number with a wide scatter;
         /// (ratio - 1) - log ratio has the same mean and hardly any (Schulman, "Approximating KL Divergence").
-        fn measureChange(
+        fn measureLearned(
             self: *Self,
             answers: Answers,
             order: []const f32,
             settings: Settings,
             studied: *Studied,
         ) !void {
-            self.pipe.beginRecording();
-            self.policyForward();
-            self.pipe.submitRecording();
+            try self.meansInto(self.at.batch_rows, self.means);
             const width: usize = self.shape.choice_width;
-            var request: Pipe.RangeRequest(.acts) = try self.pipe.requestRange(
-                self.gpa,
-                .acts,
-                self.policy_pass.outputsOffset(),
-                _u32(self.means.len),
-            );
-            request.wait(self.means);
             var change_sum: f32 = 0;
             var clipped: u32 = 0;
             for (order, 0..) |row_number, index| {
@@ -519,8 +564,42 @@ pub fn KitPpo(comptime M: type) type {
                 change_sum += ratio - 1 - log_ratio;
                 clipped += @intFromBool(@abs(ratio - 1) > settings.clip);
             }
-            studied.change = change_sum / _f32(order.len);
+            studied.change_learned = change_sum / _f32(order.len);
             studied.clipped_share = _f32(clipped) / _f32(order.len);
+        }
+
+        /// HOW MUCH TWO BATCHES AGREE on which way the policy should go: the cosine between their gradients, of the
+        /// loaded round with `answers`. Near 1 each of them knows it; near 0 each is mostly chance, and only very many
+        /// together say something.
+        pub fn agreement(self: *Self, answers: Answers, settings: Settings) !f32 {
+            const count: u32 = _u32(answers.returns.len);
+            const batch: u32 = self.shape.batch_rows;
+            assertf(count >= 2 * batch, @src(), "two batches of {d} in a round of {d}", .{ batch, count });
+            self.loadAnswers(answers);
+            const order: []f32 = self.order[0..count];
+            self.random.random().shuffle(f32, order);
+            self.pipe.uploadAt(.acts, self.at.order, order);
+            const weight_count: usize = self.policyCount();
+            const slopes: []f32 = try self.gpa.alloc(f32, 2 * weight_count);
+            defer self.gpa.free(slopes);
+            for ([2][]f32{ slopes[0..weight_count], slopes[weight_count..] }, 0..) |out, index| {
+                self.pipe.beginRecording();
+                self.gatherBatch(_u32(index));
+                self.policyGradient(settings);
+                self.pipe.submitRecording();
+                var request: Pipe.RangeRequest(.grads) =
+                    try self.pipe.requestRange(self.gpa, .grads, self.policy.paramsStart(), _u32(weight_count));
+                request.wait(out);
+            }
+            var product: f64 = 0;
+            var first_square: f64 = 0;
+            var second_square: f64 = 0;
+            for (slopes[0..weight_count], slopes[weight_count..]) |first, second| {
+                product += _f64(first * second);
+                first_square += _f64(first * first);
+                second_square += _f64(second * second);
+            }
+            return _f32(product / @max(@sqrt(first_square * second_square), 1.0e-30));
         }
 
         /// The policy's weights as they are now.

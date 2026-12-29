@@ -584,7 +584,7 @@ pub const Lessons = struct {
 const least_head_height: f32 = 0.95;
 const most_metres_away: f32 = 1.75;
 /// How many numbers the critic is told beside the network's row, and what speeds are told as, times m/s.
-pub const told_width: usize = 24;
+pub const told_width: usize = 28;
 const speed_told: f32 = 0.25;
 
 /// `way` as one sees it who looks along `heading_rad`: ahead, to the left, up.
@@ -657,7 +657,11 @@ const Pupil = struct {
     /// In every life of his (`Lessons.holdOf`).
     hold: Hold,
     asked: Asked = .{ .seconds = 0 },
-    /// Which way the player goes, about the vertical.
+    /// What the player will ask after that. Only the critic is told: a wish is not the walker's doing, and what it
+    /// costs him is no surprise to whoever knew that it would come (Mao 2018, "Variance Reduction for Reinforcement
+    /// Learning in Input-Driven Environments").
+    next: Asked = .{ .seconds = 0 },
+    /// Which way the player goes, about the vertical, once he asks for that.
     heading_rad: f32 = 0,
     wish_frame: u32 = 0,
     wish_frames: u32 = 0,
@@ -700,6 +704,7 @@ const Pupil = struct {
         pupil.begun_before = pupil.walker.times_begun;
         // He stands for a moment first, as a player does.
         pupil.asked = .{ .seconds = pupil.between(0.1, 0.6), .facing = facing };
+        pupil.next = pupil.wishAfter(pupil.asked, lessons);
         pupil.wish_frame = 0;
         pupil.wish_frames = framesOf(pupil.asked.seconds);
         pupil.life_frame = 0;
@@ -710,8 +715,8 @@ const Pupil = struct {
         return @max(1, roundi(u32, seconds / frame_seconds));
     }
 
-    /// THE PLAYER's NEXT WISH: a little to the side of the last one, across it, or back.
-    fn wishAnew(pupil: *Pupil, lessons: Lessons) void {
+    /// THE PLAYER's NEXT WISH after `before`: a little to the side of it, across it, or back.
+    fn wishAfter(pupil: *Pupil, before: Asked, lessons: Lessons) Asked {
         const shortness: f32 = pupil.chance();
         const seconds: f32 = lerp(lessons.shortest_wish, lessons.longest_wish, shortness * shortness);
         const turn_drawn: f32 = pupil.chance();
@@ -721,20 +726,21 @@ const Pupil = struct {
         const stands: bool = pupil.chance() < lessons.stands_share;
         const speed: f32 = if (pupil.chance() < lessons.runs_share) run_speed else walk_speed;
         const looks_elsewhere: bool = pupil.chance() < lessons.looks_elsewhere_share;
-        pupil.asked = .{
+        return .{
             .seconds = seconds,
             .velocity = if (stands) vec_zero else way * splat(speed),
-            .facing = if (stands or looks_elsewhere) pupil.asked.facing else way,
+            .facing = if (stands or looks_elsewhere) before.facing else way,
             .jumps = pupil.chance() < lessons.jumps_share,
         };
-        pupil.wish_frame = 0;
-        pupil.wish_frames = framesOf(seconds);
     }
 
     /// One frame of his game. True where he is to decide (`Walker.beginStep`).
     fn goOneFrame(pupil: *Pupil, lessons: Lessons) !bool {
         if (pupil.wish_frame == pupil.wish_frames) {
-            pupil.wishAnew(lessons);
+            pupil.asked = pupil.next;
+            pupil.next = pupil.wishAfter(pupil.asked, lessons);
+            pupil.wish_frame = 0;
+            pupil.wish_frames = framesOf(pupil.asked.seconds);
         }
         pupil.game.step(pupil.asked, pupil.asked.jumps and pupil.wish_frame == 0);
         pupil.game.tellLand(pupil.walker);
@@ -751,7 +757,7 @@ const Pupil = struct {
     }
 
     /// WHAT THE CRITIC IS TOLD OF HIM beside what his network reads (`told_width`): the capsule from his hips and what
-    /// is asked of it, as he sees it, and how he is held.
+    /// is asked of it and will be, as he sees it, and how he is held.
     fn tellCritic(pupil: *const Pupil, out: *[told_width]f32) void {
         const walker: *const Walker = pupil.walker;
         const fleet: *const track.Fleet = walker.show.?.fleet;
@@ -762,6 +768,7 @@ const Pupil = struct {
         const capsule_goes: Vec = seenAlong(heading_rad, capsule.velocity);
         const wanted: Vec = seenAlong(heading_rad, capsule.wanted_velocity);
         const faces: Vec = seenAlong(heading_rad, capsule.facing orelse vec_zero);
+        const wanted_next: Vec = seenAlong(heading_rad, pupil.next.velocity);
         const seconds_left: f32 = _f32(pupil.wish_frames - pupil.wish_frame) * frame_seconds;
         out.* = .{
             to_capsule[0],
@@ -788,6 +795,10 @@ const Pupil = struct {
             pupil.game.grade,
             walker.headHeight(),
             fleet.poseApart(0),
+            wanted_next[0] * speed_told,
+            wanted_next[1] * speed_told,
+            @floatFromInt(@intFromBool(pupil.next.jumps)),
+            @min(pupil.next.seconds, 2),
         };
     }
 };
