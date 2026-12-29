@@ -25,6 +25,8 @@
 //                                      the step ends - so `zig build --watch
 //                                      run-<app-step> -Dplatform=web` beside a running
 //                                      `serve-only` reloads the page on every save.
+//                                      A program plays a script only with -Dscript=<file>
+//                                      here, never by a ZIMR_SCRIPT left on in the shell.
 //   zig build run                   -- every example, then the gallery: natively the
 //                                      program that starts them, on the web its page.
 //   zig build all-examples          -- builds every example for -Dplatform
@@ -3991,19 +3993,40 @@ fn addServeRun(
 const zimr_wslenv: []const u8 = "ZIMR_GPU:ZIMR_VK_VALIDATE:ZIMR_LOG_INPUT:ZIMR_SKIP_START_SCREEN:ZIMR_FOLLOW:" ++
     "ZIMR_SCALE:ZIMR_SCRIPT/p:ZIMR_CAPTURE_DIR/p:ZIMR_VALUES_DIR/p";
 
+/// A program that `run-<app>` starts plays a script only when this command line names one (`-Dscript`). A
+/// `ZIMR_SCRIPT` left on in the shell would play in place of the person at every start. Whoever wants the setting
+/// starts the installed program directly.
+fn playOnlyAskedScript(program_run: *Run, script_path: ?[]const u8) void {
+    program_run.removeEnvironmentVariable("ZIMR_FOLLOW");
+    if (script_path) |path| {
+        program_run.setEnvironmentVariable("ZIMR_SCRIPT", path);
+    } else {
+        program_run.removeEnvironmentVariable("ZIMR_SCRIPT");
+    }
+}
+
 /// What `run-<app>` does with a Linux program once `app_step` has built and installed it: on Linux, runs it; on
 /// Windows, runs it in WSL - `wsl.exe --exec ./<name>` from zig-out/linux/, where WSL starts it - with zimr's settings
 /// shared into it (`zimr_wslenv`, after the caller's own `WSLENV`, which may share other settings already). A Windows
 /// machine without WSL has `wsl.exe` all the same, and it answers that WSL is not installed. Anywhere else the step
 /// fails naming where the program runs.
-fn linuxRun(b: *std.Build, install: *Step.InstallArtifact, app_step: *Step) *Step {
+fn linuxRun(
+    b: *std.Build,
+    install: *Step.InstallArtifact,
+    app_step: *Step,
+    script_path: ?[]const u8,
+) *Step {
     switch (builtin.os.tag) {
         .linux => {
             const program_run: *Run = b.addRunArtifact(install.artifact);
+            playOnlyAskedScript(program_run, script_path);
             program_run.step.dependOn(app_step);
             return &program_run.step;
         },
         .windows => {
+            if (script_path != null) {
+                return &b.addFail("-Dscript plays in a window of this machine's own program, not in WSL").step;
+            }
             const program_path: []const u8 = b.fmt("./{s}", .{install.artifact.name});
             const wsl_run: *Run = b.addSystemCommand(&.{ "wsl.exe", "--exec", program_path });
             wsl_run.setCwd(b.graph.path(.install_prefix, "linux"));
@@ -4013,6 +4036,7 @@ fn linuxRun(b: *std.Build, install: *Step.InstallArtifact, app_step: *Step) *Ste
             else
                 b.fmt("{s}:{s}", .{ caller_wslenv, zimr_wslenv });
             wsl_run.setEnvironmentVariable("WSLENV", wslenv);
+            playOnlyAskedScript(wsl_run, null);
             wsl_run.has_side_effects = true;
             wsl_run.step.dependOn(app_step);
             return &wsl_run.step;
@@ -4041,18 +4065,20 @@ fn appRunFor(
     windows_builds: *const StringHashMap(*Step.InstallArtifact),
     linux_builds: *const StringHashMap(*Step.InstallArtifact),
     android_builds: *const StringHashMap(AndroidBuild),
+    script_path: ?[]const u8,
 ) *Step {
     const chosen: Platform = platform orelse return app_step;
     switch (chosen) {
         .windows => {
             const install: *Step.InstallArtifact = windows_builds.get(name) orelse return app_step;
             const program_run: *Run = b.addRunArtifact(install.artifact);
+            playOnlyAskedScript(program_run, script_path);
             program_run.step.dependOn(app_step);
             return &program_run.step;
         },
         .linux => {
             const install: *Step.InstallArtifact = linux_builds.get(name) orelse return app_step;
-            return linuxRun(b, install, app_step);
+            return linuxRun(b, install, app_step, script_path);
         },
         .android => {
             const android_build: AndroidBuild = android_builds.get(name) orelse return app_step;
@@ -5552,7 +5578,7 @@ pub const Project = struct {
             .headless_ctx = headless_ctx,
             .host_imports = hostImports(ctx.b, ctx.zimrmath_mod, heap),
             .test_filter = b.option([]const u8, "test-filter", "Host tests: only those whose name holds this"),
-            .script_path = b.option([]const u8, "script", "<name>-headless: the script to play"),
+            .script_path = b.option([]const u8, "script", "<name>-headless and run-<name>: the script to play"),
             .platform = platform,
             .page_version = b.option([]const u8, "page-version", "What a page that stops calls its version"),
             .mode = mode,
@@ -5722,10 +5748,11 @@ pub const Project = struct {
         switch (runner) {
             .program => |exe| {
                 const program_run: *Run = b.addRunArtifact(exe);
+                playOnlyAskedScript(program_run, p.script_path);
                 program_run.step.dependOn(app_step);
                 return &program_run.step;
             },
-            .linux_program => |install| return linuxRun(b, install, app_step),
+            .linux_program => |install| return linuxRun(b, install, app_step, p.script_path),
             .phone => |phone_run| {
                 phone_run.step.dependOn(app_step);
                 return &phone_run.step;
@@ -10738,7 +10765,7 @@ pub fn build(b: *std.Build) void {
     // machine's Vulkan driver - a GPU, or Mesa's software one - with the validation layer on, and installs it as
     // zig-out/headless/bin/<name>, to run again directly. `-Dscript` names the script it runs (`native_input.Command`);
     // frames it captures without a path go to zig-out/headless/<name>/. Every example the native host runs.
-    const script_path: ?[]const u8 = b.option([]const u8, "script", "Headless runs: the script to run");
+    const script_path: ?[]const u8 = b.option([]const u8, "script", "Headless and run-<app>: the script to play");
     // ---- `gallery-shots`: a thumbnail of every example, for the native gallery to show beside its description and
     // the web gallery beside its name - each example's headless program run for two seconds and its frame saved
     // shrunk twice (`addGalleryShot`): into zig-out/gallery_shots/, where the native gallery looks, from beside its own
@@ -11334,6 +11361,7 @@ pub fn build(b: *std.Build) void {
                 &windows_builds,
                 &linux_builds,
                 &android_builds,
+                script_path,
             ));
             if (eql(u8, name, "zimr_gallery")) {
                 gallery_step = app_step;
@@ -11373,6 +11401,7 @@ pub fn build(b: *std.Build) void {
                 &windows_builds,
                 &linux_builds,
                 &android_builds,
+                script_path,
             );
             gallery_run.dependOn(all_examples_step);
             run_gallery_step.dependOn(gallery_run);
