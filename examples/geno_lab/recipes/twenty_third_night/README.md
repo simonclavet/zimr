@@ -352,6 +352,20 @@ At 3:05 it was ended for `06_quick_on_the_land.zon`, which begins from its last 
 body: the lesson that made him quick, ten minutes at the full rate, and by half an hour the rate is at its tenth and
 stays there. The risky step early in the night, with the way back at hand.
 
+WHY HIS STEPS GET SHORT. After its ten minutes at the full rate he was quicker, 41.0 for 35.0, and all the rest was worse:
+230 falls for 105, a step of 1.42 m behind the gentle stick for 1.80. The steps of the night's walkers behind that stick:
+
+| His hips are pulled to | after 120 rounds | later |
+|---|---|---|
+| his leader's speed | 1.73, 1.78, 1.84 m (trials 1, 16, 18) | 1.91, 1.65 (the second recipe at 480 and 1,440), 1.92, 1.80 (the land's) |
+| the speed asked | 1.30 to 1.76, 1.62 in the mean (fourteen trials) | 1.27 (the first recipe), 1.63, 1.31 (the third), 1.51 (its settled one), 1.42 (the land's) |
+
+Everybody's hips speed up and slow down within each step, a leader's by 0.2 m/s. The speed asked has no such swing, so
+whoever is held to it pays for each step he takes, and least for small quick ones. So the pull got a FREE PLAY
+(`AuxWeights.root_velocity_free`): while his leader goes within half a metre a second of what is asked, he is pulled to
+his leader's speed, swing and all; else toward what is asked, to half a metre a second before it. `07_free_play.zon` is
+`06_quick_on_the_land.zon` with that one line more, from the same network.
+
 Its bars, written before it ran:
 
 1. IT IS THE GAME'S NEXT NETWORK if, in the game's own setting, the force pulls it less than the present one, 1.20 of
