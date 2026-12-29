@@ -4900,6 +4900,85 @@ test "robot_dynaflow_trainer: a policy keeps its springs in a run whose stiffnes
     try expect(startsWith(u8, uncounted.problem().?, names_the_three));
 }
 
+test "robot_dynaflow_trainer: a policy's file says how the joints of the body it learned with are driven (4.36)" {
+    // A run whose body has light flywheels in its joints and quick springs (`Recipe.drive`), beside one that has them
+    // as they always were. The first's file says both numbers, behind the reach of its stiffnesses, in a layout that a
+    // build from before this refuses; its player has them, and its servo is the run's. The second's file is what it
+    // always was, and the first can begin from it: the same policy, in a new body. No body is driven by nothing.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    const model: *rbt.Model = &learning.task.imported.model;
+    const usual_recipe: dynaflow_trainer.Recipe = .{ .enabled = true, .command = .pose };
+    var light_recipe: dynaflow_trainer.Recipe = usual_recipe;
+    light_recipe.stiffness_octaves = 1.5;
+    light_recipe.drive = .{ .flywheels = 0.5, .hertz = 36.4 };
+    try expect(light_recipe.problem() == null);
+    var usual_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var usual: Run = (try Run.init(
+        testing_allocator,
+        &usual_pipe,
+        model,
+        fleet,
+        learning.rule.normalizer,
+        robot_geno.tracking_task,
+        usual_recipe,
+        small_shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer usual.deinit();
+    const usual_file: []u8 = try usual.encodePolicy(testing_allocator, 0.5);
+    defer testing_allocator.free(usual_file);
+    // The light run, on a fleet whose servo is its recipe's.
+    fleet.options.task.gains.stiffness_octaves = light_recipe.stiffness_octaves;
+    fleet.options.task.gains.frequency = light_recipe.drive.hertz;
+    var light_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var light: Run = (try Run.init(
+        testing_allocator,
+        &light_pipe,
+        model,
+        fleet,
+        learning.rule.normalizer,
+        robot_geno.tracking_task,
+        light_recipe,
+        small_shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer light.deinit();
+    const light_file: []u8 = try light.encodePolicy(testing_allocator, 0.5);
+    defer testing_allocator.free(light_file);
+    const Meaning = dynaflow_trainer.Meaning;
+    for ([_][]const u8{ usual_file, light_file }, [_]u32{ 1, 7 }) |file, layout_version| {
+        var rule_shape: [2]u32 = undefined;
+        try kit_mlp.NetworkFile.readShape(file, Meaning.rule_block, &rule_shape);
+        try expectEqual(layout_version, rule_shape[0]);
+    }
+    try expectEqual(robot_geno.Drive{}, try Meaning.driveIn(testing_allocator, usual_file));
+    try expectEqual(light_recipe.drive, try Meaning.driveIn(testing_allocator, light_file));
+    try expectEqual(light_recipe.stiffness_octaves, try Meaning.reachIn(testing_allocator, light_file));
+    const player_file: []u8 = try light.encodePlayer(testing_allocator);
+    defer testing_allocator.free(player_file);
+    var player: dynaflow_trainer.Player = try .read(testing_allocator, player_file);
+    defer player.deinit(testing_allocator);
+    try expectEqual(light_recipe.drive, player.drive);
+    try expectEqualSlices(u32, light.chunk_learner.options.times_ahead, player.times_ahead);
+    const base: track.Fleet.Options = .{ .task = robot_geno.tracking_task };
+    const light_law: rbt.ServoLaw = light.judge_options.task.gains.law();
+    try expectEqual(light_recipe.drive.hertz, light_law.frequency);
+    try expectEqualDeep(light_law, player.fleetOptions(base).task.gains.law());
+    // The one goes on from the other's file, either way.
+    try light.readPolicy(testing_allocator, usual_file);
+    try usual.readPolicy(testing_allocator, light_file);
+    // What the recipe refuses.
+    for ([_]robot_geno.Drive{ .{ .flywheels = 0 }, .{ .hertz = 0 } }) |drive| {
+        var undriven: dynaflow_trainer.Recipe = usual_recipe;
+        undriven.drive = drive;
+        try expect(startsWith(u8, undriven.problem().?, "learner.supertrack.dynaflow.drive"));
+    }
+}
+
 test "robot_dynaflow_trainer: a policy that leans on its leader's pose says so, in its file and its player's (4.26)" {
     // Two runs of one recipe, one of them leaning (`Recipe.leans_on_leader`): each reads its own file, and neither
     // the other's, refused by the rule's layout - the same weights would be played with a pose under them, or

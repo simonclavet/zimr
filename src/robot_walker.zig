@@ -332,11 +332,10 @@ pub const Walker = struct {
         errdefer document.deinit();
         var described: mjcf.Robot = try mjcf.readRobot(gpa, &document);
         errdefer described.deinit();
-        for (described.joints) |*joint| {
-            if (joint.kind == .ball) {
-                joint.armature = geno.standing_armature;
-            }
-        }
+        // The network before the body: his joints are driven as they were where it learned.
+        var player: dynaflow_trainer.Player = try .read(gpa, network);
+        errdefer player.deinit(gpa);
+        player.drive.putInto(&described);
         const walker: *Walker = try gpa.create(Walker);
         errdefer gpa.destroy(walker);
         walker.* = .{
@@ -345,7 +344,7 @@ pub const Walker = struct {
             .document = document,
             .described = described,
             .imported = try robot_mjcf.build(gpa, &described, geno.physicsOptions()),
-            .player = undefined,
+            .player = player,
             .motions = undefined,
             .mover = undefined,
             .kept_mover = undefined,
@@ -358,8 +357,6 @@ pub const Walker = struct {
         };
         errdefer walker.arena.deinit();
         errdefer walker.imported.deinit();
-        walker.player = try .read(gpa, network);
-        errdefer walker.player.deinit(gpa);
         var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
         defer bind.deinit(gpa);
         walker.motions = try GenoMotions.init(gpa, &walker.imported, bind, takes);

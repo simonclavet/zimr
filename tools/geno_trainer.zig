@@ -2048,8 +2048,8 @@ fn compareRuns(
 // its learner's path (`runTraining`).
 
 /// Geno as every learner's run builds it, exactly as the training pages do: the model's MJCF, the robot read from it
-/// with its ball joints given the standing armature, the physics model on Geno's options, and the dance clip. Built in
-/// place (`init`), since the physics model is built from the robot beside it; `deinit` releases all of it.
+/// with the flywheels in its ball joints (`geno.Drive`), the physics model on Geno's options, and the dance clip. Built
+/// in place (`init`), since the physics model is built from the robot beside it; `deinit` releases all of it.
 const GenoBody = struct {
     document: codecs.xml.Document,
     robot: mjcf.Robot,
@@ -2063,7 +2063,8 @@ const GenoBody = struct {
     /// Each clip's mirror image, in the same order: the dance's, the get-up's, walking's and running's.
     mirrored_clips: [4]dance.Clip,
 
-    fn init(body: *GenoBody, gpa: Allocator) !void {
+    /// `drive` says how his joints are driven: a run's recipe or, where a saved policy is played, its file.
+    fn init(body: *GenoBody, gpa: Allocator, drive: geno.Drive) !void {
         // whole-init-first: the whole struct first, every field named.
         body.* = .{
             .document = undefined,
@@ -2079,11 +2080,7 @@ const GenoBody = struct {
         errdefer body.document.deinit();
         body.robot = try mjcf.readRobot(gpa, &body.document);
         errdefer body.robot.deinit();
-        for (body.robot.joints) |*joint| {
-            if (joint.kind == .ball) {
-                joint.armature = geno.standing_armature;
-            }
-        }
+        drive.putInto(&body.robot);
         const physics_options: rbt.Options = geno.physicsOptions();
         body.imported = try rmj.build(gpa, &body.robot, physics_options);
         errdefer body.imported.deinit();
@@ -2335,7 +2332,7 @@ fn runTraining(
 
     // Geno, exactly as the training page builds it.
     var body: GenoBody = undefined;
-    try body.init(gpa);
+    try body.init(gpa, .{});
     defer body.deinit();
     const imported: *rmj.Imported = &body.imported;
     // The motion's one clip, from its place among Geno's four (`lab.GenoMotion.clipPlaces`): until Dec 21 PPO took the
@@ -3669,7 +3666,7 @@ fn writeRunsReport(
         };
         const needs_lies: bool = read_run.run != null and hasFallenStarts(read_run);
         if (needs_lies and !body_made) {
-            try body.init(gpa);
+            try body.init(gpa, .{});
             body_made = true;
         }
         if (needs_lies) {
@@ -8267,7 +8264,7 @@ fn runFlowViews(gpa: Allocator, arena: Allocator, io: Io, folder: []const u8) !E
     defer rollouts.deinit(gpa);
     // Geno, to make the falls the phase learned beside the takes.
     var body: GenoBody = undefined;
-    try body.init(gpa);
+    try body.init(gpa, .{});
     defer body.deinit();
     var takes: FlowTakes = try flowTakesOf(gpa, io, database, .ofFlow(&body, flow));
     defer takes.deinit(gpa);
@@ -10030,7 +10027,7 @@ fn runKeepFlow(gpa: Allocator, arena: Allocator, io: Io, folder: []const u8) !Ex
     var pipe: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &kernelEntries());
     defer pipe.deinit();
     var body: GenoBody = undefined;
-    try body.init(gpa);
+    try body.init(gpa, .{});
     defer body.deinit();
     var kept: FlowKept = try keptFlowOf(gpa, io, folder, &pipe, &body, reference.flow, database);
     defer kept.deinit(gpa);
@@ -11157,7 +11154,7 @@ fn runFlowAlone(
     try chooseDenseProducts(gpa, io, &pipe, run.controls.dense_products, kernel_check);
     pipe.shareMachine(machine_share);
     var body: GenoBody = undefined;
-    try body.init(gpa);
+    try body.init(gpa, .{});
     defer body.deinit();
     const flow: lab.FlowReference = run.task.reference.flow;
     var phase_clips: FlowPhaseClips = try runFlowPhase(gpa, io, folder, &pipe, &body, flow, run.task.getup_database);
@@ -14404,7 +14401,7 @@ fn measureSuperTrackLayout(
     settings: lab.SuperTrackLearner,
 ) !Exit {
     var body: GenoBody = undefined;
-    try body.init(gpa);
+    try body.init(gpa, .{});
     defer body.deinit();
     const model: *rbt.Model = &body.imported.model;
     // A run tracking a kinematic flow's rollouts holds them after the motion's clips, and they do not exist before the
@@ -15313,7 +15310,7 @@ fn probeActionGradients(
     const tracker_path: []const u8 = try runFilePath(arena, folder, .tracker_networks);
     const tracker_bytes: ?[]u8 = try readWhole(arena, io, tracker_path, RunFile.most_bytes);
     var body: GenoBody = undefined;
-    try body.init(gpa);
+    try body.init(gpa, .{});
     defer body.deinit();
     const model: *rbt.Model = &body.imported.model;
     var run_clips: RunClips = try .init(gpa, &body, run.task.motion, run.task.variants, null, null, null, null, null);
@@ -16716,6 +16713,19 @@ fn startChunkPolicyFromFile(
         say(io, "geno_trainer: its limbs' stiffnesses, trained to reach {d:.2} octaves, taken into this run's " ++
             "{d:.2}: the same springs, by other numbers", .{ file_octaves, own_octaves });
     }
+    const own_drive: geno.Drive = dynaflow_run.recipe.drive;
+    const his_drive: geno.Drive =
+        if (says_meaning) try dynaflow_trainer.Meaning.driveIn(gpa, file_bytes) else own_drive;
+    const is_driven_alike: bool = std.meta.eql(own_drive, his_drive);
+    if (!is_driven_alike) {
+        say(io, "geno_trainer: he learned with flywheels of {d:.2} kg m^2 in his joints and springs of {d:.1} Hz, " ++
+            "and goes on with {d:.2} and {d:.1}: at first he moves otherwise than he did", .{
+            his_drive.flywheels,
+            his_drive.hertz,
+            own_drive.flywheels,
+            own_drive.hertz,
+        });
+    }
     return kept_progress;
 }
 
@@ -17065,7 +17075,7 @@ fn judgeLeader(
         return .refused;
     }
     var body: GenoBody = undefined;
-    try body.init(gpa);
+    try body.init(gpa, .{});
     defer body.deinit();
     var motions: robot_stream.GenoMotions = try RunStream.readMotions(gpa, io, &body, stream);
     defer motions.deinit();
@@ -17151,7 +17161,8 @@ fn judgeOnProcessor(
         return .refused;
     }
     var body: GenoBody = undefined;
-    try body.init(gpa);
+    // The body that the policy learned with.
+    try body.init(gpa, player.drive);
     defer body.deinit();
     var motions: robot_stream.GenoMotions = try RunStream.readMotions(gpa, io, &body, stream);
     defer motions.deinit();
@@ -17951,8 +17962,10 @@ fn runSuperTrack(
     try chooseDenseProducts(gpa, io, &pipe, run.controls.dense_products, kernel_check);
     pipe.shareMachine(machine_share);
 
+    // His joints driven as the recipe says, where DynaFlow+ learns (`Recipe.drive`).
+    const drive: geno.Drive = if (settings.dynaflow.enabled) settings.dynaflow.drive else .{};
     var body: GenoBody = undefined;
-    try body.init(gpa);
+    try body.init(gpa, drive);
     defer body.deinit();
     const model: *rbt.Model = &body.imported.model;
     // A run that makes a kinematic flow's motion: the flow's phase first, on this pipe, before the learner lays its
@@ -18095,6 +18108,8 @@ fn runSuperTrack(
         fleet_options.carry_on = settings.dynaflow.carry_on;
         // How far his limbs' stiffnesses reach (`Recipe.stiffness_octaves`).
         fleet_options.task.gains.stiffness_octaves = settings.dynaflow.stiffness_octaves;
+        // How fast his joints' springs swing by themselves (`Recipe.drive`), whose flywheels his body has already.
+        fleet_options.task.gains.frequency = drive.hertz;
         fleet_options.brake_counts_falls = settings.dynaflow.brake_counts_falls;
         // The heading and the path behind each character, as its policy reads them after its sites.
         fleet_options = settings.dynaflow.draws.afterSites().fleetOptions(fleet_options);

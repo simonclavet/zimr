@@ -2434,6 +2434,8 @@ fn startChunkShow(s: *State) !void {
     endChunkShow(s);
     const arena: Allocator = s.chunk_arena.allocator();
     const player: *const dynaflow_trainer.Player = playerOf(s);
+    // The body that the policy learned with.
+    try player.drive.putIntoModel(s.gpa, &s.imported.model);
     const base: track.Fleet.Options = .{ .envs = 1, .task = geno.tracking_task, .body_names = s.imported.names };
     if (s.chunk_mode.playsMotions()) {
         const maker: *MotionMaker = s.motion_maker orelse return error.MotionsNotRead;

@@ -1528,6 +1528,48 @@ const robot_mjcf = @import("robot_mjcf.zig");
 
 const mjcf = @import("mjcf.zig");
 
+/// HOW HIS JOINTS ARE DRIVEN (robotgpu_plan.md, 4.36). In every axis of his ball joints turns a flywheel, and the
+/// joint's spring gives the torque that all it turns, the flywheel with it, needs for the acceleration it asks for. So
+/// a joint holds as much as its flywheel is heavy - and answers as slowly: a leg with 2 kg m^2 at the hip, the knee and
+/// the ankle meets the floor like a pole, whatever its springs do, and the floor stops him with several times his
+/// weight. A light flywheel with quick springs holds him as well and gives way.
+///
+/// A policy knows the body it learned with and no other: its file says how that body's joints were driven
+/// (`robot_dynaflow_trainer.Player.drive`), and whoever plays it builds that body.
+pub const Drive = struct {
+    /// How heavy the flywheel is in each axis of each ball joint, in kg m^2 (`mjcf.Joint.armature`).
+    flywheels: f32 = standing_armature,
+    /// How fast a joint's spring swings by itself where its limb's stiffness is 0, in turns a second
+    /// (`robot_track.Gains.frequency`).
+    hertz: f32 = (robot_track.Gains{}).frequency,
+
+    /// Whether a body can be driven so: both numbers finite and above 0.
+    pub fn isUsable(drive: Drive) bool {
+        const are_finite: bool = isFinite(drive.flywheels) and isFinite(drive.hertz);
+        return are_finite and drive.flywheels > 0 and drive.hertz > 0;
+    }
+
+    /// The flywheels put into the joints of `robot`, before its physics model is built (`robot_mjcf.build`).
+    pub fn putInto(drive: Drive, robot: *mjcf.Robot) void {
+        for (robot.joints) |*joint| {
+            if (joint.kind == .ball) {
+                joint.armature = drive.flywheels;
+            }
+        }
+    }
+
+    /// The flywheels put into a model that is built already - a page that plays one policy after another in one body -
+    /// and what the model measured with the old ones measured again. Memory: `gpa`'s, freed before the return.
+    pub fn putIntoModel(drive: Drive, gpa: Allocator, model: *rbt.Model) !void {
+        for (model.joint_type, model.joint_first_dof) |kind, first_dof| {
+            if (kind == .ball) {
+                @memset(model.dof_armature[first_dof..][0..3], drive.flywheels);
+            }
+        }
+        try rbt.refreshReferenceInverseWeights(gpa, model);
+    }
+};
+
 /// THE CAPTURE-POINT REFLEX (S2c), shared by `ServoRun` and the page: lean the body back through the ankles'
 /// targets when its capture point drifts ahead of the feet. Treat the body as an inverted pendulum on its
 /// feet: its capture point, `com + velocity / omega` with `omega = sqrt(g / height)`, is where the centre of

@@ -152,6 +152,11 @@ pub const Recipe = struct {
     /// policy started from a file that was trained with another reach takes its stiffnesses along in the new measure,
     /// and moves as it did (`Run.readPolicy`).
     stiffness_octaves: f32 = (track.Gains{}).stiffness_octaves,
+    /// HOW HIS JOINTS ARE DRIVEN (robotgpu_plan.md, 4.36; `robot_geno.Drive`): how heavy the flywheels in them are, and
+    /// how fast their springs swing. The flywheel of 2 kg m^2 that every joint has by default makes his leg a pole when
+    /// it comes down, and the floor stops him with 5 to 6 times his weight; with 0.5 it gives way. A policy started
+    /// from a file that learned with another drive has a new body to get used to.
+    drive: geno.Drive = .{},
     /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a;
     /// `learner.Options.policy_lambda`): below 1, the critic's value and its gradient at every decision of a piece,
     /// the far tracking weighted down by (discount lambda)^k - the paper's form - each decision's gradient its own
@@ -296,6 +301,9 @@ pub const Recipe = struct {
         const octaves_usable: bool = recipe.stiffness_octaves > 0 and recipe.stiffness_octaves <= 8;
         if (!octaves_usable) {
             return "learner.supertrack.dynaflow.stiffness_octaves: above 0, at most 8";
+        }
+        if (!recipe.drive.isUsable()) {
+            return "learner.supertrack.dynaflow.drive: flywheels and hertz above 0";
         }
         for ([_]f32{ recipe.aux.torque, recipe.aux.power, recipe.aux.acceleration }) |weight| {
             const is_usable: bool = weight >= 0 and weight < 1.0e3;
@@ -1376,28 +1384,42 @@ pub const Meaning = struct {
         "the flow time up to which nothing of his leader's pose is under his choice",
         "the flow time from which all of his leader's pose is under his choice",
     };
+    /// The drive's numbers, in the file of a policy whose joints are driven otherwise than by default.
+    const drive_names: [2][]const u8 = .{
+        "how heavy the flywheels in his joints are",
+        "how fast his joints' springs swing",
+    };
 
     /// WHICH NUMBERS A FILE's RULE HAS BESIDE THE NAMED ONES, as the first number of its block's shape says it: 1, and
-    /// 1 more for a policy that leans on its leader's pose (`dynaflow.Lean`), and 2 more for one whose limbs' stiffness
-    /// has another reach than the servo's law by default (`rbt.ServoLaw.stiffness_octaves`). A build from before there
-    /// was either refuses such a file, where it would have played it otherwise than it was trained.
+    /// 1 more for a policy that leans on its leader's pose (`dynaflow.Lean`), 2 more for one whose limbs' stiffness has
+    /// another reach than the servo's law by default (`rbt.ServoLaw.stiffness_octaves`), and 4 more for one that has
+    /// learned in a body driven otherwise than by default (`geno.Drive`). A build from before there was one of them
+    /// refuses such a file, where it would have played it otherwise than it was trained.
     const RuleLayout = struct {
         leans: bool = false,
         has_own_reach: bool = false,
+        has_own_drive: bool = false,
 
         fn version(layout: RuleLayout) u32 {
             const for_lean: u32 = if (layout.leans) 1 else 0;
             const for_reach: u32 = if (layout.has_own_reach) 2 else 0;
-            return 1 + for_lean + for_reach;
+            const for_drive: u32 = if (layout.has_own_drive) 4 else 0;
+            return 1 + for_lean + for_reach + for_drive;
         }
 
         /// The layout that a block's version says; null for one no build has written.
         fn of(version_said: u32) ?RuleLayout {
             for ([_]bool{ false, true }) |leans| {
                 for ([_]bool{ false, true }) |has_own_reach| {
-                    const layout: RuleLayout = .{ .leans = leans, .has_own_reach = has_own_reach };
-                    if (layout.version() == version_said) {
-                        return layout;
+                    for ([_]bool{ false, true }) |has_own_drive| {
+                        const layout: RuleLayout = .{
+                            .leans = leans,
+                            .has_own_reach = has_own_reach,
+                            .has_own_drive = has_own_drive,
+                        };
+                        if (layout.version() == version_said) {
+                            return layout;
+                        }
                     }
                 }
             }
@@ -1409,9 +1431,14 @@ pub const Meaning = struct {
             return if (layout.leans) rule_names.len + lean_names.len else rule_names.len;
         }
 
+        /// Where the drive's two stand, if they are there: after the reach.
+        fn driveAt(layout: RuleLayout) usize {
+            return if (layout.has_own_reach) layout.reachAt() + 1 else layout.reachAt();
+        }
+
         /// Where the times ahead begin: after everything else.
         fn timesAt(layout: RuleLayout) usize {
-            return if (layout.has_own_reach) layout.reachAt() + 1 else layout.reachAt();
+            return if (layout.has_own_drive) layout.driveAt() + drive_names.len else layout.driveAt();
         }
 
         /// What the number `index` is.
@@ -1422,15 +1449,19 @@ pub const Meaning = struct {
             if (index < layout.reachAt()) {
                 return lean_names[index - rule_names.len];
             }
-            if (index < layout.timesAt()) {
+            if (index < layout.driveAt()) {
                 return "how far a limb's stiffness reaches";
+            }
+            if (index < layout.timesAt()) {
+                return drive_names[index - layout.driveAt()];
             }
             return "the condition's times ahead";
         }
     };
 
     /// THE RULE's NUMBERS, as a file keeps them: the named ones (`rule_names`), the lean's two where the policy leans,
-    /// how many octaves a limb's stiffness reaches where that is not the law's own, and the condition's times ahead.
+    /// how many octaves a limb's stiffness reaches where that is not the law's own, how the body it learned in is
+    /// driven where that is not the default, and the condition's times ahead.
     /// Memory: the `gpa` of whoever made it, the caller's.
     const Rule = struct {
         numbers: []f32,
@@ -1450,6 +1481,14 @@ pub const Meaning = struct {
 
         fn stiffnessOctaves(rule: Rule) f32 {
             return if (rule.layout.has_own_reach) rule.numbers[rule.layout.reachAt()] else law_octaves;
+        }
+
+        fn drive(rule: Rule) geno.Drive {
+            if (!rule.layout.has_own_drive) {
+                return .{};
+            }
+            const at: usize = rule.layout.driveAt();
+            return .{ .flywheels = rule.numbers[at], .hertz = rule.numbers[at + 1] };
         }
 
         fn timesAhead(rule: Rule) []f32 {
@@ -1505,6 +1544,14 @@ pub const Meaning = struct {
         const rule: Rule = try .read(gpa, bytes);
         defer gpa.free(rule.numbers);
         return rule.stiffnessOctaves();
+    }
+
+    /// How the joints of the body that the policy learned with are driven (`geno.Drive`), by a file that says what its
+    /// rows mean. Memory: `gpa` holds the rule while it is read.
+    pub fn driveIn(gpa: Allocator, bytes: []const u8) !geno.Drive {
+        const rule: Rule = try .read(gpa, bytes);
+        defer gpa.free(rule.numbers);
+        return rule.drive();
     }
 
     /// EVERY JOINT's ROTATION BOX, as a file keeps them: null for a joint without. Memory: `gpa`'s, the caller's.
@@ -1707,6 +1754,9 @@ pub const Player = struct {
     action_scale: f32,
     /// How far each limb's stiffness reaches (`track.Gains.stiffness_octaves`), as trained.
     stiffness_octaves: f32,
+    /// How the joints of the body that he learned with are driven. Whoever plays him builds that body
+    /// (`geno.Drive.putInto`).
+    drive: geno.Drive,
     times_ahead: []u32,
     /// What it is told after its sites, by its condition's width: nothing, an order, or the input.
     told: dynaflow.AfterSites,
@@ -1816,9 +1866,10 @@ pub const Player = struct {
         defer gpa.free(rule.numbers);
         const rule_numbers: []const f32 = rule.numbers;
         const stiffness_octaves: f32 = rule.stiffnessOctaves();
+        const drive: geno.Drive = rule.drive();
         const usable: bool = robot_critic.allFinite(weights) and robot_critic.allFinite(normalizer_numbers) and
             robot_critic.allFinite(rule_numbers) and robot_critic.allFinite(&play_numbers) and
-            Meaning.isUsableReach(stiffness_octaves);
+            Meaning.isUsableReach(stiffness_octaves) and drive.isUsable();
         if (!usable) {
             return error.PlayerRefused;
         }
@@ -1864,6 +1915,7 @@ pub const Player = struct {
             .shares = .{ .offsets = rule_numbers[2], .stiffnesses = rule_numbers[3] },
             .action_scale = rule_numbers[4],
             .stiffness_octaves = stiffness_octaves,
+            .drive = drive,
             .times_ahead = times_ahead,
             .told = told,
             .boxes = boxes,
@@ -1963,8 +2015,9 @@ pub const Player = struct {
     }
 
     /// THE FLEET's OPTIONS AS THE JUDGE's (`Run.judge_options`): `base`'s - its characters, its task, its bodies -
-    /// with the player's action scale, decision length, command form, limbs' stiffness and its reach, and rotation
-    /// boxes, and the heading and the path behind of what it is told (`dynaflow.AfterSites.fleetOptions`).
+    /// with the player's action scale, decision length, command form, limbs' stiffness and its reach, springs, and
+    /// rotation boxes, and the heading and the path behind of what it is told (`dynaflow.AfterSites.fleetOptions`). The
+    /// flywheels are the body's, not the fleet's: `drive`.
     pub fn fleetOptions(player: *const Player, base: track.Fleet.Options) track.Fleet.Options {
         var options: track.Fleet.Options = player.told.fleetOptions(base);
         options.action_scale = player.action_scale;
@@ -1972,6 +2025,7 @@ pub const Player = struct {
         options.command = player.command;
         options.limb_stiffness = player.limb_stiffness;
         options.task.gains.stiffness_octaves = player.stiffness_octaves;
+        options.task.gains.frequency = player.drive.hertz;
         options.rotation_boxes = player.boxes;
         return options;
     }
@@ -2081,9 +2135,9 @@ pub fn Run(comptime M: type) type {
         /// A run on the trainer's `fleet` - its characters, clips, task and threads as the recipe made them, its
         /// heading and its path kept as the policy reads them (`dynaflow.AfterSites.fleetOptions`) - its policy on
         /// `pipe`; `normalizer` the features' (the clips', as N4a's); `model` the fleet's, which the judge's fleets
-        /// share; `judge_task` the task N4a's judge reads (`robot_geno.tracking_task`), in which his stiffnesses reach
-        /// as far as in his training. Null where the model lacks a site the condition reads. Memory: `gpa`'s, freed by
-        /// `deinit`.
+        /// share; `judge_task` the task N4a's judge reads (`robot_geno.tracking_task`), in which his springs are as
+        /// fast and his stiffnesses reach as far as in his training. Null where the model lacks a site the condition
+        /// reads. Memory: `gpa`'s, freed by `deinit`.
         pub fn init(
             gpa: Allocator,
             pipe: *compute_host.Compute(M),
@@ -2110,6 +2164,7 @@ pub fn Run(comptime M: type) type {
             // measured each clip's own).
             var judged_task: track.Task = judge_task;
             judged_task.gains.stiffness_octaves = fleet.options.task.gains.stiffness_octaves;
+            judged_task.gains.frequency = fleet.options.task.gains.frequency;
             const judge_options: track.Fleet.Options = options.draws.afterSites().fleetOptions(.{
                 .action_scale = fleet.options.action_scale,
                 .task = judged_task,
@@ -2253,6 +2308,7 @@ pub fn Run(comptime M: type) type {
             const layout: Meaning.RuleLayout = .{
                 .leans = options.lean.isOn(),
                 .has_own_reach = self.stiffnessOctaves() != Meaning.law_octaves,
+                .has_own_drive = !std.meta.eql(self.recipe.drive, geno.Drive{}),
             };
             const root_target: f32 = if (chunk_learner.rule.root_target) 1 else 0;
             const named: [Meaning.rule_names.len]f32 = .{
@@ -2270,6 +2326,11 @@ pub fn Run(comptime M: type) type {
             }
             if (layout.has_own_reach) {
                 numbers[layout.reachAt()] = self.stiffnessOctaves();
+            }
+            if (layout.has_own_drive) {
+                const drive: geno.Drive = self.recipe.drive;
+                const drive_numbers: [Meaning.drive_names.len]f32 = .{ drive.flywheels, drive.hertz };
+                @memcpy(numbers[layout.driveAt()..][0..drive_numbers.len], &drive_numbers);
             }
             const rule: Meaning.Rule = .{ .numbers = numbers, .layout = layout };
             for (rule.timesAhead(), options.times_ahead) |*number, ahead| {
@@ -2307,8 +2368,9 @@ pub fn Run(comptime M: type) type {
         /// of the rule's numbers that differs, by its name; where this run's reads the input, one that does not read it
         /// so; a normaliser of another count of features; commanded by pose, rotation boxes that are not the fleet's.
         /// Null where nothing differs - and for a file that does not say what its rows mean (`Meaning.isSaidBy`), which
-        /// is read as this run's own. Stiffnesses of another reach are none: `readPolicy` takes them over. Memory:
-        /// `gpa` holds the numbers compared, freed before the return.
+        /// is read as this run's own. Stiffnesses of another reach are none: `readPolicy` takes them over. Nor is a
+        /// body driven otherwise (`Recipe.drive`): the same policy learns to move it. Memory: `gpa` holds the numbers
+        /// compared, freed before the return.
         pub fn meaningProblem(
             self: *const Self,
             gpa: Allocator,
