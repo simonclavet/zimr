@@ -16,18 +16,21 @@
 //! Self-import note: the absorbed kernel referred to itself as
 //! @import("wz"); inside the monolith those references are local.
 //!
-//! Two imports, each kept apart from this file because it can be tested
+//! Three imports, each kept apart from this file because it can be tested
 //! there, where nothing in this file can (it cannot build for the host):
 //! `dom_input.zig`, the table that turns DOM key codes and mouse buttons into
-//! raylib's numbers, tested natively; and `page_audio.zig`, the page's sound
+//! raylib's numbers, tested natively; `page_audio.zig`, the page's sound
 //! output, transpiled on its own and tested in Node against stand-ins for the
-//! browser's audio. build.zig's `addBridgeSource` declares both - and
-//! `types.zig`, which `dom_input.zig` reads two enums from - as inputs of every
-//! bridge compile, because a Run step's cache never sees an import it was not
-//! told about. A new import needs the same.
+//! browser's audio; and `jobs_abi.zig`, the names it shares with its workers.
+//! build.zig's `addBridgeSource` declares them - and `types.zig`, which
+//! `dom_input.zig` reads two enums from - as inputs of every bridge compile,
+//! because a Run step's cache never sees an import it was not told about. A
+//! new import needs the same.
 
 /// DOM key codes and mouse buttons in raylib's numbering (see the header).
 const dom_input = @import("dom_input.zig");
+/// The names that the page, its workers and `jobs.zig` agree on.
+const jobs_abi = @import("jobs_abi.zig");
 /// The page's sound output: the renderer worklet, the script processor, the readout's numbers, the panel.
 const page_audio = @import("page_audio.zig");
 
@@ -5585,6 +5588,9 @@ const ZimrJobs = struct {
         // A script that threw has a message; a script that could not be loaded at all - a page that may make workers
         // and not run them - is a plain error event with none, and the line the pool gives up with says enough.
         const event: Value = .{ .h = event_h };
+        // The page does without this worker, so the error ends here. A browser hands one that is not cancelled on to
+        // the page's window, and there every error stops the page (`stopped_page_js` in tools/c2js.zig).
+        _ = event.call("preventDefault", .{});
         const message: Value = event.get("message");
         const has_message: bool = message.truthy();
         if (has_message) {
@@ -5603,7 +5609,7 @@ const ZimrJobs = struct {
 
     /// Gives the pool up: its workers stopped, `available()` false from now on - so `src/jobs.zig` runs kernels
     /// inline, and an app that asks `jobs.parallel()` can do its work another way - and every job it took and has not
-    /// run failed, named "WorkersUnavailable", so that `poll` delivers the failure instead of waiting for ever.
+    /// run failed, named `jobs_abi.workers_lost`, so that `poll` delivers the failure instead of waiting for ever.
     /// Said on `console.info`, which the page's log overlay leaves off the screen: an app's fallback - its work done
     /// another way - is the designed path where a host lets no worker start, not a fault to show over the app.
     fn abandonPool(comptime reason: []const u8) void {
@@ -5622,7 +5628,7 @@ const ZimrJobs = struct {
             const job: Value = g.jobs.queue.at(queued_index);
             const handle: f64 = job.getNum("handle");
             _ = g.jobs.results.call("set", .{ num(handle), num(-2) });
-            _ = g.jobs.kernel_errors.call("set", .{ num(handle), str("WorkersUnavailable") });
+            _ = g.jobs.kernel_errors.call("set", .{ num(handle), str(jobs_abi.workers_lost) });
         }
         _ = g.jobs.queue.call("splice", .{ num(0), num(@floatFromInt(queued_count)) });
         g.jobs.usable = false;

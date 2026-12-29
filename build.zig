@@ -2080,6 +2080,7 @@ fn matchesFocus(example_name: []const u8, focus_list: []const u8) bool {
 fn addBridgeSource(b: *std.Build, to_c: *Run) void {
     to_c.addFileArg(b.path("src/bridge.zig"));
     to_c.addFileInput(b.path("src/dom_input.zig"));
+    to_c.addFileInput(b.path("src/jobs_abi.zig"));
     to_c.addFileInput(b.path("src/page_audio.zig"));
     to_c.addFileInput(b.path("src/types.zig"));
 }
@@ -2349,6 +2350,7 @@ fn buildWorkerJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
         "wasm32-freestanding", "-OReleaseSmall",
     });
     to_c.addFileArg(b.path("src/jobs_worker.zig"));
+    to_c.addFileInput(b.path("src/jobs_abi.zig"));
     const worker_c: LazyPath = to_c.addPrefixedOutputFileArg("-femit-bin=", "jobs_worker.c");
 
     const to_js: *Run = b.addRunArtifact(c2js_exe);

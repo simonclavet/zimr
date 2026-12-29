@@ -111,6 +111,9 @@ pub const Error = error{
     OutputTooLarge,
     /// Every worker is busy and the queue is full.
     QueueFull,
+    /// The page gave its workers up while the job waited for one. Nothing is wrong with the job: submitted again, it
+    /// runs on this thread.
+    WorkersLost,
     OutOfMemory,
 };
 
@@ -607,7 +610,8 @@ pub const Job = struct {
     /// each run, so the next request is served from the allocator's free list. `poll` asks
     /// for a different size and misses it.)
     ///
-    /// The buffer must be at least as large as the result; `Error.OutputTooLarge` if not.
+    /// The buffer must be at least as large as the result; `Error.OutputTooLarge` if not. What
+    /// comes back always lies in it, so it stays when the job is released.
     /// Allocate it ONCE, at init, and hand it back every frame:
     ///
     ///     s.buf = try gpa.alloc(u8, 8 << 20);          // once
@@ -620,11 +624,22 @@ pub const Job = struct {
         }
 
         // Already collected? Hand back the same bytes. Polling twice must be free.
-        if (self.result) |already_owned_result| {
-            return already_owned_result;
-        }
         if (self.borrowed) |already_borrowed_result| {
             return already_borrowed_result;
+        }
+
+        // A kernel that ran INLINE left its result in memory of the job's own, which `deinit` frees. It goes into the
+        // caller's buffer as a worker's does. An app that released the job and then read the bytes was right on every
+        // page with workers, and read freed memory on one without.
+        if (self.result) |own_result| {
+            const has_room: bool = own_result.len <= destination_buffer.len;
+            if (!has_room) {
+                return Error.OutputTooLarge;
+            }
+            const collected: []u8 = destination_buffer[0..own_result.len];
+            @memcpy(collected, own_result);
+            self.borrowed = collected;
+            return collected;
         }
 
         const job_is_in_flight: bool = self.handle != 0;
@@ -651,11 +666,7 @@ pub const Job = struct {
         }
         const kernel_reported_failure: bool = result_length_or_status < 0;
         if (kernel_reported_failure) {
-            // Take the NAME before cancelling - `cancel` clears the host's record of it.
-            self.captureErrorName();
-            job_host.cancel(self.handle);
-            self.handle = 0;
-            return Error.KernelFailed;
+            return self.takeFailure();
         }
 
         // ---- it finished. Is there room for it? ----------------------------------------
@@ -707,13 +718,7 @@ pub const Job = struct {
             }
         }
         if (n < 0) {
-            // Take the NAME before cancelling, as `pollInto` does - `cancel` clears the host's record of it.
-            self.captureErrorName();
-            // Retire it host-side too, or the failure marker sits in the host's result
-            // map for the life of the page.
-            job_host.cancel(self.handle);
-            self.handle = 0;
-            return Error.KernelFailed;
+            return self.takeFailure();
         }
         const len: usize = @intCast(n);
         const gpa = self.gpa orelse return Error.KernelFailed;
@@ -752,10 +757,16 @@ pub const Job = struct {
         self.error_name_len = @intCast(copied);
     }
 
-    /// Fetch an error name the HOST is holding for us (the worker path).
-    fn captureErrorName(self: *Job) void {
+    /// Takes a failure from the host: its name, kept here for `errorName`, and the error to return for it.
+    fn takeFailure(self: *Job) Error {
+        // The NAME before cancelling: `cancel` clears the host's record of it.
         const written: usize = job_host.errorName(self.handle, &self.error_name_buf);
         self.error_name_len = @intCast(@min(written, self.error_name_buf.len));
+        // Retired host-side too, or the failure marker sits in the host's result map for the life of the page.
+        job_host.cancel(self.handle);
+        self.handle = 0;
+        const waited_for_lost_workers: bool = eql(u8, self.errorName(), jobs_abi.workers_lost);
+        return if (waited_for_lost_workers) Error.WorkersLost else Error.KernelFailed;
     }
 
     pub fn deinit(self: *Job) void {
@@ -1878,6 +1889,35 @@ test "jobs: polling twice returns the same bytes and does not re-allocate" {
     const a: []const u8 = (try landedResult(&job));
     const b: []const u8 = (try landedResult(&job));
     try testing.expectEqual(a.ptr, b.ptr); // cached, not re-fetched
+}
+
+test "jobs: what pollInto hands back lies in the caller's buffer and outlives the job, on a thread and inline" {
+    // Jobs in globals that the app shares run inline natively, as every job does on a page that has no workers.
+    const inline_registry = Registry(.{.{ "echo_inline", tkEcho }}, .{
+        .max_input = test_opts.max_input,
+        .max_output = test_opts.max_output,
+        .globals = .shared_with_the_app,
+    });
+    inline for (.{ test_registry, inline_registry }) |registry| {
+        var kept: [16]u8 = @splat(0);
+        var job: Job = try registry.submit(testing.allocator, tkEcho, .{ .pad = 0 }, "the river");
+        defer job.deinit();
+        const collected: []const u8 = while (true) {
+            break try job.pollInto(&kept) orelse {
+                // lint:off catch-suppression: a yield that fails only spins the loop once more
+                std.Thread.yield() catch {};
+                continue;
+            };
+        };
+        try testing.expectEqual(@as([*]const u8, &kept), collected.ptr);
+        job.deinit();
+        try testing.expectEqualStrings("the river", collected);
+    }
+
+    var too_small: [4]u8 = undefined;
+    var job: Job = try inline_registry.submit(testing.allocator, tkEcho, .{ .pad = 0 }, "the river");
+    defer job.deinit();
+    try testing.expectError(Error.OutputTooLarge, job.pollInto(&too_small));
 }
 
 test "jobs: invoke splits header from payload exactly, for worker and host alike" {

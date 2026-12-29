@@ -79,3 +79,7 @@ pub const worker_errors = struct {
     pub const no_such_kernel = "NoSuchKernel";
     pub const out_of_memory = "OutOfMemory";
 };
+
+/// What the PAGE calls a job's failure when it has given its workers up before one of them ran the job. The name of
+/// `jobs.zig`'s own error for it.
+pub const workers_lost: []const u8 = "WorkersLost";

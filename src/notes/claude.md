@@ -1900,6 +1900,31 @@ program for Windows, Linux or Android has the file inside, and the same lines fi
   page opened from a disk may load nothing at all.
 - **Whoever uploads the page uploads the files beside it:** both lie in `zig-out/standalone/`.
 
+★★★ **SAFARI SETS ASIDE ALL THAT A BUFFER MAY EVER GROW TO, AND A PAGE LIVES WITHOUT ITS WORKERS** (Dec 28 2026).
+
+A game stopped on an iPhone with `RangeError: Out of memory`, in the first line that a worker ran. The page uses some
+120 MB. What runs out is addresses: Safari's engine on Linux refuses that line in the same words after some 250 such
+buffers, with its memory still free. By WebKit's source, a buffer that can grow gets the addresses of its whole
+`maxByteLength` at the moment it is made, and a wasm memory 4 GB. All of it comes out of one range, 16 GB on an iPhone
+and 64 GB on a Mac, and a page that was loaded again holds its old share until the garbage is collected. A growable
+buffer that finds no room is refused at once, without a collection first. Every program that c2js writes - the bridge,
+the sound's worklet, each worker - asked for 256 MB of it, to hold 5 to 235 KB.
+
+- **A translated program gets the memory that its layout comes to** (`memoryLine` in tools/c2js.zig), and one that can
+  grow only if it calls `@wasmMemoryGrow`. The same goes for hand-made buffers and wasm memories: no large maximum "to
+  be safe".
+- **An error in a worker goes on to the page's window unless the page cancels it,** and there every error stops the
+  page. `onWorkerError` in src/bridge.zig cancels it: a worker that cannot start is no reason to stop.
+- **A worklet's module counts as loaded although its program threw as it ran.** What fails then is the making of its
+  node, and `startForwarding` in src/page_audio.zig answers that with the script processor.
+- **Without workers the kernels run on the page's own thread, and that path has to be tried too.** It had a fault that
+  no page with workers shows: `Job.pollInto` handed back the job's own memory instead of the caller's buffer, and an app
+  that released the job first read freed memory. A job that waited for workers which the page has given up ends with
+  `error.WorkersLost`: submit it again.
+- **What Safari would say can be asked on Linux.** `jsc`, its JavaScript engine, is a package (Ubuntu:
+  `libjavascriptcoregtk-bin`), and showed the refusal word for word. `wgslc`, its shader compiler, builds out of
+  WebKitGTK's source in four minutes.
+
 ★★ **AND `usize` IS 32 BITS ON WASM, 64 NATIVELY.** That was the bug underneath: a contact id
 passed through a `usize` parameter, masked to 48 bits, silently fine on one target and trapping
 on the other. **An id is not a size** - `usize` means "big enough to index memory" and nothing

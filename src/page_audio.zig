@@ -116,6 +116,12 @@ extern fn js_new3(
 ) Handle;
 /// `new constructor(argument)`, or 0 when it throws.
 extern fn js_try_new1(constructor: Handle, first_argument: Handle) Handle;
+extern fn js_try_new3(
+    constructor: Handle,
+    first_argument: Handle,
+    second_argument: Handle,
+    third_argument: Handle,
+) Handle;
 extern fn js_obj() Handle;
 extern fn js_array() Handle;
 /// Appends `value` to `array`, and returns `array`'s own handle - not a new one, never to be freed apart from it.
@@ -919,8 +925,8 @@ pub fn stop() void {
 
 /// Starts the renderer worklet's node, when its module loaded at boot: the processor runs a second instance of the
 /// app's module (`processorOptions.module`), with `channel_count` channels out and no input. Returns the context's
-/// rate, or 0 when the module did not load and the mixer must pull through the script processor instead
-/// (`startPulled`).
+/// rate, or 0 when the module did not load, or failed as it ran, and the mixer must pull through the script processor
+/// instead (`startPulled`).
 pub fn startForwarding(channel_count: u32) f64 {
     if (page_audio.loading != .loaded) {
         return 0;
@@ -943,7 +949,14 @@ pub fn startForwarding(channel_count: u32) f64 {
     defer js_free(node_class);
     const processor_name: Handle = string("zimr-renderer");
     defer js_free(processor_name);
-    const node: Handle = js_new3(node_class, page_audio.context, processor_name, node_options);
+    const node: Handle = js_try_new3(node_class, page_audio.context, processor_name, node_options);
+    if (node == 0) {
+        // A module whose program threw as it ran counts as loaded all the same. Only now does it show: the browser
+        // knows no processor of that name.
+        page_audio.loading = .unavailable;
+        logReport(.notice, "zimr: the main thread renders the sound, for the worklet has no ", processor_name);
+        return 0;
+    }
     // The state first, then the handlers: a message the processor posted while it was made - its `ready` - may be
     // delivered as soon as the handler is set, and must find the state it changes already in place.
     page_audio.node = kept(node);

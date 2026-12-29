@@ -511,6 +511,12 @@ function loudestOf(blocks) {
   document.setHidden(false);
   assert.strictEqual(context.state, 'suspended', 'a page shown again starts nothing that was stopped');
 
+  // ---- A worklet whose program threw as it ran: its module counts as loaded, and there is no processor ----
+  registered.delete('zimr-renderer');
+  assert.strictEqual(pageAudio.startForwarding(2), 0, 'no processor of that name: the mixer has to pull');
+  assert.strictEqual(pageAudio.startForwarding(2), 0, 'and it stays so');
+  assert.strictEqual(pageAudio.outputStatus(), outputStatus.scriptProcessor, 'no worklet starting');
+
   // ---- The fallback where no worklet loads: the output pulled on the main thread ----
   // Stand-in app exports: each pull renders a block of known samples - the left channel all 0.25, the right all
   // -0.5 - at a known address, one channel after the other, as `pullAudioBlock` lays them out.
