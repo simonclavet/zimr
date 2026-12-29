@@ -1,7 +1,8 @@
 # Gamepads: every make, on Windows, Linux and the web
 
-PAUSED by Simon on 2026-12-29 at 18:18. The code is written and compiles for all three; nobody has yet held a real
-gamepad to it. This note says what works, what is left, in which order, and what took long to find out.
+PAUSED by Simon on 2026-12-29 at 18:18. The code is written and compiles for all three, and a page works in Chromium
+with made-up gamepads; nobody has yet held a real one to it. This note says what works, what is left, in which order,
+and what took long to find out.
 
 Simon, 2026-12-29 16:59: "Lets try to get zimr to support all the gamepads. I know we have simplified before, but I feel
 like we have an opportunity for doing more, and supporting as many pads as possible. I have all xbox ps switch types and
@@ -25,25 +26,28 @@ I would be very happy if all worked on windows, linux, web".
 |---|---|---|---|
 | Linux | evdev, by the tables or the kernel's code meanings; inotify; rumble | tests with the codes that the kernel's drivers give for Xbox, PlayStation and Switch gamepads | a real or made-up device |
 | Windows | a thread talks with each HID gamepad; XInput for the Xbox ones | it compiles; the talk itself by tests with pretend gamepads | the reading of HID reports (`HidReader`, `HidLine`), all of it running |
-| Web | one call reads all; those the browser does not know go by the tables | tests with what Chrome, Firefox and Safari say | a browser |
+| Web | one call reads all; those the browser does not know go by the tables | tests with what Chrome, Firefox and Safari say; Chromium 159 with two made-up gamepads (below) | a real gamepad, Firefox, Safari |
+
+In Chromium 159, `examples/input_gamepad`'s page was given two gamepads through a `navigator.getGamepads` of our own: a
+DualSense, which Chrome reads itself ("standard"), and a DragonRise (0079:0006) by its bare numbers. The page shows both
+as they were set, the second one by the table: its third button is the south one, its last axis the cross. Pressing
+south reached each one's motors. The DualSense went away, came back under another number, and was gamepad 0 again.
 
 A mended fault: on Linux X and Y were swapped on Xbox gamepads.
 
 ## 2. What is left, in this order
 
-1. **Chrome with made-up gamepads**: `navigator.getGamepads` stubbed by Playwright. One DualSense ("standard"), one that
-   Chrome does not know, one that leaves and comes back.
-2. **`examples/input_gamepad` as the test page**: eight slots, the kind, the name, each button with what is printed on
+1. **`examples/input_gamepad` as the test page**: eight slots, the kind, the name, each button with what is printed on
    it, who came and who left, the motors. Then Simon tries the real ones, first on the web: it needs no download.
-3. **Windows**: tests of `HidReader.number` and `take` with made-up capabilities, then the program on Simon's computer
+2. **Windows**: tests of `HidReader.number` and `take` with made-up capabilities, then the program on Simon's computer
    with each gamepad. Wine can stand in for a part of it.
-4. **Linux** with a real kernel: made-up devices through uhid in a virtual machine, or a computer with Linux.
-5. **Landing in main**: `lint-check`, `test-engine`, `platform-contract-test`, `native-input-test`, `smoke-test`, a run
+3. **Linux** with a real kernel: made-up devices through uhid in a virtual machine, or a computer with Linux.
+4. **Landing in main**: `lint-check`, `test-engine`, `platform-contract-test`, `native-input-test`, `smoke-test`, a run
    with `-Dsanitize=thread` (Windows' part has threads; on Linux the pool alone). Measure what the table adds to a page
    (47 KB before compression); a page could do with leaner rows. Then the notes that describe gamepads:
    `platform_api.md`, `platforms_plan.md` (D11, C8), `linux_port_plan.md` (L7), `web/readme.html`,
    `native-bootstrap-tutorial.html`.
-6. **Switch 2** (Pro, Joy-Cons, GameCube) by cable: section 5. Nobody can test it without one.
+5. **Switch 2** (Pro, Joy-Cons, GameCube) by cable: section 5. Nobody can test it without one.
 
 Gaps that are known: on Windows a gamepad that reports only when something changes is shown from its first button on; a
 motor of an Xbox gamepad runs on while the main loop stands still. Left out on purpose: motion sensors, the touchpad,
