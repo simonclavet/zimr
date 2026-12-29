@@ -777,7 +777,8 @@ pub const Character = struct {
 // WHO ASKS, IN TRAINING
 // ------------------------------------------------------------------------------------------------------------------
 
-/// How fast a travel is asked, in m/s: a stroll, a walk, a jog, a run.
+/// How fast a travel is asked, in m/s: a stroll, a walk, a jog, a run - unless he asks for more
+/// (`PlayerSettings.most_speed`).
 const paces = [_][2]f32{ .{ 0.6, 1.2 }, .{ 1.2, 2.0 }, .{ 2.0, 3.2 }, .{ 3.2, 4.5 } };
 
 /// The last of them: nobody is asked to strafe at it (`PlayerSettings.strafe_share`).
@@ -964,6 +965,9 @@ pub const PlayerSettings = struct {
     strafe_share: f32 = 0,
     /// How far the camera turns from one strafe to the next, in degrees, to either side at most.
     strafe_look_degrees: f32 = 30,
+    /// THE FASTEST HE ASKS FOR, in m/s: `paces` are stretched to end there, and begin where they do. A game may walk at
+    /// 3.8 and run at 6.2, where the paces end at 4.5: whoever is to play there has to be asked for as much here.
+    most_speed: f32 = paces[sprint_pace][1],
     /// How long a travel lasts, in seconds, from the shortest to the longest: the shorter, the more often he is asked
     /// for something else.
     travel_seconds: [2]f32 = .{ 0.5, 3 },
@@ -978,6 +982,20 @@ pub const PlayerSettings = struct {
     field_radius: f32 = 40,
     /// How many frames a chunk of the policy's lasts: he changes his mind only where one begins.
     chunk_frames: u32 = 6,
+
+    /// How fast a travel of the pace `pace` is asked, in m/s, from the slowest to the fastest: `paces`, stretched to
+    /// `most_speed`.
+    fn speedsOf(settings: PlayerSettings, pace: usize) [2]f32 {
+        const slowest: f32 = paces[0][0];
+        const stretch: f32 = (settings.most_speed - slowest) / (paces[sprint_pace][1] - slowest);
+        var speeds: [2]f32 = paces[pace];
+        if (stretch != 1) {
+            for (&speeds) |*speed| {
+                speed.* = slowest + (speed.* - slowest) * stretch;
+            }
+        }
+        return speeds;
+    }
 
     /// As many frames as `seconds` hold, in whole chunks, one at least.
     fn wholeChunks(settings: PlayerSettings, seconds: f32) u32 {
@@ -1207,7 +1225,7 @@ pub const Player = struct {
     ) void {
         const pace: usize = row / travel_kind_count;
         const kind: TravelKind = @fromBackingInt(row % travel_kind_count);
-        const speed: f32 = player.between(settings, .speed, paces[pace]);
+        const speed: f32 = player.between(settings, .speed, settings.speedsOf(pace));
         const turns_left: bool = player.uniform(settings, .side) < 0.5;
         const turned_degrees: f32 = switch (kind) {
             .straight, .stop => player.between(settings, .turn, .{ 0, 10 }),
@@ -2363,7 +2381,7 @@ pub const Stream = struct {
         const names: []const []const u8 = stream.stage.take_names;
         const groups: [4][2]usize = stream.book.rows.groups();
         if (row < groups[0][1]) {
-            const pace: [2]f32 = paces[row / travel_kind_count];
+            const pace: [2]f32 = stream.options.player.speedsOf(row / travel_kind_count);
             const kind: TravelKind = @fromBackingInt(_u32(row % travel_kind_count));
             try writer.print("{s} at {d:.1} to {d:.1} m/s", .{ @tagName(kind), pace[0], pace[1] });
         } else if (row < groups[1][1]) {
@@ -2483,6 +2501,9 @@ pub const Recipe = struct {
         }
         if (!(player.field_radius > 0)) {
             return "task.stream.player.field_radius: in metres, over 0";
+        }
+        if (!(player.most_speed > paces[0][0] and player.most_speed < inf(f32))) {
+            return "task.stream.player.most_speed: in m/s, over the slowest stroll's 0.6";
         }
         if (!(recipe.pace > 0 and recipe.pace < inf(f32))) {
             return "task.stream.pace: over 0 (1: as captured)";
@@ -3291,6 +3312,39 @@ test "robot_stream: strafing he faces on where he faced and turns from the way h
     }
     report.print("\n  of {d} travels that may be strafes {d} are\n", .{ could_strafe, strafed });
     try expectApproxEqAbs(@as(f32, 0.5), _f32(strafed) / _f32(could_strafe), 0.04);
+}
+
+test "robot_stream: a player who asks for more speed asks for the same ways, each as much faster as its pace" {
+    // Every travel, asked by 200 players: as ever, and up to 7 m/s. The slowest stroll stays, the fastest run is 7.
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const stage: *const GenoMotions = &made.stage;
+    var mover: Mover = try .init(gpa, stage, default_settings);
+    defer mover.deinit(gpa);
+    const seen: Seen = mover.seen(stage);
+    var fastest: f32 = 0;
+    for (0..200) |world| {
+        for (0..Rows.travels) |row| {
+            var travels: [2]Player.Travel = undefined;
+            for (&travels, [2]PlayerSettings{ .{}, .{ .most_speed = 7 } }) |*travel, settings| {
+                var player: Player = .{ .world = @intCast(world), .errand_number = @intCast(row) };
+                player.travelErrand(settings, seen, @intCast(row));
+                travel.* = player.errand.travel;
+            }
+            const is_a_stop: bool = row % travel_kind_count == @backingInt(TravelKind.stop);
+            const as_ever: Vec = if (is_a_stop) travels[0].first_velocity else travels[0].velocity;
+            const faster: Vec = if (is_a_stop) travels[1].first_velocity else travels[1].velocity;
+            // From 0.6 to 4.5 there, from 0.6 to 7 here.
+            const expected: f32 = 0.6 + (length3(as_ever) - 0.6) * (7.0 - 0.6) / (4.5 - 0.6);
+            try expectApproxEqAbs(expected, length3(faster), 1.0e-4);
+            try expect(@abs(angleAboutYUp(as_ever, faster)) < 1.0e-3);
+            try expectEqual(travels[0].frames, travels[1].frames);
+            fastest = @max(fastest, length3(faster));
+        }
+    }
+    try expect(fastest > 6.9 and fastest <= 7.001);
+    try expect((Recipe{ .player = .{ .most_speed = 0.5 } }).problem() != null);
 }
 
 test "robot_stream: to lie or to dance he asks for no way to face, and while he asks the same nothing of it changes" {

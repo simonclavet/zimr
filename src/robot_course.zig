@@ -168,6 +168,9 @@ pub const Stick = enum {
     /// A walk with his facing held: ahead, aside, aslant and back, three seconds each. It is how the game is played,
     /// where he faces the way the camera looks (Simon, Dec 25).
     strafing,
+    /// WHAT A GAME's KEYS ASK, AT ITS OWN SPEEDS (`robot_walker.zig`): its walk, 3.78 m/s, any of eight ways with the
+    /// facing held, and every third time its run, 6.16 m/s, straight ahead; two seconds each.
+    keys,
 
     /// How long it asks, in seconds.
     pub fn seconds(stick: Stick) f32 {
@@ -179,6 +182,7 @@ pub const Stick = enum {
             .turning => 1 + 8 * leg_seconds,
             .lying => off_at + 4,
             .strafing => 1 + 8 * strafe_seconds,
+            .keys => 1 + 12 * key_seconds,
         };
     }
 
@@ -193,6 +197,7 @@ pub const Stick = enum {
             .turning => "turns about",
             .lying => "a long lie",
             .strafing => "a walk with the facing held",
+            .keys => "a game's keys",
         };
     }
 
@@ -207,6 +212,10 @@ pub const Stick = enum {
     const off_at: f32 = 16;
     /// How long whoever walks with his facing held goes one way.
     const strafe_seconds: f32 = 3;
+    /// A game's walk and its run, in m/s, and how long one of its keys is held.
+    const keys_walk: f32 = 3.78;
+    const keys_run: f32 = 6.16;
+    const key_seconds: f32 = 2;
 
     /// WHAT `character`'s PLAYER ASKS, an input a frame of a slot (`robot_stream.SlotShape`: frame 1 is the present),
     /// into `out`. He changes his mind only where a chunk of the policy's begins, every `chunk_frames`, as the players
@@ -239,6 +248,7 @@ pub const Stick = enum {
                 .turning => .{ .velocity = if (stands_first) splat(0) else turningVelocity(character, now - 1) },
                 .lying => lyingInput(character, now),
                 .strafing => if (stands_first) .{} else strafingInput(character, now - 1),
+                .keys => if (stands_first) .{} else keysInput(character, now - 1),
             };
         }
     }
@@ -261,6 +271,19 @@ pub const Stick = enum {
         const way_rad: f32 = _f32(eighths) * (pi / 4.0);
         return .{
             .velocity = vec(@sin(way_rad), 0, @cos(way_rad)) * splat(walking_speed),
+            .aim_direction = vec(0, 0, 1),
+        };
+    }
+
+    /// Facing z all along: two walks, each the way 135 degrees from the last one's, then a run straight ahead.
+    fn keysInput(character: u32, playing_for: f32) CharacterInput {
+        const key: u32 = @trunc(playing_for / key_seconds);
+        const runs: bool = key % 3 == 2;
+        const walks_before: u32 = key - key / 3;
+        const eighths: u32 = (character + 3 * walks_before) % 8;
+        const way_rad: f32 = if (runs) 0 else _f32(eighths) * (pi / 4.0);
+        return .{
+            .velocity = vec(@sin(way_rad), 0, @cos(way_rad)) * splat(if (runs) keys_run else keys_walk),
             .aim_direction = vec(0, 0, 1),
         };
     }
@@ -3077,6 +3100,31 @@ test "robot_course: a stick changes its mind only where a chunk begins, and asks
             }
         }
         try expect(length3(sum_of_ways) < 1.0e-5);
+    }
+    // A game's keys: a second of standing, then two walks and a run, over and over, two seconds each, facing z: in all
+    // each of the eight ways once, and four runs ahead.
+    const key_frames: []CharacterInput = asked[0 .. SlotShape.present + 1 + 25 * 60];
+    try expectEqual(@as(f32, 25), Stick.keys.seconds());
+    for (0..3) |character| {
+        Stick.keys.askInto(@intCast(character), chunk_frames, key_frames);
+        var ways_gone: [8]u32 = @splat(0);
+        for (key_frames[SlotShape.present + 1 ..], 0..) |input, frame| {
+            const stands: bool = frame < 60;
+            const key: usize = (frame -| 60) / 120;
+            const runs: bool = key % 3 == 2;
+            const speed: f32 = if (stands) 0 else if (runs) 6.16 else 3.78;
+            try expectApproxEqAbs(speed, length3(input.velocity), 1.0e-5);
+            try expect(stands == (input.aim_direction == null));
+            const is_a_keys_first: bool = !stands and (frame - 60) % 120 == 0;
+            if (is_a_keys_first and runs) {
+                try expect(length3(input.velocity - vec(0, 0, 6.16)) < 1.0e-5);
+            } else if (is_a_keys_first) {
+                const way_rad: f32 = atan2Rad(input.velocity[0], input.velocity[2]);
+                const eighth: i32 = @round(way_rad / (pi / 4.0));
+                ways_gone[@intCast(@mod(eighth, 8))] += 1;
+            }
+        }
+        try expectEqual(@as([8]u32, @splat(1)), ways_gone);
     }
     // Down for nine seconds, each on his own side, up at ten and off at sixteen.
     const lie_frames: []CharacterInput = asked[0 .. SlotShape.present + 1 + 20 * 60];

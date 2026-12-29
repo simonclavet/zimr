@@ -3290,6 +3290,8 @@ const RunCourse = struct {
         .{ .stick = .strafing, .way = .alone },
         .{ .stick = .strafing, .way = .answered },
         .{ .stick = .strafing, .way = .imagined },
+        .{ .stick = .keys, .way = .from_noise },
+        .{ .stick = .keys, .way = .answered },
     };
 
     /// NO TRIAL IS LEFT OUT WITHOUT A WORD: a run that names a way or a player there is none of, in its recipe or on
