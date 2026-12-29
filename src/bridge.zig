@@ -2080,6 +2080,7 @@ const ZimrWgpu = struct {
         "undefined",       "rgba8unorm",   "rgba8unorm-srgb", "bgra8unorm",
         "bgra8unorm-srgb", "rgba16float",  "rgba32float",     "r8unorm",
         "rg8unorm",        "depth16unorm", "depth24plus",     "depth32float",
+        "r16float",
     };
 
     fn formatIndexOf(format: Value) u32 {
