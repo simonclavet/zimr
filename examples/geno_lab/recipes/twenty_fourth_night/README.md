@@ -38,9 +38,9 @@ And in four holds, which differ in how much he is helped:
 | `own_legs` | half his weight | at 1 Hz | three quarters | yes | yes |
 | `none` | nothing | nothing | all | no | no |
 
-CAUGHT: the further his hips lean from upright, past 20 degrees, the more help he gets, and at 45 it is 5 Hz and up to
-two weights. While he stands or walks that is not there. The first six trials below had no such hand, and turned him
-upright at 2 Hz in `lighter` and `own_legs`.
+CAUGHT: the further his hips lean from upright, past 20 degrees, the more quickly he is turned back, and at 45 at 5 Hz.
+While he stands or walks that is not there. The first six trials below had no such hand, and turned him upright at 2 Hz
+in `lighter` and `own_legs`.
 
 ## What there was before it
 
@@ -124,6 +124,9 @@ before that. Another trial like 4, but twice as long, was then judged so:
 | at half a Hz, and the hand | 61.9 % | 0.43 | 0.62 | 0.15 m | 65 | 0.1 % |
 | at 1 Hz, no hand (trials 4 and 5) | | | | | | 7 to 8 % |
 
+(That hand also drew him, by up to two weights. The one of now only turns him: the same falls, and `own_legs` 0.69 m/s
+off for 0.62 after trial 7. What he had won by leaning, he would have leaned for after a night.)
+
 It takes the falls away, helps him no more than before on average, and then he needs a quarter of the rest: `lighter`
 and `own_legs` are turned upright at 1 Hz since, a sixteenth of the game's spring. Twelve minutes more of practice with
 it (trial 7, a quarter each at 1, 0.5, 0.25 and 0.05 of his weight): never low in any of them, 0.43, 0.68, 1.19 and 2.01
@@ -131,6 +134,10 @@ m/s off. How exact he is hangs on how hard he is drawn, and he learns to do with
 
 And with the hand there his leader may ask him for up to 8 m/s, in place of 6: 0.38 m/s off for 0.42, all of it won at
 the run; his feet slide 63 cm/s for 53, and he is low for 0.1 %.
+
+HOW MUCH OF THE LEAD IS HIS is a choice of the game's, and not of the night's: after trial 7, held by at most his
+weight, he makes 65 % of the first second with half the lead, 62 % with three quarters and 62 % with all of it, is then
+0.34, 0.38 and 0.45 m/s off, and is pulled by 0.62, 0.60 and 0.61.
 
 WHAT IS EXACT ALREADY: walking straight on over level land for five seconds, after trial 7, in `lighter`, he goes 3.79
 m/s with a wobble of 0.06 where 3.78 is asked, drawn by 0.19 of his weight; the game's network in `looser` 3.66 with

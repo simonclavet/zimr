@@ -213,15 +213,15 @@ pub const Settings = struct {
     /// `light_joints`. Nobody's joints change while he walks: he is begun again with the new ones, beside the capsule.
     drive: ?geno.Drive = light_joints,
 
-    /// A HAND THAT CATCHES HIM, and is not there while he stands: the further his hips lean from upright, the more of
-    /// it. From `from_rad` on the help grows, and at `whole_rad` it is at least this much.
+    /// A HAND THAT CATCHES HIM, and is not there while he stands: the further his hips lean from upright, the more
+    /// quickly he is turned back, from `from_rad` on, and at `whole_rad` with this frequency, in Hz.
+    ///
+    /// It only turns him. One that also drew him along kept him from falling no better, but he was faster with it: so
+    /// in a night of practice he could have learned to lean for it.
     pub const Catch = struct {
         from_rad: f32 = 20 * tau / 360.0,
         whole_rad: f32 = 45 * tau / 360.0,
         turning_frequency: f32 = 5,
-        most_share: f32 = 2,
-        joints_share: f32 = 0.5,
-        lifts_share: f32 = 0.6,
     };
 
     /// HELD FIRMLY, for a game whose player has to go just as the keys say: they alone lead the capsule, and he is
@@ -1071,10 +1071,8 @@ pub const Walker = struct {
         }
         if (walker.settings.catches) |hand| {
             const share: f32 = smoothStep01((walker.leansRad() - hand.from_rad) / (hand.whole_rad - hand.from_rad));
-            inline for (.{ "turning_frequency", "most_share", "joints_share", "lifts_share" }) |name| {
-                const usual: f32 = @field(help, name);
-                @field(help, name) = lerp(usual, @max(usual, @field(hand, name)), share);
-            }
+            const usual: f32 = help.turning_frequency;
+            help.turning_frequency = lerp(usual, @max(usual, hand.turning_frequency), share);
         }
         var leash: track.Help.Leash = walker.settings.leash();
         leash.place = walker.capsuleIn(-if (walker.show) |show| show.owed_seconds else 0);

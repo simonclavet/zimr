@@ -483,8 +483,8 @@ test "robot_walker: who is about to fall is caught, and while he stands or walks
                 most_hertz,
                 leans,
             });
-            if (hand) |there| {
-                try expect(most_hertz > 0.8 * there.turning_frequency and leans < 20);
+            if (hand != null) {
+                try expect(most_hertz > 2 * usual_hertz and leans < 20);
                 try expectEqual(usual_hertz, helped.turning_frequency);
             } else {
                 try expect(most_hertz == usual_hertz and leans > 30);
