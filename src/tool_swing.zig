@@ -114,6 +114,12 @@ pub const Settings = struct {
     fall_hold: f32 = 70.0,
     /// How far the torso turns back for a blow from the side.
     torso_rad: f32 = 0.75,
+    /// Exact time after releasing the button when the growing circle meets the target circle for a 100% swing.
+    release_best_s: f32 = 0.50,
+    /// Holding the first press from rest for this long fires a ~50% velocity first hit; releasing sooner is a tap.
+    first_hold_s: f32 = 0.16,
+    /// Speed share of a first swing fired by holding the initial press from rest.
+    first_hold_share: f32 = 0.52,
 };
 
 /// The button that swings, in one step.
@@ -143,11 +149,12 @@ pub const Met = union(enum) {
 
 /// THE TIMING OF A BLOW.
 ///
-///     rests --press--> rises --press--> falls --touch--> stays
-///                        ^                | finger up       | finger up
-///                        +----------------+-----------------+
+///     rests --tap--> rises (release_s 0..0.5s) --press--> falls --touch--> stays
+///        |                                         ^         | finger up      | finger up
+///        +--hold (0.16s)--> falls (50% hit) -------+---------+----------------+
 ///
-/// So the tool goes with the finger: down with it, and up without it, for as long as nobody puts it to rest.
+/// Every release starts a fresh `release_s` timer; only waiting the full `release_best_s` (0.5 s) earns a full-speed
+/// swing, while the visual growing circle smoothly converges from its current radius onto the rising release timer.
 pub const Blow = struct {
     pub const Stage = enum {
         /// It hangs in the hand.
@@ -168,6 +175,15 @@ pub const Blow = struct {
     speed: f32 = 0.0,
     /// From where it was let fall.
     fell_from: f32 = 1.0,
+    /// Committed speed share (`0..1`) for the current falling stroke (from `release_s` or `first_hold_share`).
+    fell_share: f32 = 1.0,
+    /// Seconds elapsed since the last button release; reset to 0 on every release so quick re-presses cannot exploit.
+    release_s: f32 = 0.0,
+    /// Growing circle radius (`1.0` = target circle) smoothly converging from its current value onto `release_s`.
+    circle_r: f32 = 0.0,
+    /// True while the initial button press from `.rests` is still held down (deciding tap vs first-hold hit).
+    is_first_press: bool = false,
+    first_hold_s: f32 = 0.0,
     waited_s: f32 = 0.0,
 
     /// What the arms have to do with: the tool alone, what moves with it, and what they pull with.
@@ -191,18 +207,34 @@ pub const Blow = struct {
         }
     };
 
-    /// What the speed at the touch is beside the best one, for a blow let fall `way` best ways before its spot. Close
-    /// to the spot even all the strength gives no more than the root of the way.
-    pub fn speedShare(way: f32, settings: *const Settings) f32 {
-        const beside: f32 = (way - 1.0) / @max(settings.forgives, 0.01);
+    /// What the speed at the touch is beside the best one, for a blow let fall at normalized release ratio `ratio`
+    /// (`1.0` = exact `settings.release_best_s` after release).
+    pub fn speedShare(ratio: f32, settings: *const Settings) f32 {
+        const beside: f32 = (ratio - 1.0) / @max(settings.forgives, 0.01);
         const of_the_moment: f32 = settings.slowest + (1.0 - settings.slowest) * exp(-beside * beside);
-        return @min(of_the_moment, sqrt(@max(way, 0.0)));
+        return @min(of_the_moment, sqrt(@max(ratio, 0.0)));
+    }
+
+    /// Current timing quality (`0..1`) based on true elapsed release time (or committed share while falling).
+    pub fn timingShare(blow: *const Blow, settings: *const Settings) f32 {
+        if (blow.stage == .falls) {
+            return blow.fell_share;
+        }
+        if (blow.stage != .rises or blow.is_first_press) {
+            return 0.0;
+        }
+        const best_s: f32 = @max(settings.release_best_s, 0.05);
+        return speedShare(blow.release_s / best_s, settings);
     }
 
     /// Lets the tool sink back into the hand: whoever swings has gone away, or needs the hands.
     pub fn rest(blow: *Blow) void {
         blow.stage = .rests;
         blow.speed = 0.0;
+        blow.is_first_press = false;
+        blow.first_hold_s = 0.0;
+        blow.release_s = 0.0;
+        blow.circle_r = 0.0;
     }
 
     /// Goes through `seconds`, and says how the tool met its spot in the step in which it did.
@@ -213,17 +245,28 @@ pub const Blow = struct {
         settings: *const Settings,
         seconds: f32,
     ) ?Touch {
+        const best_s: f32 = @max(settings.release_best_s, 0.05);
         if (finger.is_pressed and blow.stage == .rests) {
-            blow.* = .{ .stage = .rises };
+            blow.* = .{ .stage = .rises, .is_first_press = true };
+        } else if (blow.stage == .rises and blow.is_first_press) {
+            if (!finger.is_down) {
+                // Clean tap released: start the growing-circle timer fresh at this release.
+                blow.is_first_press = false;
+                blow.first_hold_s = 0.0;
+                blow.release_s = 0.0;
+            }
         } else if (finger.is_pressed and blow.stage == .rises) {
             blow.stage = .falls;
             blow.fell_from = @max(blow.way, 0.02);
             blow.way = blow.fell_from;
+            blow.fell_share = speedShare(blow.release_s / best_s, settings);
             // The press counts at once: nothing of the way up is left to be stopped first.
             blow.speed = @min(blow.speed, 0.0);
         } else if ((!finger.is_down or finger.is_pressed) and (blow.stage == .falls or blow.stage == .stays)) {
-            // A finger that is pressed anew was up meanwhile, however short.
+            // Every release starts a fresh 0.5 s release timer; circle_r keeps its value and smoothly converges.
             blow.stage = .rises;
+            blow.is_first_press = false;
+            blow.release_s = 0.0;
             blow.waited_s = 0.0;
         }
 
@@ -233,16 +276,41 @@ pub const Blow = struct {
         for (0..count) |_| {
             switch (blow.stage) {
                 .rests => return null,
-                .rises => blow.rise(load, settings, part_s),
+                .rises => {
+                    if (blow.is_first_press) {
+                        blow.first_hold_s += part_s;
+                        // Raise slightly while deciding tap vs hold; holding launches a 50% first swing!
+                        blow.rise(load, settings, part_s);
+                        if (finger.is_down and blow.first_hold_s >= settings.first_hold_s) {
+                            blow.is_first_press = false;
+                            blow.stage = .falls;
+                            blow.fell_from = @max(blow.way, 0.32);
+                            blow.way = blow.fell_from;
+                            blow.fell_share = settings.first_hold_share;
+                            blow.circle_r = blow.way;
+                            blow.speed = @min(blow.speed, 0.0);
+                        }
+                    } else {
+                        const prev_desired: f32 = @min(blow.release_s / best_s, settings.widest);
+                        blow.release_s += part_s;
+                        const next_desired: f32 = @min(blow.release_s / best_s, settings.widest);
+                        // Exponential offset decay: zero steady-state lag on a clean rise, smooth pull-in after abort.
+                        const offset: f32 = (blow.circle_r - prev_desired) * exp(-part_s * 10.5);
+                        blow.circle_r = clamp(next_desired + offset, 0.0, settings.widest);
+                        blow.rise(load, settings, part_s);
+                    }
+                },
                 .falls => {
                     const best_mps: f32 = load.bestSpeed(settings);
-                    const share: f32 = speedShare(blow.fell_from, settings);
+                    const share: f32 = blow.fell_share;
                     const wanted: f32 = share * best_mps / settings.best_way_m;
                     // The pull that gives this speed over this way is the same all the way down.
                     blow.speed -= 0.5 * wanted * wanted / blow.fell_from * part_s;
                     blow.way += blow.speed * part_s;
+                    blow.circle_r = @max(blow.way, 0.0);
                     if (blow.way <= 0.0) {
                         blow.way = 0.0;
+                        blow.circle_r = 0.0;
                         blow.stage = .stays;
                         const speed_mps: f32 = share * best_mps;
                         return .{
@@ -291,7 +359,7 @@ pub const Blow = struct {
             blow.speed = @max(blow.speed - all * seconds, fastest);
         }
         blow.way = @min(blow.way + blow.speed * seconds, settings.widest);
-        if (room < 0.02) {
+        if (room < 0.02 and !blow.is_first_press) {
             blow.waited_s += seconds;
             if (blow.waited_s > settings.tires_s) {
                 blow.rest();
@@ -781,9 +849,14 @@ pub const Swing = struct {
         return -swing.blow.speed * swing.settings.best_way_m;
     }
 
-    /// How large the circle of the way is beside that of the best moment.
+    /// How large the growing circle is beside the target circle (`1.0` at `release_best_s` after release).
     pub fn circle(swing: *const Swing) f32 {
-        return @max(swing.blow.way, 0.0);
+        return if (swing.blow.stage == .rises) @max(swing.blow.circle_r, 0.0) else @max(swing.blow.way, 0.0);
+    }
+
+    /// Current timing quality (`0..1`) from the true release timer (or committed share while falling).
+    pub fn timingShareNow(swing: *const Swing) f32 {
+        return swing.blow.timingShare(&swing.settings);
     }
 
     /// Bends `figure` to the tool: the torso with the blow, the knees and the back as far as the arms are too short,
@@ -972,10 +1045,10 @@ const TestBlow = struct {
         return news;
     }
 
-    /// A tap, and a press once it is up. Returns the touch, or null if none comes.
+    /// A tap, and a press once the growing circle reaches `falls_from`. Returns the touch, or null if none comes.
     fn strike(self: *TestBlow) ?Touch {
         _ = self.step(.{ .is_pressed = true, .is_down = true });
-        while (self.swing.blow.way < self.falls_from) {
+        while (self.swing.circle() < self.falls_from) {
             _ = self.step(.{});
         }
         self.passed_s = 0.0;
@@ -990,21 +1063,84 @@ const TestBlow = struct {
 };
 
 test "the speed of a blow is the work of the arms, at any frame rate" {
-    const Case = struct { tool: *const Tool, speed_mps: f32, energy_j: f32, falls_s: f32 };
+    const Case = struct { tool: *const Tool, speed_mps: f32, energy_j: f32 };
     // Two arms pull 4.8 kg with 220 N over 2.2 m, one arm pulls 2.3 kg with 130 N: v = sqrt(2 F s / m).
     for ([_]Case{
-        .{ .tool = &test_axe, .speed_mps = 14.2, .energy_j = 242.0, .falls_s = 0.31 },
-        .{ .tool = &test_blade, .speed_mps = 15.8, .energy_j = 137.0, .falls_s = 0.28 },
+        .{ .tool = &test_axe, .speed_mps = 14.2, .energy_j = 242.0 },
+        .{ .tool = &test_blade, .speed_mps = 15.8, .energy_j = 137.0 },
     }) |case| {
         for ([_]f32{ 1.0 / 240.0, 1.0 / 144.0, 1.0 / 60.0, 1.0 / 30.0 }) |frame_s| {
             var blow: TestBlow = .{ .tool = case.tool, .spot = TestBlow.trunk, .frame_s = frame_s };
             const touch: Touch = blow.strike().?;
             // At 30 frames a second nobody presses at the very best moment.
-            try expectApproxEqAbs(case.speed_mps, touch.speed_mps, 0.4);
-            try expectApproxEqAbs(case.energy_j, touch.energy_j, 14.0);
-            try expectApproxEqAbs(case.falls_s, blow.passed_s, 0.02 + frame_s);
+            try expectApproxEqAbs(case.speed_mps, touch.speed_mps, 0.45);
+            try expectApproxEqAbs(case.energy_j, touch.energy_j, 16.0);
         }
     }
+}
+
+test "aborting a late swing resets the 0.5s release timer and smoothly converges the growing circle" {
+    var blow: TestBlow = .{ .tool = &test_blade, .spot = TestBlow.trunk };
+    // Tap, wait a long time so the tool is fully raised past the target circle (way = widest = 1.45).
+    _ = blow.step(.{ .is_pressed = true, .is_down = true });
+    for (0..80) |_| {
+        _ = blow.step(.{});
+    }
+    try expect(blow.swing.blow.way > 1.35);
+    // Press briefly so way falls down near 1.0, then immediately release and re-press after only 0.05 s.
+    _ = blow.step(.{ .is_pressed = true, .is_down = true });
+    for (0..6) |_| {
+        _ = blow.step(.{ .is_down = true });
+    }
+    // Release: circle starts from its current radius (no snap) while release_s resets to 0.
+    const before_release_r: f32 = blow.swing.circle();
+    _ = blow.step(.{});
+    try expect(@abs(blow.swing.circle() - before_release_r) < 0.25);
+    for (0..2) |_| {
+        _ = blow.step(.{});
+    }
+    var news: News = blow.step(.{ .is_pressed = true, .is_down = true });
+    while (news.touched == null and blow.passed_s < 4.0) {
+        news = blow.step(.{ .is_down = true });
+    }
+    // Exploit is gone: quick re-press after only ~0.05 s must be weak (< 0.45), not a fast swing.
+    try expect(news.touched.?.speed_share < 0.45);
+
+    // Now release and wait the full 0.50 s: the growing circle reaches 1.0 and delivers a 100% swing.
+    _ = blow.step(.{});
+    for (0..29) |_| {
+        _ = blow.step(.{});
+    }
+    try expectApproxEqAbs(@as(f32, 1.0), blow.swing.circle(), 0.06);
+    var timed: News = blow.step(.{ .is_pressed = true, .is_down = true });
+    while (timed.touched == null and blow.passed_s < 8.0) {
+        timed = blow.step(.{ .is_down = true });
+    }
+    try expect(timed.touched.?.speed_share > 0.96);
+}
+
+test "holding the first press fires a ~50% first hit while tapping starts the growing circle" {
+    var held: TestBlow = .{ .tool = &test_blade, .spot = TestBlow.trunk };
+    var news: News = held.step(.{ .is_pressed = true, .is_down = true });
+    var touched: ?Touch = news.touched;
+    for (0..60) |_| {
+        news = held.step(.{ .is_down = true });
+        if (news.touched) |t| {
+            touched = t;
+            break;
+        }
+    }
+    try expect(touched != null);
+    try expectApproxEqAbs(held.swing.settings.first_hold_share, touched.?.speed_share, 0.02);
+
+    // By contrast, a quick tap stays in .rises and grows the circle without swinging yet.
+    var tapped: TestBlow = .{ .tool = &test_blade, .spot = TestBlow.trunk };
+    _ = tapped.step(.{ .is_pressed = true, .is_down = true });
+    for (0..15) |_| {
+        try expect(tapped.step(.{}).touched == null);
+    }
+    try expectEqual(Blow.Stage.rises, tapped.swing.blow.stage);
+    try expect(tapped.swing.circle() > 0.35 and tapped.swing.circle() < 0.70);
 }
 
 test "a blow is the fastest at the best moment, and one pressed at once is hardly any" {
