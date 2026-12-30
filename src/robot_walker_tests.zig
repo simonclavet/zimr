@@ -47,6 +47,9 @@ const rotate = zm.rotate;
 const storeArr3 = zm.storeArr3;
 const vec = zm.vec;
 const length3 = zm.length3;
+const cosRad = zm.cosRad;
+const sinRad = zm.sinRad;
+const hypot = zm.hypot;
 const tau = zm.tau;
 const degFromRad = zm.degFromRad;
 const _f32 = zm._f32;
@@ -259,6 +262,136 @@ test "robot_walker: on the leash he keeps near a capsule that turns at a run, an
         // His hips are not quite where his centre of mass is.
         try expect(measures.most_away < walker.settings.leash_metres + 0.35);
     }
+}
+
+test "robot_walker: idle and turning on the spot stay calm" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    const Scenario = struct {
+        name: []const u8,
+        frames: usize,
+        walk_frames: usize = 0,
+        sweep_rad: f32 = 0,
+        sweep_hz: f32 = 0,
+        step_turn_rad: f32 = 0,
+        step_every: usize = 0,
+        max_cap_m: f32,
+        max_away_m: f32,
+    };
+    const scenarios = [_]Scenario{
+        .{ .name = "idle 4s", .frames = 240, .max_cap_m = 0.005, .max_away_m = 0.035 },
+        .{
+            .name = "bag sweep +-45 deg 5s",
+            .frames = 300,
+            .sweep_rad = 0.785,
+            .sweep_hz = 0.45,
+            .max_cap_m = 0.005,
+            .max_away_m = 0.035,
+        },
+        .{
+            .name = "turn 90/180 on spot 6s",
+            .frames = 360,
+            .step_turn_rad = 1.5708,
+            .step_every = 90,
+            .max_cap_m = 0.005,
+            .max_away_m = 0.04,
+        },
+        .{
+            .name = "walk 1s then stop+turn 4s",
+            .frames = 240,
+            .walk_frames = 60,
+            .step_turn_rad = 1.5708,
+            .step_every = 120,
+            .max_cap_m = 0.04,
+            .max_away_m = 0.045,
+        },
+    };
+    for (scenarios) |sc| {
+        var game: SmallGame = gameWith(walker, .level);
+        walker.settings = .{ .still = .{} };
+        walker.end();
+        try goOn(&game, walker, .{ .seconds = 0.5 });
+        if (sc.walk_frames > 0) {
+            for (0..sc.walk_frames) |_| {
+                try goOn(&game, walker, .{
+                    .seconds = frame_seconds,
+                    .velocity = vec(walk_speed, 0, 0),
+                    .facing = .{ 1, 0, 0, 0 },
+                });
+            }
+            // Let braking deceleration finish before checking steady turn-in-place hold.
+            try goOn(&game, walker, .{ .seconds = 0.45 });
+        }
+        const start_cap: VecDouble = game.capsule.place;
+        const start_hips_off: Vec = walker.fromCapsule();
+        const start_hips: VecDouble = .{
+            start_cap[0] + _f64(start_hips_off[0]),
+            start_cap[1] + _f64(start_hips_off[1]),
+            start_cap[2],
+        };
+        var max_cap_drift: f32 = 0;
+        var max_hips_drift: f32 = 0;
+        var max_away: f32 = 0;
+        var away_sum: f64 = 0;
+        var pull_sum: f64 = 0;
+        var yaw: f32 = 0;
+        for (0..sc.frames) |frame| {
+            const elapsed: f32 = _f32(frame) * frame_seconds;
+            if (sc.step_every > 0 and frame > 0 and frame % sc.step_every == 0) {
+                yaw += sc.step_turn_rad;
+            }
+            const look_yaw: f32 = yaw + sc.sweep_rad * sinRad(elapsed * sc.sweep_hz * tau);
+            const facing: Vec = vec(cosRad(look_yaw), sinRad(look_yaw), 0);
+            try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = vec(0, 0, 0), .facing = facing });
+            const cap_dx: f32 = _f32(game.capsule.place[0] - start_cap[0]);
+            const cap_dy: f32 = _f32(game.capsule.place[1] - start_cap[1]);
+            max_cap_drift = @max(max_cap_drift, hypot(cap_dx, cap_dy));
+            const off: Vec = walker.fromCapsule();
+            const hips_dx: f32 = _f32(game.capsule.place[0] + _f64(off[0]) - start_hips[0]);
+            const hips_dy: f32 = _f32(game.capsule.place[1] + _f64(off[1]) - start_hips[1]);
+            max_hips_drift = @max(max_hips_drift, hypot(hips_dx, hips_dy));
+            const away: f32 = walker.metresAway();
+            max_away = @max(max_away, away);
+            away_sum += _f64(away);
+            pull_sum += _f64(walker.pulledBy());
+        }
+        const final_cap: f32 = hypot(
+            _f32(game.capsule.place[0] - start_cap[0]),
+            _f32(game.capsule.place[1] - start_cap[1]),
+        );
+        const line: []const u8 =
+            "\n  {s:<26} cap={d:4.1}cm(end {d:4.1}) | hips={d:4.1}cm | away={d:3.1}/{d:3.1}cm | pull={d:.2}\n";
+        errdefer report.print(line, .{
+            sc.name,
+            100 * max_cap_drift,
+            100 * final_cap,
+            100 * max_hips_drift,
+            100 * away_sum / _f64(sc.frames),
+            100 * max_away,
+            pull_sum / _f64(sc.frames),
+        });
+        if (report.requested()) {
+            report.print(line, .{
+                sc.name,
+                100 * max_cap_drift,
+                100 * final_cap,
+                100 * max_hips_drift,
+                100 * away_sum / _f64(sc.frames),
+                100 * max_away,
+                pull_sum / _f64(sc.frames),
+            });
+        }
+        try expect(max_cap_drift <= sc.max_cap_m);
+        try expect(max_away <= sc.max_away_m);
+    }
+    // Unhelped (`help.most_share = 0`) never applies the standing hold even when `.still` is set.
+    var free_game: SmallGame = gameWith(walker, .level);
+    walker.settings = .{ .leads_share = 1, .still = .{} };
+    walker.settings.help.most_share = 0;
+    walker.end();
+    try goOn(&free_game, walker, .{ .seconds = 0.5 });
+    try expectEqual(@as(f32, 0), walker.still_share);
+    try expectEqual(@as(f32, 0), walker.pulledBy());
 }
 
 /// The jobs that a game gives to have a walker made: with room for the longest take and for all the rows.
