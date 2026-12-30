@@ -43,6 +43,9 @@ test {
     _ = template;
     _ = headless;
     _ = unwritten;
+    if (comptime builtin.target.os.tag == .windows) {
+        _ = windows;
+    }
     if (comptime native_window.is_x11) {
         _ = linux;
     }

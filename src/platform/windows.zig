@@ -14,6 +14,8 @@ const endsWith = std.mem.endsWith;
 const lastIndexOfScalar = std.mem.lastIndexOfScalar;
 const bufPrint = std.fmt.bufPrint;
 const indexOfScalar = std.mem.indexOfScalar;
+const expectEqual = std.testing.expectEqual;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const contract = @import("contract.zig");
 const gamepad_table = @import("../gamepad_table.zig");
 const gamepads_file = @import("../gamepads.zig");
@@ -1189,7 +1191,7 @@ const HidReader = struct {
                 continue;
             }
             const last_usage: u16 = if (button.IsRange != 0) button.Range.UsageMax else button.Range.UsageMin;
-            for (0..last_usage -| button.Range.UsageMin + 1) |offset| {
+            for (0..@as(usize, last_usage -| button.Range.UsageMin) + 1) |offset| {
                 const index: usize = button.Range.DataIndexMin + offset;
                 if (index < most_parts and button_count < reader.raw.buttons.len) {
                     reader.parts[index] =
@@ -1204,7 +1206,7 @@ const HidReader = struct {
         for (0..slider_order + 1) |order| {
             for (values) |value| {
                 const last_usage: u16 = if (value.IsRange != 0) value.Range.UsageMax else value.Range.UsageMin;
-                for (0..last_usage -| value.Range.UsageMin + 1) |offset| {
+                for (0..@as(usize, last_usage -| value.Range.UsageMin) + 1) |offset| {
                     const index: usize = value.Range.DataIndexMin + offset;
                     const usage: u16 = value.Range.UsageMin + @as(u16, @intCast(offset));
                     const is_hat: bool = order == 0 and value.UsagePage == win32.HID_USAGE_PAGE_GENERIC and
@@ -2076,4 +2078,288 @@ pub fn keyName(key: contract.KeyboardKey, buffer: []u8) ?[]const u8 {
     }
     @memcpy(buffer[0..byte_count], name_bytes[0..byte_count]);
     return buffer[0..byte_count];
+}
+
+// ---- Tests: a HID gamepad's reports, by made-up capabilities ----
+
+/// The usages `first` to `last` of a page as `HidP_GetButtonCaps` gives them, their `DataIndex`es from `data_index` on.
+/// Of a single usage Windows leaves the places of `UsageMax` and `DataIndexMax` zero.
+fn madeButtons(
+    page: u16,
+    report: u8,
+    first: u16,
+    last: u16,
+    data_index: u16,
+) win32.HIDP_BUTTON_CAPS {
+    var caps: win32.HIDP_BUTTON_CAPS = zeroes(win32.HIDP_BUTTON_CAPS);
+    caps.UsagePage = page;
+    caps.ReportID = report;
+    caps.Range.UsageMin = first;
+    caps.Range.DataIndexMin = data_index;
+    if (last != first) {
+        caps.IsRange = 1;
+        caps.Range.UsageMax = last;
+        caps.Range.DataIndexMax = data_index + (last - first);
+    }
+    return caps;
+}
+
+/// One value of `bit_count` bits that says `least` to `most`, as `HidP_GetValueCaps` gives it.
+fn madeValue(
+    page: u16,
+    usage: u16,
+    data_index: u16,
+    bit_count: u16,
+    least: i32,
+    most: i32,
+) win32.HIDP_VALUE_CAPS {
+    var caps: win32.HIDP_VALUE_CAPS = zeroes(win32.HIDP_VALUE_CAPS);
+    caps.UsagePage = page;
+    caps.BitSize = bit_count;
+    caps.ReportCount = 1;
+    caps.LogicalMin = least;
+    caps.LogicalMax = most;
+    caps.Range.UsageMin = usage;
+    caps.Range.DataIndexMin = data_index;
+    return caps;
+}
+
+/// One entry of `HidP_GetData`'s answer: a button that is down, or a value's bits.
+fn madeData(data_index: u16, bits: u32) win32.HIDP_DATA {
+    return .{ .DataIndex = data_index, .Reserved = 0, .RawValue = bits };
+}
+
+const PartKind = @FieldType(HidReader.ReportPart, "stands_for");
+
+fn expectPart(
+    reader: *const HidReader,
+    data_index: usize,
+    kind: PartKind,
+    number: u8,
+) !void {
+    try expectEqual(kind, reader.parts[data_index].stands_for);
+    try expectEqual(number, reader.parts[data_index].number);
+}
+
+test "gamepads: made-up capabilities have the size of Windows' own" {
+    // By `hidpi.h`. A struct of another size would pass every test below and misread a real gamepad.
+    try expectEqual(@as(usize, 72), @sizeOf(win32.HIDP_BUTTON_CAPS));
+    try expectEqual(@as(usize, 72), @sizeOf(win32.HIDP_VALUE_CAPS));
+    try expectEqual(@as(usize, 8), @sizeOf(win32.HIDP_DATA));
+}
+
+test "gamepads: a HID gamepad's buttons are numbered as its capabilities list them" {
+    var alias: win32.HIDP_BUTTON_CAPS = madeButtons(0x09, 1, 9, 9, 30);
+    alias.IsAlias = 1;
+    const buttons = [_]win32.HIDP_BUTTON_CAPS{
+        madeButtons(0x09, 1, 1, 3, 10),
+        // A maker's own page, and a second name for a button: neither counts.
+        madeButtons(0xff00, 1, 1, 4, 20),
+        alias,
+        // One usage alone, of another page.
+        madeButtons(0x0c, 1, 0x223, 0x223, 3),
+        // Another report's go on where the first's ended.
+        madeButtons(0x09, 2, 4, 5, 0),
+    };
+    var reader: HidReader = .{};
+    reader.number(&buttons, &.{});
+    try expectPart(&reader, 10, .button, 0);
+    try expectPart(&reader, 11, .button, 1);
+    try expectPart(&reader, 12, .button, 2);
+    try expectPart(&reader, 3, .button, 3);
+    try expectPart(&reader, 0, .button, 4);
+    try expectPart(&reader, 1, .button, 5);
+    try expectEqual(@as(u8, 1), reader.parts[3].report);
+    try expectEqual(@as(u8, 2), reader.parts[1].report);
+    for ([_]usize{ 2, 4, 13, 20, 23, 30 }) |untouched| {
+        try expectPart(&reader, untouched, .nothing, 0);
+    }
+}
+
+test "gamepads: a HID gamepad's axes are numbered in DirectInput's order, its hats as they come" {
+    const values = [_]win32.HIDP_VALUE_CAPS{
+        madeValue(0x01, 0x39, 0, 4, 0, 7), // a hat
+        madeValue(0x01, 0x35, 1, 8, 0, 255), // Rz
+        madeValue(0x01, 0x36, 2, 8, 0, 255), // a slider
+        madeValue(0x01, 0x31, 3, 8, 0, 255), // Y
+        madeValue(0xff00, 0x20, 4, 8, 0, 255), // the maker's own
+        madeValue(0x01, 0x30, 5, 8, 0, 255), // X
+        madeValue(0x01, 0x32, 6, 8, 0, 255), // Z
+        madeValue(0x01, 0x39, 7, 4, 0, 7), // a second hat
+    };
+    var reader: HidReader = .{};
+    reader.number(&.{}, &values);
+    // There is no Rx and no Ry, so Rz is the fourth axis, not the sixth.
+    try expectPart(&reader, 5, .axis, 0);
+    try expectPart(&reader, 3, .axis, 1);
+    try expectPart(&reader, 6, .axis, 2);
+    try expectPart(&reader, 1, .axis, 3);
+    try expectPart(&reader, 2, .axis, 4);
+    try expectPart(&reader, 0, .hat, 0);
+    try expectPart(&reader, 7, .hat, 1);
+    try expectPart(&reader, 4, .nothing, 0);
+}
+
+test "gamepads: a run of values is numbered usage by usage, and a wheel's pedals have their places" {
+    var run: win32.HIDP_VALUE_CAPS = madeValue(0x01, 0x30, 8, 8, 0, 255);
+    run.IsRange = 1;
+    run.Range.UsageMax = 0x35;
+    run.Range.DataIndexMax = 13;
+    var reader: HidReader = .{};
+    reader.number(&.{}, &.{run});
+    for (0..6) |offset| {
+        try expectPart(&reader, 8 + offset, .axis, @intCast(offset));
+    }
+
+    const wheel = [_]win32.HIDP_VALUE_CAPS{
+        madeValue(0x02, 0xbb, 0, 8, 0, 255), // throttle
+        madeValue(0x02, 0xc5, 1, 8, 0, 255), // brake
+        madeValue(0x02, 0xc4, 2, 8, 0, 255), // accelerator
+        madeValue(0x02, 0xc8, 3, 16, 0, 65535), // steering
+    };
+    reader = .{};
+    reader.number(&.{}, &wheel);
+    try expectPart(&reader, 3, .axis, 0);
+    try expectPart(&reader, 2, .axis, 1);
+    try expectPart(&reader, 1, .axis, 2);
+    try expectPart(&reader, 0, .axis, 3);
+}
+
+test "gamepads: what a HID gamepad has beyond the room for it is left out" {
+    var values: [39]win32.HIDP_VALUE_CAPS = undefined;
+    // 33 sliders where 32 axes have room, 5 hats where 4 have, and an X past the last part.
+    for (values[0..33], 0..) |*value, index| {
+        value.* = madeValue(0x01, 0x36, @intCast(200 + index), 8, 0, 255);
+    }
+    for (values[33..38], 0..) |*value, index| {
+        value.* = madeValue(0x01, 0x39, @intCast(300 + index), 4, 0, 7);
+    }
+    values[38] = madeValue(0x01, 0x30, HidReader.most_parts, 8, 0, 255);
+    const buttons = [_]win32.HIDP_BUTTON_CAPS{
+        madeButtons(0x09, 0, 1, 130, 0),
+        madeButtons(0x09, 0, 131, 131, 600),
+    };
+    var reader: HidReader = .{};
+    reader.number(&buttons, &values);
+    try expectPart(&reader, 127, .button, 127);
+    try expectPart(&reader, 128, .nothing, 0);
+    // X is first in DirectInput's order but has no part to be in, so it takes no number from the sliders.
+    try expectPart(&reader, 200, .axis, 0);
+    try expectPart(&reader, 231, .axis, 31);
+    try expectPart(&reader, 232, .nothing, 0);
+    try expectPart(&reader, 303, .hat, 3);
+    try expectPart(&reader, 304, .nothing, 0);
+}
+
+test "gamepads: a run of all 65,536 usages is counted without overflow" {
+    var every_value: win32.HIDP_VALUE_CAPS = madeValue(0xff00, 0, 0, 8, 0, 255);
+    every_value.IsRange = 1;
+    every_value.Range.UsageMax = 0xffff;
+    every_value.Range.DataIndexMax = 0xffff;
+    var reader: HidReader = .{};
+    reader.number(&.{madeButtons(0x09, 0, 0, 0xffff, 0)}, &.{every_value});
+    try expectPart(&reader, 0, .button, 0);
+    try expectPart(&reader, 127, .button, 127);
+}
+
+test "gamepads: a report says which of its own buttons are down, and leaves those of other reports" {
+    const buttons = [_]win32.HIDP_BUTTON_CAPS{ madeButtons(0x09, 1, 1, 3, 0), madeButtons(0x09, 2, 4, 5, 3) };
+    var reader: HidReader = .{};
+    reader.number(&buttons, &.{});
+    const down: *const [128]bool = &reader.raw.buttons;
+
+    reader.take(1, &.{ madeData(0, 1), madeData(2, 1) });
+    try expectEqual([5]bool{ true, false, true, false, false }, down[0..5].*);
+    reader.take(2, &.{madeData(4, 1)});
+    try expectEqual([5]bool{ true, false, true, false, true }, down[0..5].*);
+    reader.take(1, &.{madeData(1, 1)});
+    try expectEqual([5]bool{ false, true, false, false, true }, down[0..5].*);
+    reader.take(2, &.{});
+    try expectEqual([5]bool{ false, true, false, false, false }, down[0..5].*);
+}
+
+test "gamepads: a report's bits become axes from -1 to 1" {
+    const values = [_]win32.HIDP_VALUE_CAPS{
+        madeValue(0x01, 0x30, 0, 8, 0, 255),
+        madeValue(0x01, 0x31, 1, 8, -127, 127),
+        madeValue(0x01, 0x32, 2, 10, -512, 511),
+        // Both say their most as -1, and mean all their bits.
+        madeValue(0x01, 0x33, 3, 8, 0, -1),
+        madeValue(0x01, 0x34, 4, 16, 0, -1),
+        madeValue(0x01, 0x35, 5, 16, -32768, 32767),
+    };
+    var reader: HidReader = .{};
+    reader.number(&.{}, &values);
+    const axes: *const [32]f32 = &reader.raw.axes;
+
+    reader.take(0, &.{
+        madeData(0, 0),
+        madeData(1, 0x81), // -127 in 8 bits
+        madeData(2, 0x200), // -512 in 10 bits
+        madeData(3, 0),
+        madeData(4, 0),
+        madeData(5, 0x8000),
+    });
+    try expectEqual([6]f32{ -1, -1, -1, -1, -1, -1 }, axes[0..6].*);
+    reader.take(0, &.{
+        madeData(0, 255),
+        madeData(1, 0x7f),
+        madeData(2, 0x1ff),
+        madeData(3, 255),
+        madeData(4, 65535),
+        madeData(5, 0x7fff),
+    });
+    try expectEqual([6]f32{ 1, 1, 1, 1, 1, 1 }, axes[0..6].*);
+
+    // 51 is a fifth of 255; 0xc0 is -64, which is 63 of the 254 steps up from -127.
+    reader.take(0, &.{ madeData(0, 51), madeData(1, 0xc0) });
+    try expectApproxEqAbs(@as(f32, -0.6), axes[0], 1e-6);
+    try expectApproxEqAbs(@as(f32, -0.503937), axes[1], 1e-6);
+    // An axis that a report is silent about stays where it was, and one past its most stops there.
+    try expectEqual(@as(f32, 1), axes[2]);
+    reader.take(0, &.{madeData(0, 300)});
+    try expectEqual(@as(f32, 1), axes[0]);
+}
+
+test "gamepads: a report's hats become directions, clockwise from up" {
+    const values = [_]win32.HIDP_VALUE_CAPS{
+        madeValue(0x01, 0x39, 0, 4, 0, 7), // eight ways, from 0
+        madeValue(0x01, 0x39, 1, 4, 1, 4), // four ways, from 1
+    };
+    var reader: HidReader = .{};
+    reader.number(&.{}, &values);
+    const up: u8 = gamepads_file.hat_up;
+    const right: u8 = gamepads_file.hat_right;
+    const down: u8 = gamepads_file.hat_down;
+    const left: u8 = gamepads_file.hat_left;
+
+    const eight_ways = [_]u8{ up, up | right, right, right | down, down, down | left, left, left | up };
+    for (eight_ways, 0..) |directions, position| {
+        reader.take(0, &.{madeData(0, @intCast(position))});
+        try expectEqual(directions, reader.raw.hats[0]);
+    }
+    const four_ways = [_]u8{ up, right, down, left };
+    for (four_ways, 1..) |directions, position| {
+        reader.take(0, &.{madeData(1, @intCast(position))});
+        try expectEqual(directions, reader.raw.hats[1]);
+    }
+    // At rest a hat says a number that is none of its positions.
+    for ([_]u32{ 0, 5, 15 }) |at_rest| {
+        reader.take(0, &.{madeData(1, 4)});
+        reader.take(0, &.{madeData(1, at_rest)});
+        try expectEqual(@as(u8, 0), reader.raw.hats[1]);
+    }
+    reader.take(0, &.{madeData(0, 8)});
+    try expectEqual(@as(u8, 0), reader.raw.hats[0]);
+}
+
+test "gamepads: what a report says of no known part changes nothing" {
+    var reader: HidReader = .{};
+    reader.number(&.{madeButtons(0x09, 0, 1, 1, 0)}, &.{madeValue(0x01, 0x30, 1, 8, 0, 255)});
+    reader.take(0, &.{ madeData(0, 1), madeData(1, 255) });
+    const before: gamepads_file.RawPad = reader.raw;
+    // A part that stands for nothing, the first past the last, and the farthest there can be.
+    reader.take(0, &.{ madeData(0, 1), madeData(1, 255), madeData(7, 1) });
+    reader.take(0, &.{ madeData(0, 1), madeData(HidReader.most_parts, 1), madeData(0xffff, 1) });
+    try expectEqual(before, reader.raw);
 }
