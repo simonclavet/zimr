@@ -114,6 +114,9 @@ pub const HostForward = struct {
     /// look, and a look is no slower, for each number is widened as it is multiplied: 0.35 ms for 0.44 in V8, the
     /// network of 3.1 million weights that the walker's game plays, on a cloud machine.
     in_file: ?NetworkFile.Numbers = null,
+    /// ANOTHER LAST LAYER THAN ITS WEIGHTS HAVE, as many numbers as `headCount`, where they lie in a file of their own:
+    /// whoever learns by trial learns that layer alone (`last_layer.zig`), and it is 461 KB of a player's 6.2 MB.
+    head_in_file: ?NetworkFile.Numbers = null,
 
     /// Two hidden layers of `hidden` between `inputs` and `outputs`; its scratch from `gpa`.
     pub fn init(gpa: Allocator, inputs: u32, hidden: u32, outputs: u32) !HostForward {
@@ -145,8 +148,14 @@ pub const HostForward = struct {
         return count;
     }
 
+    /// How many of those are its last layer's, which lie at their end.
+    pub fn headCount(forward: *const HostForward) usize {
+        return @as(usize, forward.widths[2] + 1) * forward.widths[3];
+    }
+
     /// Each row of `inputs` (`widths[0]` numbers a row) through the layers of `weights` - the mirror, the average, or
-    /// any weights laid as the kit lays them - into `out` (`widths[3]` a row). Its own (`in_file`) where it has them.
+    /// any weights laid as the kit lays them - into `out` (`widths[3]` a row). Its own (`in_file`) where it has them,
+    /// and in either case with another last layer where it has one (`head_in_file`).
     pub fn act(
         forward: *const HostForward,
         weights: []const f32,
@@ -212,56 +221,73 @@ pub const HostForward = struct {
         const row_count: usize = inputs.len / forward.widths[0];
         var layer_inputs: []const f32 = inputs;
         var weights_at: usize = 0;
-        for (0..3) |layer| {
-            const in_width: usize = forward.widths[layer];
+        for (0..2) |layer| {
             const out_width: usize = forward.widths[layer + 1];
-            const is_head: bool = layer == 2;
-            const layer_outputs: []f32 = if (is_head) out else forward.scratch[layer % 2][0 .. row_count * out_width];
-            const layer_weights: Weights = weights[weights_at..][0 .. in_width * out_width];
-            const biases: Weights = weights[weights_at + in_width * out_width ..][0..out_width];
-            for (0..row_count) |row| {
-                for (layer_outputs[row * out_width ..][0..out_width], biases) |*sum, bias| {
-                    sum.* = widened(bias);
-                }
+            const layer_count: usize = @as(usize, forward.widths[layer] + 1) * out_width;
+            const layer_outputs: []f32 = forward.scratch[layer][0 .. row_count * out_width];
+            throughLayer(Weights, weights[weights_at..][0..layer_count], layer_inputs, layer_outputs, out_width);
+            for (layer_outputs) |*output| {
+                output.* = zm.tanh(output.*);
             }
-            // Every sum at once, four inputs at a time: each output still begins at its bias and adds its inputs in
-            // order - the kit's order, to the bit - while the weights are read four rows at a time, in the order they
-            // lie. (Column by column, each read strode a row of the weights: DF8's first run spent most of its round
-            // there. A row at a time, every sum was fetched and put back for each input.)
-            const by_four: usize = in_width - in_width % 4;
-            var first: usize = 0;
-            while (first < by_four) : (first += 4) {
-                const four_rows: Weights = layer_weights[first * out_width ..][0 .. 4 * out_width];
-                const row_0: Weights = four_rows[0..out_width];
-                const row_1: Weights = four_rows[out_width..][0..out_width];
-                const row_2: Weights = four_rows[2 * out_width ..][0..out_width];
-                const row_3: Weights = four_rows[3 * out_width ..][0..out_width];
-                for (0..row_count) |row| {
-                    // Copied: a compiler that has to think of them as changed by the sums does those one by one.
-                    const four: [4]f32 = layer_inputs[row * in_width + first ..][0..4].*;
-                    const sums: []f32 = layer_outputs[row * out_width ..][0..out_width];
-                    for (sums, row_0, row_1, row_2, row_3) |*sum, weight_0, weight_1, weight_2, weight_3| {
-                        const with_two: f32 = sum.* + four[0] * widened(weight_0) + four[1] * widened(weight_1);
-                        sum.* = with_two + four[2] * widened(weight_2) + four[3] * widened(weight_3);
-                    }
-                }
-            }
-            for (by_four..in_width) |input_index| {
-                const weights_row: Weights = layer_weights[input_index * out_width ..][0..out_width];
-                for (0..row_count) |row| {
-                    const input: f32 = layer_inputs[row * in_width + input_index];
-                    for (layer_outputs[row * out_width ..][0..out_width], weights_row) |*sum, weight| {
-                        sum.* += input * widened(weight);
-                    }
-                }
-            }
-            if (!is_head) {
-                for (layer_outputs) |*output| {
-                    output.* = zm.tanh(output.*);
-                }
-            }
-            weights_at += in_width * out_width + out_width;
+            weights_at += layer_count;
             layer_inputs = layer_outputs;
+        }
+        const output_width: usize = forward.widths[3];
+        const head: NetworkFile.Numbers = forward.head_in_file orelse {
+            return throughLayer(Weights, weights[weights_at..], layer_inputs, out, output_width);
+        };
+        switch (head) {
+            inline else => |numbers| throughLayer(@TypeOf(numbers), numbers, layer_inputs, out, output_width),
+        }
+    }
+
+    /// ONE LAYER, its matrix and its biases after it: the rows of `inputs` into those of `outputs`, `out_width` each.
+    fn throughLayer(
+        comptime Weights: type,
+        weights: Weights,
+        inputs: []const f32,
+        outputs: []f32,
+        out_width: usize,
+    ) void {
+        const row_count: usize = outputs.len / out_width;
+        const in_width: usize = weights.len / out_width - 1;
+        const matrix: Weights = weights[0 .. in_width * out_width];
+        const biases: Weights = weights[in_width * out_width ..][0..out_width];
+        for (0..row_count) |row| {
+            for (outputs[row * out_width ..][0..out_width], biases) |*sum, bias| {
+                sum.* = widened(bias);
+            }
+        }
+        // Every sum at once, four inputs at a time: each output still begins at its bias and adds its inputs in
+        // order - the kit's order, to the bit - while the weights are read four rows at a time, in the order they
+        // lie. (Column by column, each read strode a row of the weights: DF8's first run spent most of its round
+        // there. A row at a time, every sum was fetched and put back for each input.)
+        const by_four: usize = in_width - in_width % 4;
+        var first: usize = 0;
+        while (first < by_four) : (first += 4) {
+            const four_rows: Weights = matrix[first * out_width ..][0 .. 4 * out_width];
+            const row_0: Weights = four_rows[0..out_width];
+            const row_1: Weights = four_rows[out_width..][0..out_width];
+            const row_2: Weights = four_rows[2 * out_width ..][0..out_width];
+            const row_3: Weights = four_rows[3 * out_width ..][0..out_width];
+            for (0..row_count) |row| {
+                // Copied: a compiler that has to think of them as changed by the sums does those one by one.
+                const four: [4]f32 = inputs[row * in_width + first ..][0..4].*;
+                const sums: []f32 = outputs[row * out_width ..][0..out_width];
+                for (sums, row_0, row_1, row_2, row_3) |*sum, weight_0, weight_1, weight_2, weight_3| {
+                    const with_two: f32 = sum.* + four[0] * widened(weight_0) + four[1] * widened(weight_1);
+                    sum.* = with_two + four[2] * widened(weight_2) + four[3] * widened(weight_3);
+                }
+            }
+        }
+        for (by_four..in_width) |input_index| {
+            const weights_row: Weights = matrix[input_index * out_width ..][0..out_width];
+            for (0..row_count) |row| {
+                const input: f32 = inputs[row * in_width + input_index];
+                for (outputs[row * out_width ..][0..out_width], weights_row) |*sum, weight| {
+                    sum.* += input * widened(weight);
+                }
+            }
         }
     }
 };
@@ -301,6 +327,8 @@ pub const PolicySettings = struct {
 /// no kit, so that a reader with none finds them (a page's player, `robot_dynaflow_trainer.Player`).
 pub const trained_block: []const u8 = "chunk_policy";
 pub const average_block: []const u8 = "chunk_policy_average";
+/// The last layer of such an average, alone in a file (`robot_dynaflow_trainer.Player.encodeHead`).
+pub const head_block: []const u8 = "chunk_policy_average_head";
 
 /// THE CHUNK POLICY (5.3, DF3): [the chunk's row, `dynaflow.ChunkLayout.inputWidth`] -> [H choices,
 /// `ChunkLayout.outputWidth`], a `kit_mlp.KitMlp` of two tanh layers and a linear head on `pipe`. Trained on the kit

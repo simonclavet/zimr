@@ -167,6 +167,9 @@ pub const Settings = struct {
     most_share_off_the_land: f32 = 5,
     /// AND WHERE HE IS ABOUT TO FALL, HE IS CAUGHT (`Catch`); null: he is not.
     catches: ?Catch = .{},
+    /// HELD STILL WHEN STANDING (`Still`), so idle sway and turning on the spot do not drift the capsule or camera.
+    /// Null by default so offline practice and benchmarks stay unchanged; games opt in via `.still = .{}`.
+    still: ?Still = null,
     /// How fast his leader's place comes to the capsule's: it closes this many times the gap in a second.
     draws_per_second: f32 = 14,
     /// HIS LEADER WAITS FOR HIM: before each decision he comes back by this share of the way to where the body is. So
@@ -232,6 +235,14 @@ pub const Settings = struct {
         from_rad: f32 = 20 * tau / 360.0,
         whole_rad: f32 = 45 * tau / 360.0,
         turning_frequency: f32 = 8,
+    };
+
+    /// HELD STILL WHEN STANDING: once nothing is asked of his feet and `due_velocity` has settled on the ground, his
+    /// free play closes, the horizontal pull stiffens to `frequency` (in Hz), and his sway stops pulling the capsule
+    /// or his leader away. Does nothing when `help.most_share` is 0, so an unhelped walker is untouched.
+    pub const Still = struct {
+        frequency: f32 = 5,
+        rise_seconds: f32 = 0.2,
     };
 
     /// HELD FIRMLY, for a game whose player has to go just as the keys say: they alone lead the capsule, and he is
@@ -403,6 +414,8 @@ pub const Walker = struct {
     /// (`noteWhatHeLacks`).
     due_velocity: Vec = vec_zero,
     lacks_velocity: Vec = vec_zero,
+    /// How much the standing hold (`Settings.still`) is engaged: 0 while moving/airborne/unhelped, 1 at rest.
+    still_share: f32 = 0,
     tops: [land_count]f64 = @splat(0),
     /// The land in his world: as his body meets it, and as his leader treads on it (`layLand`).
     body_tops: [land_count]f32 = @splat(0),
@@ -567,6 +580,7 @@ pub const Walker = struct {
         const widths: [4]u32 = first.player.forward.widths;
         walker.player.forward = try dynaflow_learner.HostForward.init(gpa, widths[0], widths[1], widths[3]);
         walker.player.forward.in_file = first.player.forward.in_file;
+        walker.player.forward.head_in_file = first.player.forward.head_in_file;
         errdefer walker.player.forward.deinit(gpa);
         try walker.makeOwnParts();
         walker.standing_mover.copyFrom(&first.standing_mover);
@@ -791,6 +805,7 @@ pub const Walker = struct {
             return false;
         }
         walker.layLand();
+        walker.noteStill(seconds);
         const show: *ChunkShow = &walker.show.?;
         show.setHelp(walker.helpNow());
         show.fleet.options.task.ground.?.walls_have_tops = walker.stands_on_a_wall;
@@ -886,9 +901,10 @@ pub const Walker = struct {
                 about_to.seconds,
             );
         }
-        const goes: Vec = lerp(about_to.keys_velocity, comes_velocity, settings.leads_share);
+        const moves_share: f32 = 1 - walker.stillShareNow();
+        const goes: Vec = lerp(about_to.keys_velocity, comes_velocity, settings.leads_share * moves_share);
         const too_fast: Vec = settings.leash().tooFast(place - his_place, goes - his_velocity);
-        return goes - too_fast * splat(settings.capsuleGivesUp());
+        return goes - too_fast * splat(settings.capsuleGivesUp() * moves_share);
     }
 
     /// HE STANDS WHERE THE CAPSULE IS, facing as it does, and his leader goes on from there.
@@ -937,6 +953,7 @@ pub const Walker = struct {
         if (saving.sampler.steps == 1) {
             saving.noise_share = (dynaflow_learner.Rehearsal{}).one_step_noise;
         }
+        walker.still_share = 0;
         walker.show.?.setHelp(walker.helpNow());
         walker.centre_before = walker.centreNow();
         walker.centre_after = walker.centre_before;
@@ -1034,6 +1051,44 @@ pub const Walker = struct {
                 }
             }
         }
+        walker.openGaps(under);
+    }
+
+    /// WHERE THE CAPSULE FITS BETWEEN TWO WALLS, HE DOES TOO: two walls with one open column between them, beside each
+    /// other or askew, are none to him. A game's capsule is a little slimmer than a column, so that its player walks
+    /// between two trunks that stand one cube apart. His shoulders are wider than that, and his swinging arms are twice
+    /// as wide: he stopped before such a gap, and the capsule, which he half leads, half a metre in it. Now he goes
+    /// through as over open land, with his elbows in the wood. What closes the gap at its end stays a wall.
+    fn openGaps(walker: *Walker, under: Column) void {
+        const walls: [land_count]bool = walker.walls;
+        const reach: i32 = told_columns;
+        var y: i32 = -reach;
+        while (y <= reach) : (y += 1) {
+            var x: i32 = -reach;
+            while (x <= reach) : (x += 1) {
+                const one: Column = .{ under[0] + x, under[1] + y };
+                if (!walls[windowIndex(one)]) {
+                    continue;
+                }
+                for ([2]usize{ 0, 1 }) |axis| {
+                    for ([3]i32{ -1, 0, 1 }) |askew| {
+                        var before_one: Column = one;
+                        before_one[axis] += 1;
+                        var before_other: Column = before_one;
+                        before_other[1 - axis] += askew;
+                        var other: Column = before_other;
+                        other[axis] += 1;
+                        const is_told: bool = @abs(other[0] - under[0]) <= reach and @abs(other[1] - under[1]) <= reach;
+                        const is_a_gap: bool = is_told and walls[windowIndex(other)] and
+                            !walls[windowIndex(before_one)] and !walls[windowIndex(before_other)];
+                        if (is_a_gap) {
+                            walker.walls[windowIndex(one)] = false;
+                            walker.walls[windowIndex(other)] = false;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Whether he is on top of a wall: the capsule has left it, and he comes after.
@@ -1088,6 +1143,14 @@ pub const Walker = struct {
         if (help.most_share == 0) {
             return .{};
         }
+        if (walker.settings.still) |still| {
+            const share: f32 = walker.stillShareNow();
+            if (share > 0) {
+                help.rest_metres *= 1 - share;
+                help.rest_speed *= 1 - share;
+                help.frequency = lerp(help.frequency, @max(help.frequency, still.frequency), share);
+            }
+        }
         if (walker.settings.catches) |hand| {
             const share: f32 = smoothStep01((walker.leansRad() - hand.from_rad) / (hand.whole_rad - hand.from_rad));
             const usual: f32 = help.turning_frequency;
@@ -1098,6 +1161,32 @@ pub const Walker = struct {
         leash.velocity = walker.capsule.velocity;
         help.leash = leash;
         return help;
+    }
+
+    /// How much of the standing hold (`Settings.still`) applies now.
+    fn stillShareNow(walker: *const Walker) f32 {
+        const is_active: bool = walker.settings.still != null and walker.settings.help.most_share > 0;
+        return if (is_active) walker.still_share else 0;
+    }
+
+    /// Ramps `still_share` up once nothing is asked of his feet and `due_velocity` has settled on the ground; drops
+    /// immediately to 0 as soon as a movement key is pressed or he leaves the ground.
+    fn noteStill(walker: *Walker, seconds: f32) void {
+        const still: Settings.Still = walker.settings.still orelse {
+            walker.still_share = 0;
+            return;
+        };
+        const is_standing: bool = walker.settings.help.most_share > 0 and
+            !walker.is_off_the_land and
+            !walker.capsule.is_in_the_air and
+            length3(walker.askedByTheKeys()) == 0 and
+            length3(walker.due_velocity) < 0.05;
+        if (!is_standing) {
+            walker.still_share = 0;
+            return;
+        }
+        const step_share: f32 = if (still.rise_seconds > 0) seconds / still.rise_seconds else 1;
+        walker.still_share = clamp01(walker.still_share + step_share);
     }
 
     /// THE CAPSULE JUMPS, AND HE WITH IT: no legs could throw him up so, and so all of him is given its speed upward at
@@ -1256,7 +1345,8 @@ pub const Walker = struct {
         const seconds: f32 = _f32(walker.next_frame) * frame_seconds - owed_seconds;
         const input: CharacterInput = walker.askedInput();
         const controller: *Controller = &walker.mover.matched.controller;
-        const draws_per_second: f32 = walker.settings.draws_per_second * (1 - walker.settings.leads_share);
+        const effective_leads: f32 = walker.settings.leads_share * (1 - walker.stillShareNow());
+        const draws_per_second: f32 = walker.settings.draws_per_second * (1 - effective_leads);
         controller.pullAnchor(.{
             .position = toMotions(walker.capsuleIn(seconds - frame_seconds)),
             .yaw = controller.anchor_yaw,
@@ -1290,7 +1380,7 @@ pub const Walker = struct {
         const now_frame: usize = ChunkShow.Following.now_frame;
         const leader_hips: []const f32 = slot.pose(now_frame)[0..3];
         const hips: Vec = show.fleet.data[0].body_positions[show.fleet.root];
-        const share: f32 = walker.settings.waits_share;
+        const share: f32 = walker.settings.waits_share * (1 - walker.stillShareNow());
         const comes_back: Vec = vec(hips[0] - leader_hips[0], hips[1] - leader_hips[1], 0) * splat(share);
         for (0..now_frame + 1) |frame| {
             slot.targets[frame * slot.nq] += comes_back[0];

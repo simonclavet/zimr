@@ -28,10 +28,12 @@ const track = @import("robot_track.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const Random = std.Random;
 const eql = std.mem.eql;
 const testing_allocator = std.testing.allocator;
 const testing_io = std.testing.io;
 const expect = std.testing.expect;
+const expectError = std.testing.expectError;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -47,10 +49,14 @@ const rotate = zm.rotate;
 const storeArr3 = zm.storeArr3;
 const vec = zm.vec;
 const length3 = zm.length3;
+const cosRad = zm.cosRad;
+const sinRad = zm.sinRad;
+const hypot = zm.hypot;
 const tau = zm.tau;
 const degFromRad = zm.degFromRad;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _i32 = zm._i32;
 
 const Asked = practice.Asked;
 const Column = robot_ground.Column;
@@ -189,6 +195,49 @@ test "robot_walker: at something that he does not feel he stays with the capsule
     try expect(away < 0.25);
 }
 
+/// LEVEL LAND WITH A WALL ACROSS THE WAY, two metres ahead, and a gap in it as wide as one column: what the game's slim
+/// capsule walks through. `heights` holds it.
+const gap_land_bits: u5 = 6;
+const GapHeights = [1 << (2 * gap_land_bits)]f32;
+fn landWithAGap(
+    heights: *GapHeights,
+    blocks: i32,
+    deep: i32,
+) SmallGame.Land {
+    const side: i32 = 1 << gap_land_bits;
+    for (heights, 0..) |*height, index| {
+        const along: i32 = _i32(index) & (side - 1);
+        const across: i32 = _i32(index) >> gap_land_bits;
+        const is_the_wall: bool = along >= 6 and along < 6 + deep and across != 0;
+        height.* = if (is_the_wall) _f32(SmallGame.block) * _f32(blocks) else 0;
+    }
+    return .{ .hills = .{ .side_bits = gap_land_bits, .heights = heights } };
+}
+
+test "robot_walker: where the capsule fits between two walls he does too, though his shoulders are wider" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    var heights: GapHeights = undefined;
+    const Gap = struct { blocks: i32, deep: i32, speed: f32 };
+    const two_trunks: Gap = .{ .blocks = 9, .deep = 1, .speed = walk_speed };
+    const lane_between_rocks: Gap = .{ .blocks = 9, .deep = 4, .speed = walk_speed };
+    const stones_to_his_knees: Gap = .{ .blocks = 2, .deep = 1, .speed = walk_speed };
+    const at_a_run: Gap = .{ .blocks = 9, .deep = 1, .speed = run_speed };
+    for ([_]Gap{ two_trunks, lane_between_rocks, stones_to_his_knees, at_a_run }) |gap| {
+        var game: SmallGame = gameWith(walker, landWithAGap(&heights, gap.blocks, gap.deep));
+        walker.end();
+        const ahead: Asked = .{ .seconds = 1.5 + 6 / gap.speed, .velocity = vec(gap.speed, 0, 0) };
+        const measures: Measures = try play(&game, walker, &.{ .{ .seconds = 0.5 }, ahead });
+        errdefer printRow(measures, "through a gap one column wide");
+        if (report.requested()) {
+            printRow(measures, "through a gap one column wide");
+        }
+        // The gap lies two metres on. Held there he was half a metre behind.
+        try expect(game.capsule.place[0] > 5);
+        try expect(measures.most_away < 0.35);
+    }
+}
+
 test "robot_walker: he jumps against a wall and comes down at its foot, where the capsule is" {
     const walker: *Walker = try testWalker(testing_allocator);
     defer walker.destroy();
@@ -259,6 +308,136 @@ test "robot_walker: on the leash he keeps near a capsule that turns at a run, an
         // His hips are not quite where his centre of mass is.
         try expect(measures.most_away < walker.settings.leash_metres + 0.35);
     }
+}
+
+test "robot_walker: idle and turning on the spot stay calm" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    const Scenario = struct {
+        name: []const u8,
+        frames: usize,
+        walk_frames: usize = 0,
+        sweep_rad: f32 = 0,
+        sweep_hz: f32 = 0,
+        step_turn_rad: f32 = 0,
+        step_every: usize = 0,
+        max_cap_m: f32,
+        max_away_m: f32,
+    };
+    const scenarios = [_]Scenario{
+        .{ .name = "idle 4s", .frames = 240, .max_cap_m = 0.005, .max_away_m = 0.035 },
+        .{
+            .name = "bag sweep +-45 deg 5s",
+            .frames = 300,
+            .sweep_rad = 0.785,
+            .sweep_hz = 0.45,
+            .max_cap_m = 0.005,
+            .max_away_m = 0.035,
+        },
+        .{
+            .name = "turn 90/180 on spot 6s",
+            .frames = 360,
+            .step_turn_rad = 1.5708,
+            .step_every = 90,
+            .max_cap_m = 0.005,
+            .max_away_m = 0.04,
+        },
+        .{
+            .name = "walk 1s then stop+turn 4s",
+            .frames = 240,
+            .walk_frames = 60,
+            .step_turn_rad = 1.5708,
+            .step_every = 120,
+            .max_cap_m = 0.04,
+            .max_away_m = 0.045,
+        },
+    };
+    for (scenarios) |sc| {
+        var game: SmallGame = gameWith(walker, .level);
+        walker.settings = .{ .still = .{} };
+        walker.end();
+        try goOn(&game, walker, .{ .seconds = 0.5 });
+        if (sc.walk_frames > 0) {
+            for (0..sc.walk_frames) |_| {
+                try goOn(&game, walker, .{
+                    .seconds = frame_seconds,
+                    .velocity = vec(walk_speed, 0, 0),
+                    .facing = .{ 1, 0, 0, 0 },
+                });
+            }
+            // Let braking deceleration finish before checking steady turn-in-place hold.
+            try goOn(&game, walker, .{ .seconds = 0.45 });
+        }
+        const start_cap: VecDouble = game.capsule.place;
+        const start_hips_off: Vec = walker.fromCapsule();
+        const start_hips: VecDouble = .{
+            start_cap[0] + _f64(start_hips_off[0]),
+            start_cap[1] + _f64(start_hips_off[1]),
+            start_cap[2],
+        };
+        var max_cap_drift: f32 = 0;
+        var max_hips_drift: f32 = 0;
+        var max_away: f32 = 0;
+        var away_sum: f64 = 0;
+        var pull_sum: f64 = 0;
+        var yaw: f32 = 0;
+        for (0..sc.frames) |frame| {
+            const elapsed: f32 = _f32(frame) * frame_seconds;
+            if (sc.step_every > 0 and frame > 0 and frame % sc.step_every == 0) {
+                yaw += sc.step_turn_rad;
+            }
+            const look_yaw: f32 = yaw + sc.sweep_rad * sinRad(elapsed * sc.sweep_hz * tau);
+            const facing: Vec = vec(cosRad(look_yaw), sinRad(look_yaw), 0);
+            try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = vec(0, 0, 0), .facing = facing });
+            const cap_dx: f32 = _f32(game.capsule.place[0] - start_cap[0]);
+            const cap_dy: f32 = _f32(game.capsule.place[1] - start_cap[1]);
+            max_cap_drift = @max(max_cap_drift, hypot(cap_dx, cap_dy));
+            const off: Vec = walker.fromCapsule();
+            const hips_dx: f32 = _f32(game.capsule.place[0] + _f64(off[0]) - start_hips[0]);
+            const hips_dy: f32 = _f32(game.capsule.place[1] + _f64(off[1]) - start_hips[1]);
+            max_hips_drift = @max(max_hips_drift, hypot(hips_dx, hips_dy));
+            const away: f32 = walker.metresAway();
+            max_away = @max(max_away, away);
+            away_sum += _f64(away);
+            pull_sum += _f64(walker.pulledBy());
+        }
+        const final_cap: f32 = hypot(
+            _f32(game.capsule.place[0] - start_cap[0]),
+            _f32(game.capsule.place[1] - start_cap[1]),
+        );
+        const line: []const u8 =
+            "\n  {s:<26} cap={d:4.1}cm(end {d:4.1}) | hips={d:4.1}cm | away={d:3.1}/{d:3.1}cm | pull={d:.2}\n";
+        errdefer report.print(line, .{
+            sc.name,
+            100 * max_cap_drift,
+            100 * final_cap,
+            100 * max_hips_drift,
+            100 * away_sum / _f64(sc.frames),
+            100 * max_away,
+            pull_sum / _f64(sc.frames),
+        });
+        if (report.requested()) {
+            report.print(line, .{
+                sc.name,
+                100 * max_cap_drift,
+                100 * final_cap,
+                100 * max_hips_drift,
+                100 * away_sum / _f64(sc.frames),
+                100 * max_away,
+                pull_sum / _f64(sc.frames),
+            });
+        }
+        try expect(max_cap_drift <= sc.max_cap_m);
+        try expect(max_away <= sc.max_away_m);
+    }
+    // Unhelped (`help.most_share = 0`) never applies the standing hold even when `.still` is set.
+    var free_game: SmallGame = gameWith(walker, .level);
+    walker.settings = .{ .leads_share = 1, .still = .{} };
+    walker.settings.help.most_share = 0;
+    walker.end();
+    try goOn(&free_game, walker, .{ .seconds = 0.5 });
+    try expectEqual(@as(f32, 0), walker.still_share);
+    try expectEqual(@as(f32, 0), walker.pulledBy());
 }
 
 /// The jobs that a game gives to have a walker made: with room for the longest take and for all the rows.
@@ -1046,6 +1225,50 @@ test "robot_walker_practice: a player's file of whoever has learned on - his wei
     const back: []u8 = try Player.encodeLearned(gpa, written, before.weights, before.drive);
     defer gpa.free(back);
     try expectEqualSlices(u8, bytes, back);
+}
+
+test "robot_walker_practice: with the last layer of one who practised a player says what that one says, to the bit" {
+    const gpa: Allocator = testing_allocator;
+    const bytes: []const u8 = assets.geno_policy_ground.bytes();
+    var player: Player = try .readInPlace(gpa, bytes);
+    defer player.deinit(gpa);
+    var practised: Player = try .read(gpa, bytes);
+    defer practised.deinit(gpa);
+    const head_count: usize = practised.forward.headCount();
+    for (practised.weights[practised.weights.len - head_count ..], 0..) |*weight, index| {
+        // As its own file tells it, in bfloat16.
+        weight.* = zm.bfloat16ToFloat(zm.floatToBfloat16(weight.* * (1 + 0.1 * _f32(index % 3))));
+    }
+    const widths: [4]u32 = practised.forward.widths;
+    const head: []u8 = try Player.encodeHead(gpa, widths, practised.weights);
+    defer gpa.free(head);
+    try expect(head.len < 500_000);
+    var prng: Random.DefaultPrng = .init(7);
+    const reads: []f32 = try gpa.alloc(f32, widths[0]);
+    defer gpa.free(reads);
+    for (reads) |*number| {
+        number.* = prng.random().floatNorm(f32);
+    }
+    const said: []f32 = try gpa.alloc(f32, 3 * widths[3]);
+    defer gpa.free(said);
+    const by_himself: []f32 = said[0..widths[3]];
+    const by_practised: []f32 = said[widths[3]..][0..widths[3]];
+    const with_head: []f32 = said[2 * widths[3] ..];
+    player.forward.act(&.{}, reads, by_himself);
+    practised.forward.act(practised.weights, reads, by_practised);
+    try player.wearHead(head);
+    player.forward.act(&.{}, reads, with_head);
+    try expectEqualSlices(f32, by_practised, with_head);
+    try expect(!eql(f32, by_himself, with_head));
+    // A file that is no last layer of his is refused, and he goes on with the one that he has.
+    try expectError(error.NotANetworkFile, player.wearHead(head[0 .. head.len - 1]));
+    try expectError(error.BlockMissing, player.wearHead(bytes));
+    player.forward.act(&.{}, reads, with_head);
+    try expectEqualSlices(f32, by_practised, with_head);
+    // And without it he is who he was.
+    try player.wearHead(null);
+    player.forward.act(&.{}, reads, with_head);
+    try expectEqualSlices(f32, by_himself, with_head);
 }
 
 test "robot_walker_practice: crowd measured - decisions a second, and what each of them is worth" {
