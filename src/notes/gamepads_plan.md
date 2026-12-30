@@ -37,8 +37,10 @@ A mended fault: on Linux X and Y were swapped on Xbox gamepads.
 
 ## 2. What is left, in this order
 
-1. **`examples/input_gamepad` as the test page**: eight slots, the kind, the name, each button with what is printed on
-   it, who came and who left, the motors. Then Simon tries the real ones, first on the web: it needs no download.
+1. **`examples/input_gamepad` as the test page**: written on 2026-12-29. Eight slots, the kind, the name, each button
+   with what is printed on it, who came and who left. The left shoulder button runs the heavy motor, the right one the
+   light motor (it was the south button, for both). It compiles for Windows and the web; nobody has seen it drawn yet.
+   LEFT: Simon tries the real ones, first on the web: it needs no download.
 2. **Windows**: tests of `HidReader.number` and `take` with made-up capabilities, then the program on Simon's computer
    with each gamepad. Wine can stand in for a part of it.
 3. **Linux** with a real kernel: made-up devices through uhid in a virtual machine, or a computer with Linux.

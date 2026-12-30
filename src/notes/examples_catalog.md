@@ -162,7 +162,7 @@ gallery needs a show-or-hide call.
 | gestures_testbed | 3 | 200 | Per-finger touch state, the gesture state machine and a transition log. | KEEP — simple version: `gestures_demo` |
 | gestures_demo | 2 | 162 | **Simple version of `gestures_testbed`:** the last recognized gesture (drag, pinch, hold) with its data and a history. | KEEP |
 | ui_phone_gestures | 3 | 214 | Tap targets, a drag handle and a swipe-scrolled list hand-rolled on raw touch input — no widgets, despite the `ui_` name. A sibling of `gestures_testbed`. | KEEP |
-| input_gamepad | 2 | 141 | Each gamepad slot: buttons lit while held, sticks, triggers; the south button rumbles. | KEEP |
+| input_gamepad | 2 | 351 | The test page for real gamepads: eight slots with kind, name, every button under its printed name, sticks and motors (the shoulder buttons run them), and who came and left. | KEEP |
 | input_pointer_lock | 2 | 165 | Click to lock the pointer and turn a view by mouse delta; shows lock, presence, focus and the delta. | KEEP |
 | input_cursor_shapes | 2 | 133 | Hover a tile to set the cursor's shape, or hide it; the window title names the shape. | KEEP |
 | ui_input_query_demo | 2 | 135 | A live readout of every key in `InputSnapshot`, the mouse, the modifiers and the `wantCapture*` flags. | KEEP — the input diagnostic |
