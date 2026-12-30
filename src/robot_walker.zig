@@ -127,11 +127,11 @@ pub const light_joints: geno.Drive = .{ .flywheels = 0.5, .hertz = 60 };
 /// (examples/geno_lab/recipes/twenty_third_night/README.md, "What makes the force in the game weak"):
 ///
 ///                                                           firm     as he begins
-///     pulled, on average, by so many times his weight       1.21     0.84
+///     pulled, on average, by so many times his weight       1.21     0.74
 ///     the first blow of a foot, at a walk and at a run      5.2, 7.0     2.8, 3.5 times his weight
-///     from the capsule                                      8 cm     7 cm
+///     from the capsule                                      8 cm     6 cm
 ///     of the way that a wish asks for in its first second,
-///     the player makes                                      82 %     70 %
+///     the player makes                                      82 %     72 %
 ///
 /// What makes the difference: a free play for his hips (`letSwing`), half the lead (`leads_share`), and joints that
 /// give way (`drive`). With the last two at their old values, and the free play alone, he is pulled by 1.0 and the
@@ -182,6 +182,13 @@ pub const Settings = struct {
     /// run, he was pulled by 2.3 times his weight in the half second after a key and by 10.8 as he turned right about
     /// at a run; with one of 30 by 2.2 and 4.7, with one of 20 by 1.9 and 3.9.
     max_acceleration: f32 = 30,
+    /// HOW MANY TIMES AS FAST AS CAPTURED HIS LEADER's MOTIONS PLAY, at most, where he is asked to go faster than they
+    /// go (`motion_matching.SteeringSettings.most_pace`). They reach 4 m/s, and a game asks for 6. With longer strides
+    /// alone his leader's feet were left behind after a sharp turn, further than its legs reach, and his own trailed
+    /// over the ground as theirs did: he was drawn along like somebody on water skis, by twice his weight. Measured on
+    /// Dec 29 over 950 s: off by 0.22 m/s of the speed asked in place of 0.36, and pulled by 0.75 of his weight in
+    /// place of 0.86.
+    most_pace: f32 = 1.8,
     /// How fast the capsule falls faster, in m/s2.
     capsule_gravity: f32 = 24,
     /// Further than this from the capsule he is begun again beside it, in metres: the game put its player elsewhere.
@@ -250,6 +257,7 @@ pub const Settings = struct {
         },
         .leads_share = 0,
         .asks_more_share = 0,
+        .most_pace = 1,
         .drive = null,
         .catches = null,
     };
@@ -572,6 +580,7 @@ pub const Walker = struct {
         const widths: [4]u32 = first.player.forward.widths;
         walker.player.forward = try dynaflow_learner.HostForward.init(gpa, widths[0], widths[1], widths[3]);
         walker.player.forward.in_file = first.player.forward.in_file;
+        walker.player.forward.head_in_file = first.player.forward.head_in_file;
         errdefer walker.player.forward.deinit(gpa);
         try walker.makeOwnParts();
         walker.standing_mover.copyFrom(&first.standing_mover);
@@ -757,7 +766,7 @@ pub const Walker = struct {
     /// actor did, and his feet pay for it (`motion_matching.SteeringSettings`).
     fn leaderSettings(walker: *const Walker) matched_character.Settings {
         return .{ .controller = .{
-            .steering = .{ .velocity_share = 1, .turning_share = 1 },
+            .steering = .{ .velocity_share = 1, .turning_share = 1, .most_pace = walker.settings.most_pace },
             .mirrors = walker.motions.motions.database.hasMirrorImages(),
             .max_acceleration = walker.settings.max_acceleration,
         } };
@@ -1038,6 +1047,44 @@ pub const Walker = struct {
                     if (is_a_wall) {
                         walker.walls[index] = true;
                         tops[index] = before;
+                    }
+                }
+            }
+        }
+        walker.openGaps(under);
+    }
+
+    /// WHERE THE CAPSULE FITS BETWEEN TWO WALLS, HE DOES TOO: two walls with one open column between them, beside each
+    /// other or askew, are none to him. A game's capsule is a little slimmer than a column, so that its player walks
+    /// between two trunks that stand one cube apart. His shoulders are wider than that, and his swinging arms are twice
+    /// as wide: he stopped before such a gap, and the capsule, which he half leads, half a metre in it. Now he goes
+    /// through as over open land, with his elbows in the wood. What closes the gap at its end stays a wall.
+    fn openGaps(walker: *Walker, under: Column) void {
+        const walls: [land_count]bool = walker.walls;
+        const reach: i32 = told_columns;
+        var y: i32 = -reach;
+        while (y <= reach) : (y += 1) {
+            var x: i32 = -reach;
+            while (x <= reach) : (x += 1) {
+                const one: Column = .{ under[0] + x, under[1] + y };
+                if (!walls[windowIndex(one)]) {
+                    continue;
+                }
+                for ([2]usize{ 0, 1 }) |axis| {
+                    for ([3]i32{ -1, 0, 1 }) |askew| {
+                        var before_one: Column = one;
+                        before_one[axis] += 1;
+                        var before_other: Column = before_one;
+                        before_other[1 - axis] += askew;
+                        var other: Column = before_other;
+                        other[axis] += 1;
+                        const is_told: bool = @abs(other[0] - under[0]) <= reach and @abs(other[1] - under[1]) <= reach;
+                        const is_a_gap: bool = is_told and walls[windowIndex(other)] and
+                            !walls[windowIndex(before_one)] and !walls[windowIndex(before_other)];
+                        if (is_a_gap) {
+                            walker.walls[windowIndex(one)] = false;
+                            walker.walls[windowIndex(other)] = false;
+                        }
                     }
                 }
             }

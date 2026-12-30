@@ -19,9 +19,10 @@ itself, land by land. No graphics card is asked for.
 
 ## How a number is read
 
-Every network is judged on the same 756 s of play: level land, nine stairs and hills of cubes, at the game's walk (3.78
-m/s) and run (6.16), straight on, turning, aside and back, jumping, with a new wish every second or two; four times
-over, his leader waiting for him by a little more or less.
+Every network is judged on the same 948 s of play: level land, nine stairs and hills of cubes, at the game's walk (3.78
+m/s) and run (6.16), straight on, turning, aside and back, jumping, and right about, with a new wish every second or
+two; four times over, his leader waiting for him by a little more or less. Right about came last, with "A pace of his
+own": every table before that one is of the other 756 s.
 
 - FIRST SECOND: of the way that a new wish asks for in its first second, the player makes so much.
 - THEN OFF: after that second, how far the player's speed is from the one asked, in m/s, whichever way it is off.
@@ -187,7 +188,48 @@ and the game has both. Nobody had practised anything new for it:
 | | `lighter` | 62.0 % | 0.34 | 0.59 | 0.20 m | 57 | 0.1 % |
 | | `own_legs` | 45.2 % | 0.72 | 0.45 | 0.19 m | 54 | 0.0 % |
 
-In `own_legs` it changes nothing: there he lacks the strength, and nobody has it by asking.
+In `own_legs` it changes nothing: there he lacks the strength, and nobody has it by asking. With it a tenth trial on the
+laptop, 1,854 rounds in 14 minutes until somebody touched it: `lighter` 62.3 %, 0.31 off, pulled 0.59, turned 0.20 m;
+`own_legs` 45.8 %, 0.65; `looser` 70.9 %, 0.29.
+
+## A pace of his own
+
+The same drawing had more to say. For half a second after such a turn he was drawn along with both legs behind him, like
+somebody on water skis, and none of the numbers had seen it. His leader did the same: its motions were captured at up to
+4 m/s, it is asked for 6 to 8, and it made up for that with longer strides alone. It begins to run back by a motion of
+1.5 m/s, so its strides had to be 4.7 times as long; its feet were left up to 1.9 m behind it, a metre further than its
+legs reach. Now its motions play faster too, by the root of what is missing, up to 1.8 times
+(`robot_walker.Settings.most_pace`). It is what Simon had proposed the evening before, a leader played 40 percent
+faster. Again nobody has practised anything for it:
+
+| Network | held as | first second | then off | pulled | turned | slides | low |
+|---|---|---|---|---|---|---|---|
+| the game's | `looser`, before | 63.6 % | 0.36 | 0.86 | 0.62 m | 98 | 0.2 % |
+| | `looser` | 65.9 % | 0.22 | 0.75 | 0.62 m | 95 | 0.0 % |
+| | `lighter`, before | 52.8 % | 1.07 | 0.68 | 0.46 m | 101 | 1.0 % |
+| | `lighter` | 52.5 % | 0.70 | 0.66 | 0.41 m | 91 | 0.5 % |
+| | `own_legs`, before | 31.6 % | 1.55 | 0.46 | 0.39 m | 72 | 0.8 % |
+| | `own_legs` | 36.1 % | 1.15 | 0.46 | 0.33 m | 76 | 0.1 % |
+| after 37 minutes of practice in the cloud, before this | `looser`, before | 64.3 % | 0.27 | 0.76 | 0.47 m | 85 | 0.1 % |
+| | `looser` | 67.1 % | 0.24 | 0.68 | 0.50 m | 73 | 0.0 % |
+| | `lighter`, before | 53.1 % | 0.37 | 0.60 | 0.21 m | 61 | 0.1 % |
+| | `lighter` | 55.2 % | 0.35 | 0.61 | 0.23 m | 63 | 0.2 % |
+| | `own_legs`, before | 34.6 % | 0.81 | 0.44 | 0.20 m | 54 | 0.0 % |
+| | `own_legs` | 37.7 % | 0.78 | 0.45 | 0.23 m | 58 | 0.0 % |
+
+He also learns more quickly behind such a leader. After 14 minutes in the cloud (6.4 million decisions, four minutes of
+the laptop's) he was as good as after 37 before it: `lighter` 0.38 m/s off, pulled by 0.60 of his weight, `own_legs`
+0.79, and `looser` 0.23 at 0.66 of his weight.
+
+## Paused on Dec 29, 18:18, on Simon's word
+
+Nothing runs or waits anywhere, and the night has not been started. What is left, in this order:
+
+1. A folder for the night built from main: the one on the laptop is of 39040eb1, before the leader had a pace of his own.
+2. Twenty minutes of it on the laptop at full size, and from that the bars that the night has to pass.
+3. The night, on Simon's word alone. He was asked on Dec 29 at 15:19 whether it may start by itself, and has not answered.
+4. For him to try it: the trainer writes the layer that learned beside each network (`walker_head.znet`, 461 KB), and a
+   game puts it on with `Player.wearHead`. The button for it is on the game's branch of this thread, not in its main.
 
 ## The night
 

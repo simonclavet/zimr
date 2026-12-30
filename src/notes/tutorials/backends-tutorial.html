@@ -2456,6 +2456,7 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
             .name = properties.device_name,
             .device_type = properties.device_type,
             .vendor_id = properties.vendor_id,
+            .device_id = properties.device_id,
             .api_version = properties.api_version,
             .queue_family = family,
             .max_memory_allocations = properties.limits.max_memory_allocation_count,
@@ -2649,6 +2650,7 @@ fn createDevice(self: *Host) BringUpError!void {
         self.swapchain_dispatch = try vk.loadSwapchainDispatch(self.instance_dispatch.getDeviceProcAddr, self.device);
     }
     self.device_dispatch.getDeviceQueue(self.device, self.gpu.queue_family, 0, &amp;self.queue);
+    createPipelineCache(self);
 }</code></pre></details>
 
 <h3 id="memory">6.6 Memory types</h3>
@@ -4423,12 +4425,13 @@ fn createRenderPipeline(self: *Host, request: RenderPipelineRequest) BringUpErro
     const pipelines: [*]vk.Pipeline = @ptrCast(&amp;pipeline);
     try vk.check(self.device_dispatch.createGraphicsPipelines(
         self.device,
-        .null_handle,
+        self.pipeline_cache,
         1,
         @ptrCast(&amp;pipeline_info),
         null,
         pipelines,
     ));
+    self.pipeline_cache_dirty = true;
     nameObject(self, .pipeline, @backingInt(pipeline), label);
     retainPipelineLayout(self, request.layout);
     return self.render_pipelines.add(self.gpa, .{

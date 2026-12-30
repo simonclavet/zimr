@@ -28,10 +28,12 @@ const track = @import("robot_track.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const Random = std.Random;
 const eql = std.mem.eql;
 const testing_allocator = std.testing.allocator;
 const testing_io = std.testing.io;
 const expect = std.testing.expect;
+const expectError = std.testing.expectError;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -54,6 +56,7 @@ const tau = zm.tau;
 const degFromRad = zm.degFromRad;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _i32 = zm._i32;
 
 const Asked = practice.Asked;
 const Column = robot_ground.Column;
@@ -190,6 +193,49 @@ test "robot_walker: at something that he does not feel he stays with the capsule
         report.print("\n  he stands {d:.2} m from it\n", .{away});
     }
     try expect(away < 0.25);
+}
+
+/// LEVEL LAND WITH A WALL ACROSS THE WAY, two metres ahead, and a gap in it as wide as one column: what the game's slim
+/// capsule walks through. `heights` holds it.
+const gap_land_bits: u5 = 6;
+const GapHeights = [1 << (2 * gap_land_bits)]f32;
+fn landWithAGap(
+    heights: *GapHeights,
+    blocks: i32,
+    deep: i32,
+) SmallGame.Land {
+    const side: i32 = 1 << gap_land_bits;
+    for (heights, 0..) |*height, index| {
+        const along: i32 = _i32(index) & (side - 1);
+        const across: i32 = _i32(index) >> gap_land_bits;
+        const is_the_wall: bool = along >= 6 and along < 6 + deep and across != 0;
+        height.* = if (is_the_wall) _f32(SmallGame.block) * _f32(blocks) else 0;
+    }
+    return .{ .hills = .{ .side_bits = gap_land_bits, .heights = heights } };
+}
+
+test "robot_walker: where the capsule fits between two walls he does too, though his shoulders are wider" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    var heights: GapHeights = undefined;
+    const Gap = struct { blocks: i32, deep: i32, speed: f32 };
+    const two_trunks: Gap = .{ .blocks = 9, .deep = 1, .speed = walk_speed };
+    const lane_between_rocks: Gap = .{ .blocks = 9, .deep = 4, .speed = walk_speed };
+    const stones_to_his_knees: Gap = .{ .blocks = 2, .deep = 1, .speed = walk_speed };
+    const at_a_run: Gap = .{ .blocks = 9, .deep = 1, .speed = run_speed };
+    for ([_]Gap{ two_trunks, lane_between_rocks, stones_to_his_knees, at_a_run }) |gap| {
+        var game: SmallGame = gameWith(walker, landWithAGap(&heights, gap.blocks, gap.deep));
+        walker.end();
+        const ahead: Asked = .{ .seconds = 1.5 + 6 / gap.speed, .velocity = vec(gap.speed, 0, 0) };
+        const measures: Measures = try play(&game, walker, &.{ .{ .seconds = 0.5 }, ahead });
+        errdefer printRow(measures, "through a gap one column wide");
+        if (report.requested()) {
+            printRow(measures, "through a gap one column wide");
+        }
+        // The gap lies two metres on. Held there he was half a metre behind.
+        try expect(game.capsule.place[0] > 5);
+        try expect(measures.most_away < 0.35);
+    }
 }
 
 test "robot_walker: he jumps against a wall and comes down at its foot, where the capsule is" {
@@ -625,6 +671,42 @@ test "robot_walker: after a turn right about nobody asks him for more than he ha
     const all_at_once: f32, const by_what_is_due: f32 = shoots_past_mps;
     report.print("  {d:.2} m/s past the speed asked, {d:.2} by what is due\n", .{ all_at_once, by_what_is_due });
     try expect(by_what_is_due < 0.7 * all_at_once);
+}
+
+test "robot_walker: turned right about at the run his leader's legs reach its feet, and he keeps his speed better" {
+    const walker: *Walker = try testWalker(testing_allocator);
+    defer walker.destroy();
+    const paces = [_]f32{ 1, (Settings{}).most_pace };
+    // The most that both of his leader's legs were too short for its feet at once; and what he made of it.
+    var short_metres: [paces.len]f32 = @splat(0);
+    var off_mps: [paces.len]f32 = @splat(0);
+    for (paces, &short_metres, &off_mps) |most_pace, *short, *off| {
+        walker.settings = .{ .most_pace = most_pace };
+        var game: SmallGame = gameWith(walker, .level);
+        try goOn(&game, walker, .{ .seconds = 0.5 });
+        // To and fro. His leader has half a second to turn each time, and he has it to come to his speed.
+        const turns: usize = 6;
+        const turning_frames: usize = 30;
+        const frames_a_way: usize = 90;
+        const counted: f32 = _f32(turns * (frames_a_way - turning_frames));
+        for (0..turns * frames_a_way) |frame| {
+            const goes_back: bool = (frame / frames_a_way) % 2 == 1;
+            const way: Vec = vec(if (goes_back) -1 else 1, 0, 0);
+            const velocity: Vec = way * splat(practice.run_speed);
+            try goOn(&game, walker, .{ .seconds = frame_seconds, .velocity = velocity, .facing = way });
+            const left, const right = walker.mover.matched.controller.virtual_toes;
+            const both_short: f32 = @min(left.leg_short_by, right.leg_short_by);
+            short.* = @max(short.*, both_short);
+            const has_turned: bool = frame % frames_a_way >= turning_frames;
+            if (has_turned) {
+                off.* += length3(game.velocityMissing()) / counted;
+            }
+        }
+        report.print("  at most {d:.1} times as fast as captured: both legs up to {d:.2} m too short, " ++
+            "{d:.2} m/s off\n", .{ most_pace, short.*, off.* });
+    }
+    try expect(short_metres[1] < 0.6 * short_metres[0]);
+    try expect(off_mps[1] < off_mps[0]);
 }
 
 /// The character tipped over his feet to +x, stiff, with the speeds he has.
@@ -1143,6 +1225,50 @@ test "robot_walker_practice: a player's file of whoever has learned on - his wei
     const back: []u8 = try Player.encodeLearned(gpa, written, before.weights, before.drive);
     defer gpa.free(back);
     try expectEqualSlices(u8, bytes, back);
+}
+
+test "robot_walker_practice: with the last layer of one who practised a player says what that one says, to the bit" {
+    const gpa: Allocator = testing_allocator;
+    const bytes: []const u8 = assets.geno_policy_ground.bytes();
+    var player: Player = try .readInPlace(gpa, bytes);
+    defer player.deinit(gpa);
+    var practised: Player = try .read(gpa, bytes);
+    defer practised.deinit(gpa);
+    const head_count: usize = practised.forward.headCount();
+    for (practised.weights[practised.weights.len - head_count ..], 0..) |*weight, index| {
+        // As its own file tells it, in bfloat16.
+        weight.* = zm.bfloat16ToFloat(zm.floatToBfloat16(weight.* * (1 + 0.1 * _f32(index % 3))));
+    }
+    const widths: [4]u32 = practised.forward.widths;
+    const head: []u8 = try Player.encodeHead(gpa, widths, practised.weights);
+    defer gpa.free(head);
+    try expect(head.len < 500_000);
+    var prng: Random.DefaultPrng = .init(7);
+    const reads: []f32 = try gpa.alloc(f32, widths[0]);
+    defer gpa.free(reads);
+    for (reads) |*number| {
+        number.* = prng.random().floatNorm(f32);
+    }
+    const said: []f32 = try gpa.alloc(f32, 3 * widths[3]);
+    defer gpa.free(said);
+    const by_himself: []f32 = said[0..widths[3]];
+    const by_practised: []f32 = said[widths[3]..][0..widths[3]];
+    const with_head: []f32 = said[2 * widths[3] ..];
+    player.forward.act(&.{}, reads, by_himself);
+    practised.forward.act(practised.weights, reads, by_practised);
+    try player.wearHead(head);
+    player.forward.act(&.{}, reads, with_head);
+    try expectEqualSlices(f32, by_practised, with_head);
+    try expect(!eql(f32, by_himself, with_head));
+    // A file that is no last layer of his is refused, and he goes on with the one that he has.
+    try expectError(error.NotANetworkFile, player.wearHead(head[0 .. head.len - 1]));
+    try expectError(error.BlockMissing, player.wearHead(bytes));
+    player.forward.act(&.{}, reads, with_head);
+    try expectEqualSlices(f32, by_practised, with_head);
+    // And without it he is who he was.
+    try player.wearHead(null);
+    player.forward.act(&.{}, reads, with_head);
+    try expectEqualSlices(f32, by_himself, with_head);
 }
 
 test "robot_walker_practice: crowd measured - decisions a second, and what each of them is worth" {

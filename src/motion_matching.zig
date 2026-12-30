@@ -4152,6 +4152,12 @@ pub const SteeringSettings = struct {
     /// facing is asked.
     turning_share: f32 = 0,
     facing_seconds: f32 = 0.25,
+    /// HOW MANY TIMES AS FAST AS CAPTURED ITS TAKES PLAY, at most, while it is asked to go faster than they go. Asked
+    /// for twice their speed it steps 1.4 times as fast and strides 1.4 times as far, about as somebody who walks or
+    /// runs does. At 1 its strides alone make up for it, and no leg is long enough: turned right about at 6 m/s it
+    /// began to run back by a take of 1.5, its strides were 4.7 times as long, and for half a second both of its feet
+    /// lay up to 1.9 m behind it (Dec 29). Not in a stretch, and not while it keeps its balance (`BalanceSettings`).
+    most_pace: f32 = 1,
 };
 
 /// HOW A CONTROLLER KEEPS ITS CHARACTER TO WHAT A BODY CAN DO (4.32 c of `robotgpu_plan.md`).
@@ -4631,6 +4637,11 @@ fn steeredFurther(from_anchor: Vec, own_velocity: Vec, steering_velocity: Vec) V
     const speed_squared: f32 = @max(dot3(own_velocity, own_velocity), least_stride_speed * least_stride_speed);
     return steering_velocity * splat(dot3(from_anchor, own_velocity) / speed_squared);
 }
+
+/// Within about how long a character comes to the pace that it is to have (`SteeringSettings.most_pace`). Takes that go
+/// slower than `least_hurried_speed`, in m/s, count as going so fast: off a stand it hurries as much as its speed asks.
+const pace_seconds: f32 = 0.05;
+const least_hurried_speed: f32 = 1;
 
 /// HOW MANY TIMES AS FAST AS IN THE TAKES ITS TOES GO over the floor: as its body does, but twice at most.
 fn steeredPace(own_velocity: Vec, steering_velocity: Vec) f32 {
@@ -5438,6 +5449,8 @@ pub const Controller = struct {
     centre_push: Vec = splat(0),
     /// Whether these are its own: not before a step has posed it, or it was put on a body.
     has_a_centre: bool = false,
+    /// So many times as fast as they were captured its takes play now (`SteeringSettings.most_pace`).
+    pace: f32 = 1,
     /// Its soles' corners on the floor, as the last step left them, in the world (`soleOf`).
     soles: [2][4]Vec = @splat(@splat(splat(0))),
     /// THE HELPING HAND in the last step: its force over the floor, in the world, as a share of the body's weight.
@@ -5592,6 +5605,7 @@ pub const Controller = struct {
         controller.anchor_position = prepared.anchor.positions[frame];
         controller.anchor_yaw = prepared.anchor.yaws[frame];
         controller.cursors = @splat(.{});
+        controller.pace = 1;
         controller.is_posed = false;
         controller.virtual_toes_are_down = false;
         controller.leg_ik_share = 1;
@@ -6430,21 +6444,87 @@ pub const Controller = struct {
         return controller.last_search;
     }
 
-    /// ONE STEP OF `dt` SECONDS (flomo's `ControlledCharacterUpdate`, its 13 steps), the player asking `input`. A step
-    /// of no time does nothing. It allocates nothing, the only clock it reads is the controller's own, and it writes
-    /// the controller and `heap`, the search's (`SearchHeap`), and nothing else: threads may step many controllers over
-    /// one database, each thread with a heap of its own.
+    /// ONE STEP OF `seconds`, the player asking `input`. A step of no time does nothing. It allocates nothing, the only
+    /// clock it reads is the controller's own, and it writes the controller and `heap`, the search's (`SearchHeap`),
+    /// and nothing else: threads may step many controllers over one database, each thread with a heap of its own.
+    ///
+    /// ONE THAT HURRIES (`SteeringSettings.most_pace`) lives in a time of its own, `pace` times as fast as the world's:
+    /// there the step is so much longer, it goes so much slower and is asked for so much less, and all else is as ever.
+    /// Its speeds are told in the world's time again as the step ends, but for what is the takes' own (`root_velocity`,
+    /// `yaw_rate`, `toe_velocities`).
     pub fn step(
+        controller: *Controller,
+        database: *const Database,
+        heap: *SearchHeap,
+        input: ControlInput,
+        seconds: f32,
+    ) void {
+        const too_short_a_step: bool = seconds <= 1.0e-6;
+        if (too_short_a_step) {
+            return;
+        }
+        controller.pace = controller.nextPace(input, seconds);
+        const pace: f32 = controller.pace;
+        if (pace == 1) {
+            controller.stepInItsTime(database, heap, input, seconds);
+            return;
+        }
+        const settings: ControllerSettings = controller.settings;
+        controller.settings.max_acceleration /= pace * pace;
+        controller.settings.max_aim_rate /= pace;
+        controller.settings.steering.facing_seconds *= pace;
+        controller.scaleSpeeds(1 / pace);
+        var asked: ControlInput = input;
+        asked.velocity /= splat(pace);
+        controller.stepInItsTime(database, heap, asked, seconds * pace);
+        controller.scaleSpeeds(pace);
+        controller.settings = settings;
+    }
+
+    /// HOW FAST ITS TAKES ARE TO PLAY in the step that comes: the root of how many times as fast as they go it is asked
+    /// to go, and there within about `pace_seconds`.
+    fn nextPace(controller: *const Controller, input: ControlInput, seconds: f32) f32 {
+        const settings: ControllerSettings = controller.settings;
+        const matches_motion: bool = settings.mode == .motion_matching and controller.playing_stretch == null;
+        const may_hurry: bool = matches_motion and settings.steering.most_pace > 1 and !controller.keepsItsBalance();
+        if (!may_hurry) {
+            return 1;
+        }
+        const takes_go: f32 = @max(length3(controller.root_velocity), least_hurried_speed);
+        const due: f32 = clamp(@sqrt(length3(input.velocity) / takes_go), 1, settings.steering.most_pace);
+        const next: f32 = lerp(due, controller.pace, @exp(-seconds / pace_seconds));
+        const is_the_captures: bool = due == 1 and next < 1.001;
+        return if (is_the_captures) 1 else next;
+    }
+
+    /// Its speeds over the floor and its turning, told in a time that goes `1 / share` times as fast.
+    fn scaleSpeeds(controller: *Controller, share: f32) void {
+        controller.control_velocity *= splat(share);
+        controller.steering_velocity *= splat(share);
+        controller.anchor_velocity *= splat(share);
+        controller.closing.velocity *= splat(share);
+        controller.closing.yaw_rate *= share;
+        const turning: *DoubleSpring(f32) = &controller.steering_yaw_rate;
+        for ([_]*f32{ &turning.value, &turning.velocity, &turning.hidden_value, &turning.hidden_velocity }) |number| {
+            number.* *= share;
+        }
+        for (&controller.virtual_toes, &controller.closing.toe_speeds) |*toe, *toe_speed| {
+            toe.velocity *= splat(share);
+            toe_speed.* *= share;
+        }
+        if (controller.sampled_input) |*sampled| {
+            sampled.velocity *= splat(share);
+        }
+    }
+
+    /// `step`, of `dt` seconds in its own time (flomo's `ControlledCharacterUpdate`, its 13 steps).
+    fn stepInItsTime(
         controller: *Controller,
         database: *const Database,
         heap: *SearchHeap,
         input: ControlInput,
         dt: f32,
     ) void {
-        const too_short_a_step: bool = dt <= 1.0e-6;
-        if (too_short_a_step) {
-            return;
-        }
         const takes: []const PreparedTake = database.takes.items;
         assertf(takes.len > 0, @src(), "Controller.step: a database with no take", .{});
         const skeleton: character_flow.Skeleton = takes[0].skeleton;
@@ -12132,6 +12212,59 @@ test "a character steered for a minute goes and faces as it is asked to, its sha
     try expect(speeds_off[2] < 0.15 * speeds_off[0]);
     try expect(facings_off[1] < 0.75 * facings_off[0]);
     try expect(facings_off[2] < 0.6 * facings_off[0]);
+}
+
+test "asked to go faster than its takes a character plays them faster, and turned right about its feet come with it" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testStarterDatabase(gpa, test_page_preparation);
+    defer database.deinit(gpa);
+    var heap: SearchHeap = try database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    const frames_a_way: usize = 120;
+    const paces = [_]f32{ 1, 1.8 };
+    // by how much its legs are too short for its toes at its speed, and how fast its takes play then; and how far
+    // behind it, the way that it goes, both of its feet were
+    var short_by: [paces.len]f32 = @splat(0);
+    var plays_at: [paces.len]f32 = @splat(0);
+    var most_behind: [paces.len]f32 = @splat(0);
+    for (paces, &short_by, &plays_at, &most_behind) |most_pace, *short, *pace, *behind| {
+        var controller: Controller = try .init(gpa, &database, .{
+            .max_acceleration = 30,
+            .steering = .{ .velocity_share = 1, .turning_share = 1, .most_pace = most_pace },
+        });
+        defer controller.deinit(gpa);
+        var frames_at_its_speed: u32 = 0;
+        // to and fro, two seconds each way
+        for (0..15 * frames_a_way) |frame| {
+            const goes_back: bool = (frame / frames_a_way) % 2 == 1;
+            const way: Vec = vec(0, 0, if (goes_back) -1 else 1);
+            const asked: ControlInput = .{ .velocity = way * splat(6.2), .aim_direction = way };
+            const stood_at: Vec = controller.anchor_position;
+            controller.step(&database, &heap, asked, dt);
+            const velocity: Vec = (controller.anchor_position - stood_at) / splat(dt);
+            try expect(length3(velocity - controller.anchor_velocity) < 5.0e-3);
+            const toes: [2]VirtualToe = controller.virtual_toes;
+            const left_is_behind_by: f32 = dot3(controller.anchor_position - toes[0].position, way);
+            const right_is_behind_by: f32 = dot3(controller.anchor_position - toes[1].position, way);
+            const both_are_behind_by: f32 = @min(left_is_behind_by, right_is_behind_by);
+            behind.* = @max(behind.*, both_are_behind_by);
+            const is_at_its_speed: bool = frame % frames_a_way >= frames_a_way / 2;
+            if (is_at_its_speed) {
+                try expect(length3(velocity - asked.velocity) < 0.05);
+                short.* += @max(toes[0].leg_short_by, toes[1].leg_short_by);
+                pace.* += controller.pace;
+                frames_at_its_speed += 1;
+            }
+        }
+        short.* /= _f32(frames_at_its_speed);
+        pace.* /= _f32(frames_at_its_speed);
+        report.print("at most {d:.1} times as fast as captured, at its speed {d:.2}: its legs {d:.2} m too short; " ++
+            "turned about, both feet up to {d:.2} m behind it\n", .{ most_pace, pace.*, short.*, behind.* });
+    }
+    try expect(plays_at[0] == 1 and plays_at[1] > 1.1);
+    try expect(short_by[1] < 0.7 * short_by[0]);
+    try expect(most_behind[1] < 0.6 * most_behind[0]);
 }
 
 /// A sole 26 cm long and 8 wide that points along z, its middle at `middle`.
