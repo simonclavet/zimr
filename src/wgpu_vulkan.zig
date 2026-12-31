@@ -1145,9 +1145,10 @@ fn debugMessage(
     return vk.bool_false;
 }
 
-/// Whether the Vulkan loader offers the instance layer `name`. The validation layer is installed apart from the
-/// driver - with the Vulkan SDK, or a distribution's package - so its presence is asked, never assumed.
-fn hasInstanceLayer(self: *Host, name: [*:0]const u8) BringUpError!bool {
+/// The Vulkan API version that the instance layer `name` targets (`LayerProperties.spec_version`), or `null` when
+/// the loader does not offer it. The validation layer is installed apart from the driver - with the Vulkan SDK, or a
+/// distribution's package - so both its presence and its API version are checked, never assumed.
+fn instanceLayerSpecVersion(self: *Host, name: [*:0]const u8) BringUpError!?u32 {
     var count: u32 = 0;
     try vk.check(self.global.enumerateInstanceLayerProperties(&count, null));
     const layers: []vk.LayerProperties = try self.gpa.alloc(vk.LayerProperties, count);
@@ -1157,10 +1158,10 @@ fn hasInstanceLayer(self: *Host, name: [*:0]const u8) BringUpError!bool {
     for (layers[0..count]) |layer| {
         const layer_name: []const u8 = vk.fixedName(&layer.layer_name);
         if (eql(u8, layer_name, wanted)) {
-            return true;
+            return layer.spec_version;
         }
     }
-    return false;
+    return null;
 }
 
 /// Whether `extensions` lists the extension `name`: the search the instance and device extension lookups share.
@@ -1216,11 +1217,32 @@ fn createInstance(self: *Host, get_instance_proc_address: vk.PfnGetInstanceProcA
     var setting_buffer: [16]u8 = undefined;
     const validation_setting: ?[]const u8 = native_os.environmentVariable("ZIMR_VK_VALIDATE", &setting_buffer);
     const validation_wanted: bool = wantsValidation(validation_setting, validates_by_default);
-    // Validation runs when it is wanted and possible: the layer installed, and the debug-utils extension - through
-    // which the layer's messages reach the messenger - available.
-    const has_validation_layer: bool = try hasInstanceLayer(self, vk.khronos_validation_layer_name);
+    // Validation runs when it is wanted and possible: a 1.3+ validation layer installed, and the debug-utils
+    // extension - through which the layer's messages reach the messenger - available. Loading an older 1.2 layer
+    // against our 1.3 instance spams warnings and misunderstands 1.3 calls, so skip it with a clear hint.
+    const validation_layer_version: ?u32 = try instanceLayerSpecVersion(self, vk.khronos_validation_layer_name);
+    const has_validation_layer: bool =
+        validation_layer_version != null and validation_layer_version.? >= vk.api_version_1_3;
     const has_debug_utils: bool = try hasInstanceExtension(self, vk.ext_debug_utils_extension_name);
     const validate: bool = validation_wanted and has_validation_layer and has_debug_utils;
+    if (validation_wanted and !validate) {
+        if (validation_layer_version) |layer_ver| {
+            if (layer_ver < vk.api_version_1_3) {
+                log.warn(
+                    "validation off: installed VK_LAYER_KHRONOS_validation is for Vulkan {d}.{d} (need 1.3+). " ++
+                        "Download the latest Vulkan SDK at https://vulkan.lunarg.com/sdk/home " ++
+                        "(or run with ZIMR_VK_VALIDATE=0 / -Dmode=ship).",
+                    .{ vk.apiVersionMajor(layer_ver), vk.apiVersionMinor(layer_ver) },
+                );
+            }
+        } else {
+            log.info(
+                "validation off: VK_LAYER_KHRONOS_validation is not installed. " ++
+                    "Download the Vulkan 1.3+ SDK at https://vulkan.lunarg.com/sdk/home to enable it.",
+                .{},
+            );
+        }
+    }
 
     const layers = [_][*:0]const u8{vk.khronos_validation_layer_name};
     // The window-system extensions only with a window; the messenger's only with the validation layer.
