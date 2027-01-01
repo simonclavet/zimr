@@ -1491,18 +1491,50 @@ fn computeCapabilities(
     return capabilities;
 }
 
-/// The queue family the host would use on `physical_device`, or null when that GPU cannot run the host. A GPU's
-/// queues come in families, each running some kinds of work - graphics, compute, transfers - and some able to present
-/// to a given surface. The host submits everything to one queue, so it needs one family that renders, computes and,
-/// with a window, presents. A suitable GPU also offers Vulkan 1.3, the features the host relies on, and - with a
-/// window - the swapchain extension.
+/// How long a clause naming why a GPU cannot run the host may be, in bytes.
+const suitability_note_len: usize = 220;
+
+/// The outcome of asking whether a GPU can run the host: the queue family it would use, or a clause saying why not,
+/// already formatted for the line that lists the GPU.
+const Suitability = struct {
+    family: ?u32,
+    note: []const u8 = "",
+};
+
+/// Appends `name` to a comma-separated list in `buf`, advancing `len`; a list longer than the buffer is cut at its end.
+fn appendMissingFeature(buf: []u8, len: *usize, name: []const u8) void {
+    if (len.* != 0 and len.* + 2 <= buf.len) {
+        buf[len.*] = ',';
+        buf[len.* + 1] = ' ';
+        len.* += 2;
+    }
+    const room: usize = if (len.* < buf.len) buf.len - len.* else 0;
+    const take: usize = @min(room, name.len);
+    if (take > 0) {
+        @memcpy(buf[len.* .. len.* + take], name[0..take]);
+        len.* += take;
+    }
+}
+
+/// The queue family the host would use on `physical_device`, or a null family with the reason when that GPU cannot run
+/// the host. A GPU's queues come in families, each running some kinds of work - graphics, compute, transfers - and
+/// some able to present to a given surface. The host submits everything to one queue, so it needs one family that
+/// renders, computes and, with a window, presents. A suitable GPU also offers Vulkan 1.3, the features the host relies
+/// on, and - with a window - the swapchain extension. The reason matters: on a machine whose driver is too old, the
+/// player needs to hear "update the driver", not a bare "cannot run the host".
 fn suitableQueueFamily(
     self: *Host,
     physical_device: vk.PhysicalDevice,
     properties: vk.PhysicalDeviceProperties,
-) BringUpError!?u32 {
+    note_buffer: *[suitability_note_len]u8,
+) BringUpError!Suitability {
     if (properties.api_version < vk.api_version_1_3) {
-        return null;
+        const note: []const u8 = bufPrint(
+            note_buffer,
+            "its driver reports Vulkan {d}.{d}; this host needs Vulkan 1.3 - update the graphics driver",
+            .{ vk.apiVersionMajor(properties.api_version), vk.apiVersionMinor(properties.api_version) },
+        ) catch "its driver reports a Vulkan version below 1.3; update the graphics driver";
+        return .{ .family = null, .note = note };
     }
     // The features, asked in one call through a `p_next` chain: the core structure points to the Vulkan 1.2
     // features, which point to the 1.3 ones, and the driver fills all three.
@@ -1521,11 +1553,33 @@ fn suitableQueueFamily(
     const has_features: bool = has_dynamic_rendering and has_synchronization_2 and has_maintenance_4 and
         has_timeline_semaphores and has_robust_buffer_access;
     if (!has_features) {
-        return null;
+        var missing: [160]u8 = undefined;
+        var missing_len: usize = 0;
+        if (!has_dynamic_rendering) {
+            appendMissingFeature(&missing, &missing_len, "dynamic rendering");
+        }
+        if (!has_synchronization_2) {
+            appendMissingFeature(&missing, &missing_len, "synchronization2");
+        }
+        if (!has_maintenance_4) {
+            appendMissingFeature(&missing, &missing_len, "maintenance4");
+        }
+        if (!has_timeline_semaphores) {
+            appendMissingFeature(&missing, &missing_len, "timeline semaphores");
+        }
+        if (!has_robust_buffer_access) {
+            appendMissingFeature(&missing, &missing_len, "robust buffer access");
+        }
+        const note: []const u8 = bufPrint(
+            note_buffer,
+            "the driver lacks required Vulkan features ({s}); update the graphics driver",
+            .{missing[0..missing_len]},
+        ) catch "the driver lacks required Vulkan features; update the graphics driver";
+        return .{ .family = null, .note = note };
     }
     const needs_presenting: bool = self.window != null;
     if (needs_presenting and !try hasDeviceExtension(self, physical_device, vk.khr_swapchain_extension_name)) {
-        return null;
+        return .{ .family = null, .note = "no VK_KHR_swapchain extension, needed to present to the window" };
     }
     // The queue families, by the two-call enumeration.
     var family_count: u32 = 0;
@@ -1533,14 +1587,16 @@ fn suitableQueueFamily(
     const families: []vk.QueueFamilyProperties = try self.gpa.alloc(vk.QueueFamilyProperties, family_count);
     defer self.gpa.free(families);
     self.instance_dispatch.getPhysicalDeviceQueueFamilyProperties(physical_device, &family_count, families.ptr);
+    var has_render_compute_family: bool = false;
     for (families[0..family_count], 0..) |family, index| {
         const renders_and_computes: bool = family.queue_flags.graphics and family.queue_flags.compute;
         if (!renders_and_computes) {
             continue;
         }
+        has_render_compute_family = true;
         const family_index: u32 = @intCast(index);
         if (!needs_presenting) {
-            return family_index;
+            return .{ .family = family_index };
         }
         // On a laptop with two GPUs, the one that does not drive the display may not present to it: ask.
         var presents: vk.Bool32 = vk.bool_false;
@@ -1551,10 +1607,17 @@ fn suitableQueueFamily(
             &presents,
         ));
         if (presents == vk.bool_true) {
-            return family_index;
+            return .{ .family = family_index };
         }
     }
-    return null;
+    if (!has_render_compute_family) {
+        return .{ .family = null, .note = "no queue family supports both graphics and compute" };
+    }
+    return .{
+        .family = null,
+        .note = "its graphics/compute queue cannot present to this window (on a dual-GPU laptop the display may be " ++
+            "driven by the other GPU)",
+    };
 }
 
 /// The half-precision products the chosen GPU offers (`ComputeCapabilities.half_product_shapes`), said in one line:
@@ -1617,14 +1680,29 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
         var properties: vk.PhysicalDeviceProperties = .{};
         self.instance_dispatch.getPhysicalDeviceProperties(physical_device, &properties);
         const name: []const u8 = vk.fixedName(&properties.device_name);
-        const queue_family: ?u32 = try suitableQueueFamily(self, physical_device, properties);
-        log.info("GPU {d}: {s} ({s}){s}", .{
+        var note_buffer: [suitability_note_len]u8 = undefined;
+        const suitability: Suitability = try suitableQueueFamily(self, physical_device, properties, &note_buffer);
+        const version_major: u32 = vk.apiVersionMajor(properties.api_version);
+        const version_minor: u32 = vk.apiVersionMinor(properties.api_version);
+        if (suitability.family == null) {
+            log.info("GPU {d}: {s} ({s}, Vulkan {d}.{d}) - cannot run the host: {s}", .{
+                index,
+                name,
+                @tagName(properties.device_type),
+                version_major,
+                version_minor,
+                suitability.note,
+            });
+            continue;
+        }
+        log.info("GPU {d}: {s} ({s}, Vulkan {d}.{d})", .{
             index,
             name,
             @tagName(properties.device_type),
-            if (queue_family == null) " - cannot run the host" else "",
+            version_major,
+            version_minor,
         });
-        const family: u32 = queue_family orelse continue;
+        const family: u32 = suitability.family.?;
         var core_features: vk.PhysicalDeviceFeatures2 = .{};
         self.instance_dispatch.getPhysicalDeviceFeatures2(physical_device, &core_features);
         const candidate: Gpu = .{
@@ -4962,6 +5040,40 @@ pub fn shutdown() MessageCounts {
 // (`theHost`), converts what it was given (`enumFromValue`), and calls the function above that does the work; a
 // failure ends the program, naming the call.
 
+/// Stops a run whose machine cannot bring Vulkan up. For the environment failures - an old driver, no suitable GPU, a
+/// GPU named by `ZIMR_GPU` that is not there - the cause is the machine, not a bug in the program, so the player gets
+/// the reason and the fix in plain words and a clean exit 1, not a Zig stack trace. The per-GPU lines above already
+/// name the exact shortcoming. A failure that is not one of these still panics with a trace, because it may be ours.
+fn failBringUp(err: anyerror) noreturn {
+    log.err("Vulkan could not start: {s}", .{@errorName(err)});
+    switch (err) {
+        error.NoSuitableGpu => {
+            log.err("No graphics device here offers Vulkan 1.3 with the features this program needs.", .{});
+            log.err("The validation layer is optional: its missing SDK is only a warning, and is not why this " ++
+                "stopped.", .{});
+            log.err("Update the graphics driver (NVIDIA, AMD or Intel) to a current one, then start the program " ++
+                "again.", .{});
+        },
+        error.VulkanTooOld => {
+            log.err("The Vulkan loader on this machine is older than 1.3. Update the graphics driver, or install " ++
+                "the Vulkan 1.3+ runtime from https://vulkan.lunarg.com/sdk/home .", .{});
+        },
+        error.RequestedGpuNotFound => {
+            log.err("ZIMR_GPU names a GPU that is not usable here. Unset ZIMR_GPU to choose the best GPU " ++
+                "automatically.", .{});
+        },
+        error.NoSurfaceFormat => {
+            log.err("The window's surface offers no colour format this program can present; update the graphics " ++
+                "driver.", .{});
+        },
+        else => {},
+    }
+    log.err("If the driver is current and this still happens, report the GPU lines above: they name the device, its " ++
+        "Vulkan version and the missing requirement.", .{});
+    // lint:off process-exit: an environment failure at startup: a clean exit 1 in place of a panic stack trace
+    std.process.exit(1);
+}
+
 /// The browser's `requestAdapter` and `requestDevice` in one: brings Vulkan up, and returns the one device's handle.
 pub fn initDevice() u32 {
     const self: *Host = theHost();
@@ -4970,7 +5082,15 @@ pub fn initDevice() u32 {
     if (self.device != .null_handle) {
         return 1;
     }
-    bringUp(self) catch |err| panic("vulkan host: bringing Vulkan up failed: {s}", .{@errorName(err)});
+    bringUp(self) catch |err| switch (err) {
+        error.NoSuitableGpu,
+        error.VulkanTooOld,
+        error.RequestedGpuNotFound,
+        error.NoSurfaceFormat,
+        error.WindowSystemUnwritten,
+        => failBringUp(err),
+        else => panic("vulkan host: bringing Vulkan up failed: {s}", .{@errorName(err)}),
+    };
     return 1;
 }
 
