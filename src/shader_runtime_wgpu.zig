@@ -477,18 +477,20 @@ pub fn Resources(comptime SchemaT: type) type {
                             });
                         },
                         .storage_buffer => {
-                            // A storage buffer is ONE binding. The layout entry
-                            // is a storage_buffer (read_only from the resolved
-                            // field); the bind-group entry references the
-                            // caller-supplied buffer via the same `.buffer`
-                            // resource shape as a UBO.
+                            // A storage buffer is ONE binding. Its layout entry
+                            // states min_size = 0 (like compute_host's resizable
+                            // storage fields) so runtime-sized storage arrays can
+                            // be bound at any buffer capacity without breaking
+                            // WebGPU BindGroupLayout compatibility against cached
+                            // pipelines; WebGPU validates the buffer size against
+                            // the shader's static minimum at draw/dispatch time.
                             const sb: StorageBinding = self.storage_bindings[my_storage_idx];
                             try bgl_entries.append(self.gpa, .{
                                 .binding = fld.binding,
                                 .visibility = .{ .vertex = true, .fragment = true, .compute = true },
                                 .resource = .{ .storage_buffer = .{
                                     .read_only = fld.read_only,
-                                    .min_size = sb.size,
+                                    .min_size = 0,
                                 } },
                             });
                             try bg_entries.append(self.gpa, .{
