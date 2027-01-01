@@ -991,6 +991,13 @@ pub const GamepadButtonValue = struct {
     value: f32 = 1,
 };
 
+/// What a scripted gamepad says that it is (`gamepad_kind`), by which an app names its buttons: `.playstation_5`. The
+/// slot is 0 unless given.
+pub const GamepadKindValue = struct {
+    slot: contract.GamepadSlot = 0,
+    kind: contract.GamepadKind,
+};
+
 /// A gamepad stick axis's new position, from -1 to 1, right and down positive (`gamepad_axis`). The slot is 0 unless
 /// given.
 pub const GamepadAxisValue = struct {
@@ -1020,6 +1027,7 @@ pub const GamepadAxisValue = struct {
 ///     .{ .capture_audio_to = "run.wav" }        saves the sound played so far, as a 32-bit float WAV - headless only
 ///     .{ .sync = "7" }                          answered with "synced 7" once every line before it has run
 ///     .{ .gamepad_connect = 0 }                 a gamepad is plugged into slot 0: every button up, the sticks centred
+///     .{ .gamepad_kind = .{ .kind = .playstation_5 } }  it says what it is (`GamepadKindValue`)
 ///     .{ .gamepad_button = .{ .button = .south } }  its south button goes down (`GamepadButtonValue`: the slot 0 and
 ///                                               the value 1 unless given; a value of 0 lets it up)
 ///     .{ .gamepad_axis = .{ .axis = .left_x, .value = 0.5 } }  a stick moves (`GamepadAxisValue`)
@@ -1044,6 +1052,7 @@ pub const Command = union(enum) {
     sync: []const u8,
     gamepad_connect: contract.GamepadSlot,
     gamepad_disconnect: contract.GamepadSlot,
+    gamepad_kind: GamepadKindValue,
     gamepad_button: GamepadButtonValue,
     gamepad_axis: GamepadAxisValue,
     quit,
@@ -1154,6 +1163,7 @@ pub const ScriptedPerson = struct {
             .quit,
             .gamepad_connect,
             .gamepad_disconnect,
+            .gamepad_kind,
             .gamepad_button,
             .gamepad_axis,
             => return out[0..0],

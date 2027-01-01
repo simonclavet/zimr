@@ -6168,8 +6168,6 @@ pub const Event = union(enum) {
     fullscreen_changed: bool,
     /// Text from the clipboard: the outcome of `requestPaste`, or the system's own paste command.
     paste: Text,
-    gamepad_connected: GamepadSlot,
-    gamepad_disconnected: GamepadSlot,
 };</code></pre>
 
 <p>Two rules come with them. Text an event carries - typed text, an input method's unfinished text, pasted text - is
@@ -6253,11 +6251,7 @@ fn receiveEvent(event: contract.Event) void {
         // Each frame reads the drawing area's size from the surface itself, so a resize needs no record here.
         .resized =&gt; {},
         // No platform reports these yet, and the engine has nothing to do for them so far.
-        .composition,
-        .quit_requested,
-        .gamepad_connected,
-        .gamepad_disconnected,
-        =&gt; {},
+        .composition, .quit_requested =&gt; {},
     }
     dispatchInput(event);
 }</code></pre>
@@ -6480,9 +6474,12 @@ pub const requests = [_]Request{
     // of a platform's paths is playing.
     .{ .name = "audioOutputLatencyMilliseconds", .signature = fn () f64 },
     .{ .name = "audioOutputName", .signature = fn () []const u8 },
-    // The gamepad in a slot, or null when none is connected there.
-    .{ .name = "gamepad", .signature = fn (slot: GamepadSlot) ?Gamepad },
+    // The gamepads as they are now, each in its slot; null in a slot that is empty. Asked once a frame: a button that
+    // went down and up between two frames is down in the one that asks next.
+    .{ .name = "gamepads", .signature = fn () [gamepad_slots]?Gamepad },
     .{ .name = "setGamepadRumble", .signature = fn (slot: GamepadSlot, rumble: Rumble) void },
+    // Stops the motors and lets go of the gamepads, as the program ends: one that shakes then would go on.
+    .{ .name = "stopGamepads", .signature = fn () void },
     .{ .name = "log", .signature = fn (level: std.log.Level, text: []const u8) void },
 };</code></pre>
 

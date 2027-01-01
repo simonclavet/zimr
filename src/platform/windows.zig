@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const utf8ToUtf16LeStringLiteral = std.unicode.utf8ToUtf16LeStringLiteral;
+const sliceAsBytes = std.mem.sliceAsBytes;
 const zeroes = std.mem.zeroes;
 const asBytes = std.mem.asBytes;
 const eql = std.mem.eql;
@@ -13,7 +14,11 @@ const endsWith = std.mem.endsWith;
 const lastIndexOfScalar = std.mem.lastIndexOfScalar;
 const bufPrint = std.fmt.bufPrint;
 const indexOfScalar = std.mem.indexOfScalar;
+const expectEqual = std.testing.expectEqual;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const contract = @import("contract.zig");
+const gamepad_table = @import("../gamepad_table.zig");
+const gamepads_file = @import("../gamepads.zig");
 const native_websocket = @import("../net_core.zig").native_websocket;
 const console = @import("console.zig");
 const native_loop = @import("../native_loop.zig");
@@ -21,7 +26,11 @@ const native_input = @import("../native_input.zig");
 const native_os = @import("../native_os.zig");
 const win32 = @import("../win32.zig");
 const zm = @import("zm");
+const _f32 = zm._f32;
 const _f64 = zm._f64;
+const clamp = zm.clamp;
+const maxInt = zm.maxInt;
+const _u8 = zm._u8;
 const Size = contract.Size;
 const Cursor = contract.Cursor;
 const FullscreenWay = contract.FullscreenWay;
@@ -37,6 +46,8 @@ const AudioRenderTiming = contract.AudioRenderTiming;
 pub const audio_output_kind: AudioOutputKind = .pull_on_audio_thread;
 const GamepadSlot = contract.GamepadSlot;
 const Gamepad = contract.Gamepad;
+const Motors = gamepads_file.Motors;
+const gamepad_slots = contract.gamepad_slots;
 const Rumble = contract.Rumble;
 
 /// The performance counter's time, in nanoseconds.
@@ -981,39 +992,49 @@ pub fn startAudioPull(wanted: AudioFormat, render_callback: AudioRenderCallback)
     return granted;
 }
 
-// ---- Gamepads, through XInput ----
+// ---- Gamepads ----
+//
+// Two ways lead to a gamepad. XInput reads the Xbox ones, and those that pass for one: four slots, asked in every
+// frame. Any other is a HID device, a file whose reports no part of Windows explains to a program: a thread for each
+// talks with it (`gamepads.converse`) over its `HidLine`. One more thread looks every second for those that have come.
+// All of them tell one pool (`GamepadHub.pool`), which knows who sits in which slot.
 
 /// XInput's four slots.
 const xinput_slot_count: usize = 4;
 
-/// How long a slot found empty waits before XInput is asked about it again: asking about an empty slot is slow -
-/// XInput looks for a gamepad there each time - so a program polling four slots every frame would pay for it in every
-/// frame. A gamepad plugged in shows within this time.
-const empty_slot_wait_ns: u64 = 1_000_000_000;
+/// `XInputGetCapabilitiesEx`'s answer, which no header declares: a gamepad's capabilities, and its maker's numbers.
+const XInputIdentity = extern struct {
+    capabilities: win32.XINPUT_CAPABILITIES,
+    vendor: u16,
+    product: u16,
+    version: u16,
+    reserved: u16,
+    reserved_too: u32,
+};
+const XInputIdentityFn = *const fn (
+    must_be_one: win32.DWORD,
+    slot: win32.DWORD,
+    flags: win32.DWORD,
+    identity: *XInputIdentity,
+) callconv(.winapi) win32.DWORD;
 
-/// XInput's two functions, looked up at first use (`lookUpXInput`); null when Windows has no XInput, and so no
+/// XInput's functions, looked up at first use (`lookUpXInput`); null when Windows has no XInput, and so no Xbox
 /// gamepads.
 const XInput = struct {
     get_state: ?win32.XInputGetStateFn = null,
     set_state: ?win32.XInputSetStateFn = null,
-    is_looked_up: bool = false,
+    get_identity: ?XInputIdentityFn = null,
 };
 
-// lint:off module-var: XInput's two functions, looked up once
-var xinput: XInput = .{};
-// lint:off module-var: when each slot found empty may be asked again, in `now`'s nanoseconds
-var empty_slot_asked_at: [xinput_slot_count]?u64 = @splat(null);
-// lint:off module-var: when each slot's rumble ends, in `now`'s nanoseconds; null when it is still
-var rumble_ends_at: [xinput_slot_count]?u64 = @splat(null);
+/// One of XInput's functions that have no name, only a number.
+fn xinputFunction(library: win32.HMODULE, comptime number: usize) ?*const anyopaque {
+    return win32.GetProcAddress(library, @ptrFromInt(number));
+}
 
 /// Finds XInput: the newest of its DLLs Windows has - `xinput1_4` since Windows 8, `xinput1_3` with the DirectX
 /// runtime, `xinput9_1_0` since Vista - loaded by name, as GLFW and SDL load it, so that no version is needed for
-/// the program to start.
-fn lookUpXInput() void {
-    if (xinput.is_looked_up) {
-        return;
-    }
-    xinput.is_looked_up = true;
+/// the program to start. The function number 100 is `XInputGetState` with the guide button in it.
+fn lookUpXInput() XInput {
     const library_names = [_][:0]const u16{
         utf8ToUtf16LeStringLiteral("xinput1_4.dll"),
         utf8ToUtf16LeStringLiteral("xinput1_3.dll"),
@@ -1021,26 +1042,27 @@ fn lookUpXInput() void {
     };
     for (library_names) |library_name| {
         const library: win32.HMODULE = win32.LoadLibraryW(library_name) orelse continue;
-        const get_state: *const anyopaque = win32.GetProcAddress(library, "XInputGetState") orelse continue;
-        xinput.get_state = @ptrCast(get_state);
-        if (win32.GetProcAddress(library, "XInputSetState")) |set_state| {
-            xinput.set_state = @ptrCast(set_state);
-        }
-        return;
+        const get_state: *const anyopaque = xinputFunction(library, 100) orelse
+            win32.GetProcAddress(library, "XInputGetState") orelse continue;
+        return .{
+            .get_state = @ptrCast(get_state),
+            .set_state = @ptrCast(win32.GetProcAddress(library, "XInputSetState")),
+            .get_identity = @ptrCast(xinputFunction(library, 108)),
+        };
     }
+    return .{};
 }
 
 /// A stick's position, from XInput's -32768 to 32767 into the contract's -1 to 1.
 fn stickPosition(value: i16) f32 {
-    const value_float: f32 = @floatFromInt(value);
-    const position: f32 = value_float / 32767.0;
-    return if (position < -1) -1 else position;
+    return @max(_f32(value) / 32767, -1);
 }
 
 /// The contract's gamepad from XInput's: each button 0 or 1, the triggers from 0 to 1, the sticks' vertical axes
-/// turned over - XInput's up is positive, the contract's (the browser's) down. XInput reports no guide button.
+/// turned over - XInput's up is positive, the contract's (the browser's) down.
 fn gamepadOfXInput(pad: win32.XINPUT_GAMEPAD) Gamepad {
-    var read: Gamepad = .{ .buttons = .initFill(0), .axes = .initFill(0) };
+    const guide_bit: u16 = 0x0400;
+    var read: Gamepad = .{};
     const button_bits = [_]struct { button: contract.GamepadButton, bit: u16 }{
         .{ .button = .south, .bit = win32.XINPUT_GAMEPAD_A },
         .{ .button = .east, .bit = win32.XINPUT_GAMEPAD_B },
@@ -1056,15 +1078,14 @@ fn gamepadOfXInput(pad: win32.XINPUT_GAMEPAD) Gamepad {
         .{ .button = .dpad_down, .bit = win32.XINPUT_GAMEPAD_DPAD_DOWN },
         .{ .button = .dpad_left, .bit = win32.XINPUT_GAMEPAD_DPAD_LEFT },
         .{ .button = .dpad_right, .bit = win32.XINPUT_GAMEPAD_DPAD_RIGHT },
+        .{ .button = .guide, .bit = guide_bit },
     };
     for (button_bits) |button_bit| {
         const is_down: bool = pad.wButtons & button_bit.bit != 0;
         read.buttons.set(button_bit.button, if (is_down) 1 else 0);
     }
-    const left_trigger: f32 = @floatFromInt(pad.bLeftTrigger);
-    const right_trigger: f32 = @floatFromInt(pad.bRightTrigger);
-    read.buttons.set(.left_trigger, left_trigger / 255.0);
-    read.buttons.set(.right_trigger, right_trigger / 255.0);
+    read.buttons.set(.left_trigger, _f32(pad.bLeftTrigger) / 255);
+    read.buttons.set(.right_trigger, _f32(pad.bRightTrigger) / 255);
     read.axes.set(.left_x, stickPosition(pad.sThumbLX));
     read.axes.set(.left_y, -stickPosition(pad.sThumbLY));
     read.axes.set(.right_x, stickPosition(pad.sThumbRX));
@@ -1072,71 +1093,824 @@ fn gamepadOfXInput(pad: win32.XINPUT_GAMEPAD) Gamepad {
     return read;
 }
 
-/// Ends a slot's rumble once its time is up: XInput's motors run until told otherwise, so the platform tells them,
-/// the first time the slot is read after the rumble's end - every frame, as the engine reads every slot.
-fn stopEndedRumble(slot: usize, now_ns: u64) void {
-    const ends_at: u64 = rumble_ends_at[slot] orelse return;
-    if (now_ns < ends_at) {
-        return;
-    }
-    rumble_ends_at[slot] = null;
-    const set_state: win32.XInputSetStateFn = xinput.set_state orelse return;
-    var stopped: win32.XINPUT_VIBRATION = .{ .wLeftMotorSpeed = 0, .wRightMotorSpeed = 0 };
-    _ = set_state(@intCast(slot), &stopped);
+/// The clock in whole milliseconds.
+fn wholeMilliseconds() u64 {
+    return @trunc(native_os.monotonicMilliseconds());
 }
 
-/// The gamepad in a slot, read through XInput; null for an empty slot, a slot past XInput's four, or no XInput. A slot
-/// found empty is not asked again for a second (`empty_slot_wait_ns`). A slot a script has taken over answers with the
-/// script's gamepad instead (`native_loop.scriptedGamepad`).
-pub fn gamepad(slot: GamepadSlot) ?Gamepad {
-    if (native_loop.scriptedGamepad(slot)) |scripted_slot| {
-        return scripted_slot.scripted;
+/// Whether a device's path holds `text`, which is in small letters; Windows writes paths in both.
+fn pathHolds(path: []const u16, text: []const u8) bool {
+    if (path.len < text.len) {
+        return false;
     }
-    if (slot >= xinput_slot_count) {
-        return null;
-    }
-    lookUpXInput();
-    const get_state: win32.XInputGetStateFn = xinput.get_state orelse return null;
-    const now_ns: u64 = now();
-    stopEndedRumble(slot, now_ns);
-    if (empty_slot_asked_at[slot]) |asked_at| {
-        if (now_ns - asked_at < empty_slot_wait_ns) {
-            return null;
+    for (0..path.len - text.len + 1) |start| {
+        const fits: bool = for (text, path[start..][0..text.len]) |character, unit| {
+            const small: u16 = if (unit >= 'A' and unit <= 'Z') unit + ('a' - 'A') else unit;
+            if (small != character) {
+                break false;
+            }
+        } else true;
+        if (fits) {
+            return true;
         }
     }
-    var state: win32.XINPUT_STATE = zeroes(win32.XINPUT_STATE);
-    if (get_state(slot, &state) != 0) {
-        empty_slot_asked_at[slot] = now_ns;
-        return null;
-    }
-    empty_slot_asked_at[slot] = null;
-    return gamepadOfXInput(state.Gamepad);
+    return false;
 }
 
-/// A motor's speed for XInput, 0 to 65535, from a strength held to 0 to 1.
-fn motorSpeed(strength: f32) u16 {
-    const held: f32 = if (strength < 0) 0 else if (strength > 1) 1 else strength;
-    return @round(held * 65535.0);
-}
+/// How a plain gamepad's reports become buttons, axes and hats by number. The numbers are DirectInput's, for which the
+/// tables of other people were made: buttons as they come, axes in the order X, Y, Z, their rotations, sliders.
+const HidReader = struct {
+    description: ?*win32.hidp_preparsed_data = null,
+    /// What each number in `HidP_GetData`'s answers stands for.
+    parts: [most_parts]ReportPart = @splat(.{}),
+    layout: gamepad_table.Layout = gamepads_file.commonest_layout,
+    raw: gamepads_file.RawPad = .{},
 
-/// Runs a slot's two motors - the heavy one (`low`) on the left, the light one (`high`) on the right - for
-/// `rumble.milliseconds`, stopped then (`stopEndedRumble`); 0 milliseconds stops them now.
-pub fn setGamepadRumble(slot: GamepadSlot, rumble: Rumble) void {
-    if (slot >= xinput_slot_count) {
-        return;
-    }
-    lookUpXInput();
-    const set_state: win32.XInputSetStateFn = xinput.set_state orelse return;
-    var vibration: win32.XINPUT_VIBRATION = .{
-        .wLeftMotorSpeed = motorSpeed(rumble.low),
-        .wRightMotorSpeed = motorSpeed(rumble.high),
+    const most_parts: usize = 512;
+
+    const ReportPart = struct {
+        stands_for: enum { nothing, button, axis, hat } = .nothing,
+        /// The report it is in: a gamepad may have several, and says one at a time.
+        report: u8 = 0,
+        number: u8 = 0,
+        bit_count: u8 = 0,
+        least: i64 = 0,
+        most: i64 = 0,
+
+        /// The value that a report's bits are.
+        fn valueOf(part: ReportPart, bits: u32) i64 {
+            if (part.least >= 0 or part.bit_count == 0 or part.bit_count >= 32) {
+                return if (part.least >= 0) bits else @as(i32, @bitCast(bits));
+            }
+            const spare: u5 = @intCast(32 - @as(u6, @intCast(part.bit_count)));
+            return @as(i32, @bitCast(bits << spare)) >> spare;
+        }
+
+        /// An axis's position, from -1 at its least to 1 at its most.
+        fn position(part: ReportPart, value: i64) f32 {
+            const reach: f32 = _f32(part.most - part.least);
+            return if (reach > 0) clamp(_f32(value - part.least) / reach * 2 - 1, -1, 1) else 0;
+        }
+
+        /// A hat's directions: its values go around clockwise from up. One that is not among them is the middle.
+        fn directions(part: ReportPart, value: i64) u8 {
+            const place_count: i64 = part.most - part.least + 1;
+            if (value < part.least or value > part.most or place_count <= 0) {
+                return 0;
+            }
+            return gamepads_file.hatOfPosition(@intCast(@divFloor((value - part.least) * 8, place_count)));
+        }
     };
-    if (rumble.milliseconds == 0) {
-        vibration = .{ .wLeftMotorSpeed = 0, .wRightMotorSpeed = 0 };
+
+    /// Where DirectInput puts a value among the axes, or null for one that is no axis. The second page is that of
+    /// steering wheels and flight sticks.
+    fn axisOrder(page: u16, usage: u16) ?u8 {
+        return switch ((@as(u32, page) << 16) | usage) {
+            0x1_0030, 0x2_00c8 => 0, // x, steering
+            0x1_0031, 0x2_00c4 => 1, // y, accelerator
+            0x1_0032, 0x1_0038 => 2, // z, wheel
+            0x1_0033 => 3, // the rotations
+            0x1_0034 => 4,
+            0x1_0035, 0x2_00c5, 0x2_00ba => 5, // brake, rudder
+            0x1_0036, 0x1_0037, 0x2_00bb => 6, // slider, dial, throttle
+            else => null,
+        };
     }
-    _ = set_state(slot, &vibration);
-    const duration_ns: u64 = @as(u64, rumble.milliseconds) * 1_000_000;
-    rumble_ends_at[slot] = if (rumble.milliseconds == 0) null else now() + duration_ns;
+
+    /// Gives the parts of the reports their numbers.
+    fn number(
+        reader: *HidReader,
+        buttons: []const win32.HIDP_BUTTON_CAPS,
+        values: []const win32.HIDP_VALUE_CAPS,
+    ) void {
+        const first_page_of_makers_own: u16 = 0xff00;
+        const hat_usage: u16 = 0x39;
+        var button_count: u8 = 0;
+        for (buttons) |button| {
+            if (button.IsAlias != 0 or button.UsagePage >= first_page_of_makers_own) {
+                continue;
+            }
+            const last_usage: u16 = if (button.IsRange != 0) button.Range.UsageMax else button.Range.UsageMin;
+            for (0..@as(usize, last_usage -| button.Range.UsageMin) + 1) |offset| {
+                const index: usize = button.Range.DataIndexMin + offset;
+                if (index < most_parts and button_count < reader.raw.buttons.len) {
+                    reader.parts[index] =
+                        .{ .stands_for = .button, .report = button.ReportID, .number = button_count };
+                    button_count += 1;
+                }
+            }
+        }
+        var axis_count: u8 = 0;
+        var hat_count: u8 = 0;
+        const slider_order: u8 = 6;
+        for (0..slider_order + 1) |order| {
+            for (values) |value| {
+                const last_usage: u16 = if (value.IsRange != 0) value.Range.UsageMax else value.Range.UsageMin;
+                for (0..@as(usize, last_usage -| value.Range.UsageMin) + 1) |offset| {
+                    const index: usize = value.Range.DataIndexMin + offset;
+                    const usage: u16 = value.Range.UsageMin + @as(u16, @intCast(offset));
+                    const is_hat: bool = order == 0 and value.UsagePage == win32.HID_USAGE_PAGE_GENERIC and
+                        usage == hat_usage and hat_count < reader.raw.hats.len;
+                    const is_axis: bool = axisOrder(value.UsagePage, usage) == _u8(order) and
+                        axis_count < reader.raw.axes.len;
+                    if (value.IsAlias != 0 or index >= most_parts or !(is_hat or is_axis)) {
+                        continue;
+                    }
+                    // Some say their most as a negative number, and mean all bits of it.
+                    const all_bits: i64 = (@as(i64, 1) << @intCast(@min(value.BitSize, 32))) - 1;
+                    reader.parts[index] = .{
+                        .stands_for = if (is_hat) .hat else .axis,
+                        .report = value.ReportID,
+                        .number = if (is_hat) hat_count else axis_count,
+                        .bit_count = @intCast(@min(value.BitSize, 32)),
+                        .least = value.LogicalMin,
+                        .most = if (value.LogicalMax < value.LogicalMin) all_bits else value.LogicalMax,
+                    };
+                    hat_count += if (is_hat) 1 else 0;
+                    axis_count += if (is_axis) 1 else 0;
+                }
+            }
+        }
+    }
+
+    /// Takes what one report says: the numbers of the buttons that are down in it, and all its values.
+    fn take(reader: *HidReader, report: u8, data: []const win32.HIDP_DATA) void {
+        for (&reader.parts) |part| {
+            if (part.stands_for == .button and part.report == report) {
+                reader.raw.buttons[part.number] = false;
+            }
+        }
+        for (data) |one| {
+            const part: ReportPart = if (one.DataIndex < most_parts) reader.parts[one.DataIndex] else .{};
+            const value: i64 = part.valueOf(one.RawValue);
+            switch (part.stands_for) {
+                .nothing => {},
+                .button => reader.raw.buttons[part.number] = true,
+                .axis => reader.raw.axes[part.number] = part.position(value),
+                .hat => reader.raw.hats[part.number] = part.directions(value),
+            }
+        }
+    }
+
+    /// The gamepad after one more report, whose first byte is its number; null for a report that is none.
+    fn read(reader: *HidReader, report: []const u8) ?Gamepad {
+        const description: *win32.hidp_preparsed_data = reader.description orelse return null;
+        var data: [most_parts]win32.HIDP_DATA = undefined;
+        var count: u32 = data.len;
+        const status: i32 = win32.HidP_GetData(
+            win32.HidP_Input,
+            &data,
+            &count,
+            description,
+            report.ptr,
+            @intCast(report.len),
+        );
+        if (status != win32.HIDP_STATUS_SUCCESS) {
+            return null;
+        }
+        reader.take(report[0], data[0..count]);
+        return gamepads_file.readLayout(&reader.raw, &reader.layout);
+    }
+};
+
+/// A HID device that is a gamepad, as raw input lists it: nothing of this needs the device to be opened, which some
+/// keyboards do not take well.
+const HidFound = struct {
+    path: [path_room:0]u16 = @splat(0),
+    path_length: usize = 0,
+    vendor: u16,
+    product: u16,
+    version: u16,
+    /// Its descriptor says "gamepad"; one that says "joystick" may be a flight stick, and is believed only when a table
+    /// knows it.
+    says_gamepad: bool,
+
+    /// What a raw input device is, or null for one that is no gamepad, or that XInput reads.
+    fn init(device: ?win32.HANDLE) ?HidFound {
+        const failed: win32.UINT = maxInt(win32.UINT);
+        var about: win32.RID_DEVICE_INFO = zeroes(win32.RID_DEVICE_INFO);
+        about.cbSize = @sizeOf(win32.RID_DEVICE_INFO);
+        var about_size: win32.UINT = about.cbSize;
+        if (win32.GetRawInputDeviceInfoW(device, win32.RIDI_DEVICEINFO, &about, &about_size) == failed) {
+            return null;
+        }
+        const hid: win32.RID_DEVICE_INFO_HID = about.info.hid;
+        const is_joystick: bool = hid.usUsage == win32.HID_USAGE_GENERIC_JOYSTICK;
+        const is_gamepad: bool = hid.usUsage == win32.HID_USAGE_GENERIC_GAMEPAD;
+        if (hid.usUsagePage != win32.HID_USAGE_PAGE_GENERIC or !(is_joystick or is_gamepad)) {
+            return null;
+        }
+        var found: HidFound = .{
+            .vendor = @truncate(hid.dwVendorId),
+            .product = @truncate(hid.dwProductId),
+            .version = @truncate(hid.dwVersionNumber),
+            .says_gamepad = is_gamepad,
+        };
+        var path_size: win32.UINT = path_room;
+        const written: win32.UINT =
+            win32.GetRawInputDeviceInfoW(device, win32.RIDI_DEVICENAME, &found.path, &path_size);
+        if (written == failed or written == 0) {
+            return null;
+        }
+        found.path_length = indexOfScalar(u16, &found.path, 0) orelse path_room;
+        const is_xinputs: bool = pathHolds(found.pathText(), "ig_");
+        const is_let_in: bool = native_loop.gamepadFilter().lets(found.vendor, found.product);
+        return if (is_xinputs or !is_let_in) null else found;
+    }
+
+    fn pathText(found: *const HidFound) []const u16 {
+        return found.path[0..found.path_length];
+    }
+
+    /// Whether it is connected by Bluetooth, classic or low energy: their services' numbers stand in the path.
+    fn isRadio(found: *const HidFound) bool {
+        return pathHolds(found.pathText(), "{00001124-") or pathHolds(found.pathText(), "{00001812-");
+    }
+
+    /// Whether it is the first of the devices behind its cable.
+    fn isFirstInterface(found: *const HidFound) bool {
+        return !pathHolds(found.pathText(), "&mi_") or pathHolds(found.pathText(), "&mi_00");
+    }
+
+    /// A number for its path, which names the socket it is plugged into; never 0.
+    fn pathNumber(found: *const HidFound) u32 {
+        return gamepads_file.identify(sliceAsBytes(found.pathText()));
+    }
+};
+
+/// What the threads of the gamepads share: the pool, which one of them at a time holds to say or ask something.
+const SharedPool = struct {
+    lock: win32.SRWLOCK = .{},
+    pool: gamepads_file.Pool = .{},
+    /// Whether the program ends, and every talk with it.
+    is_ending: std.atomic.Value(bool) = .init(false),
+
+    /// Waits for the pool and keeps everyone else from it, until `letGo`.
+    fn hold(shared: *SharedPool) *gamepads_file.Pool {
+        win32.AcquireSRWLockExclusive(&shared.lock);
+        return &shared.pool;
+    }
+
+    fn letGo(shared: *SharedPool) void {
+        win32.ReleaseSRWLockExclusive(&shared.lock);
+    }
+};
+
+/// The line to one HID gamepad, over which `gamepads.converse` talks with it.
+const HidLine = struct {
+    shared: *SharedPool,
+    vendor: u16,
+    product: u16,
+    kind: contract.GamepadKind,
+    is_radio: bool,
+    is_first_interface: bool,
+    given_name: []const u8 = "",
+    file: win32.HANDLE,
+    lengths: win32.HIDP_CAPS,
+    reader: HidReader = .{},
+    /// Its place in the pool.
+    place: usize = 0,
+    /// The request for its next report, which waits while the talk goes on, and what comes of it.
+    read_request: win32.OVERLAPPED = .{},
+    read_done: win32.HANDLE,
+    is_reading: bool = false,
+    report: [longest_report]u8 = @splat(0),
+    /// What is sent to it, or asked from it.
+    other_done: win32.HANDLE,
+    packet: [longest_report]u8 = @splat(0),
+
+    const longest_report: usize = 2048;
+
+    /// Its next report, the number first (0 where it has only one kind); null when none comes in `wait_ms`.
+    pub fn read(line: *HidLine, buffer: []u8, wait_ms: u32) error{Gone}!?[]const u8 {
+        var count: win32.DWORD = 0;
+        if (!line.is_reading) {
+            line.read_request = .{ .hEvent = line.read_done };
+            _ = win32.ResetEvent(line.read_done);
+            const wanted: win32.DWORD = line.lengths.InputReportByteLength;
+            const is_done: bool = win32.ReadFile(line.file, &line.report, wanted, &count, &line.read_request) != 0;
+            if (!is_done and win32.GetLastError() != win32.ERROR_IO_PENDING) {
+                return error.Gone;
+            }
+            line.is_reading = true;
+        }
+        if (win32.WaitForSingleObject(line.read_done, wait_ms) == win32.WAIT_TIMEOUT) {
+            return null;
+        }
+        line.is_reading = false;
+        if (win32.GetOverlappedResult(line.file, &line.read_request, &count, 0) == 0) {
+            return error.Gone;
+        }
+        @memset(line.report[count..], 0);
+        const kept: usize = @min(count, buffer.len);
+        @memcpy(buffer[0..kept], line.report[0..kept]);
+        return buffer[0..kept];
+    }
+
+    /// Waits for a request that has just begun, at most a second; how many bytes it moved, or null when it failed.
+    fn waitFor(line: *HidLine, request: *win32.OVERLAPPED, is_done: bool) ?win32.DWORD {
+        if (!is_done and win32.GetLastError() != win32.ERROR_IO_PENDING) {
+            return null;
+        }
+        if (win32.WaitForSingleObject(line.other_done, 1000) == win32.WAIT_TIMEOUT) {
+            _ = win32.CancelIoEx(line.file, request);
+        }
+        var count: win32.DWORD = 0;
+        const has_worked: bool = win32.GetOverlappedResult(line.file, request, &count, 1) != 0;
+        return if (has_worked) count else null;
+    }
+
+    /// Sends a report, filled up with zeros to the length that Windows wants of any.
+    pub fn write(line: *HidLine, bytes: []const u8) void {
+        const packet_len: usize = @max(bytes.len, line.lengths.OutputReportByteLength);
+        if (packet_len > longest_report) {
+            return;
+        }
+        @memset(line.packet[0..packet_len], 0);
+        @memcpy(line.packet[0..bytes.len], bytes);
+        var request: win32.OVERLAPPED = .{ .hEvent = line.other_done };
+        _ = win32.ResetEvent(line.other_done);
+        var count: win32.DWORD = 0;
+        const is_done: bool =
+            win32.WriteFile(line.file, &line.packet, @intCast(packet_len), &count, &request) != 0;
+        _ = line.waitFor(&request, is_done);
+    }
+
+    /// Asks for the feature report whose number stands in `buffer`.
+    pub fn feature(line: *HidLine, buffer: []u8) ?[]const u8 {
+        const packet_len: usize = @max(buffer.len, line.lengths.FeatureReportByteLength);
+        if (packet_len > longest_report) {
+            return null;
+        }
+        @memset(line.packet[0..packet_len], 0);
+        line.packet[0] = buffer[0];
+        var request: win32.OVERLAPPED = .{ .hEvent = line.other_done };
+        _ = win32.ResetEvent(line.other_done);
+        var ignored: win32.DWORD = 0;
+        const is_done: bool = win32.DeviceIoControl(
+            line.file,
+            win32.IOCTL_HID_GET_FEATURE,
+            &line.packet,
+            @intCast(packet_len),
+            &line.packet,
+            @intCast(packet_len),
+            &ignored,
+            &request,
+        ) != 0;
+        const count: usize = @min(line.waitFor(&request, is_done) orelse return null, buffer.len);
+        @memcpy(buffer[0..count], line.packet[0..count]);
+        return buffer[0..count];
+    }
+
+    /// The last report, by the gamepad's own description of it.
+    pub fn readPlain(line: *HidLine, report: []const u8) ?Gamepad {
+        _ = report;
+        return line.reader.read(line.report[0..line.lengths.InputReportByteLength]);
+    }
+
+    pub fn milliseconds(line: *const HidLine) u64 {
+        _ = line;
+        return wholeMilliseconds();
+    }
+
+    pub fn introduce(line: *const HidLine, about: gamepads_file.Introduction) void {
+        const pool: *gamepads_file.Pool = line.shared.hold();
+        defer line.shared.letGo();
+        pool.introduce(line.place, about);
+    }
+
+    pub fn tell(line: *const HidLine, reading: gamepads_file.Reading) void {
+        const pool: *gamepads_file.Pool = line.shared.hold();
+        defer line.shared.letGo();
+        pool.tell(line.place, reading);
+    }
+
+    pub fn silence(line: *const HidLine) void {
+        const pool: *gamepads_file.Pool = line.shared.hold();
+        defer line.shared.letGo();
+        pool.silence(line.place);
+    }
+
+    pub fn motors(line: *const HidLine) Motors {
+        const pool: *gamepads_file.Pool = line.shared.hold();
+        defer line.shared.letGo();
+        return pool.motorsOf(line.place, wholeMilliseconds());
+    }
+
+    pub fn slot(line: *const HidLine) ?GamepadSlot {
+        const pool: *gamepads_file.Pool = line.shared.hold();
+        defer line.shared.letGo();
+        return pool.slotOf(line.place);
+    }
+
+    pub fn isWanted(line: *const HidLine) bool {
+        return !line.shared.is_ending.load(.acquire);
+    }
+
+    /// Finds out how a plain gamepad's reports are read. False for one that is most likely no gamepad.
+    fn learnReports(line: *HidLine, found: *const HidFound) bool {
+        const most_caps: u16 = 128;
+        const description: *win32.hidp_preparsed_data = line.reader.description orelse return false;
+        var buttons: [most_caps]win32.HIDP_BUTTON_CAPS = undefined;
+        var button_caps_count: u16 = @min(line.lengths.NumberInputButtonCaps, most_caps);
+        const has_buttons: bool = button_caps_count > 0 and win32.HidP_GetButtonCaps(
+            win32.HidP_Input,
+            &buttons,
+            &button_caps_count,
+            description,
+        ) == win32.HIDP_STATUS_SUCCESS;
+        var values: [most_caps]win32.HIDP_VALUE_CAPS = undefined;
+        var value_caps_count: u16 = @min(line.lengths.NumberInputValueCaps, most_caps);
+        const has_values: bool = value_caps_count > 0 and win32.HidP_GetValueCaps(
+            win32.HidP_Input,
+            &values,
+            &value_caps_count,
+            description,
+        ) == win32.HIDP_STATUS_SUCCESS;
+        line.reader.number(
+            if (has_buttons) buttons[0..button_caps_count] else &.{},
+            if (has_values) values[0..value_caps_count] else &.{},
+        );
+        const table_pad: ?*const gamepad_table.Pad = gamepads_file.findPad(&gamepad_table.windows, .{
+            .vendor = found.vendor,
+            .product = found.product,
+            .version = found.version,
+            .name = line.given_name,
+        });
+        if (table_pad) |pad| {
+            line.reader.layout = gamepad_table.windows.layouts[pad.layout];
+            if (line.kind == .other and pad.has_nintendo_letters) {
+                line.kind = .switch_pro;
+            }
+        }
+        return has_buttons and (found.says_gamepad or table_pad != null);
+    }
+};
+
+/// One of the texts that a HID device says of itself, in UTF-8; empty when it says none.
+fn hidText(
+    file: win32.HANDLE,
+    comptime ask: fn (win32.HANDLE, [*]u16, u32) callconv(.winapi) u8,
+    buffer: *[384]u8,
+) []const u8 {
+    // Windows gives at most 126 characters of a USB device's text, and fails where the room is larger than 4 KB.
+    var units: [128]u16 = @splat(0);
+    if (ask(file, &units, @sizeOf(@TypeOf(units)) - @sizeOf(u16)) == 0) {
+        return "";
+    }
+    const unit_count: usize = indexOfScalar(u16, &units, 0) orelse units.len;
+    return buffer[0 .. std.unicode.utf16LeToUtf8(buffer, units[0..unit_count]) catch 0];
+}
+
+/// How a talk with a HID device ended.
+const TalkEnd = enum {
+    /// It was a gamepad, and is gone.
+    gone,
+    /// It would not be opened: some program keeps it for itself.
+    refused,
+    /// It is no gamepad, whatever it says.
+    no_gamepad,
+};
+
+/// Opens a HID gamepad and talks with it until it is gone.
+fn talkWithHidGamepad(shared: *SharedPool, found: *const HidFound) TalkEnd {
+    const access: win32.DWORD = win32.GENERIC_READ | win32.GENERIC_WRITE;
+    const share: win32.DWORD = win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE;
+    const file: win32.HANDLE =
+        win32.CreateFileW(&found.path, access, share, null, win32.OPEN_EXISTING, win32.FILE_FLAG_OVERLAPPED, null);
+    if (isInvalidHandle(file)) {
+        return .refused;
+    }
+    defer _ = win32.CloseHandle(file);
+    const read_done: win32.HANDLE = win32.CreateEventW(null, 1, 0, null) orelse return .refused;
+    defer _ = win32.CloseHandle(read_done);
+    const other_done: win32.HANDLE = win32.CreateEventW(null, 1, 0, null) orelse return .refused;
+    defer _ = win32.CloseHandle(other_done);
+    // Reports that come while a packet is sent wait in Windows, this many of them.
+    _ = win32.HidD_SetNumInputBuffers(file, 64);
+    var description: ?*win32.hidp_preparsed_data = null;
+    if (win32.HidD_GetPreparsedData(file, &description) == 0 or description == null) {
+        return .refused;
+    }
+    defer _ = win32.HidD_FreePreparsedData(description.?);
+    var lengths: win32.HIDP_CAPS = undefined;
+    if (win32.HidP_GetCaps(description.?, &lengths) != win32.HIDP_STATUS_SUCCESS) {
+        return .no_gamepad;
+    }
+    const has_reports: bool = lengths.InputReportByteLength > 0 and
+        lengths.InputReportByteLength <= HidLine.longest_report;
+    if (!has_reports) {
+        return .no_gamepad;
+    }
+
+    var name_buffer: [384]u8 = undefined;
+    var serial_buffer: [384]u8 = undefined;
+    var line: HidLine = .{
+        .shared = shared,
+        .vendor = found.vendor,
+        .product = found.product,
+        .kind = gamepads_file.kindOf(found.vendor, found.product),
+        .is_radio = found.isRadio(),
+        .is_first_interface = found.isFirstInterface(),
+        .given_name = hidText(file, win32.HidD_GetProductString, &name_buffer),
+        .file = file,
+        .lengths = lengths,
+        .reader = .{ .description = description },
+        .read_done = read_done,
+        .other_done = other_done,
+    };
+    if (!line.learnReports(found) and line.kind == .other) {
+        return .no_gamepad;
+    }
+    // By radio the serial number is the gamepad's address, the same that a Sony or a Switch gamepad says by cable.
+    const serial: []const u8 =
+        if (line.is_radio) hidText(file, win32.HidD_GetSerialNumberString, &serial_buffer) else "";
+    const address: ?[6]u8 = gamepads_file.addressOf(serial);
+    const id: u32 = if (address) |known| gamepads_file.identify(&known) else found.pathNumber();
+    const arrived_at: ?usize = shared.hold().arrive(id, line.is_radio);
+    shared.letGo();
+    line.place = arrived_at orelse return .refused;
+    gamepads_file.converse(&line);
+    if (line.is_reading) {
+        // The request writes into this thread's memory: it has to end before the thread does.
+        var count: win32.DWORD = 0;
+        _ = win32.CancelIoEx(file, &line.read_request);
+        _ = win32.GetOverlappedResult(file, &line.read_request, &count, 1);
+    }
+    shared.hold().leave(line.place);
+    shared.letGo();
+    return .gone;
+}
+
+/// All gamepads of this computer.
+const GamepadHub = struct {
+    shared: SharedPool = .{},
+    // Under the pool's lock: these three.
+    /// The HID gamepads that a thread talks with, and the devices to leave alone.
+    talks: [most_talks]Talk = @splat(.{}),
+    /// Where the gamepads of XInput's slots are in the pool; null for an empty slot.
+    xinput_places: [xinput_slot_count]?usize = @splat(null),
+    is_watching: bool = false,
+
+    /// Set when the program ends; null before the first look.
+    end_event: ?win32.HANDLE = null,
+    xinput: XInput = .{},
+    /// How each XInput gamepad's motors were last told to run.
+    xinput_motors: [xinput_slot_count]Motors = @splat(.{}),
+
+    const Talk = struct {
+        /// The number of its device's path; 0 where there is no talk.
+        path_number: u32 = 0,
+        is_going_on: bool = false,
+        /// When the device is asked again, after a talk that came to nothing. One that is no gamepad never is, unless
+        /// it is plugged in once more.
+        again_at_ms: u64 = maxInt(u64),
+    };
+
+    const most_talks: usize = 64;
+    /// How often somebody looks for new gamepads, in milliseconds. To ask XInput about an empty slot is slow - it looks
+    /// for a gamepad there each time - so no frame does it.
+    const look_again_ms: u32 = 1000;
+    /// How long a device that another program keeps for itself is left alone.
+    const refused_ms: u64 = 5000;
+    const stack_size: usize = 512 * 1024;
+
+    /// The talk with the device of this path, which nobody else begins now; null when there is one, or no room.
+    fn beginTalk(all: *GamepadHub, path_number: u32) ?*Talk {
+        _ = all.shared.hold();
+        defer all.shared.letGo();
+        var free: ?*Talk = null;
+        for (&all.talks) |*talk| {
+            if (talk.path_number == path_number) {
+                return null;
+            }
+            if (talk.path_number == 0 and free == null) {
+                free = talk;
+            }
+        }
+        if (free) |talk| {
+            talk.* = .{ .path_number = path_number, .is_going_on = true };
+        }
+        return free;
+    }
+
+    fn endTalk(all: *GamepadHub, talk: *Talk, end: TalkEnd) void {
+        _ = all.shared.hold();
+        defer all.shared.letGo();
+        talk.is_going_on = false;
+        switch (end) {
+            .gone => talk.* = .{},
+            .refused => talk.again_at_ms = wholeMilliseconds() + refused_ms,
+            .no_gamepad => {},
+        }
+    }
+
+    /// Forgets the devices left alone that are to be asked again, or are not plugged in any more.
+    fn forgetOldTalks(all: *GamepadHub, listed_numbers: []const u32) void {
+        _ = all.shared.hold();
+        defer all.shared.letGo();
+        for (&all.talks) |*talk| {
+            const is_listed: bool = indexOfScalar(u32, listed_numbers, talk.path_number) != null;
+            const is_old: bool = !is_listed or talk.again_at_ms <= wholeMilliseconds();
+            if (!talk.is_going_on and is_old) {
+                talk.* = .{};
+            }
+        }
+    }
+
+    /// A thread's work: one talk.
+    fn talkUntilGone(all: *GamepadHub, talk: *Talk, found: HidFound) void {
+        all.endTalk(talk, talkWithHidGamepad(&all.shared, &found));
+    }
+
+    /// Starts a talk with every HID gamepad that nobody talks with yet.
+    fn lookForHidGamepads(all: *GamepadHub) void {
+        const most_listed: usize = 256;
+        var devices: [most_listed]win32.RAWINPUTDEVICELIST = undefined;
+        var device_count: win32.UINT = devices.len;
+        const listed: win32.UINT =
+            win32.GetRawInputDeviceList(&devices, &device_count, @sizeOf(win32.RAWINPUTDEVICELIST));
+        if (listed > devices.len) {
+            return;
+        }
+        var numbers: [most_listed]u32 = undefined;
+        var number_count: usize = 0;
+        for (devices[0..listed]) |device| {
+            if (device.dwType != win32.RIM_TYPEHID) {
+                continue;
+            }
+            const found: HidFound = HidFound.init(device.hDevice) orelse continue;
+            const path_number: u32 = found.pathNumber();
+            numbers[number_count] = path_number;
+            number_count += 1;
+            const talk: *Talk = all.beginTalk(path_number) orelse continue;
+            const thread: std.Thread =
+                std.Thread.spawn(.{ .stack_size = stack_size }, talkUntilGone, .{ all, talk, found }) catch {
+                    all.endTalk(talk, .refused);
+                    continue;
+                };
+            thread.detach();
+        }
+        all.forgetOldTalks(numbers[0..number_count]);
+    }
+
+    /// Asks XInput about the slots that were empty.
+    fn lookForXInputGamepads(all: *GamepadHub) void {
+        const get_state: win32.XInputGetStateFn = all.xinput.get_state orelse return;
+        for (0..xinput_slot_count) |slot| {
+            _ = all.shared.hold();
+            const is_known: bool = all.xinput_places[slot] != null;
+            all.shared.letGo();
+            var state: win32.XINPUT_STATE = zeroes(win32.XINPUT_STATE);
+            if (is_known or get_state(@intCast(slot), &state) != 0) {
+                continue;
+            }
+            var identity: XInputIdentity = zeroes(XInputIdentity);
+            if (all.xinput.get_identity) |get_identity| {
+                _ = get_identity(1, @intCast(slot), 0, &identity);
+            }
+            const has_numbers: bool = identity.vendor != 0;
+            if (has_numbers and !native_loop.gamepadFilter().lets(identity.vendor, identity.product)) {
+                continue;
+            }
+            const kind: contract.GamepadKind = gamepads_file.kindOf(identity.vendor, identity.product);
+            var text: [48]u8 = undefined;
+            const socket: []const u8 = bufPrint(&text, "xinput {d} {x} {x}", .{
+                slot,
+                identity.vendor,
+                identity.product,
+            }) catch "xinput";
+            const pool: *gamepads_file.Pool = all.shared.hold();
+            defer all.shared.letGo();
+            const place: usize = pool.arrive(gamepads_file.identify(socket), false) orelse continue;
+            pool.introduce(place, .{ .kind = if (kind == .other and !has_numbers) .xbox_one else kind });
+            pool.tell(place, .{ .pad = gamepadOfXInput(state.Gamepad) });
+            all.xinput_places[slot] = place;
+        }
+    }
+
+    /// A thread's work: looks for new gamepads until the program ends.
+    fn watch(all: *GamepadHub, end_event: win32.HANDLE) void {
+        while (!all.shared.is_ending.load(.acquire)) {
+            all.lookForXInputGamepads();
+            all.lookForHidGamepads();
+            _ = win32.WaitForSingleObject(end_event, look_again_ms);
+        }
+        _ = all.shared.hold();
+        defer all.shared.letGo();
+        all.is_watching = false;
+    }
+
+    /// Starts the watch, once.
+    fn start(all: *GamepadHub) void {
+        if (all.end_event != null) {
+            return;
+        }
+        const end_event: win32.HANDLE = win32.CreateEventW(null, 1, 0, null) orelse return;
+        all.end_event = end_event;
+        all.xinput = lookUpXInput();
+        // Read here, before any other thread asks for it.
+        _ = native_loop.gamepadFilter();
+        all.is_watching = true;
+        const thread: std.Thread = std.Thread.spawn(.{ .stack_size = stack_size }, watch, .{ all, end_event }) catch {
+            all.is_watching = false;
+            console.log(.err, "windows: no thread could start to look for gamepads");
+            return;
+        };
+        thread.detach();
+    }
+
+    /// Reads XInput's gamepads that are there.
+    fn readXInput(all: *GamepadHub) void {
+        const get_state: win32.XInputGetStateFn = all.xinput.get_state orelse return;
+        for (0..xinput_slot_count) |slot| {
+            _ = all.shared.hold();
+            const known_place: ?usize = all.xinput_places[slot];
+            all.shared.letGo();
+            const place: usize = known_place orelse continue;
+            var state: win32.XINPUT_STATE = zeroes(win32.XINPUT_STATE);
+            const is_here: bool = get_state(@intCast(slot), &state) == 0;
+            const pool: *gamepads_file.Pool = all.shared.hold();
+            defer all.shared.letGo();
+            if (is_here) {
+                pool.tell(place, .{ .pad = gamepadOfXInput(state.Gamepad) });
+            } else {
+                pool.leave(place);
+                all.xinput_places[slot] = null;
+                all.xinput_motors[slot] = .{};
+            }
+        }
+    }
+
+    /// Tells XInput's gamepads how their motors should run, where that is news: they run until told otherwise.
+    fn runXInputMotors(all: *GamepadHub) void {
+        const set_state: win32.XInputSetStateFn = all.xinput.set_state orelse return;
+        const is_ending: bool = all.shared.is_ending.load(.acquire);
+        for (&all.xinput_motors, 0..) |*told, slot| {
+            const pool: *gamepads_file.Pool = all.shared.hold();
+            const place: ?usize = all.xinput_places[slot];
+            const asked: Motors = if (place) |known| pool.motorsOf(known, wholeMilliseconds()) else .{};
+            all.shared.letGo();
+            const wanted: Motors = if (is_ending) .{} else asked;
+            if (wanted.isSame(told.*)) {
+                continue;
+            }
+            told.* = wanted;
+            var vibration: win32.XINPUT_VIBRATION = .{
+                .wLeftMotorSpeed = @round(wanted.low * 65535),
+                .wRightMotorSpeed = @round(wanted.high * 65535),
+            };
+            _ = set_state(@intCast(slot), &vibration);
+        }
+    }
+
+    fn isAnybodyWorking(all: *GamepadHub) bool {
+        _ = all.shared.hold();
+        defer all.shared.letGo();
+        const is_talking: bool = for (&all.talks) |*talk| {
+            if (talk.is_going_on) {
+                break true;
+            }
+        } else false;
+        return all.is_watching or is_talking;
+    }
+};
+
+// lint:off module-var: the computer's gamepads, which threads of their own talk with
+var hub: GamepadHub = .{};
+
+/// The gamepads as they are now: the computer's, and a script's in the slots that it plays.
+pub fn gamepads() [gamepad_slots]?Gamepad {
+    hub.start();
+    hub.readXInput();
+    const slots: [gamepad_slots]?Gamepad = hub.shared.hold().look();
+    hub.shared.letGo();
+    hub.runXInputMotors();
+    return native_loop.withScriptedGamepads(slots);
+}
+
+/// Runs a gamepad's two motors, the heavy one (`low`) and the light one (`high`), for `rumble.milliseconds`; 0 of them
+/// stops both.
+pub fn setGamepadRumble(slot: GamepadSlot, rumble: Rumble) void {
+    hub.shared.hold().setRumble(slot, rumble, wholeMilliseconds());
+    hub.shared.letGo();
+    hub.runXInputMotors();
+}
+
+/// Ends the talks with the gamepads, each with a last packet that stops its motors. Waits for it a third of a second
+/// at most.
+pub fn stopGamepads() void {
+    const end_event: win32.HANDLE = hub.end_event orelse return;
+    hub.shared.is_ending.store(true, .release);
+    _ = win32.SetEvent(end_event);
+    hub.runXInputMotors();
+    const wait_ms: u32 = 5;
+    for (0..60) |_| {
+        if (!hub.isAnybodyWorking()) {
+            return;
+        }
+        win32.Sleep(wait_ms);
+    }
 }
 
 /// Standard error, each line prefixed with its level (`console.zig`).
@@ -1304,4 +2078,288 @@ pub fn keyName(key: contract.KeyboardKey, buffer: []u8) ?[]const u8 {
     }
     @memcpy(buffer[0..byte_count], name_bytes[0..byte_count]);
     return buffer[0..byte_count];
+}
+
+// ---- Tests: a HID gamepad's reports, by made-up capabilities ----
+
+/// The usages `first` to `last` of a page as `HidP_GetButtonCaps` gives them, their `DataIndex`es from `data_index` on.
+/// Of a single usage Windows leaves the places of `UsageMax` and `DataIndexMax` zero.
+fn madeButtons(
+    page: u16,
+    report: u8,
+    first: u16,
+    last: u16,
+    data_index: u16,
+) win32.HIDP_BUTTON_CAPS {
+    var caps: win32.HIDP_BUTTON_CAPS = zeroes(win32.HIDP_BUTTON_CAPS);
+    caps.UsagePage = page;
+    caps.ReportID = report;
+    caps.Range.UsageMin = first;
+    caps.Range.DataIndexMin = data_index;
+    if (last != first) {
+        caps.IsRange = 1;
+        caps.Range.UsageMax = last;
+        caps.Range.DataIndexMax = data_index + (last - first);
+    }
+    return caps;
+}
+
+/// One value of `bit_count` bits that says `least` to `most`, as `HidP_GetValueCaps` gives it.
+fn madeValue(
+    page: u16,
+    usage: u16,
+    data_index: u16,
+    bit_count: u16,
+    least: i32,
+    most: i32,
+) win32.HIDP_VALUE_CAPS {
+    var caps: win32.HIDP_VALUE_CAPS = zeroes(win32.HIDP_VALUE_CAPS);
+    caps.UsagePage = page;
+    caps.BitSize = bit_count;
+    caps.ReportCount = 1;
+    caps.LogicalMin = least;
+    caps.LogicalMax = most;
+    caps.Range.UsageMin = usage;
+    caps.Range.DataIndexMin = data_index;
+    return caps;
+}
+
+/// One entry of `HidP_GetData`'s answer: a button that is down, or a value's bits.
+fn madeData(data_index: u16, bits: u32) win32.HIDP_DATA {
+    return .{ .DataIndex = data_index, .Reserved = 0, .RawValue = bits };
+}
+
+const PartKind = @FieldType(HidReader.ReportPart, "stands_for");
+
+fn expectPart(
+    reader: *const HidReader,
+    data_index: usize,
+    kind: PartKind,
+    number: u8,
+) !void {
+    try expectEqual(kind, reader.parts[data_index].stands_for);
+    try expectEqual(number, reader.parts[data_index].number);
+}
+
+test "gamepads: made-up capabilities have the size of Windows' own" {
+    // By `hidpi.h`. A struct of another size would pass every test below and misread a real gamepad.
+    try expectEqual(@as(usize, 72), @sizeOf(win32.HIDP_BUTTON_CAPS));
+    try expectEqual(@as(usize, 72), @sizeOf(win32.HIDP_VALUE_CAPS));
+    try expectEqual(@as(usize, 8), @sizeOf(win32.HIDP_DATA));
+}
+
+test "gamepads: a HID gamepad's buttons are numbered as its capabilities list them" {
+    var alias: win32.HIDP_BUTTON_CAPS = madeButtons(0x09, 1, 9, 9, 30);
+    alias.IsAlias = 1;
+    const buttons = [_]win32.HIDP_BUTTON_CAPS{
+        madeButtons(0x09, 1, 1, 3, 10),
+        // A maker's own page, and a second name for a button: neither counts.
+        madeButtons(0xff00, 1, 1, 4, 20),
+        alias,
+        // One usage alone, of another page.
+        madeButtons(0x0c, 1, 0x223, 0x223, 3),
+        // Another report's go on where the first's ended.
+        madeButtons(0x09, 2, 4, 5, 0),
+    };
+    var reader: HidReader = .{};
+    reader.number(&buttons, &.{});
+    try expectPart(&reader, 10, .button, 0);
+    try expectPart(&reader, 11, .button, 1);
+    try expectPart(&reader, 12, .button, 2);
+    try expectPart(&reader, 3, .button, 3);
+    try expectPart(&reader, 0, .button, 4);
+    try expectPart(&reader, 1, .button, 5);
+    try expectEqual(@as(u8, 1), reader.parts[3].report);
+    try expectEqual(@as(u8, 2), reader.parts[1].report);
+    for ([_]usize{ 2, 4, 13, 20, 23, 30 }) |untouched| {
+        try expectPart(&reader, untouched, .nothing, 0);
+    }
+}
+
+test "gamepads: a HID gamepad's axes are numbered in DirectInput's order, its hats as they come" {
+    const values = [_]win32.HIDP_VALUE_CAPS{
+        madeValue(0x01, 0x39, 0, 4, 0, 7), // a hat
+        madeValue(0x01, 0x35, 1, 8, 0, 255), // Rz
+        madeValue(0x01, 0x36, 2, 8, 0, 255), // a slider
+        madeValue(0x01, 0x31, 3, 8, 0, 255), // Y
+        madeValue(0xff00, 0x20, 4, 8, 0, 255), // the maker's own
+        madeValue(0x01, 0x30, 5, 8, 0, 255), // X
+        madeValue(0x01, 0x32, 6, 8, 0, 255), // Z
+        madeValue(0x01, 0x39, 7, 4, 0, 7), // a second hat
+    };
+    var reader: HidReader = .{};
+    reader.number(&.{}, &values);
+    // There is no Rx and no Ry, so Rz is the fourth axis, not the sixth.
+    try expectPart(&reader, 5, .axis, 0);
+    try expectPart(&reader, 3, .axis, 1);
+    try expectPart(&reader, 6, .axis, 2);
+    try expectPart(&reader, 1, .axis, 3);
+    try expectPart(&reader, 2, .axis, 4);
+    try expectPart(&reader, 0, .hat, 0);
+    try expectPart(&reader, 7, .hat, 1);
+    try expectPart(&reader, 4, .nothing, 0);
+}
+
+test "gamepads: a run of values is numbered usage by usage, and a wheel's pedals have their places" {
+    var run: win32.HIDP_VALUE_CAPS = madeValue(0x01, 0x30, 8, 8, 0, 255);
+    run.IsRange = 1;
+    run.Range.UsageMax = 0x35;
+    run.Range.DataIndexMax = 13;
+    var reader: HidReader = .{};
+    reader.number(&.{}, &.{run});
+    for (0..6) |offset| {
+        try expectPart(&reader, 8 + offset, .axis, @intCast(offset));
+    }
+
+    const wheel = [_]win32.HIDP_VALUE_CAPS{
+        madeValue(0x02, 0xbb, 0, 8, 0, 255), // throttle
+        madeValue(0x02, 0xc5, 1, 8, 0, 255), // brake
+        madeValue(0x02, 0xc4, 2, 8, 0, 255), // accelerator
+        madeValue(0x02, 0xc8, 3, 16, 0, 65535), // steering
+    };
+    reader = .{};
+    reader.number(&.{}, &wheel);
+    try expectPart(&reader, 3, .axis, 0);
+    try expectPart(&reader, 2, .axis, 1);
+    try expectPart(&reader, 1, .axis, 2);
+    try expectPart(&reader, 0, .axis, 3);
+}
+
+test "gamepads: what a HID gamepad has beyond the room for it is left out" {
+    var values: [39]win32.HIDP_VALUE_CAPS = undefined;
+    // 33 sliders where 32 axes have room, 5 hats where 4 have, and an X past the last part.
+    for (values[0..33], 0..) |*value, index| {
+        value.* = madeValue(0x01, 0x36, @intCast(200 + index), 8, 0, 255);
+    }
+    for (values[33..38], 0..) |*value, index| {
+        value.* = madeValue(0x01, 0x39, @intCast(300 + index), 4, 0, 7);
+    }
+    values[38] = madeValue(0x01, 0x30, HidReader.most_parts, 8, 0, 255);
+    const buttons = [_]win32.HIDP_BUTTON_CAPS{
+        madeButtons(0x09, 0, 1, 130, 0),
+        madeButtons(0x09, 0, 131, 131, 600),
+    };
+    var reader: HidReader = .{};
+    reader.number(&buttons, &values);
+    try expectPart(&reader, 127, .button, 127);
+    try expectPart(&reader, 128, .nothing, 0);
+    // X is first in DirectInput's order but has no part to be in, so it takes no number from the sliders.
+    try expectPart(&reader, 200, .axis, 0);
+    try expectPart(&reader, 231, .axis, 31);
+    try expectPart(&reader, 232, .nothing, 0);
+    try expectPart(&reader, 303, .hat, 3);
+    try expectPart(&reader, 304, .nothing, 0);
+}
+
+test "gamepads: a run of all 65,536 usages is counted without overflow" {
+    var every_value: win32.HIDP_VALUE_CAPS = madeValue(0xff00, 0, 0, 8, 0, 255);
+    every_value.IsRange = 1;
+    every_value.Range.UsageMax = 0xffff;
+    every_value.Range.DataIndexMax = 0xffff;
+    var reader: HidReader = .{};
+    reader.number(&.{madeButtons(0x09, 0, 0, 0xffff, 0)}, &.{every_value});
+    try expectPart(&reader, 0, .button, 0);
+    try expectPart(&reader, 127, .button, 127);
+}
+
+test "gamepads: a report says which of its own buttons are down, and leaves those of other reports" {
+    const buttons = [_]win32.HIDP_BUTTON_CAPS{ madeButtons(0x09, 1, 1, 3, 0), madeButtons(0x09, 2, 4, 5, 3) };
+    var reader: HidReader = .{};
+    reader.number(&buttons, &.{});
+    const down: *const [128]bool = &reader.raw.buttons;
+
+    reader.take(1, &.{ madeData(0, 1), madeData(2, 1) });
+    try expectEqual([5]bool{ true, false, true, false, false }, down[0..5].*);
+    reader.take(2, &.{madeData(4, 1)});
+    try expectEqual([5]bool{ true, false, true, false, true }, down[0..5].*);
+    reader.take(1, &.{madeData(1, 1)});
+    try expectEqual([5]bool{ false, true, false, false, true }, down[0..5].*);
+    reader.take(2, &.{});
+    try expectEqual([5]bool{ false, true, false, false, false }, down[0..5].*);
+}
+
+test "gamepads: a report's bits become axes from -1 to 1" {
+    const values = [_]win32.HIDP_VALUE_CAPS{
+        madeValue(0x01, 0x30, 0, 8, 0, 255),
+        madeValue(0x01, 0x31, 1, 8, -127, 127),
+        madeValue(0x01, 0x32, 2, 10, -512, 511),
+        // Both say their most as -1, and mean all their bits.
+        madeValue(0x01, 0x33, 3, 8, 0, -1),
+        madeValue(0x01, 0x34, 4, 16, 0, -1),
+        madeValue(0x01, 0x35, 5, 16, -32768, 32767),
+    };
+    var reader: HidReader = .{};
+    reader.number(&.{}, &values);
+    const axes: *const [32]f32 = &reader.raw.axes;
+
+    reader.take(0, &.{
+        madeData(0, 0),
+        madeData(1, 0x81), // -127 in 8 bits
+        madeData(2, 0x200), // -512 in 10 bits
+        madeData(3, 0),
+        madeData(4, 0),
+        madeData(5, 0x8000),
+    });
+    try expectEqual([6]f32{ -1, -1, -1, -1, -1, -1 }, axes[0..6].*);
+    reader.take(0, &.{
+        madeData(0, 255),
+        madeData(1, 0x7f),
+        madeData(2, 0x1ff),
+        madeData(3, 255),
+        madeData(4, 65535),
+        madeData(5, 0x7fff),
+    });
+    try expectEqual([6]f32{ 1, 1, 1, 1, 1, 1 }, axes[0..6].*);
+
+    // 51 is a fifth of 255; 0xc0 is -64, which is 63 of the 254 steps up from -127.
+    reader.take(0, &.{ madeData(0, 51), madeData(1, 0xc0) });
+    try expectApproxEqAbs(@as(f32, -0.6), axes[0], 1e-6);
+    try expectApproxEqAbs(@as(f32, -0.503937), axes[1], 1e-6);
+    // An axis that a report is silent about stays where it was, and one past its most stops there.
+    try expectEqual(@as(f32, 1), axes[2]);
+    reader.take(0, &.{madeData(0, 300)});
+    try expectEqual(@as(f32, 1), axes[0]);
+}
+
+test "gamepads: a report's hats become directions, clockwise from up" {
+    const values = [_]win32.HIDP_VALUE_CAPS{
+        madeValue(0x01, 0x39, 0, 4, 0, 7), // eight ways, from 0
+        madeValue(0x01, 0x39, 1, 4, 1, 4), // four ways, from 1
+    };
+    var reader: HidReader = .{};
+    reader.number(&.{}, &values);
+    const up: u8 = gamepads_file.hat_up;
+    const right: u8 = gamepads_file.hat_right;
+    const down: u8 = gamepads_file.hat_down;
+    const left: u8 = gamepads_file.hat_left;
+
+    const eight_ways = [_]u8{ up, up | right, right, right | down, down, down | left, left, left | up };
+    for (eight_ways, 0..) |directions, position| {
+        reader.take(0, &.{madeData(0, @intCast(position))});
+        try expectEqual(directions, reader.raw.hats[0]);
+    }
+    const four_ways = [_]u8{ up, right, down, left };
+    for (four_ways, 1..) |directions, position| {
+        reader.take(0, &.{madeData(1, @intCast(position))});
+        try expectEqual(directions, reader.raw.hats[1]);
+    }
+    // At rest a hat says a number that is none of its positions.
+    for ([_]u32{ 0, 5, 15 }) |at_rest| {
+        reader.take(0, &.{madeData(1, 4)});
+        reader.take(0, &.{madeData(1, at_rest)});
+        try expectEqual(@as(u8, 0), reader.raw.hats[1]);
+    }
+    reader.take(0, &.{madeData(0, 8)});
+    try expectEqual(@as(u8, 0), reader.raw.hats[0]);
+}
+
+test "gamepads: what a report says of no known part changes nothing" {
+    var reader: HidReader = .{};
+    reader.number(&.{madeButtons(0x09, 0, 1, 1, 0)}, &.{madeValue(0x01, 0x30, 1, 8, 0, 255)});
+    reader.take(0, &.{ madeData(0, 1), madeData(1, 255) });
+    const before: gamepads_file.RawPad = reader.raw;
+    // A part that stands for nothing, the first past the last, and the farthest there can be.
+    reader.take(0, &.{ madeData(0, 1), madeData(1, 255), madeData(7, 1) });
+    reader.take(0, &.{ madeData(0, 1), madeData(HidReader.most_parts, 1), madeData(0xffff, 1) });
+    try expectEqual(before, reader.raw);
 }

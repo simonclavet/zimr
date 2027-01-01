@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const contract = @import("contract.zig");
+const gamepads_file = @import("../gamepads.zig");
 const web = @import("../web.zig");
 const types = @import("../types.zig");
 const dom = web.dom;
@@ -28,6 +29,11 @@ const AudioRenderTiming = contract.AudioRenderTiming;
 pub const audio_output_kind: AudioOutputKind = .pull_on_main_thread;
 const GamepadSlot = contract.GamepadSlot;
 const Gamepad = contract.Gamepad;
+const PagePad = gamepads_file.PagePad;
+const PageReader = gamepads_file.PageReader;
+const PageSystem = gamepads_file.PageSystem;
+const bufPrint = std.fmt.bufPrint;
+const gamepad_slots = contract.gamepad_slots;
 const Rumble = contract.Rumble;
 
 /// The browser's console.
@@ -387,36 +393,141 @@ pub fn takeAudioNoticeBytes(notice_bytes: []u8, notice_byte_count: usize) usize 
     return web.dom.audio_take_notice_bytes(notice_bytes, @intCast(notice_byte_count));
 }
 
-/// The gamepad in a slot, as the browser reads it (`navigator.getGamepads()`): its buttons in the standard gamepad's
-/// order - the contract's - and its axes; null for an empty slot. A browser shows a page its gamepads only once a
-/// button is pressed while the page has the focus.
-pub fn gamepad(slot: GamepadSlot) ?Gamepad {
-    const button_count: usize = @typeInfo(contract.GamepadButton).@"enum".field_names.len;
-    const axis_count: usize = @typeInfo(contract.GamepadAxis).@"enum".field_names.len;
-    var values: [21]f32 = undefined;
-    comptime {
-        if (button_count + axis_count != 21) {
-            @compileError("the page writes 17 buttons and 4 axes");
+// ---- Gamepads ----
+
+/// The page's gamepads. A browser shows a page its gamepads once a button is pressed while the page has the focus.
+const PageGamepads = struct {
+    pool: gamepads_file.Pool = .{},
+    known: [gamepads_file.most_devices]Known = @splat(.{}),
+
+    /// A gamepad that the browser has shown before.
+    const Known = struct {
+        /// Its index in the browser's list, and the number of its id there; 0 where this place is free.
+        index: f32 = 0,
+        id_number: f32 = 0,
+        /// Its place in the pool; null for one that the app does not get to see.
+        place: ?usize = null,
+        /// Whether Steam made it, out of another gamepad or of a Steam Deck's own buttons.
+        is_steams: bool = false,
+        reader: PageReader = undefined,
+
+        fn isOf(known: *const Known, record: *const dom.GamepadRecord) bool {
+            return known.index == record.index and known.id_number == record.id_number;
+        }
+    };
+
+    /// Learns who a gamepad is that the browser shows for the first time; null when there is no room for one more.
+    fn meet(
+        all: *PageGamepads,
+        record: *const dom.GamepadRecord,
+        page_pad: *const PagePad,
+    ) ?*Known {
+        const known: *Known = for (&all.known) |*known| {
+            if (known.id_number == 0) {
+                break known;
+            }
+        } else return null;
+        var id_buffer: [256]u8 = undefined;
+        const id: []const u8 = dom.gamepad_id(@trunc(record.index), &id_buffer);
+        const label: gamepads_file.Label = gamepads_file.labelOfPage(id);
+        const system: PageSystem = std.enums.fromInt(PageSystem, dom.gamepad_system()) orelse .other;
+        // A page is not told how Steam started the browser. `hideSteams` hides Steam's gamepads beside others.
+        const filter: gamepads_file.Filter = .{ .has_steams = true };
+        known.* = .{
+            .index = record.index,
+            .id_number = record.id_number,
+            .is_steams = gamepads_file.isSteams(label.vendor, label.product),
+            .reader = PageReader.init(label, page_pad, system),
+        };
+        if (filter.lets(label.vendor, label.product)) {
+            // The browser says no serial number: who comes back to its old index under its old name is the same one.
+            var text: [300]u8 = undefined;
+            const identity: []const u8 = bufPrint(&text, "{d} {s}", .{ record.index, id }) catch id;
+            known.place = all.pool.arrive(gamepads_file.identify(identity), false);
+        }
+        if (known.place) |place| {
+            all.pool.introduce(place, .{
+                .kind = known.reader.kind,
+                .name = gamepads_file.displayName(label.vendor, label.name),
+            });
+        }
+        return known;
+    }
+
+    /// What every gamepad of the page says now.
+    fn look(all: *PageGamepads) [gamepad_slots]?Gamepad {
+        var buffer: [gamepads_file.most_devices]dom.GamepadRecord = undefined;
+        const records: []const dom.GamepadRecord = dom.gamepads_read(&buffer);
+        for (&all.known) |*known| {
+            const is_here: bool = for (records) |*record| {
+                if (known.isOf(record)) {
+                    break true;
+                }
+            } else false;
+            if (known.id_number != 0 and !is_here) {
+                if (known.place) |place| {
+                    all.pool.leave(place);
+                }
+                known.* = .{};
+            }
+        }
+        for (records) |*record| {
+            const page_pad: PagePad = .{
+                .is_standard = record.is_standard != 0,
+                .button_count = @trunc(record.button_count),
+                .axis_count = @trunc(record.axis_count),
+                .buttons = record.buttons,
+                .axes = record.axes,
+            };
+            const known: *Known = for (&all.known) |*known| {
+                if (known.isOf(record)) {
+                    break known;
+                }
+            } else all.meet(record, &page_pad) orelse continue;
+            if (known.place) |place| {
+                all.pool.tell(place, .{ .pad = known.reader.read(&page_pad) });
+            }
+        }
+        all.hideSteams();
+        return all.pool.look();
+    }
+
+    /// Hides Steam's gamepads while there is another one: it is most likely the one they are made from.
+    fn hideSteams(all: *PageGamepads) void {
+        const has_others: bool = for (&all.known) |*known| {
+            if (known.place != null and !known.is_steams) {
+                break true;
+            }
+        } else false;
+        for (&all.known) |*known| {
+            if (has_others and known.is_steams) {
+                all.pool.silence(known.place orelse continue);
+            }
         }
     }
-    if (dom.gamepad_state(slot, &values) == 0) {
-        return null;
-    }
-    var read: Gamepad = .{ .buttons = .initFill(0), .axes = .initFill(0) };
-    for (0..button_count) |index| {
-        read.buttons.set(@fromBackingInt(@intCast(index)), values[index]);
-    }
-    for (0..axis_count) |index| {
-        read.axes.set(@fromBackingInt(@intCast(index)), values[button_count + index]);
-    }
-    return read;
+};
+
+// lint:off module-var: the page's gamepads, asked once a frame by the engine
+var page_gamepads: PageGamepads = .{};
+
+/// The gamepads as they are now, each in its slot.
+pub fn gamepads() [gamepad_slots]?Gamepad {
+    return page_gamepads.look();
 }
 
 /// A dual-rumble effect: the heavy motor (`low`) on the gamepad's left, the light one (`high`) on its right, as the
 /// standard gamepad's `vibrationActuator` names them. Nothing happens on a gamepad without haptics.
 pub fn setGamepadRumble(slot: GamepadSlot, rumble: Rumble) void {
-    dom.gamepad_vibrate(slot, rumble.low, rumble.high, rumble.milliseconds);
+    for (&page_gamepads.known) |*known| {
+        const place: usize = known.place orelse continue;
+        if (page_gamepads.pool.slotOf(place) == slot) {
+            dom.gamepad_shake(@trunc(known.index), rumble.low, rumble.high, rumble.milliseconds);
+        }
+    }
 }
+
+/// Nothing to do: the browser ends a page's effects with the page.
+pub fn stopGamepads() void {}
 
 // The requests written here, compiled in every build that runs on this platform - so a mistake in one fails the build
 // before the engine calls it. A refusal cannot be named: compiling it is the refusal.

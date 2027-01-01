@@ -164,7 +164,11 @@ pub const Size = struct {
     scale: f32,
 };
 
-/// A gamepad's slot, from 0: it keeps its slot from connection to disconnection.
+/// How many gamepads an app can have at one time, each in a slot of its own.
+pub const gamepad_slots: usize = 8;
+
+/// A gamepad's slot, from 0: it keeps its slot from connection to disconnection, and finds it again when it comes back
+/// while nobody else took it.
 pub const GamepadSlot = u8;
 
 /// Something that happened, as a platform reports it to the engine.
@@ -206,8 +210,6 @@ pub const Event = union(enum) {
     fullscreen_changed: bool,
     /// Text from the clipboard: the outcome of `requestPaste`, or the system's own paste command.
     paste: Text,
-    gamepad_connected: GamepadSlot,
-    gamepad_disconnected: GamepadSlot,
 };
 
 // ---- What requests take ----
@@ -368,10 +370,61 @@ pub const GamepadButton = enum(u5) {
 /// A gamepad's stick axes, each from -1 to 1, positive to the right and down.
 pub const GamepadAxis = enum(u2) { left_x, left_y, right_x, right_y };
 
-/// A gamepad's state: each button from 0 (released) to 1 (fully pressed; triggers are analog), each axis from -1 to 1.
+/// `text`, cut to `room` bytes where it is longer, between two characters: a cut before a UTF-8 continuation byte
+/// (10xxxxxx) would split one, so it moves back.
+fn cutText(text: []const u8, room: usize) []const u8 {
+    var kept: usize = @min(text.len, room);
+    while (kept > 0 and kept < text.len and text[kept] & 0xc0 == 0x80) {
+        kept -= 1;
+    }
+    return text[0..kept];
+}
+
+/// What a gamepad is, which says what is printed on its buttons (`gamepads.buttonName`).
+pub const GamepadKind = enum(u8) {
+    /// Another make, whose buttons most likely carry the letters of an Xbox gamepad.
+    other,
+    xbox_360,
+    /// An Xbox One gamepad, or a newer one (Series X and S), whose middle buttons are View and Menu.
+    xbox_one,
+    playstation_3,
+    playstation_4,
+    playstation_5,
+    /// A Switch Pro Controller, or another gamepad with Nintendo's letters: A to the right, B below.
+    switch_pro,
+    /// Two Joy-Cons as one gamepad, a half in each hand.
+    joycon_pair,
+    /// One Joy-Con by itself, held sideways.
+    joycon_left,
+    joycon_right,
+};
+
+/// A gamepad: what it says now, what it is, and who it is. As it stands here - `.{}` - every button is up and the
+/// sticks are centered.
 pub const Gamepad = struct {
-    buttons: std.EnumArray(GamepadButton, f32),
-    axes: std.EnumArray(GamepadAxis, f32),
+    /// Each from 0 (released) to 1 (fully pressed; triggers are analog).
+    buttons: std.EnumArray(GamepadButton, f32) = .initFill(0),
+    /// Each from -1 to 1.
+    axes: std.EnumArray(GamepadAxis, f32) = .initFill(0),
+    kind: GamepadKind = .other,
+    /// Who it is: the same number when this gamepad comes back, as far as its system can tell it from another one.
+    id: u32 = 0,
+    name_bytes: [name_room]u8 = @splat(0),
+    name_len: u8 = 0,
+
+    pub const name_room: usize = 48;
+
+    /// Its name, for a person to read: "PS5 Controller".
+    pub fn name(pad: *const Gamepad) []const u8 {
+        return pad.name_bytes[0..pad.name_len];
+    }
+
+    /// Sets the name from UTF-8 `text`, cut to the room there is (`cutText`).
+    pub fn setName(pad: *Gamepad, text: []const u8) void {
+        const kept: []const u8 = cutText(text, pad.name_bytes.len);
+        @memcpy(pad.name_bytes[0..kept.len], kept);
+        pad.name_len = @intCast(kept.len);
+    }
 };
 
 /// A gamepad's two rumble motors, each from 0 to 1 - the heavy low-frequency one and the light high-frequency one -
@@ -402,15 +455,11 @@ pub const Monitor = struct {
         return monitor.name_bytes[0..monitor.name_len];
     }
 
-    /// Sets the name from UTF-8 `text`, cut at a character boundary when longer than `name_bytes`: a UTF-8
-    /// continuation byte (10xxxxxx) at the cut would split a character, so the cut moves back.
+    /// Sets the name from UTF-8 `text`, cut to the room there is (`cutText`).
     pub fn setName(monitor: *Monitor, text: []const u8) void {
-        var kept: usize = @min(text.len, monitor.name_bytes.len);
-        while (kept > 0 and kept < text.len and text[kept] & 0xc0 == 0x80) {
-            kept -= 1;
-        }
-        @memcpy(monitor.name_bytes[0..kept], text[0..kept]);
-        monitor.name_len = @intCast(kept);
+        const kept: []const u8 = cutText(text, monitor.name_bytes.len);
+        @memcpy(monitor.name_bytes[0..kept.len], kept);
+        monitor.name_len = @intCast(kept.len);
     }
 };
 
@@ -675,9 +724,12 @@ pub const requests = [_]Request{
     // of a platform's paths is playing.
     .{ .name = "audioOutputLatencyMilliseconds", .signature = fn () f64 },
     .{ .name = "audioOutputName", .signature = fn () []const u8 },
-    // The gamepad in a slot, or null when none is connected there.
-    .{ .name = "gamepad", .signature = fn (slot: GamepadSlot) ?Gamepad },
+    // The gamepads as they are now, each in its slot; null in a slot that is empty. Asked once a frame: a button that
+    // went down and up between two frames is down in the one that asks next.
+    .{ .name = "gamepads", .signature = fn () [gamepad_slots]?Gamepad },
     .{ .name = "setGamepadRumble", .signature = fn (slot: GamepadSlot, rumble: Rumble) void },
+    // Stops the motors and lets go of the gamepads, as the program ends: one that shakes then would go on.
+    .{ .name = "stopGamepads", .signature = fn () void },
     .{ .name = "log", .signature = fn (level: std.log.Level, text: []const u8) void },
 };
 

@@ -651,6 +651,9 @@ pub const App = struct {
     /// Returns whether the run was clean: nothing from the validation layer, no error logged - a leak among them -
     /// and every line of its script run, when it ran one.
     pub fn finishNative(self: *App) bool {
+        if (comptime host.kind == .native or host.kind == .headless) {
+            platform.current.stopGamepads();
+        }
         const counts: native_loop.Counts = switch (comptime host.kind) {
             .native => native_loop.finish(),
             .headless => native_loop.headless.finish(),
@@ -4306,6 +4309,16 @@ pub fn isMouseButtonReleased(
     return input.isMouseButtonReleased(in, button);
 }
 
+/// Whether a button went down on any gamepad: a person moves through the interface with the one in their hands.
+fn isPressedOnAnyGamepad(state: *const input.InputState, button: types.GamepadButton) bool {
+    for (0..input.max_gamepads) |slot| {
+        if (input.isGamepadButtonPressed(state, @intCast(slot), button)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 pub const UiHost = struct {
     ctx: ui.UiContext,
     shapes: shapes2d.ShapesTextureState,
@@ -4388,12 +4401,12 @@ pub const UiHost = struct {
             .touch_count = getTouchPointCount(f.input),
             .touch_pos = .{ getTouchPosition(f.input, 0), getTouchPosition(f.input, 1) },
             .delta_time = f.time.delta_time,
-            .nav_up = input.isGamepadButtonPressed(f.input, 0, .left_face_up),
-            .nav_down = input.isGamepadButtonPressed(f.input, 0, .left_face_down),
-            .nav_left = input.isGamepadButtonPressed(f.input, 0, .left_face_left),
-            .nav_right = input.isGamepadButtonPressed(f.input, 0, .left_face_right),
-            .nav_confirm = input.isGamepadButtonPressed(f.input, 0, .right_face_down),
-            .nav_cancel = input.isGamepadButtonPressed(f.input, 0, .right_face_right),
+            .nav_up = isPressedOnAnyGamepad(f.input, .left_face_up),
+            .nav_down = isPressedOnAnyGamepad(f.input, .left_face_down),
+            .nav_left = isPressedOnAnyGamepad(f.input, .left_face_left),
+            .nav_right = isPressedOnAnyGamepad(f.input, .left_face_right),
+            .nav_confirm = isPressedOnAnyGamepad(f.input, .right_face_down),
+            .nav_cancel = isPressedOnAnyGamepad(f.input, .right_face_right),
         };
         // The keys, from the engine's input state; their held durations count on from last frame's snapshot, which
         // the context still holds.
@@ -5507,8 +5520,8 @@ var frame_pacer: FramePacer = .{};
 /// Reads every gamepad slot from the platform into the input state, before the app's update: what the app's gamepad
 /// queries answer this frame (`input.setGamepad`).
 fn readGamepads(app: *App) void {
-    for (0..input.max_gamepads) |slot| {
-        input.setGamepad(&app.input_state, slot, platform.current.gamepad(@intCast(slot)));
+    for (platform.current.gamepads(), 0..) |pad, slot| {
+        input.setGamepad(&app.input_state, slot, pad);
     }
 }
 
@@ -5938,11 +5951,7 @@ fn receiveEvent(event: contract.Event) void {
         // Each frame reads the drawing area's size from the surface itself, so a resize needs no record here.
         .resized => {},
         // No platform reports these yet, and the engine has nothing to do for them so far.
-        .composition,
-        .quit_requested,
-        .gamepad_connected,
-        .gamepad_disconnected,
-        => {},
+        .composition, .quit_requested => {},
     }
     dispatchInput(event);
 }
