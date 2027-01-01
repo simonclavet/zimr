@@ -153,6 +153,14 @@
       "functions": []
     },
     {
+      "name": "molecule_life",
+      "module": "compute",
+      "stars": 4,
+      "title": "zimr - molecule life",
+      "description": "particle life where the atoms are molecules, pairs of particles of chosen kinds held a bond length apart: the two halves of a molecule never feel each other, the kind rules still hold between molecules, and a tap on the kind table makes or unmakes a molecule",
+      "functions": []
+    },
+    {
       "name": "particle_life_3d",
       "module": "compute",
       "stars": 4,

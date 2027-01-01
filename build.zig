@@ -4443,6 +4443,9 @@ const gallery_shot_recipes = [_]GalleryShotRecipe{
     },
     // particle_life opens on an even mist of lights: its cells and worms take about ten seconds to form.
     .{ .name = "particle_life", .frames = 600 },
+    // molecule_life is particle_life's atoms made into little pairs: its few molecules find their dance at about the
+    // same pace.
+    .{ .name = "molecule_life", .frames = 600 },
     // The same mist in a room: its first ships leave after ten seconds, too.
     .{ .name = "particle_life_3d", .frames = 900 },
     // forest_light makes its land in the first forty frames, and its light settles over the next three hundred.
@@ -5088,6 +5091,13 @@ fn configureGltfTextured(ctx: AppContext, mod: *Module) void {
 /// Particle life's own shaders, in `examples/particle_life/shaders/`.
 fn configureParticleLife(ctx: AppContext, mod: *Module) void {
     const shader_dir: LazyPath = ctx.b.path("examples/particle_life/shaders");
+    ctx.addShaderDepFrom(mod, "life_light_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "life_light_fs", shader_dir);
+}
+
+/// Molecule life's own shaders, in `examples/molecule_life/shaders/`: the same lights as particle life's.
+fn configureMoleculeLife(ctx: AppContext, mod: *Module) void {
+    const shader_dir: LazyPath = ctx.b.path("examples/molecule_life/shaders");
     ctx.addShaderDepFrom(mod, "life_light_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "life_light_fs", shader_dir);
 }
@@ -10612,6 +10622,17 @@ pub fn build(b: *std.Build) void {
             }},
             .configure = configureParticleLife,
         },
+        // Molecule life: particle life's atoms made into little pairs of kinds, which do not feel each other; the kind
+        // rules still hold between different molecules. There is one molecule for each kind pair chosen in the panel.
+        .{
+            .name = "molecule_life",
+            .title = "zimr - molecule life",
+            .compute_kernels = &.{.{
+                .basename = "molecule_life_kernels",
+                .entries = &.{ "countCells", "sumCells", "placeInCells", "gather", "link", "live", "bond" },
+            }},
+            .configure = configureMoleculeLife,
+        },
         // The same life in a room, drawn as space is: its rules, its panel and its kernels are particle_life's files.
         .{
             .name = "particle_life_3d",
@@ -12117,6 +12138,11 @@ pub fn build(b: *std.Build) void {
             .step = "test-particle-life",
             .root = "examples/particle_life/life_kernels_tests.zig",
             .says = "particle_life's kernels against a look at everybody, and its rules",
+        },
+        .{
+            .step = "test-molecule-life",
+            .root = "examples/molecule_life/molecule_life_kernels_tests.zig",
+            .says = "molecule_life's kernels: a molecule's two particles never feel each other, and its kind pairs",
         },
     }) |demo| {
         const kompute_test_mod: *Module = b.createModule(.{
@@ -14626,6 +14652,7 @@ pub fn build(b: *std.Build) void {
             "examples/fluid_sort/sort_kernels_tests.zig",
             "examples/motion_matching/kernels_tests.zig",
             "examples/particle_life/life_kernels_tests.zig",
+            "examples/molecule_life/molecule_life_kernels_tests.zig",
             "examples/zimrnum_fit/kernels_tests.zig",
             "examples/zimrnum_flow/kernels_tests.zig",
             "examples/zimrnum_flow/network_tests.zig",
