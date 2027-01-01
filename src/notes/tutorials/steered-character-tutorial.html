@@ -408,6 +408,12 @@ pub const SteeringSettings = struct {
     /// facing is asked.
     turning_share: f32 = 0,
     facing_seconds: f32 = 0.25,
+    /// HOW MANY TIMES AS FAST AS CAPTURED ITS TAKES PLAY, at most, while it is asked to go faster than they go. Asked
+    /// for twice their speed it steps 1.4 times as fast and strides 1.4 times as far, about as somebody who walks or
+    /// runs does. At 1 its strides alone make up for it, and no leg is long enough: turned right about at 6 m/s it
+    /// began to run back by a take of 1.5, its strides were 4.7 times as long, and for half a second both of its feet
+    /// lay up to 1.9 m behind it (Dec 29). Not in a stretch, and not while it keeps its balance (`BalanceSettings`).
+    most_pace: f32 = 1,
 };</code></pre>
 </details>
 

@@ -430,6 +430,11 @@ pub const updateTexture = wgpu_app.updateTexture;
 pub const FastestClock = @import("fastest_clock.zig").FastestClock;
 pub const FixedClock = @import("fixed_clock.zig").FixedClock;
 pub const Pace = @import("fixed_clock.zig").Pace;
+/// Who plays at this machine, and which part of the screen each sees: the couch, before any network.
+pub const seats = @import("seats.zig");
+pub const Halves = seats.Halves;
+pub const Cut = seats.Cut;
+pub const Hands = seats.Hands;
 /// One thing made as another of its kind is, each in memory of its own: `z.makeSame(Body, &twin, &first, &.{})`.
 pub const makeSame = @import("same_state.zig").makeSame;
 pub const easings = @import("easings.zig");
