@@ -2,20 +2,16 @@
 //!
 //!     Tool       what is swung: its weight, where the hands hold it, where its edge is
 //!     Settings   how strong the arms are, how far they swing, and what they forgive
-//!     Blow       the timing: a tap raises the tool, the next press brings it down for as long as the finger stays
+//!     Meter      the bar on the screen that is the swing: where to press and to release, and how long all takes
+//!     Blow       the timing: a press brings the tool down, and it goes up again when the finger leaves
 //!     Figure     a body of seventeen joints, as whoever moves it has it at this moment
 //!     Swing      the three together: the tool on its way, and the figure turned, bent and reaching to hold it
 //!
-//! NOTHING IS PLAYED BACK. A blow is one number, how far the tool still has to come (`Blow.way`), moved by forces:
-//!
-//!     raised         the arms lift the tool with a part of their strength: a heavy one goes up more slowly
-//!     let fall       they pull it down with all of it. At the touch it has the speed that work gives to weight,
-//!                    v = sqrt(2 F s / m): a longer way, a stronger pull or a lighter tool make it faster
-//!     met            what it met takes it in, throws it back or lets it through, and it moves on from there
-//!
-//! THE BEST MOMENT. An arm is strongest neither bent up nor drawn out. So there is one way from which a blow is the
-//! fastest (`Settings.best_way_m`), and a game can show it: a circle that grows with the way, beside one that stands
-//! still. Let fall too early the tool had no room to gain speed, and too late the arms are too far back to pull well.
+//! ONE NUMBER IS THE SWING. A cursor runs along a bar, from the wood on the left to the top on the right (`Meter`), and
+//! the tool is where the cursor is. The button brings it down, and its release lets it rise. Each side has a zone for
+//! the next of the two, and whoever keeps to both strikes the hardest. What the blow is worth comes from force and
+//! weight: at its best it has the speed that the work of the arms gives to what they move, v = sqrt(2 F s / m). What
+//! it met takes it in, throws it back or lets it through, and it moves on from there.
 //!
 //! WHERE THE TOOL GOES. The arc ends where the edge meets the spot, and there the edge goes ahead (`Arc`). Back from
 //! there everything turns in one plane: the arms about the shoulders, and the tool about the hands. Both do not turn
@@ -66,7 +62,6 @@ const vec = zm.vec;
 const vec_zero = zm.vec_zero;
 
 const up: Vec = .{ 0.0, 0.0, 1.0, 0.0 };
-const gravity_mps2: f32 = 9.81;
 
 /// WHAT IS SWUNG, along its own axes: x along the handle to the head, y where the edge looks.
 pub const Tool = struct {
@@ -89,39 +84,6 @@ pub const Tool = struct {
     }
 };
 
-/// How strong the arms are and how a blow feels. Any of it may be changed while a tool is raised.
-pub const Settings = struct {
-    /// What one arm pulls with, and both together, in newtons.
-    one_arm_n: f32 = 130.0,
-    two_arms_n: f32 = 220.0,
-    /// What of an arm goes along with the tool.
-    arm_kg: f32 = 1.2,
-    /// The way from which a blow is the fastest.
-    best_way_m: f32 = 2.2,
-    /// How far the tool can be raised, in best ways.
-    widest: f32 = 1.45,
-    /// What is left of the speed for whoever is far beside the best moment.
-    slowest: f32 = 0.55,
-    /// So far beside the best way, as a share of it, a blow has lost two thirds of what it can lose.
-    forgives: f32 = 0.30,
-    /// The arms raise the tool with this share of their strength, and no faster than `rise_mps`.
-    rise_share: f32 = 0.50,
-    rise_mps: f32 = 4.4,
-    /// Whoever holds it raised for so long lets it sink again.
-    tires_s: f32 = 4.0,
-    /// How stiffly the hands hold the tool to its arc while it rises and while it falls, in 1/s.
-    rise_hold: f32 = 26.0,
-    fall_hold: f32 = 70.0,
-    /// How far the torso turns back for a blow from the side.
-    torso_rad: f32 = 0.75,
-    /// Exact time after releasing the button when the growing circle meets the target circle for a 100% swing.
-    release_best_s: f32 = 0.50,
-    /// Holding the first press from rest for this long fires a ~50% velocity first hit; releasing sooner is a tap.
-    first_hold_s: f32 = 0.16,
-    /// Speed share of a first swing fired by holding the initial press from rest.
-    first_hold_share: f32 = 0.52,
-};
-
 /// The button that swings, in one step.
 pub const Finger = struct {
     is_pressed: bool = false,
@@ -133,8 +95,10 @@ pub const Touch = struct {
     speed_mps: f32,
     /// Its speed beside the fastest that these arms can give this tool: 1 for whoever pressed at the best moment.
     speed_share: f32,
-    /// What the tool brings along, in joules.
+    /// What the tool brings along, in joules, and what the rhythm adds.
     energy_j: f32,
+    /// It began at rest, and not with a press in the beat.
+    is_first: bool = false,
 };
 
 /// What is there where the tool arrives.
@@ -147,19 +111,177 @@ pub const Met = union(enum) {
     throws_it_back: f32,
 };
 
+/// How well the finger did something.
+pub const Verdict = enum {
+    best,
+    good,
+    early,
+    late,
+
+    pub fn isInZone(verdict: Verdict) bool {
+        return verdict == .best or verdict == .good;
+    }
+};
+
+/// THE METER OF A SWING: one bar from the wood (0) to the top (1), and a cursor on it that is the tool.
+///
+///     0  [ release ]  . . . . . . . .  [ press ]  1
+///            ^ the blade touches here
+///
+/// A held button brings the cursor to the left, and a released one lets it run to the right. Each side has a zone for
+/// the next thing to do. Whoever misses it sees the cursor pass, slow down and stand at the end. Every time, place and
+/// share of a swing is here.
+pub const Meter = struct {
+    /// The zone in which to release, and where in it the blade touches.
+    release_from: f32 = 0.08,
+    release_to: f32 = 0.34,
+    touch_at: f32 = 0.28,
+    /// The zone in which to press.
+    press_from: f32 = 0.66,
+    press_to: f32 = 0.90,
+    /// What of each zone is its core, where nothing could be better. That of the press is in the middle, and that of
+    /// the release begins at the touch.
+    core_share: f32 = 0.40,
+    /// Where a tool begins that was at rest.
+    rests_at: f32 = 0.50,
+
+    /// From the middle of the press zone down to the touch.
+    fall_s: f32 = 0.34,
+    /// The same for the first blow, which comes out of the hand at rest.
+    first_fall_s: f32 = 0.42,
+    /// In so much time the wood slows the cursor to a third of its speed.
+    bites_s: f32 = 0.24,
+    /// From the release to the middle of the press zone, wherever it began: the beat.
+    rise_s: f32 = 0.70,
+    /// So long it takes to wrench out a tool that was released too late.
+    stuck_s: f32 = 0.25,
+
+    /// The speed of a blow beside the best: pressed at the edge of the zone, outside of it, as the first one, and when
+    /// the finger left right after the press.
+    good_share: f32 = 0.85,
+    missed_share: f32 = 0.75,
+    first_share: f32 = 0.60,
+    loose_share: f32 = 0.55,
+    /// So much more energy for each step of the rhythm, and how many there are.
+    rhythm_gain: f32 = 0.10,
+    rhythm_most: f32 = 3.0,
+
+    pub fn pressMiddle(meter: *const Meter) f32 {
+        return 0.5 * (meter.press_from + meter.press_to);
+    }
+
+    /// From where to where a press is the best, and a release.
+    pub fn pressCore(meter: *const Meter) [2]f32 {
+        const half: f32 = 0.5 * meter.core_share * (meter.press_to - meter.press_from);
+        return .{ meter.pressMiddle() - half, meter.pressMiddle() + half };
+    }
+
+    pub fn releaseCore(meter: *const Meter) [2]f32 {
+        const wide: f32 = meter.core_share * (meter.release_to - meter.release_from);
+        return .{ @max(meter.touch_at - wide, meter.release_from), meter.touch_at };
+    }
+
+    pub fn judgePress(meter: *const Meter, cursor: f32) Verdict {
+        const core: [2]f32 = meter.pressCore();
+        if (cursor < meter.press_from) {
+            return .early;
+        }
+        if (cursor > meter.press_to) {
+            return .late;
+        }
+        return if (cursor >= core[0] and cursor <= core[1]) .best else .good;
+    }
+
+    pub fn judgeRelease(meter: *const Meter, cursor: f32) Verdict {
+        const core: [2]f32 = meter.releaseCore();
+        if (cursor > meter.release_to) {
+            return .early;
+        }
+        if (cursor < meter.release_from) {
+            return .late;
+        }
+        return if (cursor >= core[0] and cursor <= core[1]) .best else .good;
+    }
+
+    /// The speed of a blow that is pressed with the cursor there, beside the best.
+    pub fn pressShare(meter: *const Meter, cursor: f32) f32 {
+        switch (meter.judgePress(cursor)) {
+            .best => return 1.0,
+            .late => return meter.missed_share,
+            .early => {
+                // The less the tool was raised the less room it has to gain speed.
+                const room: f32 = @max(meter.press_from - meter.touch_at, 0.01);
+                return meter.missed_share * sqrt(clamp01((cursor - meter.touch_at) / room));
+            },
+            .good => {
+                const core: [2]f32 = meter.pressCore();
+                const outside: f32 = @max(core[0] - cursor, cursor - core[1]);
+                const rim: f32 = @max(core[0] - meter.press_from, 1.0e-4);
+                return lerp(1.0, meter.good_share, clamp01(outside / rim));
+            },
+        }
+    }
+
+    /// How long the cursor falls from there to the touch. All falls have the same pull, as those of a stone have.
+    fn fallSeconds(meter: *const Meter, cursor: f32, is_first: bool) f32 {
+        if (is_first) {
+            return @max(meter.first_fall_s, 0.05);
+        }
+        const whole: f32 = @max(meter.pressMiddle() - meter.touch_at, 0.01);
+        return @max(meter.fall_s * sqrt(@max(cursor - meter.touch_at, 0.0) / whole), 0.02);
+    }
+
+    /// Where the cursor is so long after it left `from` upward: soon at an even pace, and slower behind the zone.
+    fn risen(meter: *const Meter, from: f32, seconds: f32) f32 {
+        // For this part of the time it gets faster.
+        const starts: f32 = 0.25;
+        const time: f32 = seconds / @max(meter.rise_s, 0.05);
+        const pace: f32 = 1.0 / (1.0 - 0.5 * starts);
+        const gone: f32 = if (time < starts) pace * time * time / (2.0 * starts) else pace * (time - 0.5 * starts);
+        const even: f32 = from + (meter.pressMiddle() - from) * gone;
+        const room: f32 = @max(1.0 - meter.press_to, 1.0e-3);
+        const over: f32 = even - meter.press_to;
+        return if (over <= 0.0) even else 1.0 - room * exp(-over / room);
+    }
+};
+
+/// How strong the arms are and how a blow feels. Any of it may be changed while a tool is raised.
+pub const Settings = struct {
+    /// What one arm pulls with, and both together, in newtons.
+    one_arm_n: f32 = 130.0,
+    two_arms_n: f32 = 220.0,
+    /// What of an arm goes along with the tool.
+    arm_kg: f32 = 1.2,
+    /// Over this way the arms pull in the best blow.
+    best_way_m: f32 = 2.2,
+    /// How far the tool can be raised, in best ways.
+    widest: f32 = 1.45,
+    /// Whoever holds it raised for so long lets it sink again.
+    tires_s: f32 = 4.0,
+    /// How stiffly the hands hold the tool to its arc while it rises and while it falls, in 1/s.
+    rise_hold: f32 = 26.0,
+    fall_hold: f32 = 70.0,
+    /// How far the torso turns back for a blow from the side.
+    torso_rad: f32 = 0.75,
+    /// The times, places and shares of the bar.
+    meter: Meter = .{},
+};
+
+/// What the finger should do now.
+pub const Order = enum { none, hold, release, press };
+
 /// THE TIMING OF A BLOW.
 ///
-///     rests --tap--> rises (release_s 0..0.5s) --press--> falls --touch--> stays
-///        |                                         ^         | finger up      | finger up
-///        +--hold (0.16s)--> falls (50% hit) -------+---------+----------------+
+///     rests --press--> falls --touch--> stays --finger up--> rises --press--> falls
+///                        |                                     ^ |
+///                        +-- finger up: it still lands --------+ +--nobody presses--> rests
 ///
-/// Every release starts a fresh `release_s` timer; only waiting the full `release_best_s` (0.5 s) earns a full-speed
-/// swing, while the visual growing circle smoothly converges from its current radius onto the rising release timer.
+/// The cursor (`Meter`) says where it is, and `way` is the same for the arms (`Arc.Turned`).
 pub const Blow = struct {
     pub const Stage = enum {
         /// It hangs in the hand.
         rests,
-        /// It goes up by itself, and waits where it can go no farther.
+        /// It goes up by itself, and waits at the top.
         rises,
         /// It comes down.
         falls,
@@ -168,22 +290,33 @@ pub const Blow = struct {
     };
 
     stage: Stage = .rests,
-    /// How far the tool has to come to the spot, in best ways: 1 is the best moment, 0 the touch. Under 0 it has gone
+    /// Where the cursor of the meter is, and where it was when this stage began.
+    cursor: f32 = 0.0,
+    cursor_from: f32 = 0.0,
+    /// For how long this stage goes on. Under 0 the tool is being wrenched out.
+    stage_s: f32 = 0.0,
+    /// How far the tool has to come to the spot: 1 is the middle of the press zone, 0 the touch. Under 0 it has gone
     /// through.
     way: f32 = 0.0,
+    way_from: f32 = 0.0,
     /// How fast that grows, in 1/s.
     speed: f32 = 0.0,
     /// From where it was let fall.
     fell_from: f32 = 1.0,
-    /// Committed speed share (`0..1`) for the current falling stroke (from `release_s` or `first_hold_share`).
+    /// What the blow on its way will have of the best speed.
     fell_share: f32 = 1.0,
-    /// Seconds elapsed since the last button release; reset to 0 on every release so quick re-presses cannot exploit.
-    release_s: f32 = 0.0,
-    /// Growing circle radius (`1.0` = target circle) smoothly converging from its current value onto `release_s`.
-    circle_r: f32 = 0.0,
-    /// True while the initial button press from `.rests` is still held down (deciding tap vs first-hold hit).
-    is_first_press: bool = false,
-    first_hold_s: f32 = 0.0,
+    is_first: bool = false,
+    /// The finger has left before the touch.
+    is_loose: bool = false,
+    /// The edge is in wood or earth, which holds it.
+    is_held_fast: bool = false,
+    /// Steps of the rhythm, from 0 to `Meter.rhythm_most`.
+    rhythm: f32 = 0.0,
+    /// How the last press and the last release were, and where the cursor was then. Null before there was one.
+    pressed: ?Verdict = null,
+    pressed_at: f32 = 0.0,
+    released: ?Verdict = null,
+    released_at: f32 = 0.0,
     waited_s: f32 = 0.0,
 
     /// What the arms have to do with: the tool alone, what moves with it, and what they pull with.
@@ -207,34 +340,89 @@ pub const Blow = struct {
         }
     };
 
-    /// What the speed at the touch is beside the best one, for a blow let fall at normalized release ratio `ratio`
-    /// (`1.0` = exact `settings.release_best_s` after release).
-    pub fn speedShare(ratio: f32, settings: *const Settings) f32 {
-        const beside: f32 = (ratio - 1.0) / @max(settings.forgives, 0.01);
-        const of_the_moment: f32 = settings.slowest + (1.0 - settings.slowest) * exp(-beside * beside);
-        return @min(of_the_moment, sqrt(@max(ratio, 0.0)));
-    }
-
-    /// Current timing quality (`0..1`) based on true elapsed release time (or committed share while falling).
-    pub fn timingShare(blow: *const Blow, settings: *const Settings) f32 {
-        if (blow.stage == .falls) {
-            return blow.fell_share;
-        }
-        if (blow.stage != .rises or blow.is_first_press) {
-            return 0.0;
-        }
-        const best_s: f32 = @max(settings.release_best_s, 0.05);
-        return speedShare(blow.release_s / best_s, settings);
+    /// What the finger should do now. Nothing while the tool is on its way up: a word there would be obeyed too early.
+    pub fn order(blow: *const Blow, meter: *const Meter) Order {
+        return switch (blow.stage) {
+            .rests => .none,
+            .falls => if (blow.is_loose) .none else if (blow.cursor <= meter.release_to) .release else .hold,
+            .stays => if (blow.is_loose) .none else .release,
+            .rises => if (blow.cursor >= meter.press_from) .press else .none,
+        };
     }
 
     /// Lets the tool sink back into the hand: whoever swings has gone away, or needs the hands.
     pub fn rest(blow: *Blow) void {
         blow.stage = .rests;
         blow.speed = 0.0;
-        blow.is_first_press = false;
-        blow.first_hold_s = 0.0;
-        blow.release_s = 0.0;
-        blow.circle_r = 0.0;
+        blow.rhythm = 0.0;
+    }
+
+    fn enter(blow: *Blow, stage: Stage) void {
+        blow.stage = stage;
+        blow.stage_s = 0.0;
+        blow.cursor_from = blow.cursor;
+        blow.way_from = blow.way;
+    }
+
+    fn press(blow: *Blow, settings: *const Settings) void {
+        const meter: *const Meter = &settings.meter;
+        if (blow.stage == .rests) {
+            blow.* = .{ .cursor = meter.rests_at, .fell_share = meter.first_share, .is_first = true };
+            blow.way = wayAt(blow.cursor, settings);
+        } else {
+            const verdict: Verdict = meter.judgePress(blow.cursor);
+            const was_in_time: bool = if (blow.released) |last| last.isInZone() else false;
+            const goes_on: bool = verdict.isInZone() and was_in_time;
+            blow.rhythm = if (goes_on) @min(blow.rhythm + 1.0, meter.rhythm_most) else 0.0;
+            blow.fell_share = meter.pressShare(blow.cursor);
+            blow.pressed = verdict;
+            blow.pressed_at = blow.cursor;
+            blow.is_first = false;
+        }
+        blow.is_loose = false;
+        blow.is_held_fast = false;
+        // Pressed before the tool was out of the wood, it falls by hardly anything.
+        blow.cursor = @max(blow.cursor, meter.touch_at + 0.01);
+        blow.way = @max(blow.way, 0.02);
+        blow.fell_from = blow.way;
+        blow.speed = 0.0;
+        blow.enter(.falls);
+    }
+
+    fn release(blow: *Blow, settings: *const Settings) void {
+        const meter: *const Meter = &settings.meter;
+        const verdict: Verdict = meter.judgeRelease(blow.cursor);
+        blow.released = verdict;
+        blow.released_at = blow.cursor;
+        if (!verdict.isInZone()) {
+            blow.rhythm = 0.0;
+        }
+        if (blow.stage == .falls) {
+            // What has begun to fall lands. The arms have pulled it only for a part of the way.
+            blow.is_loose = true;
+            if (verdict == .early) {
+                const pulled: f32 = blow.stage_s / meter.fallSeconds(blow.cursor_from, blow.is_first);
+                blow.fell_share *= lerp(meter.loose_share, 1.0, clamp01(pulled));
+            }
+        } else {
+            blow.goUp(if (verdict == .late and blow.is_held_fast) meter.stuck_s else 0.0);
+        }
+    }
+
+    fn goUp(blow: *Blow, stuck_s: f32) void {
+        blow.enter(.rises);
+        blow.stage_s = -stuck_s;
+        blow.waited_s = 0.0;
+    }
+
+    /// How far the tool is raised with the cursor there.
+    fn wayAt(cursor: f32, settings: *const Settings) f32 {
+        const meter: *const Meter = &settings.meter;
+        const middle: f32 = meter.pressMiddle();
+        return if (cursor <= middle)
+            @max(cursor - meter.touch_at, 0.0) / @max(middle - meter.touch_at, 0.01)
+        else
+            lerp(1.0, settings.widest, clamp01((cursor - middle) / @max(1.0 - middle, 0.01)));
     }
 
     /// Goes through `seconds`, and says how the tool met its spot in the step in which it did.
@@ -245,82 +433,62 @@ pub const Blow = struct {
         settings: *const Settings,
         seconds: f32,
     ) ?Touch {
-        const best_s: f32 = @max(settings.release_best_s, 0.05);
-        if (finger.is_pressed and blow.stage == .rests) {
-            blow.* = .{ .stage = .rises, .is_first_press = true };
-        } else if (blow.stage == .rises and blow.is_first_press) {
-            if (!finger.is_down) {
-                // Clean tap released: start the growing-circle timer fresh at this release.
-                blow.is_first_press = false;
-                blow.first_hold_s = 0.0;
-                blow.release_s = 0.0;
-            }
-        } else if (finger.is_pressed and blow.stage == .rises) {
-            blow.stage = .falls;
-            blow.fell_from = @max(blow.way, 0.02);
-            blow.way = blow.fell_from;
-            blow.fell_share = speedShare(blow.release_s / best_s, settings);
-            // The press counts at once: nothing of the way up is left to be stopped first.
-            blow.speed = @min(blow.speed, 0.0);
-        } else if ((!finger.is_down or finger.is_pressed) and (blow.stage == .falls or blow.stage == .stays)) {
-            // Every release starts a fresh 0.5 s release timer; circle_r keeps its value and smoothly converges.
-            blow.stage = .rises;
-            blow.is_first_press = false;
-            blow.release_s = 0.0;
-            blow.waited_s = 0.0;
+        const meter: *const Meter = &settings.meter;
+        switch (blow.stage) {
+            .rests, .rises => if (finger.is_pressed) {
+                blow.press(settings);
+            },
+            .falls, .stays => if (!finger.is_down and !blow.is_loose) {
+                blow.release(settings);
+            },
         }
 
         const longest_s: f32 = 1.0 / 240.0;
         const count: u32 = @ceil(@max(seconds, 0.0) / longest_s);
         const part_s: f32 = if (count > 0) seconds / _f32(count) else 0.0;
         for (0..count) |_| {
+            blow.stage_s += part_s;
+            const way_was: f32 = blow.way;
             switch (blow.stage) {
                 .rests => return null,
                 .rises => {
-                    if (blow.is_first_press) {
-                        blow.first_hold_s += part_s;
-                        // Raise slightly while deciding tap vs hold; holding launches a 50% first swing!
-                        blow.rise(load, settings, part_s);
-                        if (finger.is_down and blow.first_hold_s >= settings.first_hold_s) {
-                            blow.is_first_press = false;
-                            blow.stage = .falls;
-                            blow.fell_from = @max(blow.way, 0.32);
-                            blow.way = blow.fell_from;
-                            blow.fell_share = settings.first_hold_share;
-                            blow.circle_r = blow.way;
-                            blow.speed = @min(blow.speed, 0.0);
+                    blow.cursor = meter.risen(blow.cursor_from, @max(blow.stage_s, 0.0));
+                    const middle: f32 = meter.pressMiddle();
+                    const gone: f32 = (blow.cursor - blow.cursor_from) / @max(middle - blow.cursor_from, 0.01);
+                    blow.way = if (blow.cursor <= middle)
+                        lerp(blow.way_from, 1.0, clamp01(gone))
+                    else
+                        wayAt(blow.cursor, settings);
+                    blow.speed = (blow.way - way_was) / part_s;
+                    if (blow.cursor > 0.99) {
+                        blow.waited_s += part_s;
+                        if (blow.waited_s > settings.tires_s) {
+                            blow.rest();
                         }
-                    } else {
-                        const prev_desired: f32 = @min(blow.release_s / best_s, settings.widest);
-                        blow.release_s += part_s;
-                        const next_desired: f32 = @min(blow.release_s / best_s, settings.widest);
-                        // Exponential offset decay: zero steady-state lag on a clean rise, smooth pull-in after abort.
-                        const offset: f32 = (blow.circle_r - prev_desired) * exp(-part_s * 10.5);
-                        blow.circle_r = clamp(next_desired + offset, 0.0, settings.widest);
-                        blow.rise(load, settings, part_s);
                     }
                 },
                 .falls => {
-                    const best_mps: f32 = load.bestSpeed(settings);
-                    const share: f32 = blow.fell_share;
-                    const wanted: f32 = share * best_mps / settings.best_way_m;
-                    // The pull that gives this speed over this way is the same all the way down.
-                    blow.speed -= 0.5 * wanted * wanted / blow.fell_from * part_s;
-                    blow.way += blow.speed * part_s;
-                    blow.circle_r = @max(blow.way, 0.0);
-                    if (blow.way <= 0.0) {
-                        blow.way = 0.0;
-                        blow.circle_r = 0.0;
-                        blow.stage = .stays;
-                        const speed_mps: f32 = share * best_mps;
+                    const time: f32 = blow.stage_s / meter.fallSeconds(blow.cursor_from, blow.is_first);
+                    const left: f32 = 1.0 - @min(time * time, 1.0);
+                    blow.cursor = lerp(meter.touch_at, blow.cursor_from, left);
+                    blow.way = blow.fell_from * left;
+                    blow.speed = (blow.way - way_was) / part_s;
+                    if (time >= 1.0) {
+                        blow.enter(.stays);
+                        blow.speed = 0.0;
+                        const speed_mps: f32 = blow.fell_share * load.bestSpeed(settings);
+                        const more: f32 = 1.0 + meter.rhythm_gain * blow.rhythm;
+                        // Whoever hears of the touch says what was there before it goes on.
                         return .{
                             .speed_mps = speed_mps,
-                            .speed_share = share,
-                            .energy_j = 0.5 * load.tool_kg * speed_mps * speed_mps,
+                            .speed_share = blow.fell_share,
+                            .energy_j = 0.5 * load.tool_kg * speed_mps * speed_mps * more,
+                            .is_first = blow.is_first,
                         };
                     }
                 },
                 .stays => {
+                    blow.cursor = blow.cursor_from * exp(-blow.stage_s / @max(meter.bites_s, 0.01));
                     // What went through or was thrown back slows down in the hands.
                     const slows: f32 = 0.5 * load.pull_n / (load.moved_kg * settings.best_way_m);
                     const loses: f32 = slows * part_s;
@@ -329,6 +497,9 @@ pub const Blow = struct {
                     if (blow.way < -through_most) {
                         blow.way = -through_most;
                         blow.speed = 0.0;
+                    }
+                    if (blow.is_loose) {
+                        blow.goUp(0.0);
                     }
                 },
             }
@@ -339,34 +510,6 @@ pub const Blow = struct {
     /// No arm swings on for longer than this behind the spot, in best ways.
     const through_most: f32 = 0.40;
 
-    fn rise(
-        blow: *Blow,
-        load: Load,
-        settings: *const Settings,
-        seconds: f32,
-    ) void {
-        const all: f32 = load.pull_n / (load.moved_kg * settings.best_way_m);
-        const lifting_n: f32 = settings.rise_share * load.pull_n - load.tool_kg * gravity_mps2;
-        // Whatever the arms can swing they can raise as well, at the least slowly.
-        const lifts: f32 = @max(lifting_n, 0.06 * load.pull_n) / (load.moved_kg * settings.best_way_m);
-        const room: f32 = @max(settings.widest - blow.way, 0.0);
-        const fastest: f32 = @min(settings.rise_mps / settings.best_way_m, sqrt(all * room));
-        if (blow.speed < 0.0) {
-            blow.speed += all * seconds;
-        } else if (blow.speed < fastest) {
-            blow.speed = @min(blow.speed + lifts * seconds, fastest);
-        } else {
-            blow.speed = @max(blow.speed - all * seconds, fastest);
-        }
-        blow.way = @min(blow.way + blow.speed * seconds, settings.widest);
-        if (room < 0.02 and !blow.is_first_press) {
-            blow.waited_s += seconds;
-            if (blow.waited_s > settings.tires_s) {
-                blow.rest();
-            }
-        }
-    }
-
     /// What the tool found where it arrived. Asked for right after `step` has told of the touch.
     pub fn meet(
         blow: *Blow,
@@ -375,6 +518,7 @@ pub const Blow = struct {
         settings: *const Settings,
     ) void {
         const came_with: f32 = touch.speed_mps / settings.best_way_m;
+        blow.is_held_fast = met == .takes_it_in;
         blow.speed = switch (met) {
             .lets_it_through => |share| -share * came_with,
             .takes_it_in => 0.0,
@@ -716,6 +860,9 @@ pub const News = struct {
     is_let_fall: bool = false,
     /// It has met its spot. Whoever hears it says what was there (`Swing.meet`).
     touched: ?Touch = null,
+    /// How well the finger pressed or released in this step. The first press of all is not judged.
+    pressed: ?Verdict = null,
+    released: ?Verdict = null,
 };
 
 /// A TOOL IN SOMEBODY's HANDS, from step to step.
@@ -758,6 +905,7 @@ pub const Swing = struct {
         const load: Blow.Load = .of(wish.tool, settings);
         const was_at_work: bool = swing.isAtWork();
         const stage_was: Blow.Stage = swing.blow.stage;
+        const was_loose: bool = swing.blow.is_loose;
         const touched: ?Touch = swing.blow.step(wish.finger, load, settings, seconds);
         const stage: Blow.Stage = swing.blow.stage;
         if (!swing.isAtWork()) {
@@ -807,10 +955,15 @@ pub const Swing = struct {
             swing.jolt_speed += (pull - splat(0.7 * jolt_hold) * swing.jolt_speed) * splat(part_s);
             swing.jolt += swing.jolt_speed * splat(part_s);
         }
+        const is_raised: bool = stage == .rises and stage_was != .rises;
+        const is_let_fall: bool = (stage == .falls or touched != null) and (stage_was == .rises or stage_was == .rests);
+        const has_released: bool = !was_loose and (swing.blow.is_loose or (is_raised and stage_was == .stays));
         return .{
-            .is_raised = stage == .rises and stage_was != .rises,
-            .is_let_fall = (stage == .falls or touched != null) and stage_was == .rises,
+            .is_raised = is_raised,
+            .is_let_fall = is_let_fall,
             .touched = touched,
+            .pressed = if (is_let_fall and stage_was == .rises) swing.blow.pressed else null,
+            .released = if (has_released) swing.blow.released else null,
         };
     }
 
@@ -847,16 +1000,6 @@ pub const Swing = struct {
     /// How fast the tool comes down, in metres a second. Below 0 while it goes up.
     pub fn speed(swing: *const Swing) f32 {
         return -swing.blow.speed * swing.settings.best_way_m;
-    }
-
-    /// How large the growing circle is beside the target circle (`1.0` at `release_best_s` after release).
-    pub fn circle(swing: *const Swing) f32 {
-        return if (swing.blow.stage == .rises) @max(swing.blow.circle_r, 0.0) else @max(swing.blow.way, 0.0);
-    }
-
-    /// Current timing quality (`0..1`) from the true release timer (or committed share while falling).
-    pub fn timingShareNow(swing: *const Swing) f32 {
-        return swing.blow.timingShare(&swing.settings);
     }
 
     /// Bends `figure` to the tool: the torso with the blow, the knees and the back as far as the arms are too short,
@@ -1020,12 +1163,14 @@ const TestBlow = struct {
     tool: *const Tool,
     spot: Spot,
     frame_s: f32 = 1.0 / 60.0,
-    /// How high it is let fall, in best ways.
-    falls_from: f32 = 1.0,
+    /// Where the cursor is when it is let fall.
+    falls_at: f32 = 0.78,
     figure: Figure = somebody,
     at: Joint = .{},
     passed_s: f32 = 0.0,
-    is_pressed: bool = false,
+
+    const pressed: Finger = .{ .is_pressed = true, .is_down = true };
+    const held: Finger = .{ .is_down = true };
 
     fn step(self: *TestBlow, finger: Finger) News {
         const hand: Vec = somebody.arms[1][2].place;
@@ -1045,18 +1190,32 @@ const TestBlow = struct {
         return news;
     }
 
-    /// A tap, and a press once the growing circle reaches `falls_from`. Returns the touch, or null if none comes.
-    fn strike(self: *TestBlow) ?Touch {
-        _ = self.step(.{ .is_pressed = true, .is_down = true });
-        while (self.swing.circle() < self.falls_from) {
-            _ = self.step(.{});
-        }
+    /// Presses now and holds until it touches.
+    fn fall(self: *TestBlow) ?Touch {
         self.passed_s = 0.0;
-        var news: News = self.step(.{ .is_pressed = true, .is_down = true });
+        var news: News = self.step(pressed);
         while (news.touched == null and self.passed_s < 2.0) {
-            news = self.step(.{ .is_down = true });
+            news = self.step(held);
         }
         return news.touched;
+    }
+
+    /// Holds until the cursor is at `place` or left of it, releases, and waits until it is at `falls_at`.
+    fn raise(self: *TestBlow, place: f32) void {
+        while (self.swing.blow.cursor > place) {
+            _ = self.step(held);
+        }
+        _ = self.step(.{});
+        while (self.swing.blow.cursor < self.falls_at) {
+            _ = self.step(.{});
+        }
+    }
+
+    /// The first blow, a good release, and the blow that is pressed at `falls_at`.
+    fn strike(self: *TestBlow) ?Touch {
+        self.swing.meet(.{ .takes_it_in = 0.04 }, self.fall().?);
+        self.raise(0.22);
+        return self.fall();
     }
 
     const trunk: Spot = .{ .place = .{ 0.15, 0.85, 1.20, 0.0 }, .out = .{ 0.0, -1.0, 0.0, 0.0 } };
@@ -1064,129 +1223,187 @@ const TestBlow = struct {
 
 test "the speed of a blow is the work of the arms, at any frame rate" {
     const Case = struct { tool: *const Tool, speed_mps: f32, energy_j: f32 };
-    // Two arms pull 4.8 kg with 220 N over 2.2 m, one arm pulls 2.3 kg with 130 N: v = sqrt(2 F s / m).
+    // Two arms pull 4.8 kg with 220 N over 2.2 m, one arm pulls 2.3 kg with 130 N: v = sqrt(2 F s / m). One step of
+    // the rhythm gives a tenth more energy.
     for ([_]Case{
-        .{ .tool = &test_axe, .speed_mps = 14.2, .energy_j = 242.0 },
-        .{ .tool = &test_blade, .speed_mps = 15.8, .energy_j = 137.0 },
+        .{ .tool = &test_axe, .speed_mps = 14.2, .energy_j = 266.0 },
+        .{ .tool = &test_blade, .speed_mps = 15.8, .energy_j = 150.5 },
     }) |case| {
         for ([_]f32{ 1.0 / 240.0, 1.0 / 144.0, 1.0 / 60.0, 1.0 / 30.0 }) |frame_s| {
             var blow: TestBlow = .{ .tool = case.tool, .spot = TestBlow.trunk, .frame_s = frame_s };
             const touch: Touch = blow.strike().?;
-            // At 30 frames a second nobody presses at the very best moment.
-            try expectApproxEqAbs(case.speed_mps, touch.speed_mps, 0.45);
-            try expectApproxEqAbs(case.energy_j, touch.energy_j, 16.0);
+            try expectApproxEqAbs(case.speed_mps, touch.speed_mps, 0.1);
+            try expectApproxEqAbs(case.energy_j, touch.energy_j, 1.5);
         }
     }
 }
 
-test "aborting a late swing resets the 0.5s release timer and smoothly converges the growing circle" {
-    var blow: TestBlow = .{ .tool = &test_blade, .spot = TestBlow.trunk };
-    // Tap, wait a long time so the tool is fully raised past the target circle (way = widest = 1.45).
-    _ = blow.step(.{ .is_pressed = true, .is_down = true });
-    for (0..80) |_| {
-        _ = blow.step(.{});
-    }
-    try expect(blow.swing.blow.way > 1.35);
-    // Press briefly so way falls down near 1.0, then immediately release and re-press after only 0.05 s.
-    _ = blow.step(.{ .is_pressed = true, .is_down = true });
-    for (0..6) |_| {
-        _ = blow.step(.{ .is_down = true });
-    }
-    // Release: circle starts from its current radius (no snap) while release_s resets to 0.
-    const before_release_r: f32 = blow.swing.circle();
-    _ = blow.step(.{});
-    try expect(@abs(blow.swing.circle() - before_release_r) < 0.25);
-    for (0..2) |_| {
-        _ = blow.step(.{});
-    }
-    var news: News = blow.step(.{ .is_pressed = true, .is_down = true });
-    while (news.touched == null and blow.passed_s < 4.0) {
-        news = blow.step(.{ .is_down = true });
-    }
-    // Exploit is gone: quick re-press after only ~0.05 s must be weak (< 0.45), not a fast swing.
-    try expect(news.touched.?.speed_share < 0.45);
-
-    // Now release and wait the full 0.50 s: the growing circle reaches 1.0 and delivers a 100% swing.
-    _ = blow.step(.{});
-    for (0..29) |_| {
-        _ = blow.step(.{});
-    }
-    try expectApproxEqAbs(@as(f32, 1.0), blow.swing.circle(), 0.06);
-    var timed: News = blow.step(.{ .is_pressed = true, .is_down = true });
-    while (timed.touched == null and blow.passed_s < 8.0) {
-        timed = blow.step(.{ .is_down = true });
-    }
-    try expect(timed.touched.?.speed_share > 0.96);
-}
-
-test "holding the first press fires a ~50% first hit while tapping starts the growing circle" {
-    var held: TestBlow = .{ .tool = &test_blade, .spot = TestBlow.trunk };
-    var news: News = held.step(.{ .is_pressed = true, .is_down = true });
-    var touched: ?Touch = news.touched;
-    for (0..60) |_| {
-        news = held.step(.{ .is_down = true });
-        if (news.touched) |t| {
-            touched = t;
-            break;
+test "the beat is the same wherever the tool was released, and a stuck one comes later" {
+    const meter: Meter = .{};
+    for ([_]f32{ 0.28, 0.20, 0.10, 0.03 }) |released_at| {
+        var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk, .frame_s = 1.0 / 240.0 };
+        blow.swing.meet(.{ .takes_it_in = 0.04 }, blow.fall().?);
+        while (blow.swing.blow.cursor > released_at) {
+            _ = blow.step(TestBlow.held);
         }
+        blow.passed_s = 0.0;
+        while (blow.swing.blow.cursor < meter.pressMiddle()) {
+            _ = blow.step(.{});
+        }
+        const is_late: bool = released_at < meter.release_from;
+        const waits_s: f32 = if (is_late) meter.stuck_s else 0.0;
+        try expectApproxEqAbs(meter.rise_s + waits_s, blow.passed_s, 0.015);
     }
-    try expect(touched != null);
-    try expectApproxEqAbs(held.swing.settings.first_hold_share, touched.?.speed_share, 0.02);
-
-    // By contrast, a quick tap stays in .rises and grows the circle without swinging yet.
-    var tapped: TestBlow = .{ .tool = &test_blade, .spot = TestBlow.trunk };
-    _ = tapped.step(.{ .is_pressed = true, .is_down = true });
-    for (0..15) |_| {
-        try expect(tapped.step(.{}).touched == null);
-    }
-    try expectEqual(Blow.Stage.rises, tapped.swing.blow.stage);
-    try expect(tapped.swing.circle() > 0.35 and tapped.swing.circle() < 0.70);
 }
 
-test "a blow is the fastest at the best moment, and one pressed at once is hardly any" {
-    const settings: Settings = .{};
-    try expectApproxEqAbs(1.0, Blow.speedShare(1.0, &settings), 1.0e-5);
-    var share: f32 = 0.0;
-    for (1..11) |tenth| {
-        const earlier: f32 = share;
-        share = Blow.speedShare(0.1 * _f32(tenth), &settings);
-        try expect(share > earlier);
+test "the windows are long enough for a hand" {
+    const frame_s: f32 = 1.0 / 240.0;
+    const meter: Meter = .{};
+    var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk, .frame_s = frame_s };
+    blow.swing.meet(.{ .takes_it_in = 0.04 }, blow.fall().?);
+    var in_time: TestBlow = blow;
+    var release_s: f32 = 0.0;
+    while (meter.judgeRelease(blow.swing.blow.cursor).isInZone()) : (release_s += frame_s) {
+        _ = blow.step(TestBlow.held);
     }
-    for (11..15) |tenth| {
-        const earlier: f32 = share;
-        share = Blow.speedShare(0.1 * _f32(tenth), &settings);
-        try expect(share < earlier and share > settings.slowest);
+    try expect(release_s > 0.25 and release_s < 0.40);
+    in_time.falls_at = meter.press_from;
+    in_time.raise(0.22);
+    var press_s: f32 = 0.0;
+    while (meter.judgePress(in_time.swing.blow.cursor).isInZone()) : (press_s += frame_s) {
+        _ = in_time.step(.{});
     }
-    var hasty: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk, .falls_from = 0.02 };
-    try expect(hasty.strike().?.energy_j < 0.15 * 242.0);
+    try expect(press_s > 0.22 and press_s < 0.35);
+}
+
+test "whoever does nothing sees the cursor pass the zone, slow down and stand at the end" {
+    const meter: Meter = .{};
+    var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk };
+    try expectEqual(Order.none, blow.swing.blow.order(&meter));
+    _ = blow.step(TestBlow.pressed);
+    try expectEqual(Order.hold, blow.swing.blow.order(&meter));
+    var was: f32 = blow.swing.blow.cursor;
+    for (0..120) |_| {
+        _ = blow.step(TestBlow.held);
+        try expect(blow.swing.blow.cursor <= was);
+        was = blow.swing.blow.cursor;
+    }
+    try expect(was >= 0.0 and was < 0.01);
+    try expectEqual(Order.release, blow.swing.blow.order(&meter));
+
+    var fastest: f32 = 0.0;
+    var last: f32 = 0.0;
+    for (0..120) |_| {
+        _ = blow.step(.{});
+        last = blow.swing.blow.cursor - was;
+        try expect(last >= 0.0);
+        fastest = @max(fastest, last);
+        const is_there: bool = blow.swing.blow.cursor >= meter.press_from;
+        try expectEqual(if (is_there) Order.press else Order.none, blow.swing.blow.order(&meter));
+        was = blow.swing.blow.cursor;
+    }
+    try expect(was > 0.97 and was <= 1.0 and last < 0.05 * fastest);
+}
+
+test "a press in the zone is the fastest, and outside of it the blow is weak but lands" {
+    const meter: Meter = .{};
+    try expectEqual(Verdict.best, meter.judgePress(meter.pressMiddle()));
+    try expectEqual(Verdict.good, meter.judgePress(meter.press_from + 0.01));
+    try expectEqual(Verdict.early, meter.judgePress(meter.press_from - 0.01));
+    try expectEqual(Verdict.late, meter.judgePress(meter.press_to + 0.01));
+    try expectEqual(@as(f32, 1.0), meter.pressShare(meter.pressMiddle()));
+    try expectApproxEqAbs(meter.good_share, meter.pressShare(meter.press_to), 1.0e-3);
+    try expectEqual(meter.missed_share, meter.pressShare(1.0));
+    var share: f32 = -1.0;
+    for (0..40) |index| {
+        const earlier: f32 = share;
+        share = meter.pressShare(lerp(meter.touch_at, meter.pressMiddle(), _f32(index) / 39.0));
+        try expect(share >= earlier);
+    }
+    for ([_]f32{ 0.45, 0.68, 0.78, 0.98 }) |falls_at| {
+        var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk, .falls_at = falls_at };
+        const touch: Touch = blow.strike().?;
+        try expect(!touch.is_first and touch.speed_share > 0.3);
+        try expectEqual(falls_at == 0.78, touch.speed_share == 1.0);
+    }
+}
+
+test "the rhythm grows with each good pair, and a miss on either side ends it" {
+    var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk };
+    try expect(blow.fall().?.is_first);
+    for ([_]f32{ 1.0, 2.0, 3.0, 3.0 }) |steps| {
+        blow.raise(0.22);
+        _ = blow.fall().?;
+        try expectEqual(steps, blow.swing.blow.rhythm);
+    }
+    // Released too late.
+    blow.raise(0.05);
+    try expectEqual(Verdict.late, blow.swing.blow.released.?);
+    _ = blow.fall().?;
+    try expectEqual(@as(f32, 0.0), blow.swing.blow.rhythm);
+    blow.raise(0.22);
+    _ = blow.fall().?;
+    try expectEqual(@as(f32, 1.0), blow.swing.blow.rhythm);
+    // Pressed too late.
+    blow.falls_at = 0.95;
+    blow.raise(0.22);
+    _ = blow.fall().?;
+    try expectEqual(@as(f32, 0.0), blow.swing.blow.rhythm);
+}
+
+/// The joules that a finger brings into wood in 20 s, which presses and releases where it is told.
+fn energyOf(press_at: f32, release_at: f32) f32 {
+    var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk };
+    var energy_j: f32 = 0.0;
+    var is_down: bool = true;
+    var finger: Finger = TestBlow.pressed;
+    while (blow.passed_s < 20.0) {
+        if (blow.step(finger).touched) |touch| {
+            blow.swing.meet(.{ .takes_it_in = 0.04 }, touch);
+            energy_j += touch.energy_j;
+        }
+        const now: *const Blow = &blow.swing.blow;
+        const was_down: bool = is_down;
+        is_down = switch (now.stage) {
+            .rests => true,
+            .rises => now.cursor >= press_at,
+            .falls, .stays => now.cursor > release_at,
+        };
+        finger = .{ .is_pressed = is_down and !was_down, .is_down = is_down };
+    }
+    return energy_j;
+}
+
+test "rhythm is worth several times as much as being late, and taps are the slowest" {
+    const in_rhythm_j: f32 = energyOf(0.78, 0.22);
+    const on_sight_j: f32 = energyOf(0.86, 0.11);
+    const too_late_j: f32 = energyOf(0.97, 0.04);
+    const in_haste_j: f32 = energyOf(0.36, 0.45);
+    try expect(on_sight_j > 0.60 * in_rhythm_j and on_sight_j < in_rhythm_j);
+    try expect(in_rhythm_j > 2.0 * too_late_j and in_rhythm_j < 5.0 * too_late_j);
+    try expect(in_haste_j < too_late_j);
 }
 
 test "the tool goes with the finger: down as long as it stays, and up again as soon as it leaves" {
     var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk };
     try expect(!blow.swing.isAtWork());
-    try expect(blow.step(.{ .is_pressed = true, .is_down = true }).is_raised);
-    while (blow.swing.blow.way < 1.0) {
+    try expect(blow.step(TestBlow.pressed).is_let_fall);
+    // Let go before it touches: a loose blow lands all the same, and the tool rises by itself.
+    var loose: ?Touch = null;
+    while (blow.swing.blow.stage != .rises) {
+        loose = blow.step(.{}).touched orelse loose;
+    }
+    const meter: Meter = .{};
+    try expect(loose.?.speed_share < 0.7 * meter.first_share);
+    try expectEqual(Verdict.early, blow.swing.blow.released.?);
+    while (blow.swing.blow.cursor < 0.78) {
         try expect(blow.step(.{}).touched == null);
     }
-    try expect(blow.step(.{ .is_pressed = true, .is_down = true }).is_let_fall);
-    for (0..8) |_| {
-        try expect(blow.step(.{ .is_down = true }).touched == null);
-    }
-    // Let go before it touches: no blow, and it rises again without another tap.
-    const let_go_at: f32 = blow.swing.blow.way;
-    try expect(let_go_at > 0.1 and let_go_at < 0.95);
-    try expect(blow.step(.{}).is_raised);
-    var lowest: f32 = let_go_at;
-    while (blow.swing.blow.way < 1.0) {
-        try expect(blow.step(.{}).touched == null);
-        lowest = @min(lowest, blow.swing.blow.way);
-    }
-    try expect(lowest > 0.0);
     // Held until it touches: one blow. It stays in the wood for as long as the finger does, and rises after that.
     var touches: u32 = 0;
-    _ = blow.step(.{ .is_pressed = true, .is_down = true });
+    _ = blow.step(TestBlow.pressed);
     for (0..120) |_| {
-        const touched: ?Touch = blow.step(.{ .is_down = true }).touched;
+        const touched: ?Touch = blow.step(TestBlow.held).touched;
         if (touched) |touch| {
             blow.swing.meet(.{ .takes_it_in = 0.04 }, touch);
             touches += 1;
@@ -1234,11 +1451,12 @@ test "a blow through the air swings out, and the tool comes back from there" {
 
 test "a raised tool waits, and whoever forgets it lets it sink" {
     var blow: TestBlow = .{ .tool = &test_blade, .spot = TestBlow.trunk };
-    _ = blow.step(.{ .is_pressed = true, .is_down = true });
+    _ = blow.fall().?;
+    blow.passed_s = 0.0;
     var widest: f32 = 0.0;
     while (blow.swing.isArmed() and blow.passed_s < 20.0) {
         _ = blow.step(.{});
-        widest = @max(widest, blow.swing.circle());
+        widest = @max(widest, blow.swing.blow.way);
     }
     const settings: Settings = .{};
     try expectApproxEqAbs(settings.widest, widest, 0.02);
@@ -1254,7 +1472,6 @@ test "what it met takes the tool in, throws it back or lets it through" {
         .{ .met = .{ .lets_it_through = 0.4 }, .least = -0.35, .most = -0.10 },
     }) |case| {
         var blow: TestBlow = .{ .tool = &test_axe, .spot = TestBlow.trunk };
-        blow.swing.blow = .{};
         const touch: Touch = blow.strike().?;
         blow.swing.meet(case.met, touch);
         for (0..60) |_| {
@@ -1305,17 +1522,19 @@ test "wherever the spot is the edge comes to it, the hands stay on the handle an
     for ([_]*const Tool{ &test_axe, &test_blade }) |tool| {
         for (spots) |spot| {
             var blow: TestBlow = .{ .tool = tool, .spot = spot };
-            _ = blow.step(.{ .is_pressed = true, .is_down = true });
+            _ = blow.step(TestBlow.pressed);
             var was: Joint = blow.at;
             var touched_at: ?usize = null;
-            for (0..150) |frame| {
+            for (0..180) |frame| {
                 const is_let_fall: bool = blow.swing.blow.stage == .rises and blow.swing.blow.way >= 1.0;
-                const news: News = blow.step(.{ .is_pressed = is_let_fall, .is_down = frame > 1 });
+                const is_released: bool = blow.swing.blow.stage == .stays and blow.swing.blow.cursor < 0.15;
+                const news: News = blow.step(.{ .is_pressed = is_let_fall, .is_down = !is_released });
                 if (news.touched) |touch| {
                     touched_at = frame;
                     blow.swing.meet(.{ .takes_it_in = 0.04 }, touch);
                 }
-                if (touched_at) |at_frame| {
+                if (blow.swing.blow.stage == .stays) {
+                    const at_frame: usize = touched_at.?;
                     // The springs of the hands bring it those last centimetres within the next frames, and the wood
                     // has taken in four.
                     const beside_m: f32 = length3(blow.at.at(tool.edge) - spot.place);
