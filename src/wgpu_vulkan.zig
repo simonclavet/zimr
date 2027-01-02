@@ -1662,6 +1662,44 @@ fn logTensorProducts(compute: ComputeCapabilities) void {
     log.info("compute: the tensor-core products: {s}", .{answer});
 }
 
+/// Where a player gets a current driver by hand, for the GPU maker's PCI vendor id. These are the makers' manual
+/// driver pages, not the pages that push GeForce Experience, Adrenalin or a driver assistant: a player can fetch the
+/// standalone driver with no account and no companion app. An unknown maker has no one stable page, so `url` is empty.
+const DriverPage = struct {
+    url: []const u8,
+    /// What to choose on the page, after the card's own name.
+    pick: []const u8,
+};
+
+fn driverPage(vendor_id: u32) DriverPage {
+    return switch (vendor_id) {
+        0x10DE => .{
+            .url = "https://www.nvidia.com/Download/index.aspx?lang=en-us",
+            .pick = "choose GeForce, your card's series and its model",
+        },
+        0x1002 => .{
+            .url = "https://www.amd.com/en/support/download/drivers.html",
+            .pick = "choose Graphics and then your Radeon model",
+        },
+        0x8086 => .{
+            .url = "https://www.intel.com/content/www/us/en/download-center/home.html",
+            .pick = "choose Graphics and then your Intel GPU",
+        },
+        else => .{ .url = "", .pick = "get the current Vulkan 1.3 driver from the maker of this GPU" },
+    };
+}
+
+/// The one helpful line after a GPU fails the version/feature gate: which page to open for that exact card.
+fn logDriverAdvice(vendor_id: u32, gpu_name: []const u8) void {
+    const page: DriverPage = driverPage(vendor_id);
+    if (page.url.len == 0) {
+        log.warn("driver for {s}: {s}.", .{ gpu_name, page.pick });
+        return;
+    }
+    log.warn("driver for {s}: open {s} - {s}; this is the standalone driver, with no account or companion app " ++
+        "required.", .{ gpu_name, page.url, page.pick });
+}
+
 /// The GPU the host runs on. Every GPU is logged, with whether it can run the host; among those that can, the one
 /// `ZIMR_GPU` names - its index in the log, or part of its name, the last match winning - or else the best by type
 /// (`typeRank`).
@@ -1676,10 +1714,25 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
 
     var best: ?Gpu = null;
     var requested: ?Gpu = null;
+    // The best GPU seen at all, suitable or not: when none can run the host, its maker and name are who the driver
+    // advice is for. The name is copied, since `properties` belongs to this turn of the loop.
+    var seen_vendor: u32 = 0;
+    var seen_rank: u32 = 0;
+    var have_seen: bool = false;
+    var seen_name: [128]u8 = undefined;
+    var seen_name_len: usize = 0;
     for (physical_devices[0..count], 0..) |physical_device, index| {
         var properties: vk.PhysicalDeviceProperties = .{};
         self.instance_dispatch.getPhysicalDeviceProperties(physical_device, &properties);
         const name: []const u8 = vk.fixedName(&properties.device_name);
+        const rank: u32 = typeRank(properties.device_type);
+        if (!have_seen or rank > seen_rank) {
+            have_seen = true;
+            seen_rank = rank;
+            seen_vendor = properties.vendor_id;
+            seen_name_len = @min(name.len, seen_name.len);
+            @memcpy(seen_name[0..seen_name_len], name[0..seen_name_len]);
+        }
         var note_buffer: [suitability_note_len]u8 = undefined;
         const suitability: Suitability = try suitableQueueFamily(self, physical_device, properties, &note_buffer);
         const version_major: u32 = vk.apiVersionMajor(properties.api_version);
@@ -1741,7 +1794,13 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
     if (choice != null and requested == null) {
         return BringUpError.RequestedGpuNotFound;
     }
-    const chosen: Gpu = requested orelse best orelse return BringUpError.NoSuitableGpu;
+    const chosen: Gpu = requested orelse best orelse {
+        // No GPU could run the host: point the player at the exact maker's manual driver page before the fatal block.
+        if (have_seen) {
+            logDriverAdvice(seen_vendor, seen_name[0..seen_name_len]);
+        }
+        return BringUpError.NoSuitableGpu;
+    };
     log.info("using {s}", .{vk.fixedName(&chosen.name)});
     // Its compute capabilities, said once: what a kernel may count on here (`ComputeCapabilities`).
     const compute: ComputeCapabilities = chosen.compute;
@@ -5051,12 +5110,12 @@ fn failBringUp(err: anyerror) noreturn {
             log.err("No graphics device here offers Vulkan 1.3 with the features this program needs.", .{});
             log.err("The validation layer is optional: its missing SDK is only a warning, and is not why this " ++
                 "stopped.", .{});
-            log.err("Update the graphics driver (NVIDIA, AMD or Intel) to a current one, then start the program " ++
-                "again.", .{});
+            log.err("Open the driver page linked just above for the graphics card and install its current " ++
+                "standalone driver, then start the program again.", .{});
         },
         error.VulkanTooOld => {
-            log.err("The Vulkan loader on this machine is older than 1.3. Update the graphics driver, or install " ++
-                "the Vulkan 1.3+ runtime from https://vulkan.lunarg.com/sdk/home .", .{});
+            log.err("The Vulkan loader on this machine is older than 1.3. Updating the graphics driver installs a " ++
+                "current one; the Vulkan 1.3+ runtime is also at https://vulkan.lunarg.com/sdk/home .", .{});
         },
         error.RequestedGpuNotFound => {
             log.err("ZIMR_GPU names a GPU that is not usable here. Unset ZIMR_GPU to choose the best GPU " ++
